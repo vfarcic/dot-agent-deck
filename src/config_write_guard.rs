@@ -153,8 +153,18 @@ fn check_config_write(dest: &Path) -> io::Result<()> {
 /// Both where an open of `dest` lands and where its own directory entry lives
 /// must be under one of them (#1614).
 fn check_within_roots(dest: &Path, roots: &[PathBuf]) -> io::Result<()> {
-    let resolved = resolve_for_containment(dest)?;
-    let entry = resolve_entry(dest)?;
+    check_within_roots_with(dest, roots, &mut OnDisk)
+}
+
+/// [`check_within_roots`] over `fs`, which the tests replace to drive
+/// [`resolve_with`]'s retries.
+fn check_within_roots_with(
+    dest: &Path,
+    roots: &[PathBuf],
+    fs: &mut impl ResolveFs,
+) -> io::Result<()> {
+    let resolved = resolve_with(dest, fs)?;
+    let entry = resolve_entry_with(dest, fs)?;
     let (outside, how) = if !within(&resolved, roots) {
         (resolved, "resolves to")
     } else if !within(&entry, roots) {
@@ -191,13 +201,11 @@ fn within(path: &Path, roots: &[PathBuf]) -> bool {
 /// differs from the resolved destination only when the final component is a
 /// symlink. A path that does not end in a name (`/`, a trailing `..`) has no
 /// such entry to replace, so it is judged by its resolution alone.
-fn resolve_entry(dest: &Path) -> io::Result<PathBuf> {
+fn resolve_entry_with(dest: &Path, fs: &mut impl ResolveFs) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(dest)?;
     match (absolute.parent(), absolute.components().next_back()) {
-        (Some(parent), Some(Component::Normal(name))) => {
-            Ok(resolve_for_containment(parent)?.join(name))
-        }
-        _ => resolve_for_containment(&absolute),
+        (Some(parent), Some(Component::Normal(name))) => Ok(resolve_with(parent, fs)?.join(name)),
+        _ => resolve_with(&absolute, fs),
     }
 }
 
@@ -278,17 +286,59 @@ pub fn default_test_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// How many times [`resolve_for_containment`] resolves an entry again when
-/// another writer's rename got in the way — the entry missing and then
-/// present between two looks, or on Windows an open of the file being replaced
-/// denied, or resolved to where NTFS keeps the replaced file — before it
-/// refuses the path. About a second at 5 ms a try, which
-/// leaves room for a scanner holding the replaced file open a while.
+/// How many times [`resolve_with`] resolves an entry again when another
+/// writer's rename got in the way — the entry missing and then present between
+/// two looks, or on Windows an open of the file being replaced denied, or
+/// resolved to where NTFS keeps the replaced file — before it gives up. The
+/// three share this one budget. At [`RESOLVE_RACE_PAUSE`] a try it is about a
+/// second, which leaves room for a scanner holding the replaced file open a
+/// while. The missing-then-present retry runs on every platform, so the budget
+/// also bounds it on Unix: about a second per resolve, up from about 100 ms
+/// when the budget was 20.
 const RESOLVE_RACE_RETRIES: u32 = 200;
+
+/// The pause between two of [`resolve_with`]'s tries.
+const RESOLVE_RACE_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// What [`resolve_with`] asks of the file system and of the platform. [`OnDisk`]
+/// is the real one; a test supplies its own to script a race, to force the
+/// Windows classification on and to skip the pauses.
+trait ResolveFs {
+    fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
+    }
+
+    /// Whether the entry at `path` itself, not followed, is a symlink.
+    fn is_symlink(&mut self, path: &Path) -> io::Result<bool> {
+        std::fs::symlink_metadata(path).map(|meta| meta.file_type().is_symlink())
+    }
+
+    fn pause(&mut self) {
+        std::thread::sleep(RESOLVE_RACE_PAUSE);
+    }
+
+    fn resolved_a_replaced_file(&self, canonical: &Path) -> bool {
+        resolved_a_replaced_file(canonical)
+    }
+
+    fn replaced_while_opened(&self, e: &io::Error) -> bool {
+        replaced_while_opened(e)
+    }
+}
+
+/// The file system itself, with this platform's classifications.
+struct OnDisk;
+
+impl ResolveFs for OnDisk {}
 
 /// Resolve `dest` the way the writer's own open will: canonicalize the longest
 /// existing ancestor, then append what does not exist yet.
 fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
+    resolve_with(dest, &mut OnDisk)
+}
+
+/// [`resolve_for_containment`] over `fs`.
+fn resolve_with(dest: &Path, fs: &mut impl ResolveFs) -> io::Result<PathBuf> {
     let refuse = |why: &str| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -303,20 +353,21 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
     let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
     let mut raced = 0;
     loop {
-        match std::fs::canonicalize(existing) {
-            // Windows only: resolving opens the entry and then asks the open
-            // handle for its path. When another writer's rename replaced the
-            // file in between, that handle is on the replaced file, which NTFS
-            // has already moved to the volume's `$Extend\$Deleted`, and the
-            // answer is that path — the form most `codex_trust_008` failures
-            // took on a Windows runner. Resolve it again, a bounded number of
-            // times; past that, the path is judged as resolved, outside every
-            // owned root, and refused.
+        match fs.canonicalize(existing) {
+            // Windows: resolving opens the entry and then asks the open handle
+            // for its path. When another writer's rename replaced the file in
+            // between, that handle is on the replaced file, which NTFS has
+            // already moved to the volume's `$Extend\$Deleted`, and the answer
+            // is that path — the form most `codex_trust_008` failures took on a
+            // Windows runner. Resolve it again, a bounded number of times; past
+            // that, the path is returned as resolved and the containment check
+            // judges it like any other, refusing it unless an owned root
+            // contains it.
             Ok(canonical)
-                if raced < RESOLVE_RACE_RETRIES && resolved_a_replaced_file(&canonical) =>
+                if raced < RESOLVE_RACE_RETRIES && fs.resolved_a_replaced_file(&canonical) =>
             {
                 raced += 1;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                fs.pause();
             }
             Ok(canonical) => {
                 let mut resolved = canonical;
@@ -326,22 +377,22 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
                 return Ok(resolved);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                match std::fs::symlink_metadata(existing) {
+                match fs.is_symlink(existing) {
                     // A dangling symlink. A writer would follow or replace it;
                     // neither is judged here.
-                    Ok(meta) if meta.file_type().is_symlink() => {
+                    Ok(true) => {
                         return Err(refuse("an entry on the path exists but does not resolve"));
                     }
                     // Not a symlink, so it appeared between the two calls: a
                     // concurrent writer's rename landed there, as eight
                     // `codex_trust_008` writers did on a Windows runner.
                     // Resolve it again, a bounded number of times.
-                    Ok(_) if raced < RESOLVE_RACE_RETRIES => {
+                    Ok(false) if raced < RESOLVE_RACE_RETRIES => {
                         raced += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        fs.pause();
                         continue;
                     }
-                    Ok(_) => {
+                    Ok(false) => {
                         return Err(refuse("an entry on the path exists but does not resolve"));
                     }
                     Err(_) => {}
@@ -354,16 +405,16 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
                     .parent()
                     .ok_or_else(|| refuse("no ancestor of the path exists"))?;
             }
-            // Windows only: resolving opens the entry, and an open of a file that
+            // Windows: resolving opens the entry, and an open of a file that
             // another writer's rename is replacing — the old file is
             // delete-pending until its last handle closes — fails with
             // ERROR_ACCESS_DENIED (or ERROR_SHARING_VIOLATION) where Unix
             // succeeds, as eight `codex_trust_008` writers met on a Windows
             // runner. Resolve it again, a bounded number of times; a denial that
-            // persists is a real one and is refused below.
-            Err(e) if raced < RESOLVE_RACE_RETRIES && replaced_while_opened(&e) => {
+            // persists past that is refused below.
+            Err(e) if raced < RESOLVE_RACE_RETRIES && fs.replaced_while_opened(&e) => {
                 raced += 1;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                fs.pause();
             }
             Err(e) => return Err(refuse(&format!("cannot resolve the path: {e}"))),
         }
@@ -372,51 +423,91 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
 
 /// Whether `canonical`, a resolved path, is under a volume's `$Extend\$Deleted`,
 /// where NTFS keeps a file that was deleted or renamed over while a handle to it
-/// stays open. Always false elsewhere, where no path starts with a volume prefix.
+/// stays open. Returns false off Windows, by `cfg!`.
 fn resolved_a_replaced_file(canonical: &Path) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    let mut components = canonical.components();
-    let named = |c: Option<Component<'_>>, want: &str| matches!(c, Some(Component::Normal(name)) if name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(want)));
+    cfg!(windows) && under_a_volumes_deleted_dir(canonical)
+}
+
+/// The path half of [`resolved_a_replaced_file`]: a volume prefix (`C:` or
+/// `\\?\C:`, say), the root after it, then [`names_the_deleted_dir`]. The
+/// standard library yields a `Component::Prefix` on Windows alone, so off
+/// Windows this returns false.
+fn under_a_volumes_deleted_dir(path: &Path) -> bool {
+    let mut components = path.components();
     matches!(components.next(), Some(Component::Prefix(_)))
         && matches!(components.next(), Some(Component::RootDir))
-        && named(components.next(), "$Extend")
-        && named(components.next(), "$Deleted")
+        && names_the_deleted_dir(components)
+}
+
+/// Whether the first two of `below_root`, the components after a volume's
+/// root, are `$Extend` and `$Deleted` in any letter case — where NTFS keeps a
+/// replaced file. It parses no path itself, so a test on any platform covers it.
+fn names_the_deleted_dir<'a>(mut below_root: impl Iterator<Item = Component<'a>>) -> bool {
+    let named = |c: Option<Component<'_>>, want: &str| matches!(c, Some(Component::Normal(name)) if name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(want)));
+    named(below_root.next(), "$Extend") && named(below_root.next(), "$Deleted")
 }
 
 /// Whether `e`, from opening an entry to resolve it, is what Windows reports
-/// for a file that a concurrent rename is replacing. Always false elsewhere,
-/// where that open does not fail.
+/// for a file that a concurrent rename is replacing. Returns false off Windows,
+/// by `cfg!`: that is a platform switch, not a finding that a resolve elsewhere
+/// cannot meet a permission failure — one that does is refused without a retry.
 fn replaced_while_opened(e: &io::Error) -> bool {
+    cfg!(windows) && is_a_replace_denial_code(e)
+}
+
+/// The code half of [`replaced_while_opened`]: Windows' ERROR_ACCESS_DENIED (5)
+/// or ERROR_SHARING_VIOLATION (32), compared as numbers on any platform.
+fn is_a_replace_denial_code(e: &io::Error) -> bool {
     const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_SHARING_VIOLATION: i32 = 32;
-    cfg!(windows)
-        && matches!(
-            e.raw_os_error(),
-            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
-        )
+    matches!(
+        e.raw_os_error(),
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+    )
 }
 
 #[cfg(test)]
 mod replaced_file_tests {
     use super::*;
+    use std::collections::HashMap;
 
-    /// Scenario: the signs of another writer's rename landing mid-resolve — a
-    /// path under a volume's `$Extend\$Deleted`, an open denied or refused for
-    /// sharing — are retried on Windows only; on every other platform, and for
-    /// any other path or error, nothing changes.
+    /// Scenario: classifier coverage. The signs of another writer's rename
+    /// landing mid-resolve — a path under a volume's `$Extend\$Deleted`, in
+    /// either the verbatim or the ordinary drive form and in any letter case,
+    /// and an open denied or refused for sharing — are recognised on Windows;
+    /// near misses are not, and off Windows both classifiers return false.
     #[test]
-    fn only_windows_retries_a_resolve_a_concurrent_rename_got_in_the_way_of() {
-        let deleted = Path::new(r"\\?\C:\$Extend\$Deleted\000B00000015954F3DDD691C");
-        let lowercase = Path::new(r"\\?\C:\$extend\$deleted\000B00000015954F3DDD691C");
-        assert_eq!(resolved_a_replaced_file(deleted), cfg!(windows));
-        assert_eq!(resolved_a_replaced_file(lowercase), cfg!(windows));
-        assert!(!resolved_a_replaced_file(Path::new(
-            r"\\?\C:\Users\runner\AppData\Local\Temp\.tmp\config.toml"
-        )));
-        assert!(!resolved_a_replaced_file(Path::new("/$Extend/$Deleted/x")));
-        assert!(!resolved_a_replaced_file(Path::new(r"\\?\C:\$Extend")));
+    fn the_classifiers_recognise_a_replace_on_windows_and_return_false_elsewhere() {
+        for replaced in [
+            r"\\?\C:\$Extend\$Deleted\000B00000015954F3DDD691C",
+            r"\\?\C:\$extend\$deleted\000B00000015954F3DDD691C",
+            r"\\?\C:\$Extend\$Deleted",
+            r"C:\$Extend\$Deleted\x",
+            r"c:\$EXTEND\$DELETED\x",
+            r"D:\$eXtEnD\$dElEtEd\x",
+        ] {
+            assert_eq!(
+                resolved_a_replaced_file(Path::new(replaced)),
+                cfg!(windows),
+                "{replaced}"
+            );
+        }
+        for near_miss in [
+            r"\\?\C:\Users\runner\AppData\Local\Temp\.tmp\config.toml",
+            r"C:\Users\u\$Extend\$Deleted\x",
+            r"C:\$Extend\$DeletedX\x",
+            r"C:\$ExtendX\$Deleted\x",
+            r"C:\$Extend\x",
+            r"\\?\C:\$Extend",
+            r"C:$Extend\$Deleted\x",
+            r"\$Extend\$Deleted\x",
+            "/$Extend/$Deleted/x",
+        ] {
+            assert!(
+                !resolved_a_replaced_file(Path::new(near_miss)),
+                "{near_miss}"
+            );
+        }
 
         let denied = io::Error::from_raw_os_error(5);
         let sharing = io::Error::from_raw_os_error(32);
@@ -424,6 +515,267 @@ mod replaced_file_tests {
         assert_eq!(replaced_while_opened(&sharing), cfg!(windows));
         assert!(!replaced_while_opened(&io::Error::from_raw_os_error(2)));
         assert!(!replaced_while_opened(&io::Error::other("no os error")));
+    }
+
+    /// Scenario: the component rule under the Windows path predicate, run on
+    /// every platform — `$Extend` then `$Deleted` directly below the root, in
+    /// any letter case, counts; the pair deeper down, a longer name or either
+    /// name alone does not.
+    #[test]
+    fn the_deleted_dir_is_named_by_its_first_two_components_in_any_case() {
+        let names = |parts: &[&str]| -> PathBuf { parts.iter().collect() };
+        for counts in [
+            names(&["$Extend", "$Deleted", "000B00000015954F3DDD691C"]),
+            names(&["$extend", "$deleted", "x"]),
+            names(&["$EXTEND", "$DELETED"]),
+        ] {
+            assert!(names_the_deleted_dir(counts.components()), "{counts:?}");
+        }
+        for near_miss in [
+            names(&["Users", "u", "$Extend", "$Deleted", "x"]),
+            names(&["$Extend", "$DeletedX", "x"]),
+            names(&["$ExtendX", "$Deleted", "x"]),
+            names(&["$Extend", "x"]),
+            names(&["$Extend"]),
+            names(&["$Deleted", "$Extend", "x"]),
+        ] {
+            assert!(
+                !names_the_deleted_dir(near_miss.components()),
+                "{near_miss:?}"
+            );
+        }
+        assert!(is_a_replace_denial_code(&io::Error::from_raw_os_error(5)));
+        assert!(is_a_replace_denial_code(&io::Error::from_raw_os_error(32)));
+        assert!(!is_a_replace_denial_code(&io::Error::from_raw_os_error(2)));
+    }
+
+    /// A [`ResolveFs`] whose `canonicalize` answers from a script, given the
+    /// path and how many times that path has been asked for (from 1). Entries
+    /// it reports missing exist as plain files, pauses take no time, and both
+    /// classifiers are forced to their Windows answers.
+    struct Scripted<F> {
+        script: F,
+        tries: HashMap<PathBuf, usize>,
+        pauses: usize,
+    }
+
+    impl<F: FnMut(&Path, usize) -> io::Result<PathBuf>> Scripted<F> {
+        fn new(script: F) -> Self {
+            Self {
+                script,
+                tries: HashMap::new(),
+                pauses: 0,
+            }
+        }
+
+        fn tries(&self, path: &Path) -> usize {
+            self.tries.get(path).copied().unwrap_or(0)
+        }
+    }
+
+    impl<F: FnMut(&Path, usize) -> io::Result<PathBuf>> ResolveFs for Scripted<F> {
+        fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
+            let tries = self.tries.entry(path.to_path_buf()).or_default();
+            *tries += 1;
+            let tries = *tries;
+            assert!(tries <= 10_000, "the resolver does not stop retrying");
+            (self.script)(path, tries)
+        }
+
+        fn is_symlink(&mut self, _: &Path) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        fn pause(&mut self) {
+            self.pauses += 1;
+        }
+
+        /// The Windows rule with the volume prefix optional, since only
+        /// Windows' path parser produces one.
+        fn resolved_a_replaced_file(&self, canonical: &Path) -> bool {
+            let mut components = canonical
+                .components()
+                .skip_while(|c| matches!(c, Component::Prefix(_)));
+            matches!(components.next(), Some(Component::RootDir))
+                && names_the_deleted_dir(components)
+        }
+
+        fn replaced_while_opened(&self, e: &io::Error) -> bool {
+            is_a_replace_denial_code(e)
+        }
+    }
+
+    fn absolute(path: &str) -> PathBuf {
+        std::path::absolute(path).unwrap()
+    }
+
+    /// The owned root, the destination under it, a path where NTFS keeps a
+    /// replaced file, and one outside the root.
+    struct Paths {
+        root: PathBuf,
+        dest: PathBuf,
+        deleted: PathBuf,
+        outside: PathBuf,
+    }
+
+    fn paths() -> Paths {
+        let root = absolute("/owned");
+        Paths {
+            dest: root.join("config.toml"),
+            root,
+            deleted: absolute("/$Extend/$Deleted/000B00000015954F3DDD691C"),
+            outside: absolute("/elsewhere/config.toml"),
+        }
+    }
+
+    /// Answers `root` for itself, and `dest` from `answer`.
+    fn script(
+        p: &Paths,
+        mut answer: impl FnMut(usize) -> io::Result<PathBuf>,
+    ) -> Scripted<impl FnMut(&Path, usize) -> io::Result<PathBuf>> {
+        let (root, dest) = (p.root.clone(), p.dest.clone());
+        Scripted::new(move |path: &Path, tries| {
+            if path == root {
+                Ok(root.clone())
+            } else if path == dest {
+                answer(tries)
+            } else {
+                panic!("unexpected resolve of {}", path.display())
+            }
+        })
+    }
+
+    fn denied() -> io::Error {
+        io::Error::from_raw_os_error(5)
+    }
+
+    fn sharing() -> io::Error {
+        io::Error::from_raw_os_error(32)
+    }
+
+    const BOUND: usize = RESOLVE_RACE_RETRIES as usize;
+
+    /// Scenario: with the Windows classification forced on, an open denied and
+    /// then refused for sharing while another writer replaces the destination,
+    /// then resolving to the owned path, is retried and the write allowed.
+    #[test]
+    fn a_transient_denial_then_an_owned_path_is_allowed() {
+        let p = paths();
+        let mut fs = script(&p, |tries| match tries {
+            1 => Err(denied()),
+            2 => Err(sharing()),
+            _ => Ok(p.dest.clone()),
+        });
+        check_within_roots_with(&p.dest, std::slice::from_ref(&p.root), &mut fs)
+            .expect("the denial was transient");
+        assert_eq!(fs.tries(&p.dest), 3);
+        assert_eq!(fs.pauses, 2);
+    }
+
+    /// Scenario: with the Windows classification forced on, a resolve that
+    /// twice lands on the replaced file under `$Extend\$Deleted`, then on the
+    /// owned path, is retried and the write allowed.
+    #[test]
+    fn a_transient_deleted_path_then_an_owned_path_is_allowed() {
+        let p = paths();
+        let deleted = p.deleted.clone();
+        let dest = p.dest.clone();
+        let mut fs = script(&p, move |tries| {
+            Ok(if tries <= 2 {
+                deleted.clone()
+            } else {
+                dest.clone()
+            })
+        });
+        check_within_roots_with(&p.dest, std::slice::from_ref(&p.root), &mut fs)
+            .expect("the replaced file was transient");
+        assert_eq!(fs.tries(&p.dest), 3);
+        assert_eq!(fs.pauses, 2);
+    }
+
+    /// Scenario: with the Windows classification forced on, a denial and then
+    /// a `$Deleted` path are retried, and the resolve then lands outside the
+    /// owned root — which the containment check still refuses.
+    #[test]
+    fn a_transient_race_then_a_path_outside_the_root_is_refused() {
+        let p = paths();
+        let (deleted, outside) = (p.deleted.clone(), p.outside.clone());
+        let mut fs = script(&p, move |tries| match tries {
+            1 => Err(denied()),
+            2 => Ok(deleted.clone()),
+            _ => Ok(outside.clone()),
+        });
+        let err = check_within_roots_with(&p.dest, std::slice::from_ref(&p.root), &mut fs)
+            .expect_err("the path resolved outside the owned root");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let message = err.to_string();
+        assert!(
+            message.contains(&format!("resolves to {}", p.outside.display()))
+                && message.contains("outside its owned root"),
+            "{message}"
+        );
+        assert_eq!(fs.tries(&p.dest), 3);
+    }
+
+    /// Scenario: with the Windows classification forced on, a denial that
+    /// never clears is retried exactly the bound's number of times and then
+    /// refused with the resolver's "cannot resolve" error.
+    #[test]
+    fn a_persistent_denial_is_refused_after_the_bound() {
+        let p = paths();
+        let mut fs = script(&p, |_| Err(denied()));
+        let err = check_within_roots_with(&p.dest, std::slice::from_ref(&p.root), &mut fs)
+            .expect_err("a denial that persists is a real one");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("cannot resolve the path"), "{err}");
+        assert_eq!(fs.tries(&p.dest), BOUND + 1);
+        assert_eq!(fs.pauses, BOUND);
+    }
+
+    /// Scenario: with the Windows classification forced on, a resolve that
+    /// keeps landing under `$Extend\$Deleted` stops after the bound and is
+    /// judged by the ordinary containment comparison: refused for a scratch
+    /// root, allowed when an owned root is the volume's own root.
+    #[test]
+    fn a_persistent_deleted_path_falls_through_to_containment() {
+        let p = paths();
+        let deleted = p.deleted.clone();
+        let mut fs = script(&p, move |_| Ok(deleted.clone()));
+        let err = check_within_roots_with(&p.dest, std::slice::from_ref(&p.root), &mut fs)
+            .expect_err("the replaced file is outside the scratch root");
+        assert!(
+            err.to_string()
+                .contains(&format!("resolves to {}", p.deleted.display())),
+            "{err}"
+        );
+        assert_eq!(fs.tries(&p.dest), BOUND + 1);
+        assert_eq!(fs.pauses, BOUND);
+
+        let deleted = p.deleted.clone();
+        let mut fs = script(&p, move |_| Ok(deleted.clone()));
+        check_within_roots_with(&p.dest, &[absolute("/")], &mut fs)
+            .expect("a root at the volume's root contains the replaced file");
+        assert_eq!(fs.tries(&p.dest), BOUND + 1);
+    }
+
+    /// Scenario: with the Windows classification forced on, an entry that is
+    /// missing-then-present for a while and then denied spends one shared
+    /// budget: the resolve stops after the bound in all, not after each kind's.
+    #[test]
+    fn a_missing_then_present_race_and_a_denial_share_one_budget() {
+        let p = paths();
+        let mut fs = script(&p, |tries| {
+            if tries <= 120 {
+                Err(io::ErrorKind::NotFound.into())
+            } else {
+                Err(denied())
+            }
+        });
+        let err = check_within_roots_with(&p.dest, std::slice::from_ref(&p.root), &mut fs)
+            .expect_err("the shared budget ran out");
+        assert!(err.to_string().contains("cannot resolve the path"), "{err}");
+        assert_eq!(fs.tries(&p.dest), BOUND + 1);
+        assert_eq!(fs.pauses, BOUND);
     }
 }
 
