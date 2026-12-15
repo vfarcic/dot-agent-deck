@@ -127,7 +127,9 @@ pub async fn save_cluster_within(
 /// with the context cleared, since the saved one named a context of another
 /// kubeconfig ([`CONTEXT_CLEARED`]). An empty kubeconfig, or one of only
 /// spaces, is the saved one when none is saved (fix round 7, R7-1): both
-/// leave the daemon's own lookup in effect. `None` for any other key.
+/// leave the daemon's own lookup in effect. A withheld value
+/// ([`settings::WITHHELD_VALUE`]) is not saved here (MD1 fix round 4, R4-2):
+/// the placeholder is never sent as a value. `None` for any other key.
 pub fn cluster_pair_for(
     view: &settings::SubstrateSettingsView,
     key: &str,
@@ -137,6 +139,7 @@ pub fn cluster_pair_for(
         view.entry(key)
             .filter(|entry| entry.source == settings::SettingSource::Set)
             .and_then(|entry| entry.value.clone())
+            .filter(|value| value != settings::WITHHELD_VALUE)
     };
     match key {
         "context" => Some((None, value.to_string())),
@@ -389,6 +392,49 @@ mod tests {
         assert_eq!(
             cluster_pair_for(&view, "kubeconfig", "/k/A"),
             Some((Some("/k/A".into()), String::new()))
+        );
+    }
+
+    /// MD1 fix round 4 (R4-2): a saved context that is not valid is withheld,
+    /// and saving the saved kubeconfig unchanged sends an empty context, as
+    /// the desktop's guide does, never the placeholder the view shows.
+    #[test]
+    fn a_withheld_context_is_not_sent_with_the_saved_kubeconfig() {
+        // As TOML writes them: spaces at either end, and a direction character.
+        for context in ["\" prod \"", "\"pro\\u202Ed\""] {
+            let view = settings::view(
+                &settings::parse(&format!("kubeconfig = \"/k/A\"\ncontext = {context}\n")).unwrap(),
+                std::path::Path::new("/cfg/substrate.toml"),
+                "deck",
+                Vec::new(),
+            );
+            assert_eq!(
+                view.entry("context").and_then(|e| e.value.as_deref()),
+                Some(settings::WITHHELD_VALUE),
+                "{context:?} is withheld"
+            );
+            assert_eq!(
+                cluster_pair_for(&view, "kubeconfig", "/k/A"),
+                Some((Some("/k/A".into()), String::new())),
+                "{context:?}"
+            );
+            assert_eq!(
+                kubeconfig_pair(&view, "/k/A"),
+                ("/k/A".into(), String::new()),
+                "{context:?}"
+            );
+        }
+        // A withheld kubeconfig is not the saved one either: emptying the
+        // field keeps a valid saved context, as with no kubeconfig saved.
+        let view = settings::view(
+            &settings::parse("kubeconfig = \" /k/A \"\ncontext = \"prod\"\n").unwrap(),
+            std::path::Path::new("/cfg/substrate.toml"),
+            "deck",
+            Vec::new(),
+        );
+        assert_eq!(
+            cluster_pair_for(&view, "kubeconfig", ""),
+            Some((Some(String::new()), "prod".into()))
         );
     }
 

@@ -434,19 +434,30 @@ pub fn setup_answer(line: Option<&str>) -> SetupAnswer {
 /// The value `answer` saves for a setting shown as `entry` with `proposal`,
 /// or `None` when it saves nothing. An answer that keeps a stored value or a
 /// default saves nothing, so a default is not pinned; one that keeps an
-/// unset value with a proposal saves the proposal.
+/// unset value with a proposal saves the proposal, and so does one that keeps
+/// a withheld value ([`withheld`]), as the TUI's and the desktop's guides
+/// offer the proposal for it (MD1 fix round 4, R4-L3).
 pub fn setup_save(
     answer: &SetupAnswer,
     entry: &super::settings::SettingEntry,
     proposal: Option<&str>,
 ) -> Option<String> {
     match answer {
-        SetupAnswer::Keep if entry.source == SettingSource::Unset => proposal.map(str::to_string),
+        SetupAnswer::Keep if entry.source == SettingSource::Unset || withheld(entry) => {
+            proposal.map(str::to_string)
+        }
         SetupAnswer::Keep | SetupAnswer::Stop => None,
         SetupAnswer::Clear if entry.source == SettingSource::Set => Some(String::new()),
         SetupAnswer::Clear => None,
         SetupAnswer::Value(value) => Some(value.clone()),
     }
+}
+
+/// Whether the deck withholds `entry`'s saved value, which is not valid
+/// ([`super::settings::WITHHELD_VALUE`]).
+fn withheld(entry: &super::settings::SettingEntry) -> bool {
+    entry.source == SettingSource::Set
+        && entry.value.as_deref() == Some(super::settings::WITHHELD_VALUE)
 }
 
 /// `substrate setup`: the **Set up Substrate…** guide on the terminal, its
@@ -549,6 +560,9 @@ pub async fn run_setup(
                     .map(|(_, v)| v.as_str());
                 let shown = match (&entry.value, entry.source, proposal) {
                     (_, SettingSource::Unset, Some(p)) => {
+                        format!(" [{}, found]", escape_control_and_bidi(p))
+                    }
+                    (_, _, Some(p)) if withheld(&entry) => {
                         format!(" [{}, found]", escape_control_and_bidi(p))
                     }
                     (Some(v), SettingSource::Set, _) => {
@@ -1078,6 +1092,21 @@ mod tests {
             Some("x:1")
         );
         assert_eq!(setup_save(&SetupAnswer::Stop, &unset, Some("p")), None);
+        // MD1 fix round 4 (R4-L3): a withheld value is kept as unset is, so
+        // Enter takes the proposal; with none it saves nothing.
+        let withheld = SettingEntry {
+            value: Some(crate::substrate::settings::WITHHELD_VALUE.into()),
+            ..set.clone()
+        };
+        assert_eq!(
+            setup_save(&SetupAnswer::Keep, &withheld, Some("found:1")).as_deref(),
+            Some("found:1")
+        );
+        assert_eq!(setup_save(&SetupAnswer::Keep, &withheld, None), None);
+        assert_eq!(
+            setup_save(&SetupAnswer::Clear, &withheld, None).as_deref(),
+            Some("")
+        );
     }
 
     /// Scenario: a client asks a daemon for the kubeconfig's contexts and the cluster's addresses. A daemon that does not advertise `substrate-setup` is sent neither request, and the client reports it unsupported; one that advertises it is sent each.

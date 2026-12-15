@@ -444,11 +444,13 @@ pub fn withholds(key: &str, value: &str) -> bool {
 }
 
 /// PRD #2662 MD1 fix round 3: the tokens a person is likely to paste by
-/// mistake, each by how it begins and the fewest characters a real one has,
-/// its prefix included: Anthropic's keys and Claude's subscription token
-/// (108 characters), OpenAI's project, service-account and admin keys,
-/// GitHub's classic tokens (40) and fine-grained tokens (93), and GitLab's
-/// personal token (26). A bare `sk-` is not on it: it begins ordinary names.
+/// mistake, each by how it begins and the fewest characters, its prefix
+/// included, the check takes for one. That minimum is no more than a real
+/// token's length and below it for some kinds: Anthropic's keys and Claude's
+/// subscription token (108 characters in real use, 80 here), OpenAI's
+/// project, service-account and admin keys, GitHub's classic tokens (40) and
+/// fine-grained tokens (93 in real use, 80 here), and GitLab's personal token
+/// (26). A bare `sk-` is not on it: it begins ordinary names.
 pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
     ("sk-ant-", 80),
     ("sk-proj-", 50),
@@ -464,8 +466,8 @@ pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
 ];
 
 /// Whether `text` is, as a whole, a token of a kind [`CREDENTIAL_TOKENS`]
-/// knows: it begins with one of its prefixes, is at least as long as such a
-/// token, and holds only the letters, digits, `-` and `_` tokens are made of.
+/// knows: it begins with one of its prefixes, is at least that prefix's
+/// minimum length, and holds only the letters, digits, `-` and `_` tokens are made of.
 fn is_credential_token(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -2172,7 +2174,7 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check, the setup state or a start's refusal; a value the setting accepts (a context may be any name) is kept and shown as stored.
+    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check, the setup state or a start's refusal; a value the setting accepts (a context may be any name) is kept and shown as stored, and a context the kubeconfig saved with it does not offer is refused by the Cluster save without being repeated.
     #[spec("substrate/creds/015")]
     #[test]
     fn creds_015_a_value_the_token_check_misses_is_still_never_repeated_when_refused() {
@@ -2230,9 +2232,49 @@ mod credential_settings_tests {
         ] {
             assert!(refused_keys.contains(&key), "{key} refuses the probes");
         }
+        // MD1 fix round 4 (R4-1): a context any name may be is still refused
+        // when the kubeconfig saved with it does not offer it, by
+        // `context_offered_by` and the daemon's `SetSubstrateCluster`, and
+        // neither repeats it.
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = dir.path().join("kubeconfig");
+        std::fs::write(
+            &kubeconfig,
+            "contexts:\n- name: dev\n  context: {cluster: c}\ncurrent-context: dev\n",
+        )
+        .unwrap();
+        let found = super::super::discovery::kube_contexts(std::slice::from_ref(&kubeconfig));
+        let settings_path = dir.path().join("substrate.toml");
+        let env = super::super::check::CheckEnv {
+            home: Some(dir.path().to_path_buf()),
+            kubeconfig_env: None,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for probe in &probes {
+            let said = super::super::discovery::context_offered_by(probe, &found).unwrap_err();
+            let cluster = runtime
+                .block_on(super::super::discovery::cluster_pair_in_effect(
+                    Some(kubeconfig.display().to_string()),
+                    probe.clone(),
+                    settings_path.clone(),
+                    &env,
+                ))
+                .unwrap_err();
+            for said in [said, cluster] {
+                assert!(
+                    !said.contains(probe.as_str())
+                        && !said.contains("FAKEtoken")
+                        && !said.contains("QkFTRTY0"),
+                    "context = {probe:?}: the Cluster save repeats it: {said}"
+                );
+            }
+        }
     }
 
-    /// Scenario: Check values against the token check: a whole token of each known kind at the shortest length a real one has, alone or as one `/`-separated part of a longer value, is taken for a token; the same one character shorter, one that only starts a longer part, a bare `sk-` name and a long random string are not.
+    /// Scenario: Check values against the token check: a whole token of each known kind at the minimum length `CREDENTIAL_TOKENS` sets for it (no longer than a real one), alone or as one `/`-separated part of a longer value, is taken for a token; the same one character shorter, one that only starts a longer part, a bare `sk-` name and a long random string are not.
     #[spec("substrate/creds/016")]
     #[test]
     fn creds_016_the_token_check_takes_only_whole_known_tokens() {
@@ -2268,6 +2310,106 @@ mod credential_settings_tests {
         }
     }
 
+    /// Scenario: Point the deck at a kubeconfig with a context `dev`, a context named like a GitHub token, the same name with a line break, and a `current-context` named like a GitLab token that no context has, then list its contexts, offer them in the guide, save a context it does not offer and run the connection check. Only `dev` is listed and offered, the guide says three contexts are not shown, and no reply, refusal or check output repeats either token.
+    #[spec("substrate/creds/017")]
+    #[test]
+    fn creds_017_a_kubeconfig_context_named_like_a_token_is_never_shown_or_used() {
+        use super::super::{check, cli, discovery};
+        let token = format!("ghp_{}", "FAKEtoken0".repeat(4).get(..36).unwrap());
+        let missing = format!("glpat-{}", "FAKEtoken0".repeat(2).get(..20).unwrap());
+        assert!(looks_like_credential(&token) && looks_like_credential(&missing));
+        let never = |path: &str, said: &str| {
+            assert!(
+                !said.contains("FAKEtoken"),
+                "the {path} repeats a context named like a token: {said}"
+            );
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = dir.path().join("kubeconfig");
+        let write = |current: &str| {
+            std::fs::write(
+                &kubeconfig,
+                format!(
+                    "apiVersion: v1\nkind: Config\ncurrent-context: {current}\ncontexts:\n- name: dev\n  context: {{cluster: c, user: u}}\n- name: {token}\n  context: {{cluster: c, user: u}}\n- name: \"{token}\\n\"\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster:\n    server: https://k.invalid:6443\nusers:\n- name: u\n  user:\n    token: fabricated\n"
+                ),
+            )
+            .unwrap();
+        };
+        write(&missing);
+
+        // The daemon's `ListKubeContexts` reply: only `dev`, and a count.
+        let found = discovery::kube_contexts(std::slice::from_ref(&kubeconfig));
+        assert_eq!(found.contexts, ["dev"]);
+        assert_eq!(found.current, None);
+        assert_eq!(found.withheld, 3);
+        never(
+            "ListKubeContexts reply",
+            &serde_json::to_string(&found).unwrap(),
+        );
+
+        // The offer every client's guide reads, from that reply and from an
+        // older daemon's reply that carries every name.
+        let offer = found.offer();
+        assert_eq!(offer.contexts, ["dev"]);
+        assert_eq!(offer.current, None);
+        assert_eq!(offer.not_offered, [discovery::contexts_not_offered(3)]);
+        never("guide's offer", &format!("{offer:?}"));
+        let raw = discovery::KubeContexts {
+            files: found.files.clone(),
+            contexts: vec!["dev".into(), token.clone(), format!("{token}\n")],
+            current: Some(missing.clone()),
+            problems: vec![],
+            withheld: 0,
+        };
+        assert_eq!(raw.offer(), offer);
+
+        // A refused context save lists only what it offers.
+        let env = super::super::check::CheckEnv {
+            home: Some(dir.path().to_path_buf()),
+            kubeconfig_env: None,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for found in [&found, &raw] {
+            let refused = discovery::context_offered_by("other", found).unwrap_err();
+            assert!(refused.contains("(it offers dev)"), "{refused}");
+            never("refused context save", &refused);
+        }
+        for context in ["other", token.as_str()] {
+            let refused = runtime
+                .block_on(discovery::cluster_pair_in_effect(
+                    Some(kubeconfig.display().to_string()),
+                    context.to_string(),
+                    dir.path().join("substrate.toml"),
+                    &env,
+                ))
+                .unwrap_err();
+            never("daemon's refused cluster save", &refused);
+        }
+
+        // The connection check's Kubeconfig piece, through its current-context:
+        // one that no context has, then one that names the token.
+        let mut settings = SubstrateSettings::default();
+        settings
+            .apply("kubeconfig", &kubeconfig.display().to_string())
+            .unwrap();
+        for current in [missing.as_str(), token.as_str()] {
+            write(current);
+            let report = runtime.block_on(check::run(&settings, "deck0", &env));
+            let piece = report
+                .pieces
+                .iter()
+                .find(|p| p.id == check::PieceId::Kubeconfig)
+                .expect("a Kubeconfig piece");
+            assert_eq!(piece.state, check::PieceState::Fail, "{piece:?}");
+            assert!(piece.message.contains("current-context"), "{piece:?}");
+            never("check report", &serde_json::to_string(&report).unwrap());
+            never("substrate test output", &cli::render_report(&report));
+        }
+    }
+
     /// Scenario: Set the credential settings a person types into the Substrate form: an OpenAI key's Secret, a git token's Secret and the git hosts. Each takes a Secret's name, never a value, each refusal says what to give instead, `git_hosts` defaults to github.com and parses a comma-separated list, and every key is listed with a description.
     #[spec("substrate/creds/003")]
     #[test]
@@ -2282,7 +2424,7 @@ mod credential_settings_tests {
             Ok("dad-secrets/openai/api-key")
         );
         // MD1 fix round 3: a short `sk-proj-` word is not a key, and is
-        // refused as not a reference; a key as long as a real one is refused
+        // refused as not a reference; a key the token check takes is refused
         // as a key. Neither refusal repeats it.
         let why = validate_value("openai_key_secret", "sk-proj-abc").unwrap_err();
         assert!(

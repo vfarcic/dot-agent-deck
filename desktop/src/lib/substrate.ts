@@ -685,7 +685,7 @@ export function fixtureSubstrateApi(
         // A kubeconfig none of whose files could be read lists nothing to judge against.
         const unread = listed.state === "answered" && listed.answer.contexts.length === 0 && listed.answer.problems.length > 0;
         if (listed.state === "answered" && !unread && !listed.answer.contexts.includes(context)) {
-          throw new Error(`the context ${context} is not one ${listed.answer.files.join(", ")} offers (it offers ${listed.answer.contexts.join(", ")}). Choose one of its contexts, or leave the context empty for its current-context.`);
+          throw new Error(`the context is not one ${listed.answer.files.join(", ")} offers (it offers ${listed.answer.contexts.join(", ")}). Choose one of its contexts, or leave the context empty for its current-context.`);
         }
       }
       if (kubeconfig !== undefined) {

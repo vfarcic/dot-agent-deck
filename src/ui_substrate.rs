@@ -2751,6 +2751,7 @@ mod tests {
             contexts: vec!["kind-dev".into(), "prod".into()],
             current: Some("prod".into()),
             problems: vec![],
+            withheld: 0,
         });
         form.guide = Some(guide);
         form.select_in_step();
@@ -2759,26 +2760,34 @@ mod tests {
 
     /// PRD #2662 M5c fix round 3 (A3-1): two contexts whose names differ by
     /// a direction character, the odd one current. The guide proposes only
-    /// the plain one and says why the other is not offered, so what it puts
-    /// into the field is a name the person can read.
+    /// the plain one and says how many it does not offer, so what it puts
+    /// into the field is a name the person can read. MD1 fix round 4 (audit
+    /// A4-1): the ones it does not offer are counted, never named, and so is
+    /// one that looks like a credential.
     #[test]
     fn a_context_with_a_direction_character_is_not_offered() {
+        let token = format!("ghp_{}", "FAKEtoken0".repeat(4).get(..36).unwrap());
         let mut form = guide_at(1);
         form.guide.as_mut().unwrap().contexts = Some(KubeContexts {
             files: vec!["/home/dev/.kube/config".into()],
-            contexts: vec!["prod".into(), "pr\u{202e}od".into(), "x\u{7}y".into()],
+            contexts: vec![
+                "prod".into(),
+                "pr\u{202e}od".into(),
+                "x\u{7}y".into(),
+                token.clone(),
+            ],
             current: Some("pr\u{202e}od".into()),
             problems: vec![],
+            withheld: 0,
         });
         assert_eq!(form.proposals("context"), ["prod"]);
         let text = guide_text(&form);
         assert!(!text.contains('\u{202e}'), "{text}");
+        for name in ["pr\\u{202e}od", "x\\u{7}y", "FAKEtoken"] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
         assert!(
-            text.contains("The context pr\\u{202e}od is not offered"),
-            "{text}"
-        );
-        assert!(
-            text.contains("The context x\\u{7}y is not offered"),
+            text.contains("3 contexts in the kubeconfig cannot be used"),
             "{text}"
         );
     }
@@ -2803,6 +2812,7 @@ mod tests {
             contexts: vec!["prod".into(), "pr\u{202e}od".into()],
             current: Some("pr\u{202e}od".into()),
             problems: vec![],
+            withheld: 0,
         });
         let text = guide_text(&form);
         assert_eq!(
@@ -2810,13 +2820,19 @@ mod tests {
             Some("Contexts on the deck's machine: prod"),
             "{text}"
         );
-        assert_eq!(text.matches("pr\\u{202e}od").count(), 1, "{text}");
+        // MD1 fix round 4 (audit A4-1): counted, never named.
+        assert_eq!(text.matches("pr\\u{202e}od").count(), 0, "{text}");
+        assert!(
+            text.contains("1 context in the kubeconfig cannot be used"),
+            "{text}"
+        );
 
         form.guide.as_mut().unwrap().contexts = Some(KubeContexts {
             files: vec!["/home/dev/.kube/config".into()],
             contexts: vec!["pr\u{202e}od".into()],
             current: Some("x\u{202e}y".into()),
             problems: vec![],
+            withheld: 0,
         });
         let text = guide_text(&form);
         assert_eq!(
@@ -2826,11 +2842,7 @@ mod tests {
         );
         assert_eq!(line_with(&text, "found no contexts"), None, "{text}");
         assert!(
-            text.contains("The context pr\\u{202e}od is not offered"),
-            "{text}"
-        );
-        assert!(
-            text.contains("The context x\\u{202e}y is not offered"),
+            text.contains("2 contexts in the kubeconfig cannot be used"),
             "{text}"
         );
 
