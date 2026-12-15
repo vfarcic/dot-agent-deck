@@ -2,7 +2,7 @@
 
 An agent that DOT Deck (`dot-agent-deck`) runs in [Agent Substrate](substrate.md) works on your project in its own checkout, inside its sandbox, and its work comes back into your repository after each of its turns. To start one, choose the project's directory in the **New agent** form and **Run in: Substrate**. Then read its work with `dot-agent-deck pane work <pane>`, or merge it with `git` like any other branch.
 
-This works the same for every agent, because the deck does the git work itself.
+This works the same for every agent.
 
 ## What the agent starts with
 

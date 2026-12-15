@@ -18,7 +18,7 @@ Nothing else from the deck's machine is sent along: an agent in Substrate, a rol
 
 The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
 
-Pi, Devin and Antigravity get the git token (`git` and `gh`) and no model key: the deck has not yet checked how each of them reads one in Substrate, so give them their model credential another way for now.
+Pi, Devin and Antigravity get the git token (`git` and `gh`) and no model key yet, so give them their model credential another way for now.
 
 The settings name Secrets; none holds a key, so every client shows them as plain values. Each is optional and none has a default, apart from `git_hosts`.
 
@@ -88,7 +88,7 @@ A role that runs on the deck's machine is not affected: it gets the daemon's env
 ## Subscriptions and cloud identities
 
 - **A Claude subscription: Claude Code only.** Run `claude setup-token` on your machine and put the token in a Secret ([Put a key in the cluster](#put-a-key-in-the-cluster)). Then choose **Subscription** at **Credentials** in **Set up Substrate…** and name the Secret, or run `dot-agent-deck substrate set claude_sign_in subscription` and `dot-agent-deck substrate set claude_token_secret <namespace/secret/key>`. With no token Secret named, Claude Code starts without a credential and the connection check fails. A token sent this way has not been tested with Anthropic: if Claude Code shows `Please run /login`, it was refused, so check the Secret or go back to `api_key`.
-- **Codex and OpenCode logins: not offered.** They keep a refresh token in the agent's own files and renew it there, where the agent could read it, so they use API keys.
+- **Codex and OpenCode logins: not offered.** They use API keys ([Which credential each agent gets](#which-credential-each-agent-gets)).
 - **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity. Claude Code can also reach Bedrock with a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`; the deck does not set that up, and that route has not been tested with the deck.
 
 ## What an agent can reach

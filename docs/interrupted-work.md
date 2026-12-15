@@ -12,7 +12,7 @@ Every restart counts: a crash, `dot-agent-deck daemon stop` or the TUI's **Stop*
 - **Started over without its conversation.** An agent the deck cannot restore that way, such as Devin, is started again in its folder with its command, as a new agent, when that command is the agent's program by itself. The deck sends it nothing, not even a dispatched unit's saved task: read the branch, then use [Send saved task](#send-saved-task) or tell it what to do.
 - **Not brought back.** Everything else stays listed for you to restore, reclaim or dismiss: a plain shell pane (even one you ran an agent in), an agent that had not reported its conversation yet, an agent whose earlier restore failed, an agent whose command gives it a task, an agent [warned while it ran](interrupted-work-restore.md#warned-while-it-runs), and an agent a check refused, for example because its folder moved ([When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored)).
 
-A brought-back agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and waits for you. The deck judges "gives it a task" from the agent's command and options, so it does not see a task that a script of yours adds, a pipe sends, or that reaches an agent started by its full path.
+A brought-back agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and waits for you.
 
 **Close an agent to keep it from coming back.** A closed agent is finished, not interrupted. Stopping the deck on purpose still brings its agents back on the next start.
 
@@ -62,7 +62,7 @@ The task is sent once, and offered until the agent exits or the daemon restarts 
 | You turned it off: the notice reads `The deck restarted; these agents were stopped: …` | Restore by hand. |
 | You stopped the deck while it was bringing agents back. | The rest come back at the next start. |
 
-The deck tries each agent once, brings back at most 64 per restart, and brings nothing back on native Windows.
+The deck tries each agent once and brings nothing back on native Windows.
 
 ### Turn off bringing agents back
 
@@ -88,7 +88,7 @@ Each item is work a restart stopped before it finished:
 - **Orchestrations** started from a client or a schedule, as one item per team.
 - **Other agents** you or a plain schedule started in a folder of yours, grouped under **Other agents**.
 
-Each item shows its name, branch and worktree (or folder), who started it, its last recorded step and, when it can be read, a line of Git facts: whether the worktree exists, uncommitted changes, commits on no remote, whether the branch exists, and its pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell). An item's details list its agents and whether each can come back, the ones the restart interrupted first; an item with more than 16 agents lists 16 and says how many more are not shown. Finished, closed or running work is listed only when it carries a report nobody received. The deck forgets old items after a while, leaving their worktrees and branches on disk, so reclaim what you do not need while it is listed.
+Each item shows its name, branch and worktree (or folder), who started it, its last recorded step and, when it can be read, a line of Git facts: whether the worktree exists, uncommitted changes, commits on no remote, whether the branch exists, and its pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell). An item's details list its agents and whether each can come back, the ones the restart interrupted first. Finished, closed or running work is listed only when it carries a report nobody received. The deck forgets old items after a while, leaving their worktrees and branches on disk, so reclaim what you do not need while it is listed.
 
 ### Reports nobody received
 

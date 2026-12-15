@@ -67,7 +67,7 @@ The waiting-for-input and stopped-on-an-error reports share one daemon setting. 
 DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS=0 dot-agent-deck
 ```
 
-A prompt answered, or a worker that resumes, within that time produces no report, and a worker is reported at most once every four such windows.
+A prompt answered, or a worker that resumes, within that time produces no report.
 
 ## What to expect
 

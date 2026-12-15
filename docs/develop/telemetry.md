@@ -412,3 +412,30 @@ The second trim of [`docs/telemetry.md`](../telemetry.md), the [Telemetry Refere
 - **`agent.ci`.** GitHub's roll-up of checks does not say which CI system ran each, so comparing CI setups means comparing periods. Two decks (on two machines, say) watching one pull request each send their own spans.
 - **Interventions.** A paste the agent did not ask to mark counts as `text`; a Ctrl+C or Escape inside a marked paste is part of the paste; scrolling a client's own history of a pane is not counted; terminal replies (cursor position, colours) are not counted; a question asked in the agent's reply text, and Claude Code's reminder that it waits for the next prompt, are answered with `text`.
 - **The collector's disk walk** also stops at a million tracked directories and hard-linked files. A run whose worktree could not be found within a second (a network mount that stopped answering) has no `deck.worktree.id`. A measurement that fails outright (the worktree was removed) withdraws the figure until one succeeds. A rejected data point is logged by count, not by the backend's message. Ended runs waiting to be resent are capped at 1024, oldest dropped first. `deck.collector.schema_version` `2` added the two `deck.run.cgroup.*` metrics. A run's cgroup is removed a minute or two after its last process ends.
+
+### Detail cut from the user pages in the third trim (PRD #2662)
+
+A third trim made room under the `llms-full.txt` cap for PRD #2662's pages. It took these points off the [Telemetry Reference](../telemetry-reference.md) and [`docs/telemetry.md`](../telemetry.md); they still describe the behaviour.
+
+- **`agent.run` events.** A run keeps its first 1024 events.
+- **Skill names** are sent only for names of lowercase letters, digits, `-`, `_` and `.`, up to 64 characters.
+- **Devin usage** is not reported because its token counts have not been verified against a signed-in session ([Devin is a documented gap](#where-each-value-comes-from)); the deck reads none of Antigravity's usage.
+- **Nested agents.** An agent started inside another agent's pane counts toward that pane's run only when it is the same agent.
+- **Plain commands**, as the user page summarised them: up to the first argument, the command must be plain words of letters, digits and `/ . _ + : , @ % -`; quotes, `$`, `$(…)`, backticks, comments, brackets, redirections, `~` or wildcards there, unknown prefix options, and shell grammar (`if`, `for`, `case`, `local`, `typeset`, `noglob`, `eval`, `exec` and the like) leave it without a program. [From a command line to `deck.operation.program`](#from-a-command-line-to-deckoperationprogram-and-deckoperationword) has the full rules.
+- **Where `deck.operation.commands` stops.** At a command that would have no program, and after a command followed by anything other than plain words, one simple quoted string, or a redirection to another output or `/dev/null`.
+- **Wrappers described as the wrapper alone** also include `docker exec` with a `NAME=value` option, and any listed wrapper with unknown options, `--help`, or shell syntax before the command.
+- **`agent.handoff.read`.** The deck forgets a report when the orchestrator's run ends, after a day, or past 256 waiting.
+- **The daemon's log records** are exported about every two seconds.
+- **Devin's configuration copy.** The deck starts Devin with `--config` pointing at a private copy of the user's Devin configuration with an `otel` block added, and removes the copy when the run ends ([Leftover Devin configurations](#leftover-devin-configurations)).
+- **How Codex is switched on.** The deck adds `-c otel.trace_exporter=…` and `-c otel.metrics_exporter=…` to Codex's command line, pointing at the endpoint for each signal ([Which `codex` and `devin` the shim adds to](#which-codex-and-devin-the-shim-adds-to)).
+- **The Codex values of `deck.operation.declined`**, as the user page listed them before the trim folded them into one row:
+
+  | `deck.operation.declined` | The first command that runs something… |
+  | --- | --- |
+  | `codex_spacing` | (Codex) has an empty argument, or one starting or ending with a space. |
+  | `codex_shell` | (Codex) runs a shell other than as `<shell> -c <script>`. |
+  | `codex_syntax` | (Codex) names its program with shell syntax: `/bin/sh -lc 'cargo test'`. |
+  | `codex_setup` | (Codex) only sets up the next, such as `cd`. |
+  | `codex_prefix` | (Codex) is a prefix such as `sudo`, or a shell. |
+- **The collector's disk walk** does not follow symlinks or cross mounts. The user page's cost figures are summarised from [The collector's own cost](#the-collectors-own-cost). A process's run is read from the run attributes in its environment, which a process can change ([Why environment grouping and not a cgroup per run](#why-environment-grouping-and-not-a-cgroup-per-run)).
+- **A 1-second collector interval** can count a process that ends mid-sample twice.

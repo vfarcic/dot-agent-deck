@@ -10,7 +10,7 @@ How delivery works is in [Message delivery](orchestration-delivery.md). Hooks an
 
 In an agent's pane, in the [desktop app](desktop/index.md) or the TUI, **Shift+Enter** and **Ctrl+J** insert a new line and **Enter** sends, as when you run the agent directly (checked for Claude Code, OpenCode, Codex, Pi and Devin, not Antigravity). **Ctrl+Enter** reaches the agent as itself: Claude Code sends the message, OpenCode inserts a new line, and Codex, Pi and Devin do nothing. For a new line, use Shift+Enter or Ctrl+J.
 
-The desktop app needs no setup. The TUI asks the terminal for the enhanced ("kitty") keyboard protocol, so a terminal that supports it needs no setup either. If Shift+Enter still sends the message in the TUI:
+The desktop app needs no setup. In the TUI, a terminal with the enhanced ("kitty") keyboard protocol needs no setup either. If Shift+Enter still sends the message in the TUI:
 
 - **You run the deck inside tmux**, which usually does not report the protocol, so Shift+Enter arrives as Enter. Run the deck outside tmux, or add `set -s extended-keys always` and `set -s extended-keys-format csi-u` to `~/.tmux.conf`.
 - **Your terminal lacks the protocol.** Bind Shift+Enter to the CSI u sequence yourself; in Ghostty, `keybind = shift+enter=csi:13;2u`.
@@ -52,7 +52,7 @@ Rarely, a Codex card keeps saying `input held: the agent hasn't come back from t
 
 #### A Claude Code agent can hold your typing until it restarts
 
-Rarely, on a very busy machine, a Claude Code card keeps saying `input held: the agent hasn't opened the deck's check yet; …` (everything you type waits) or `… hasn't come back from the deck's check; …` (letters appear, but `Enter`, `Backspace`, `Ctrl+C` and the other [keys that wait for a check](orchestration-delivery.md#how-the-deck-checks-claude-codes-input-box) do nothing). The check has no time limit. Close the pane, start the agent again, and retype.
+Rarely, on a very busy machine, a Claude Code card keeps saying `input held: the agent hasn't opened the deck's check yet; …` (everything you type waits) or `… hasn't come back from the deck's check; …` (letters appear, but `Enter`, `Backspace`, `Ctrl+C` and the other [keys that wait for a check](orchestration-delivery.md#how-the-deck-checks-claude-codes-input-box) do nothing). Close the pane, start the agent again, and retype.
 
 ### Claude Code's input box is never checked
 
@@ -120,7 +120,7 @@ After you interrupt an agent, it may finish your request before a task that arri
 
 ### An inbox request is refused
 
-The deck accepts an agent's inbox requests only from a process carrying that pane's deck environment, running as the deck's user. When it refuses one, the card says `Messages can't reach this agent`, the cause, and `Restart it from the deck; messages addressed to it are not handed to the restarted agent, so have them sent again.` (TUI: `i` on the card for the whole notice). The refused command prints a code:
+When the deck refuses one of an agent's inbox requests, the card says `Messages can't reach this agent`, the cause, and `Restart it from the deck; messages addressed to it are not handed to the restarted agent, so have them sent again.` (TUI: `i` on the card for the whole notice). The refused command prints a code:
 
 | Code | What to do |
 | --- | --- |
@@ -144,7 +144,7 @@ This is the doorbell: a message waits and native wake is unavailable. It is expe
 
 **The doorbell waits** while the agent is busy or asks a question, while its box shows anything, and once you have typed into the box. Where the deck checks the box (Linux, Claude Code or Codex it recognises), it rings once the box is empty again; elsewhere (macOS, an unrecognised launcher, Antigravity) typing keeps it off until the agent restarts (for Antigravity, until you send it a prompt), so ask the agent to run `dot-agent-deck inbox fetch` or send it a prompt. [Why a message is waiting](orchestration-delivery.md#why-a-message-is-waiting) explains each `waiting: …` line on the card.
 
-**A card that reads busy with nothing from the agent for 15 minutes** says `not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.` The deck then rings anyway if the agent's box is empty and ready: that is how an agent you stopped mid-turn with Esc, which can leave its card busy, still gets its next message. On macOS or wherever the deck can't check the box, the Esc counts as typing, so ask the agent to run `dot-agent-deck inbox fetch` or send it a prompt.
+**A card that reads busy with nothing from the agent for 15 minutes** says `not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.` If the agent's box is in fact empty and ready, such as after you stopped its turn with Esc, the deck rings anyway. On macOS or wherever the deck can't check the box, the Esc counts as typing, so ask the agent to run `dot-agent-deck inbox fetch` or send it a prompt.
 
 ### A card says `waiting for the agent to fetch it. Send it a prompt.`
 

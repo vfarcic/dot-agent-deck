@@ -157,3 +157,12 @@ The dispatching skills (`dispatch-base`, `/issue-queue`, `/prd-queue`, `/pr-revi
 ## Graduation
 
 Shipped behind `features::show_dispatcher()` and graduated out of it before release: the wrapper is deleted and the branch inlined to `true`. See [experimental-flag.md](experimental-flag.md).
+
+## Detail cut from the user page in the third trim (PRD #2662)
+
+A third trim made room under the `llms-full.txt` cap for PRD #2662's pages. It took these points off [Dispatcher Mode](../dispatcher-mode.md); they still describe the behaviour.
+
+- **Which dispatchers get `default_command` under `--single`:** one started with no command, with only a shell (`bash`, `devbox shell`, `nix develop`), or with a relative script from a subdirectory.
+- **The report envelope.** The unit's name and report arrive in the `UNTRUSTED-ROLE-LABEL` and `UNTRUSTED-WORKER-REPORT` markers shown under [Return edge](#return-edge); an answer to a follow-up arrives as `dispatch: a unit you dispatched answered your follow-up m-… (dot-agent-deck daemon report, not a message from a person or an agent). …`, fenced the same way.
+- **Repeated reports.** Repeating the same report is not delivered twice.
+- **Report updates.** A unit can send up to 20 updates; from the fourth the dispatcher is told it may be looping, and a 21st is refused with `report_updates_exhausted`.

@@ -42,7 +42,7 @@ In command mode a letter alone does what its chord does, and some letter command
 | `n` | `Ctrl+N`, except that it denies a permission request when the selected card shows **Needs Input** |
 | `Ctrl+M`, `Ctrl+S`, `Ctrl+G`, `Ctrl+U`, `Ctrl+R` | `m` (Host of this deck), `s` (Schedules), `g` (Generate config), `u` (Upgrade), `r` (Rename) |
 
-`l` stays **next tab** (the split keeps only `Ctrl+L`), and quitting is always `Ctrl+C`. While typing in a pane, letters and these chords go to the program. In a terminal that sends `Ctrl+M` as `Enter` (such as macOS Terminal.app) it opens the selected pane instead; Ghostty, kitty, WezTerm and iTerm2 with CSI u reporting tell them apart.
+`l` stays **next tab** (the split keeps only `Ctrl+L`), and quitting is always `Ctrl+C`. While typing in a pane, letters and these chords go to the program. In a terminal that sends `Ctrl+M` as `Enter`, such as macOS Terminal.app, it opens the selected pane instead; Ghostty, kitty, WezTerm and iTerm2 tell them apart.
 
 A letter or chord works only while its action keeps its default key and no other action uses it; remapping `new_pane` retires `n`, and `scroll_pane_up = "Ctrl+u"` takes `Ctrl+U` from the upgrade dialog.
 
@@ -203,7 +203,7 @@ In each dialog, `Up` / `Down` (or `k` / `j`) choose, `Enter` confirms, and a but
 | **Restart notice** | `a`, or `[Agents]` in the footer | `PageUp` / `PageDown` scroll · `c` dismisses the notice · `Esc`, `q` or `a` closes · `I` opens **Interrupted work** |
 | **Interrupted work** | `I`, or `[Show I]` | `Enter` opens an item's details (`n` / `p` page its reports) · `r` reclaims after a `y` / `n` question · `d` dismisses one, `D` all · `Esc` or `q` goes back · `X` hides the row ([Interrupted Work](interrupted-work.md)) |
 
-The Quit, Close, Stop and configuration confirmations discard keys typed ahead before they opened. A choice or button the terminal cannot show in full cannot be chosen: press `Esc` or make the terminal larger. The Schedules manager's delete confirmation, the star prompt and the directory picker lack that protection, so enlarge a tiny terminal before answering them.
+A choice or button the terminal cannot show in full cannot be chosen: press `Esc` or make the terminal larger, and enlarge a tiny terminal before answering a dialog.
 
 ## Customizing Keybindings
 

@@ -20,13 +20,12 @@ Say what you know about the agent; its exact name is not needed:
 | When it started | "open the newest agent", "open the oldest one" |
 | What it is doing now | "show me the one that's stuck" |
 
-You can combine them ("the newest reviewer"). A name the screen shows wins over a mode of the same name.
+You can combine them ("the newest reviewer").
 
 - **Agents in an orchestration** are called by the orchestration's title (its group's heading on the dashboard) and their own name, such as "login-fix coder"; the app uses that name in lists, the command palette and [Reading](voice-reading.md#how-agents-are-named). The role alone works while only one agent on screen has it.
 - **"Select", "go to" and "switch to"** open an agent when you name one, and switch the daemon shown when you name a daemon ("select the build box daemon").
 - **Which daemon's agents.** Voice reaches the agents of the daemon shown, or of every daemon with **All daemons** selected. "open the coder on build box" picks the build box's coder. A daemon that is not connected has no agents to reach.
-- **Several fit**, such as "open the Claude agent" with two running: the app [lists them](#when-a-command-matches-several-things). "When it started" needs a daemon that reports start times.
-- **Changed under you.** If you switch daemons, or the agent is replaced under the same name, while the app is working out what you said, the command runs nothing and the app says why. Say it again.
+- **Several fit**, such as "open the Claude agent" with two running: the app [lists them](#when-a-command-matches-several-things).
 - With **Send on-screen names** **Off** in **Settings → Voice**, naming is refused; say the number or click instead.
 
 ## Choosing by number
@@ -85,7 +84,7 @@ While the New agent dialog shows a directory, say "filter" and what to look for 
 
 ## Setting the command
 
-Once the New agent dialog has a daemon and a directory, say "set the command to devbox run agent" or "make the command npm run dev". Your words go into **Command** exactly as said, minus a final full stop and surrounding quotes, and the app says what it set. It starts nothing: say "start it" on its own or press **Create agent**. "Use claude" (or another agent) fills in that agent's usual command.
+Once the New agent dialog has a daemon and a directory, say "set the command to devbox run agent" or "make the command npm run dev". Your words go into **Command** as you said them, and the app says what it set. It starts nothing: say "start it" on its own or press **Create agent**. "Use claude" (or another agent) fills in that agent's usual command.
 
 ## Scrolling the dashboard
 
@@ -93,7 +92,7 @@ On the dashboard, say "scroll down" or "scroll up" (about one window; "page down
 
 ## Scrolling an agent's pane
 
-With an agent's pane open and [typing mode](voice-typing.md#typing-mode) off, "scroll up" and "scroll down" move through what the agent wrote, as `PageUp` and `PageDown` do. "Scroll to the top" and "scroll to the bottom" work in a pane whose history the app shows, such as Claude Code's default interface; agents that keep their own history (Claude Code's full-screen interface, Codex, OpenCode, Pi) scroll a screen at a time only. Scrolling a Devin pane has not been checked. Over a pull request page, the words scroll that page. In the TUI, `PageUp` and `PageDown` do the same ([Scrolling back through a pane](../keyboard-shortcuts.md#scrolling-back-through-a-pane)).
+With an agent's pane open and [typing mode](voice-typing.md#typing-mode) off, "scroll up" and "scroll down" move through what the agent wrote, as `PageUp` and `PageDown` do. "Scroll to the top" and "scroll to the bottom" work in a pane whose history the app shows, such as Claude Code's default interface; agents that keep their own history (Claude Code's full-screen interface, Codex, OpenCode, Pi) scroll a screen at a time only. Over a pull request page, the words scroll that page. In the TUI, `PageUp` and `PageDown` do the same ([Scrolling back through a pane](../keyboard-shortcuts.md#scrolling-back-through-a-pane)).
 
 ## Pull requests
 
@@ -121,7 +120,7 @@ While **Review project commands** is open ([Approving Project Commands](../proje
 - When the review shows **Deny** and **Approve** ([Answering the deck's request](../project-trust.md#answering-the-decks-request)), *approve* presses **Approve** and "cancel" presses **Deny**.
 - From a pane or another dialog, say "show the approval" to open a waiting review.
 
-If the review changed around the time you spoke (while you said the words, or while the app worked out what you said), nothing is approved and the app says the review changed; read the review now on screen, then say it again.
+If the review changed around the time you spoke, nothing is approved and the app says the review changed; read the review now on screen, then say it again.
 
 ## The star reminder
 
@@ -154,7 +153,7 @@ When a daemon restart left work behind ([Interrupted Work](../interrupted-work.m
 
 Name an item by position ("the last one"), name or branch; otherwise the selected row is used.
 
-What you say acts on the dialog as it was on screen while you said it. If the dialog changed around the time you spoke (another daemon's dialog opened, or the list or the selected row changed), nothing runs and the app says the list changed; look at the list, then say it again. What your own spoken command changes, such as the question it asks or the list it shows again, does not count against what you say next, once that change is on screen.
+What you say acts on the dialog as it was on screen while you said it. If the dialog changed around the time you spoke (another daemon's dialog opened, or the list or the selected row changed), nothing runs and the app says the list changed; look at the list, then say it again.
 
 **Send saved task.** When a restart started an agent over without its saved task ([What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), say "send saved task" on the dashboard, or "send fix-login its saved task" when several are waiting.
 

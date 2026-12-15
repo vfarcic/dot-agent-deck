@@ -117,3 +117,19 @@ The e2e fixture (`tests/support/remote_upgrade.rs`, `Fleet`) runs several sandbo
 - **Suggested names.** The app suggests the host lowercased, with characters a name cannot hold replaced by `-`; if taken, `<user>-<host>`, then `<host>-2`, `<host>-3`. Changing **Key file** or **Jump host** keeps the recorded install method and binary path; changing **Host**, **User** or **Port** drops them.
 - **`connect` details.** With several remotes and no name, three invalid answers to the numbered list abort. Piped or redirected, `connect` prints no progress line. The reconnect pause is 2 seconds; the first connect and the reconnects have separate 5-session budgets, and both are fixed. Host-key and authentication failures count as transport failures for `connect` and are retried.
 - **Upgrade edge cases.** An install failure whose reason starts with `<version> was installed, but …` (reinstalling hooks or recording the version failed) means the release is on the host. A host whose only install is Homebrew's cannot be reached by an older client, which always runs `~/.local/bin/dot-agent-deck`. A release from before restart support, reinstalled to reach a daemon after an attach-protocol change, reports a failure while restarting, with the release still installed and agents untouched.
+
+## Detail cut from the user page in the third trim (PRD #2662)
+
+A third trim made room under the `llms-full.txt` cap for PRD #2662's pages. It took these points off [Remote Environments](../remote-environments.md); the mechanisms are recorded above.
+
+- `connect` first requires the host's binary to answer `--version` and the attach handshake, then runs `ssh -t` with it, so the TUI shown is the host's.
+- The reconnect loop retries only a transport failure (ssh exit status 255); ssh notices a dead connection after three missed 15-second probes.
+- `remote test` finds where the host's daemon listens when no socket is saved, and opens the same ssh tunnel as the desktop app; it never replaces a saved socket.
+- Agents on the host report to that host's daemon over a local socket, so a dropped `connect` loses no status.
+- The TUI's New Agent form has no **add a deck** because the TUI shows one daemon at a time.
+- Claude Code on macOS keeps credentials in the login Keychain, which an ssh session cannot unlock, which is why the first agent on a Mac host asks for `/login`.
+- macOS sets no `XDG_RUNTIME_DIR`, which is why a Mac host's sockets are in the temp directory.
+- A client checks that the process listening on the daemon's socket runs as the same user (**Peer check** above).
+- The `ForwardBound` check sends the three-byte SOCKS5 greeting to a destination-less `RemoteForward` port (**The SOCKS greeting** above).
+- `remote upgrade`'s steps are the arch check, install detection, download, version check and `hooks install`.
+- A Homebrew install is detected on `PATH` or under `/opt/homebrew`, `/usr/local` or `/home/linuxbrew/.linuxbrew`; the registry then records `homebrew` and `<prefix>/bin/dot-agent-deck`. When an entry has no recorded path and `~/.local/bin/dot-agent-deck` is gone, `connect` and the desktop app find and record the Homebrew binary. The leftover `~/.local/bin` copy is worth removing because an older client runs that path.

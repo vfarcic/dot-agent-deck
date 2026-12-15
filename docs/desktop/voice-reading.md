@@ -65,14 +65,14 @@ With an OpenAI-compatible Commands service, **Read-aloud route**, **Read-aloud m
 | --- | --- |
 | Claude Code, Codex, Pi | Yes. |
 | OpenCode | Yes, for the agent's own turns, not its subagents'. |
-| Antigravity | Yes, from the transcript `agy` keeps under `~/.gemini/antigravity-cli/`. |
+| Antigravity | Yes. |
 | Devin | Expected to work, but not checked. |
 
 Permission prompts, errors and usage limits are announced when the agent reports them, which is when its row shows **needs input**, **failed** or **blocked** ([Session management](../session-management.md)).
 
 **At most 32 agents.** A daemon lets at most 32 agents be read at once, counting every app window that reads it. Agents past the limit are not read, and the app says so once for that daemon.
 
-**Older daemons.** Reading needs a daemon that reports finished turns; under an older one the app says to update `dot-agent-deck` on that machine. Other daemons are still read.
+**Older daemons.** Under a daemon too old for reading, the app says to update `dot-agent-deck` on that machine. Other daemons are still read.
 
 ## When reading does not work
 

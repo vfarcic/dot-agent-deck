@@ -36,7 +36,7 @@ A message the deck cannot deliver shows the recipient as **Error** (desktop **er
 
 ### Retry or cancel a message
 
-When the deck cannot tell whether an agent got a message, it sends it again, at most twice, then shows `✉ delivery uncertain`. A Pi agent idle for a few minutes without starting on a message shows `✉ may not have reached the agent`, usually because Pi cannot reach its model provider; fix that in its pane first. A message held for an hour shows a one-time reminder. Each offers two choices:
+When the deck cannot tell whether an agent got a message, it sends it again, then shows `✉ delivery uncertain`. A Pi agent idle for a few minutes without starting on a message shows `✉ may not have reached the agent`, usually because Pi cannot reach its model provider; fix that in its pane first. A message held for an hour shows a one-time reminder. Each offers two choices:
 
 - **Desktop:** the agent's tile and pane list the messages and why each is waiting, and say to retry or cancel them from the TUI.
 - **TUI:** select the card and press `i` to open **Deck messages**; `j`/`k` move, `r` retries, `c` cancels, `Escape` closes. If the window is too small to show what Retry does, `r` asks you to make it taller or wider.
@@ -64,7 +64,7 @@ Run `dot-agent-deck hooks install` after upgrading the deck or an agent, then re
 | Agent | When a message arrives | Limits |
 |---|---|---|
 | Claude Code | Wakes on its own from version 2.1.296 with the integration installed; from 2.1.328 also after a turn that ended on an API error. After a usage or credit limit (a **Blocked** card), messages wait. | Otherwise the deck types the doorbell. If the card says `this agent's deck hooks run a dot-agent-deck too old for its messages`, run the command it names and restart Claude Code ([troubleshooting](troubleshooting-agents.md#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected)). |
-| Codex | Hooks hand messages over at the end of a busy turn. When idle with an empty input box, the deck types the doorbell, at the earliest about seven seconds after the box first appears. | Once anything is typed into its pane, the deck rings only after [checking the box](#how-the-deck-checks-codexs-input-box). With untrusted hooks, ask it to run `inbox fetch`, which needs `network_access = true`. |
+| Codex | Hooks hand messages over at the end of a busy turn. When idle with an empty input box, the deck types the doorbell. | Once anything is typed into its pane, the deck rings only after [checking the box](#how-the-deck-checks-codexs-input-box). With untrusted hooks, ask it to run `inbox fetch`, which needs `network_access = true`. |
 | OpenCode | The full TUI receives messages through its TUI plugin; `--mini` (1.x) and `opencode mini` (2.x) receive them natively. | No doorbell. OpenCode 2 needs `--standalone` in each pane: the deck adds it to a command that runs `opencode` directly, and a wrapper must add it itself ([OpenCode 1.x and 2.x](agent-hooks.md#opencode-1x-and-2x)). `attach`, `acp`, `web`, `pr` and `github` are untested; expect messages to wait. |
 | Pi | Receives messages while idle; queues them while busy. | No doorbell. Its extension connects only when Pi runs in a deck pane. If the card says `this agent's deck integration is out of date; restart the agent to update it`, restart it. |
 | Devin | Takes messages by running `dot-agent-deck inbox fetch`. | No wake and no doorbell: ask it in its pane to run `dot-agent-deck inbox fetch`. |

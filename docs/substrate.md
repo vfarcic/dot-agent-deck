@@ -169,7 +169,7 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 
 **An agent's keys stay in the cluster, not on the deck, and it reaches only the sites it is allowed.** Put each key in a Kubernetes Secret and name it in the deck's settings; the agent gets a placeholder, and Substrate's gateway puts the real key on its requests. A site it may not reach shows on its card as `Blocked: <site>`, with the badge `Substrate · blocked`, and you can allow it from there. [Credentials and Network for Agents in Substrate](substrate-credentials.md) has the steps. Claude Code's card shows its status as a local agent's does.
 
-**Mail and the doorbell reach an agent in Substrate as they reach a local one** ([Message delivery](orchestration-delivery.md)). A message the agent received is not delivered again after the connection to the sandbox drops and comes back, and while the connection is down, mail waits. A message too long for Claude Code's waiter arrives shortened, saying how much was left out; `dot-agent-deck inbox fetch` returns it whole.
+**Mail and the doorbell reach an agent in Substrate as they reach a local one** ([Message delivery](orchestration-delivery.md)). A message the agent received is not delivered again after the connection to the sandbox drops and comes back, and while the connection is down, mail waits. A very long message arrives shortened, saying how much was left out; `dot-agent-deck inbox fetch` returns it whole.
 
 ## Sleeping agents
 
@@ -190,7 +190,7 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 
 **An agent's own timer does not wake it.** An agent that waits on a timer of its own, such as Claude Code's `/loop`, pauses with it while it sleeps, and carries on only when something above wakes it. Use a deck schedule, which sends it mail, for work that has to happen on time, or set `sleep_after` to `off`.
 
-**An older TUI or desktop app keeps agents awake.** A client from before this release cannot tell the deck which panes it shows, so every agent it is attached to counts as viewed and does not sleep. Update the client to let them sleep.
+**An older TUI or desktop app keeps agents awake:** every agent it is attached to counts as viewed and does not sleep. Update the client to let them sleep.
 
 **What happens to the agent when a client or the deck goes away:**
 
@@ -219,6 +219,6 @@ To reach agents through Substrate's router, the deck obtains a router identity f
 
 A deck whose daemon predates these settings cannot store them. The desktop app and the TUI say "This deck's daemon is too old for Substrate", and the CLI exits with code 2. Restart the daemon on the current version (`dot-agent-deck daemon restart`, or **Upgrade** on a remote deck in the desktop app; see [Upgrading](upgrading.md)), then open the form again.
 
-A daemon from before roles could run in Substrate ignores `runs_in`, and would start such a role on the deck's machine. On such a daemon the TUI refuses to open an orchestration with a role with `runs_in = "substrate"`, saying "this deck's daemon is too old to run roles in Substrate; upgrade it", and starts none of its roles. The desktop app shows the same words and starts nothing for any orchestration on a daemon that can run agents in Substrate but not roles.
+On a daemon too old to run roles in Substrate, the TUI refuses to open an orchestration with a role with `runs_in = "substrate"`, saying "this deck's daemon is too old to run roles in Substrate; upgrade it", and starts none of its roles. The desktop app shows the same words and starts nothing for any orchestration on a daemon that can run agents in Substrate but not roles.
 
 On a daemon from before Substrate, **New agent** offers no **Run in** and says "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate." In the desktop app, choosing an orchestration there says that roles set to run in Substrate will run on the deck's own machine, which is what happens if you open it: upgrade the daemon first.

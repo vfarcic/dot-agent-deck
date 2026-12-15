@@ -255,7 +255,7 @@ experimental = true
 or set `DOT_AGENT_DECK_EXPERIMENTAL=1` (`1` or `true`, any case), which wins over the file.
 
 - **The desktop app** reads `DOT_AGENT_DECK_EXPERIMENTAL`, or else the file named by `DOT_AGENT_DECK_FEATURES_CONFIG`, from its own environment at startup, so set one before launching it.
-- **The TUI and the daemon** look for the file from the directory they were launched in upward, and re-read it about every two seconds. `DOT_AGENT_DECK_FEATURES_CONFIG=<file>` names it outright.
+- **The TUI and the daemon** look for the file from the directory they were launched in upward, and pick up an edit within a few seconds. `DOT_AGENT_DECK_FEATURES_CONFIG=<file>` names it outright.
 - **A running daemon** keeps the value from where and how it started; run `dot-agent-deck daemon stop` and relaunch.
 
 Check it: with `DOT_AGENT_DECK_LOG` set ([Logging](configuration-environment.md#logging)), the log contains `experimental flag: ON` and the file it came from.
@@ -297,18 +297,18 @@ level = 1.0
 | `voice.reading_notice` | string | `"pending"` | `"pending"`, `"shown"`: whether the app has said where replies go |
 | `voice.speech` | string | `"auto"` | `"auto"`, `"provider"`, `"system"`: where reading's voice comes from |
 | `voice.read_aloud.route` | string | `"auto"` | `"auto"`, `"chat_audio"`, `"audio_speech"` ([Where the voice comes from](desktop/voice-reading.md#where-the-voice-comes-from)) |
-| `voice.read_aloud.model` | string | `gpt-audio-1.5` on chat audio, `gpt-4o-mini-tts` on the speech endpoint | `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` while Commands is OpenAI's are read as absent |
+| `voice.read_aloud.model` | string | `gpt-audio-1.5` on chat audio, `gpt-4o-mini-tts` on the speech endpoint | |
 | `voice.read_aloud.voice` | string | `alloy` | any voice the server offers |
 | `voice.transcription.backend` | string | `"local"` | `"local"` (no key; the endpoint must be on this machine), `"remote"` |
 | `voice.transcription.endpoint` | URL | `http://127.0.0.1:18000/v1/audio/transcriptions` for `local`, `https://api.openai.com/v1/audio/transcriptions` for `remote` | any URL; `local` refuses a non-loopback one |
-| `voice.transcription.model` | string | `Systran/faster-whisper-tiny.en` for `local`, `gpt-transcribe` for `remote` | `whisper-1` at OpenAI's endpoint is read as `gpt-transcribe` |
+| `voice.transcription.model` | string | `Systran/faster-whisper-tiny.en` for `local`, `gpt-transcribe` for `remote` | |
 | `voice.transcription.language` | string | `"en"` | `"auto"`, or a two-letter code the [Language](desktop/voice.md#settings--voice) row offers, such as `"de"` |
 | `voice.intent.backend` | string | `"openai_compatible"` | `"openai_compatible"`, `"anthropic"` |
 | `voice.intent.endpoint` | URL | `https://api.openai.com/v1/chat/completions` for `openai_compatible`, `https://api.anthropic.com/v1/messages` for `anthropic` | |
-| `voice.intent.model` | string | `gpt-6-luna` for `openai_compatible`, `claude-haiku-4-5` for `anthropic` | `gpt-5-mini` at OpenAI's endpoint is read as `gpt-6-luna` |
+| `voice.intent.model` | string | `gpt-6-luna` for `openai_compatible`, `claude-haiku-4-5` for `anthropic` | |
 | `voice.intent.max_tokens` | integer | `4096` | `64`–`32768` |
 
-An unrecognised string value means the default. The `voice` keys appear once you change a voice setting ([Voice Control](desktop/voice.md)); an omitted endpoint or model takes the backend's default. API keys are kept in the operating system's keychain, not here, and remote daemons are in `remotes.toml`.
+An unrecognised string value means the default. The `voice` keys appear once you change a voice setting ([Voice Control](desktop/voice.md)); an omitted endpoint or model takes the backend's default, and so does a retired OpenAI model name the deck recognises. API keys are kept in the operating system's keychain, not here, and remote daemons are in `remotes.toml`.
 
 A missing file means the defaults. When the file cannot be read or parsed, the app starts with the defaults, the **Settings** footer says what is wrong, and the app refuses to save over it until you fix or remove it. A save writes only changed values, keeping comments and unknown keys.
 
