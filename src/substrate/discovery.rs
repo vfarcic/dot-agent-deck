@@ -174,11 +174,17 @@ impl KubeContexts {
         self.contexts.retain(|name| context_usable(name));
         self.withheld += before - self.contexts.len();
         if let Some(current) = self.current.take() {
-            if context_usable(&current) {
+            if !context_usable(&current) {
+                if !current_listed {
+                    self.withheld += 1;
+                }
+            } else if self.contexts.contains(&current) {
                 self.current = Some(current);
-            } else if !current_listed {
-                self.withheld += 1;
             }
+            // A usable `current-context` that no file defines is not
+            // proposed either (review finding r4927408291): saving it is
+            // refused ([`context_offered_by`]), so the guide proposes
+            // nothing and the person chooses one of the listed contexts.
         }
         self
     }
@@ -321,16 +327,43 @@ pub fn context_offered_by(context: &str, found: &KubeContexts) -> Result<(), Str
 
 /// The contexts the kubeconfig `files` name. Blocking: it reads them.
 pub fn kube_contexts(files: &[PathBuf]) -> KubeContexts {
+    kube_contexts_within(files, kube::MAX_KUBECONFIG_TOTAL_BYTES)
+}
+
+/// [`kube_contexts`] reading at most `total` bytes over every file, the
+/// budget the connection's own reading of a merged kubeconfig has
+/// ([`kube::load_kubeconfigs`]; review finding r4927408279). A file past
+/// that budget is not read, and neither is any after it: the listing says
+/// so in its problems.
+fn kube_contexts_within(files: &[PathBuf], total: u64) -> KubeContexts {
     let mut out = KubeContexts {
         files: files.iter().map(|p| p.display().to_string()).collect(),
         ..KubeContexts::default()
     };
     let several = files.len() > 1;
+    let mut left = total;
+    let mut seen = std::collections::HashSet::new();
     for path in files {
-        let bytes = match kube::read_regular_file(path, kube::MAX_KUBECONFIG_BYTES) {
-            Ok(bytes) => bytes,
+        // Each file may use what the earlier files left of the budget, and
+        // never more than one file's limit.
+        let max = left.min(kube::MAX_KUBECONFIG_BYTES);
+        let bytes = match kube::read_regular_file(path, max) {
+            Ok(bytes) => {
+                left = left.saturating_sub(bytes.len() as u64);
+                bytes
+            }
             // kubectl skips a missing file in a merged KUBECONFIG.
             Err(e) if several && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::InvalidData
+                    && max < kube::MAX_KUBECONFIG_BYTES =>
+            {
+                out.problems.push(format!(
+                    "{} could not be read: the KUBECONFIG files together are larger than {total} bytes, the most the deck reads",
+                    path.display()
+                ));
+                break;
+            }
             Err(e) => {
                 out.problems
                     .push(format!("{} could not be read: {e}", path.display()));
@@ -349,12 +382,51 @@ pub fn kube_contexts(files: &[PathBuf]) -> KubeContexts {
             out.current = current;
         }
         for name in contexts {
-            if !out.contexts.contains(&name) {
+            if seen.insert(name.clone()) {
                 out.contexts.push(name);
             }
         }
     }
     out.without_unusable()
+}
+
+/// The most bytes of context names a [`list_contexts`] reply carries, far
+/// below what one daemon frame holds (review finding r4927408279).
+pub const MAX_LISTED_CONTEXT_BYTES: usize = 1 << 20;
+
+impl KubeContexts {
+    /// These contexts as a reply carries them: the contexts in listing
+    /// order while their names, JSON-encoded, fit in `budget` bytes; past
+    /// that the rest are left out and a problem says so. The current
+    /// context is kept only when it is among those listed. Saving a context
+    /// is still judged against every context ([`cluster_pair_in_effect`]).
+    pub fn capped(mut self, budget: usize) -> Self {
+        let mut used = 0usize;
+        let mut kept = 0usize;
+        for name in &self.contexts {
+            let encoded = serde_json::to_string(name).map_or(usize::MAX, |e| e.len() + 1);
+            if used.saturating_add(encoded) > budget {
+                break;
+            }
+            used += encoded;
+            kept += 1;
+        }
+        let total = self.contexts.len();
+        if kept < total {
+            self.contexts.truncate(kept);
+            self.problems.push(format!(
+                "the kubeconfig defines {total} contexts, more than the deck lists; the first {kept} are shown"
+            ));
+            if self
+                .current
+                .as_ref()
+                .is_some_and(|current| !self.contexts.contains(current))
+            {
+                self.current = None;
+            }
+        }
+        self
+    }
 }
 
 /// The context names and the `current-context` of one kubeconfig's `text`.
@@ -492,7 +564,7 @@ pub async fn list_contexts(
             kubeconfig_env.as_deref(),
             home.as_deref(),
         )
-        .map(|files| kube_contexts(&files))
+        .map(|files| kube_contexts(&files).capped(MAX_LISTED_CONTEXT_BYTES))
     })
     .await
     .map_err(|stalled| stalled.reason("the kubeconfig"))?
@@ -537,17 +609,13 @@ pub async fn discover_deck(
     settings_path: PathBuf,
     env: &super::check::CheckEnv,
 ) -> Result<SubstrateDiscovery, String> {
-    let work = async {
-        let settings =
-            super::check::off_runtime(move || super::settings::load_from(&settings_path))
-                .await
-                .map_err(|stalled| stalled.reason("the Substrate settings"))??;
-        Ok(discover_unbounded(&settings, env).await)
+    let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
+    let read = super::check::off_runtime(move || super::settings::load_from(&settings_path));
+    let settings = match tokio::time::timeout_at(deadline, read).await {
+        Ok(read) => read.map_err(|stalled| stalled.reason("the Substrate settings"))??,
+        Err(_) => return Ok(timed_out()),
     };
-    match tokio::time::timeout(DISCOVERY_TIMEOUT, work).await {
-        Ok(found) => found,
-        Err(_) => Ok(timed_out()),
-    }
+    Ok(discover_by(&settings, env, deadline).await)
 }
 
 fn failed(why: String) -> SubstrateDiscovery {
@@ -574,14 +642,23 @@ pub async fn discover(
     settings: &SubstrateSettings,
     env: &super::check::CheckEnv,
 ) -> SubstrateDiscovery {
-    tokio::time::timeout(DISCOVERY_TIMEOUT, discover_unbounded(settings, env))
-        .await
-        .unwrap_or_else(|_| timed_out())
+    discover_by(
+        settings,
+        env,
+        tokio::time::Instant::now() + DISCOVERY_TIMEOUT,
+    )
+    .await
 }
 
-async fn discover_unbounded(
+/// [`discover`] by `deadline`. Reading the kubeconfig, connecting and
+/// listing the Services must finish by then or nothing is proposed; the
+/// nodes, which only a `NodePort` address needs, are asked for after that
+/// within what is left, and a lookup that does not finish in time leaves the
+/// addresses the Services already gave ([`propose_with_nodes`]).
+async fn discover_by(
     settings: &SubstrateSettings,
     env: &super::check::CheckEnv,
+    deadline: tokio::time::Instant,
 ) -> SubstrateDiscovery {
     let resolved = super::settings::resolve(settings, "", env.home.as_deref());
     let paths = kube::kubeconfig_paths(
@@ -592,33 +669,70 @@ async fn discover_unbounded(
     let context = resolved.context.clone();
     // The kubeconfig and the CA, token and certificate files it names are
     // read in the check's bounded slots.
-    let cfg =
-        match super::check::off_runtime(move || kube::load_kubeconfigs(&paths, context.as_deref()))
-            .await
+    let required = async {
+        let cfg = match super::check::off_runtime(move || {
+            kube::load_kubeconfigs(&paths, context.as_deref())
+        })
+        .await
         {
             Ok(Ok(cfg)) => cfg,
-            Ok(Err(e)) => return failed(e.to_string()),
-            Err(stalled) => return failed(stalled.reason("the kubeconfig")),
+            Ok(Err(e)) => return Err(e.to_string()),
+            Err(stalled) => return Err(stalled.reason("the kubeconfig")),
         };
-    let lookup = async {
-        let kube = KubeClient::connect(&cfg).await?;
+        let kube = KubeClient::connect(&cfg).await.map_err(|e| e.to_string())?;
         let services = kube
             .get(
                 &format!("/api/v1/namespaces/{SUBSTRATE_NAMESPACE}/services"),
                 "listing Substrate's Services",
             )
-            .await?;
-        // A person without node read rights still gets LoadBalancer
-        // addresses.
-        let nodes = kube
-            .get("/api/v1/nodes", "listing the cluster's nodes")
             .await
-            .unwrap_or_default();
-        Ok::<_, kube::KubeError>(propose(&services, &nodes))
+            .map_err(|e| e.to_string())?;
+        Ok((kube, services))
     };
-    match lookup.await {
-        Ok(found) => found,
-        Err(e) => failed(e.to_string()),
+    let (kube, services) = match tokio::time::timeout_at(deadline, required).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(why)) => return failed(why),
+        Err(_) => return timed_out(),
+    };
+    // A person without node read rights still gets LoadBalancer addresses.
+    let nodes = async move {
+        kube.get("/api/v1/nodes", "listing the cluster's nodes")
+            .await
+            .unwrap_or_default()
+    };
+    propose_with_nodes(&services, nodes, deadline).await
+}
+
+/// [`propose`] from `services`, asking `nodes` only when a `NodePort`
+/// Service could give an address the Services do not, and only until
+/// `deadline` (review finding r4927408306): a node lookup that does not
+/// answer in time leaves the `LoadBalancer` addresses already found, with a
+/// note, rather than letting the whole discovery time out.
+async fn propose_with_nodes(
+    services: &serde_json::Value,
+    nodes: impl std::future::Future<Output = serde_json::Value>,
+    deadline: tokio::time::Instant,
+) -> SubstrateDiscovery {
+    let without_nodes = propose(services, &serde_json::Value::Null);
+    let node_port_offered = services["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|svc| svc["spec"]["type"] == "NodePort"));
+    let complete = without_nodes.control_api.is_some() && without_nodes.router.is_some();
+    if complete || !node_port_offered {
+        return without_nodes;
+    }
+    match tokio::time::timeout_at(deadline, nodes).await {
+        Ok(nodes) => propose(services, &nodes),
+        Err(_) => {
+            // The Services' note would say no NodePort exposes it, which
+            // is not why nothing is proposed.
+            let mut out = without_nodes;
+            out.notes = vec![format!(
+                "The cluster's nodes were not listed within {}s, so no address is proposed from its NodePort Services; type the address the deck's machine reaches it at.",
+                DISCOVERY_TIMEOUT.as_secs()
+            )];
+            out
+        }
     }
 }
 
@@ -779,6 +893,95 @@ mod tests {
     /// PRD #2662 M5c fix round 6 (A6-4): an unnamed context in a kubeconfig
     /// is no choice: it is neither listed nor offered.
     #[test]
+    /// Review finding r4927408279: the kubeconfig files together are read
+    /// within one budget, as the connection reads them, and a reply lists
+    /// context names only up to its own budget, saying how many it left out.
+    #[test]
+    fn contexts_are_read_and_listed_within_a_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one");
+        let two = dir.path().join("two");
+        let three = dir.path().join("three");
+        std::fs::write(
+            &one,
+            "current-context: a\ncontexts:\n- name: a\n- name: b\n",
+        )
+        .unwrap();
+        std::fs::write(&two, "contexts:\n- name: c\n- name: a\n").unwrap();
+        std::fs::write(&three, "contexts:\n- name: d\n").unwrap();
+        let files = [one.clone(), two.clone(), three.clone()];
+        let budget = std::fs::metadata(&one).unwrap().len() + 4;
+        let found = kube_contexts_within(&files, budget);
+        assert_eq!(found.contexts, ["a", "b"], "{found:?}");
+        assert_eq!(found.current.as_deref(), Some("a"));
+        assert_eq!(found.problems.len(), 1, "{found:?}");
+        assert!(
+            found.problems[0].contains("together are larger than"),
+            "{found:?}"
+        );
+        // Within the budget: every file, each name once, in merge order.
+        let found = kube_contexts(&files);
+        assert_eq!(found.contexts, ["a", "b", "c", "d"]);
+        assert!(found.problems.is_empty(), "{found:?}");
+
+        // The reply's cap: `"a",` and `"b",` fit in 8 bytes, `"c",` does not.
+        let capped = found.clone().capped(8);
+        assert_eq!(capped.contexts, ["a", "b"]);
+        assert_eq!(capped.current.as_deref(), Some("a"));
+        assert!(
+            capped.problems[0].contains("defines 4 contexts"),
+            "{capped:?}"
+        );
+        let capped = KubeContexts {
+            current: Some("d".into()),
+            ..found.clone()
+        }
+        .capped(8);
+        assert_eq!(
+            capped.current, None,
+            "a current context not listed is not proposed"
+        );
+        assert_eq!(found.clone().capped(MAX_LISTED_CONTEXT_BYTES), found);
+    }
+
+    /// Review finding r4927408291: a `current-context` that names no
+    /// context any file defines is not proposed, by the daemon's reply or by
+    /// a guide's offer of an older reply that carries it, while the listed
+    /// contexts still are; a defined one still is.
+    #[test]
+    fn a_dangling_current_context_is_not_proposed() {
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = dir.path().join("config");
+        std::fs::write(
+            &kubeconfig,
+            "apiVersion: v1\nkind: Config\ncurrent-context: deleted\ncontexts:\n- name: dev\n  context: {cluster: c}\n- name: prod\n  context: {cluster: c}\n",
+        )
+        .unwrap();
+        let found = kube_contexts(std::slice::from_ref(&kubeconfig));
+        assert_eq!(found.contexts, ["dev", "prod"]);
+        assert_eq!(found.current, None);
+        assert_eq!(found.withheld, 0, "it is not a context the deck withholds");
+        assert!(found.problems.is_empty(), "{found:?}");
+
+        let older_reply = KubeContexts {
+            current: Some("deleted".into()),
+            ..found.clone()
+        };
+        let offer = older_reply.offer();
+        assert_eq!(offer.current, None);
+        assert_eq!(offer.contexts, ["dev", "prod"]);
+        assert!(offer.not_offered.is_empty(), "{offer:?}");
+        // Saving the dangling name is refused, as it was.
+        assert!(context_offered_by("deleted", &found).is_err());
+
+        let defined = KubeContexts {
+            current: Some("prod".into()),
+            ..found
+        };
+        assert_eq!(defined.offer().current.as_deref(), Some("prod"));
+    }
+
+    #[test]
     fn an_unnamed_context_is_not_listed() {
         let (contexts, current) = contexts_in(
             "contexts:\n- name: ''\n  context: {cluster: a}\n- name: dev\n  context: {cluster: a}\ncurrent-context: dev\n",
@@ -884,6 +1087,65 @@ mod tests {
                 .contains("spaces at either end")
         );
         assert!(pair(Some("\t"), "").await.is_err());
+    }
+
+    /// Review finding r4927408306: a node lookup that never answers does not
+    /// cost the `LoadBalancer` address the Services already gave; when the
+    /// Services give both addresses the nodes are not asked for at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_node_lookup_keeps_the_load_balancer_addresses() {
+        let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
+        let services = json!({"items": [
+            {"spec": {"type": "LoadBalancer", "selector": {"app": "ate-api-server"},
+                      "ports": [{"port": 443}]},
+             "status": {"loadBalancer": {"ingress": [{"ip": "10.0.0.7"}]}}},
+            {"spec": {"type": "NodePort", "selector": {"app": "atenet-router"},
+                      "ports": [{"name": "connect-tls", "port": 8444, "nodePort": 30844}]}},
+        ]});
+        let found = propose_with_nodes(&services, std::future::pending(), deadline).await;
+        assert_eq!(found.control_api.as_deref(), Some("10.0.0.7:443"));
+        assert_eq!(found.router, None);
+        assert_eq!(found.notes.len(), 1, "{found:?}");
+        assert!(
+            found.notes[0].contains("nodes were not listed"),
+            "{found:?}"
+        );
+        assert!(tokio::time::Instant::now() >= deadline);
+
+        // Both from LoadBalancers: the nodes are never awaited.
+        let started = tokio::time::Instant::now();
+        let services = json!({"items": [
+            {"spec": {"type": "LoadBalancer", "selector": {"app": "ate-api-server"},
+                      "ports": [{"port": 443}]},
+             "status": {"loadBalancer": {"ingress": [{"ip": "10.0.0.7"}]}}},
+            {"spec": {"type": "LoadBalancer", "selector": {"app": "atenet-router"},
+                      "ports": [{"name": "connect-tls", "port": 8444}]},
+             "status": {"loadBalancer": {"ingress": [{"hostname": "router.example"}]}}},
+        ]});
+        let found = propose_with_nodes(
+            &services,
+            std::future::pending(),
+            started + DISCOVERY_TIMEOUT,
+        )
+        .await;
+        assert_eq!(found.router.as_deref(), Some("router.example:8444"));
+        assert!(found.notes.is_empty(), "{found:?}");
+        assert_eq!(tokio::time::Instant::now(), started);
+
+        // A node lookup that answers in time still gives the NodePort address.
+        let nodes = json!({"items": [{"status": {"addresses": [
+            {"type": "InternalIP", "address": "172.18.0.2"}]}}]});
+        let services = json!({"items": [
+            {"spec": {"type": "NodePort", "selector": {"app": "atenet-router"},
+                      "ports": [{"name": "connect-tls", "port": 8444, "nodePort": 30844}]}},
+        ]});
+        let found = propose_with_nodes(
+            &services,
+            async move { nodes },
+            tokio::time::Instant::now() + DISCOVERY_TIMEOUT,
+        )
+        .await;
+        assert_eq!(found.router.as_deref(), Some("172.18.0.2:30844"));
     }
 
     #[test]
