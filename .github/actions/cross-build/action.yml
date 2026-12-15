@@ -56,10 +56,13 @@ runs:
       run: cross build --release --target "$TARGET"
     # Both channels above are preventive and live on the far side of the
     # container boundary; this check runs on the host against the finished
-    # binary, so a lost forwarding fails here instead of shipping.
+    # binary, so a lost forwarding fails here instead of shipping. It is given
+    # the commit the container built (the same checkout, mounted), because it
+    # matches the build id `<version>-g<sha>` rather than the bare version
+    # (issue #2826).
     - name: Verify the injected version is baked into the binary
       shell: bash
       env:
         DAD_VERSION: ${{ inputs.version }}
         TARGET: ${{ inputs.target }}
-      run: '"$GITHUB_ACTION_PATH/../../scripts/verify-baked-version.sh" "target/$TARGET/release/dot-agent-deck" "$DAD_VERSION"'
+      run: '"$GITHUB_ACTION_PATH/../../scripts/verify-baked-version.sh" "target/$TARGET/release/dot-agent-deck" "$DAD_VERSION" "$(git rev-parse HEAD)"'
