@@ -4,6 +4,12 @@
 //! directory, a network filesystem, an NFSv4 ACL); the rest walk the real one
 //! under `/tmp` through the Linux view.
 
+// Unix only: the rule is the POSIX permission model (a walk from `/`, uids,
+// mode bits, POSIX ACLs), and the daemon applies it through the Linux view
+// alone. On Windows a path from `/` is not absolute and there is no view to
+// walk, so nothing here has a Windows counterpart.
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;

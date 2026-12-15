@@ -135,6 +135,10 @@ While the [Antigravity notice](../agent-hooks.md#antigravity-cli) is open, say "
 
 On the dashboard, say "show host", "open host info" or "show resource usage" (or "disk space", "how is the machine doing?") to open a daemon's **Host** figures: free disk space, load and memory ([Check the machine a deck runs on](../session-management.md#check-the-machine-a-deck-runs-on)). With several daemons, name one: "show host for build box". A disconnected daemon has no figures. Say "close" or "close host" to close them. The figures are not read aloud.
 
+## Moving a daemon on the dashboard
+
+On the dashboard, say "move the build box up" or "move the build box down" to move that daemon's section one place, as **Move up** and **Move down** in its **⋯** menu do ([Arrange the daemons](dashboard.md#arrange-the-daemons)). Name the daemon each time; "move up" on its own asks which. The new order is kept.
+
 ## Checking the counters
 
 On the dashboard, say "show the counters", "show the stats" or "how many agents are running?" to open the counters list ([Check what is running](dashboard.md#check-what-is-running)). Say "close" to close it. The counts are not read aloud.

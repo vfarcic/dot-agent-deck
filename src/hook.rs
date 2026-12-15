@@ -295,7 +295,9 @@ fn handle_antigravity_hook() -> ExitCode {
         && let Some(mut event) = antigravity_hook_event(&input)
     {
         let mut announce = None;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut answered = false;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut turn_goes_on = false;
         if !crate::inbox_oneshot::stands_in_for_pre_inbox_hooks() {
             match antigravity_inbox_hooks(&input, &mut event, &mut announce) {
@@ -403,7 +405,9 @@ fn antigravity_turn_reply_in(
 /// PRD #211 (second review, finding 7; audit B2, S2): where `agy` keeps a
 /// conversation's full transcript, under the user's home, as measured on
 /// 1.5.9: `.gemini/antigravity-cli/brain/<conversationId>/` then these.
+#[cfg(unix)]
 const ANTIGRAVITY_TRANSCRIPT_LAYOUT: [&str; 4] = [".gemini", "antigravity-cli", "brain", ""];
+#[cfg(unix)]
 const ANTIGRAVITY_TRANSCRIPT_TAIL: [&str; 3] =
     [".system_generated", "logs", "transcript_full.jsonl"];
 
@@ -651,6 +655,7 @@ fn antigravity_inbox_hooks(
 /// `agy` 1.5.9: it fires `Stop` with `executionNum` 0 through 10 and acts on a
 /// continue from the first ten, but ignores the one the eleventh returns and
 /// ends the turn.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const ANTIGRAVITY_STOP_CONTINUE_CAP: u64 = 10;
 
 /// PRD #211: whether a `Stop` may hand over the mail waiting for its pane as
@@ -659,6 +664,7 @@ pub(crate) const ANTIGRAVITY_STOP_CONTINUE_CAP: u64 = 10;
 /// mail would be acknowledged and then discarded, so it stays queued and the
 /// turn ends Idle, where the doorbell delivers it in a fresh turn. A `Stop`
 /// with no `executionNum` is the first of its turn.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn antigravity_stop_may_continue(payload: &Value) -> bool {
     payload.get("terminationReason").and_then(Value::as_str) == Some("NO_TOOL_CALL")
         && payload
@@ -4938,6 +4944,10 @@ mod tests {
     /// and after a `Stop` continue the turn went on with. A turn whose
     /// transcript does not end in the model's reply, an `ERROR` turn, and a
     /// transcript that is not one, claim no reply.
+    // Unix only: the transcript is opened one directory at a time with
+    // `openat` and `O_NOFOLLOW` (`antigravity_transcript_of`), which Windows
+    // does not have, so there the hook claims no reply by design.
+    #[cfg(unix)]
     #[test]
     fn antigravity_turn_reply_is_the_transcripts_last_model_response() {
         let home = tempfile::tempdir().unwrap();
@@ -8202,8 +8212,10 @@ mod question_tests {
 
     /// Scenario: A two-question `AskUserQuestion` form, the second
     /// multi-select, becomes a held Choice question with both questions, each
-    /// followed by Claude Code's own "Type something." (free text) and "Chat
-    /// about this" (keyboard-only).
+    /// followed by the newest Claude Code's own "Type something else" (free
+    /// text) whatever release is installed; the builder given 2.1.337 follows
+    /// each instead with "Type something." (free text) and "Chat about this"
+    /// (keyboard-only).
     #[spec("question/detect/003")]
     #[test]
     fn question_detect_003_claude_ask_user_question_form() {
@@ -8220,27 +8232,55 @@ mod question_tests {
         assert!(q.questions[1].multi_select);
         assert_eq!(
             labels(&q, 0),
-            vec!["Red", "Green", "Blue", "Type something.", "Chat about this"]
+            vec!["Red", "Green", "Blue", "Type something else"]
         );
         let appended = &q.questions[1].options[3..];
+        assert_eq!(appended.len(), 1);
         assert_eq!(appended[0].role, OptionRole::FreeText);
         assert!(!appended[0].keyboard_only);
-        assert!(appended[1].keyboard_only);
         assert_eq!(q.tool.as_ref().unwrap().name, "AskUserQuestion");
-        let newer = question_for_version(
-            AgentType::ClaudeCode,
-            &fixture("claude-ask-user-question-form.json"),
-            Some((2, 2, 0)),
+        // The hook builds a held form without the version (PR #2228), so
+        // even a release that draws the old options gets the newest ones.
+        for version in [(2, 1, 337), (2, 1, 339), (2, 1, 346), (2, 2, 0)] {
+            let newer = question_for_version(
+                AgentType::ClaudeCode,
+                &fixture("claude-ask-user-question-form.json"),
+                Some(version),
+            );
+            assert_eq!(newer.channel, AnswerChannel::Held);
+            assert!(
+                newer.questions.iter().all(|q| {
+                    let last = q.options.last().unwrap();
+                    last.label == "Type something else"
+                        && last.role == OptionRole::FreeText
+                        && last.answerable()
+                }),
+                "{version:?}: {newer:?}"
+            );
+        }
+        // The builder itself, given 2.1.337, lists the options that release
+        // draws.
+        let payload = fixture("claude-ask-user-question-form.json");
+        let older = crate::question::claude_permission_request(
+            "q-older".into(),
+            "AskUserQuestion",
+            payload.get("tool_input"),
+            None,
+            None,
+            None,
+            1,
+            Some((2, 1, 337)),
+        )
+        .question;
+        assert_eq!(older.channel, AnswerChannel::Held);
+        assert_eq!(
+            labels(&older, 0),
+            vec!["Red", "Green", "Blue", "Type something.", "Chat about this"]
         );
-        assert_eq!(newer.channel, AnswerChannel::Held);
-        assert!(newer.questions.iter().all(|q| {
-            let free_text = q
-                .options
-                .iter()
-                .find(|o| o.role == OptionRole::FreeText)
-                .unwrap();
-            free_text.answerable() && q.options.last().unwrap().keyboard_only
-        }));
+        let appended = &older.questions[1].options[3..];
+        assert_eq!(appended[0].role, OptionRole::FreeText);
+        assert!(appended[0].answerable());
+        assert!(appended[1].keyboard_only);
     }
 
     /// Scenario: Claude Code's plan approval is answered by keys and not held, with its third option keyboard-only.

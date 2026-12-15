@@ -84,6 +84,14 @@ pub struct MessageAddress {
     /// orchestrator, matched exactly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// PRD #1590: the dispatch name of a unit the caller dispatched
+    /// ([`crate::unit_follow_up`]). Never combined with another key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// PRD #1590: the id of a message the caller answers with `inbox reply`
+    /// ([`crate::unit_follow_up::answer`]). Never combined with another key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 impl MessageAddress {
@@ -94,12 +102,23 @@ impl MessageAddress {
         self.name.is_some() || self.pane.is_some()
     }
 
+    /// Whether this address is a follow-up to a unit or an answer to one
+    /// (PRD #1590), which a client sends only to a daemon advertising
+    /// [`crate::daemon_protocol::CAP_UNIT_FOLLOW_UP`]: an older one would drop
+    /// the field and refuse the address as empty, or, beside another key,
+    /// resolve that key instead.
+    pub fn uses_unit_follow_up(&self) -> bool {
+        self.unit.is_some() || self.reply_to.is_some()
+    }
+
     /// Whether this address names anything at all.
     pub fn is_empty(&self) -> bool {
         self.folder.is_none()
             && self.orchestration.is_none()
             && self.name.is_none()
             && self.pane.is_none()
+            && self.unit.is_none()
+            && self.reply_to.is_none()
     }
 }
 
@@ -147,6 +166,18 @@ pub enum AddressRefusalReason {
     OwnOrchestration,
     /// The inbox refused the message (size, a full inbox, the recipient left).
     InboxRefused,
+    /// PRD #1590: `--unit` names a unit another agent dispatched.
+    NotYourUnit,
+    /// PRD #1590: `--unit` names no live unit.
+    UnknownUnit,
+    /// PRD #1590: the unit `--unit` names has ended, or is closing.
+    UnitEnded,
+    /// PRD #1590: `inbox reply` names a message the deck holds no answer
+    /// route for, one delivered to another agent, or one already answered as
+    /// often as it may be.
+    NoReplyRoute,
+    /// PRD #1590: the agent an answer would go to has left its pane.
+    SenderGone,
     #[serde(other)]
     Unknown,
 }
@@ -608,7 +639,32 @@ pub fn validate(address: &MessageAddress) -> Result<(), Refusal> {
         ))
     };
     if address.is_empty() {
-        return invalid("give --folder, --orchestration, --name or --pane");
+        return invalid("give --folder, --orchestration, --name, --pane or --unit");
+    }
+    if address.uses_unit_follow_up() {
+        let others = address.folder.is_some()
+            || address.orchestration.is_some()
+            || address.name.is_some()
+            || address.pane.is_some();
+        if others || (address.unit.is_some() && address.reply_to.is_some()) {
+            return invalid(
+                "--unit names a unit you dispatched by itself, and an answer names only the \
+                 message it answers; give it without the other address keys",
+            );
+        }
+        if let Some(unit) = &address.unit
+            && (unit.trim().is_empty()
+                || unit.len() > crate::close_agents::MAX_SELECTOR_ENTRY_BYTES
+                || unit.chars().any(char::is_control))
+        {
+            return invalid("--unit must be the name you dispatched the unit under");
+        }
+        if let Some(id) = &address.reply_to
+            && !crate::inbox::is_valid_message_id(id)
+        {
+            return invalid("the message id must be the m-… id of the message you answer");
+        }
+        return Ok(());
     }
     if address.name.is_some() && address.orchestration.is_some() {
         return invalid(
@@ -651,7 +707,7 @@ const MAX_ATTRIBUTION_CHARS: usize = 512;
 /// The caller's pane, for the trusted preface: shown only when it is an
 /// opaque identifier (ASCII letters, digits, `-`, `_`, `.`, `:`), since a pane
 /// id is whatever its spawn put in `DOT_AGENT_DECK_PANE_ID`.
-fn preface_pane(caller_pane: &str) -> Option<&str> {
+pub(crate) fn preface_pane(caller_pane: &str) -> Option<&str> {
     let opaque = !caller_pane.is_empty()
         && caller_pane.len() <= MAX_PREFACE_PANE_CHARS
         && caller_pane
@@ -896,7 +952,7 @@ fn holds(registry: &AgentPtyRegistry, pane: &str, agent: &str) -> bool {
 
 /// Why [`post`] did not post.
 #[derive(Debug)]
-enum PostRefusal {
+pub(crate) enum PostRefusal {
     /// The caller no longer holds its pane.
     CallerSuperseded,
     /// The inbox, or the recipient's going, refused it.
@@ -907,7 +963,7 @@ enum PostRefusal {
 /// attach `post-message` verb makes, counted against the caller's quota. The
 /// caller and the recipient are both checked under the hub's lock right before
 /// the message goes in.
-fn post(
+pub(crate) fn post(
     registry: &AgentPtyRegistry,
     (caller_pane, caller_agent): (&str, &str),
     pane_id: &str,
@@ -966,7 +1022,7 @@ fn inbox_refusal(error: &crate::inbox::PostError) -> String {
 
 /// The refusal for a caller that stopped holding its pane while its request
 /// was being resolved.
-fn superseded() -> AddressedMessageReport {
+pub(crate) fn superseded() -> AddressedMessageReport {
     Refusal::new(
         AddressRefusalReason::NotAttested,
         "refused: the agent this pane's capability token was issued to no longer holds the \
@@ -1009,6 +1065,27 @@ async fn handle_staged(
     }
     let (caller_pane, caller_agent) =
         match crate::close_agents::establish_caller(Some(&caller), registry) {
+            // PRD #1590: a follow-up to a unit, or a unit's answer, is
+            // resolved against the record of dispatched units and the reply
+            // routes, not against the live agents' folders.
+            Ok(established @ crate::dispatched_units::Caller::Agent { .. })
+                if address.uses_unit_follow_up() =>
+            {
+                return match (&address.unit, &address.reply_to) {
+                    (Some(unit), _) => {
+                        crate::unit_follow_up::send_follow_up(registry, &established, unit, body)
+                    }
+                    (None, Some(id)) => {
+                        crate::unit_follow_up::answer(registry, &established, id, body)
+                    }
+                    (None, None) => Refusal::new(
+                        AddressRefusalReason::InvalidAddress,
+                        "refused: give --unit or the message id you answer; nothing was sent."
+                            .to_string(),
+                    )
+                    .into(),
+                };
+            }
             Ok(crate::dispatched_units::Caller::Agent {
                 pane_id, agent_id, ..
             }) => (pane_id, agent_id),
@@ -1817,9 +1894,16 @@ mod tests {
         assert!(text[frame..].contains("SENTINEL_addr"), "{text}");
         assert!(text[..frame].contains("pane caller"), "{text}");
         assert!(!text[..frame].contains(&caller_dir), "{text}");
+        // The folder is quoted for the shell when it needs it, as every
+        // Windows path does for its `\`.
+        let folder = if cfg!(windows) {
+            format!("'{caller_dir}'")
+        } else {
+            caller_dir.to_string()
+        };
         assert!(
             text[frame..].contains(&format!(
-                "reply with: {} inbox send --folder {caller_dir}",
+                "reply with: {} inbox send --folder {folder}",
                 crate::platform::paths::binary_name()
             )),
             "{text}"

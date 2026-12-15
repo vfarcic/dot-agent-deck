@@ -4430,6 +4430,116 @@ mod tests {
         assert_kept_as_interrupted(name, &result, &tmp, &repo, &list);
     }
 
+    /// Scenario (issue #2835, journal/restore/289): a restored dispatcher
+    /// whose kind its launch record did not keep dispatches a unit, and the
+    /// daemon stops before the unit's first prompt is posted. By then the
+    /// dispatcher is already a dispatcher, on its record and in its launch
+    /// record, so the stop that drains it cannot leave the kind unsaved.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_marked_dispatcher_is_settled_before_its_units_first_prompt() {
+        use crate::authoring_seeds::AuthoringKind;
+        use crate::deck_identity::DeckId;
+        use crate::work_journal::{JournalOptions, WorkJournal};
+
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        let state_dir = tmp.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            WorkJournal::try_open_with(
+                &state_dir,
+                "run1",
+                &DeckId::generate(),
+                JournalOptions {
+                    home: PathBuf::from("/home/someone"),
+                    ..JournalOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        struct Guard(Arc<AgentPtyRegistry>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.shutdown_all();
+            }
+        }
+        let _guard = Guard(registry.clone());
+        let dispatcher = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("cat"),
+                display_name: Some("restored dispatcher"),
+                env: vec![(
+                    crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
+                    "disp-pane".to_string(),
+                )],
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("spawn the dispatcher");
+        registry.note_authoring_kind_unrecorded(&dispatcher);
+        assert_eq!(
+            registry
+                .agent_record_any(&dispatcher)
+                .unwrap()
+                .authoring_kind,
+            None,
+            "control: no unit names it yet"
+        );
+        let (event_tx, _keep) = tokio::sync::broadcast::channel(1024);
+        let ctx = DispatchContext {
+            caller_work: None,
+            working_dir: repo.clone(),
+            registry: registry.clone(),
+            event_tx,
+            worktrees: new_worktree_registry(),
+            default_command: Some("sleep 30".to_string()),
+            state: None,
+            caller: Some(crate::dispatch_return::DispatchCaller {
+                pane_id: "disp-pane".to_string(),
+                agent_id: dispatcher.clone(),
+                unit_name: "settled-early".to_string(),
+            }),
+        };
+        let (reached, release) = registry.pause_at_for_test(crate::spawn::PAUSE_DISPATCH_SEED);
+        let dispatch = tokio::spawn(async move {
+            handle_dispatch(
+                &ctx,
+                "settled-early",
+                "task",
+                Some(&crate::event::DispatchShape::SingleAgent),
+                LaunchChoice::default(),
+            )
+            .await
+        });
+        reached
+            .await
+            .expect("the dispatch reaches the first prompt");
+        assert_eq!(
+            registry
+                .agent_record_any(&dispatcher)
+                .unwrap()
+                .authoring_kind,
+            Some(AuthoringKind::Dispatcher),
+            "the recorded unit settles the kind before its first prompt"
+        );
+        let kept = crate::launch_records::read_all(&state_dir)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.name.as_deref() == Some("restored dispatcher"))
+            .expect("the dispatcher's launch record");
+        assert_eq!(kept.authoring_kind, Some(AuthoringKind::Dispatcher));
+        let draining = registry.clone();
+        tokio::task::spawn_blocking(move || {
+            draining.shutdown_all_graceful(std::time::Duration::ZERO);
+        })
+        .await
+        .unwrap();
+        release.send(()).unwrap();
+        let _ = dispatch.await.unwrap();
+    }
+
     /// Scenario: the daemon stops after a dispatch's agent came up and before
     /// the unit was published, so the spawn finds its agent gone. As above,
     /// the unit is kept and listed as interrupted work after the restart.

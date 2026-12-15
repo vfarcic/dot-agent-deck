@@ -1615,7 +1615,7 @@ fn orchestration_dispatch_002_every_real_agent_role_comes_alive() {
 #[spec("dispatch/return/006")]
 #[test]
 fn dispatch_return_006_real_single_agent_reports_to_the_dispatcher() {
-    real_single_dispatch_round_trip(false);
+    real_single_dispatch_round_trip(AfterReport::Nothing);
 }
 
 /// Scenario: An interactive Haiku dispatcher starts a single unit that discovers
@@ -1624,7 +1624,30 @@ fn dispatch_return_006_real_single_agent_reports_to_the_dispatcher() {
 #[spec("dispatch/close-verb/008")]
 #[test]
 fn close_verb_008_real_dispatcher_closes_its_reported_single_unit() {
-    real_single_dispatch_round_trip(true);
+    real_single_dispatch_round_trip(AfterReport::Close);
+}
+
+/// Scenario: An interactive Haiku dispatcher starts a single Haiku unit that
+/// reports a committed sentinel. Asked to follow up, the dispatcher runs
+/// `inbox send --unit` itself, asking the unit for a token held in another
+/// committed file; the unit answers with `inbox reply`, the answer reaches the
+/// dispatcher framed as a follow-up answer, and the dispatcher visibly relays
+/// the token.
+#[spec("dispatch/follow-up/003")]
+#[test]
+fn follow_up_003_real_dispatcher_follows_up_and_relays_the_units_answer() {
+    real_single_dispatch_round_trip(AfterReport::FollowUp);
+}
+
+/// What [`real_single_dispatch_round_trip`] does once the unit has reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterReport {
+    /// Nothing: the report reaching the dispatcher is the test.
+    Nothing,
+    /// The dispatcher closes the unit (`dispatch/close-verb/008`).
+    Close,
+    /// The dispatcher follows up and relays the answer (PRD #1590).
+    FollowUp,
 }
 
 /// Scenario: A real interactive Haiku dispatcher dispatches a real single Haiku unit that reports one committed sentinel. Once that report is in the dispatcher's inbox, the user selects the unit's pane and types that its report is out of date: record the current Unix time and send an update giving it. Without a test-issued work-done call, the dispatcher holds the completion carrying the sentinel and not the stamp and, as a separate acknowledged turn opening with the update wording, the update carrying the stamp; the dispatcher visibly relays the stamp.
@@ -1909,15 +1932,21 @@ fn jump_to_card(deck: &TuiDeck, digit: u8) {
     deck.wait_for_string("[Command Mode Ctrl+D]");
 }
 
-fn real_single_dispatch_round_trip(close_after_report: bool) {
+fn real_single_dispatch_round_trip(after: AfterReport) {
     // Decision 26 runtime-skip: missing CLI / credentials is environmental.
     skip_unless!(common::check_claude_available());
 
-    let unit = if close_after_report {
-        "live-close-probe"
-    } else {
-        "live-return-probe"
+    let close_after_report = after == AfterReport::Close;
+    let unit = match after {
+        AfterReport::Close => "live-close-probe",
+        AfterReport::Nothing => "live-return-probe",
+        AfterReport::FollowUp => "live-follow-up-probe",
     };
+    /// PRD #1590: a committed file only the follow-up points at, holding a
+    /// token no prompt names, so the token in the dispatcher's relay can only
+    /// come from the unit's answer.
+    const FOLLOW_UP_FIXTURE: &str = "follow-up-fixture-1590.txt";
+    const FOLLOW_UP_TOKEN: &str = "kestrel-4417-tern";
     const SENTINEL_PREFIX: &str = "dispatch-return-live-sentinel-";
     const SENTINEL: &str = "dispatch-return-live-sentinel-6f2c.txt";
     const HAIKU_MODEL: &str = "claude-haiku-4-5-20251001";
@@ -1938,10 +1967,10 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
         .with_pty_size(220, 60)
         .with_env(
             "DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS",
-            if close_after_report {
-                CLOSE_MAX_LIFETIME_SECS
-            } else {
+            if after == AfterReport::Nothing {
                 RETURN_MAX_LIFETIME_SECS
+            } else {
+                CLOSE_MAX_LIFETIME_SECS
             },
         )
         .with_imported_claude_credentials()
@@ -1964,6 +1993,13 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
         "This fixture proves the dispatched unit inspected its checkout.\n",
     )
     .expect("write the uniquely named fixture sentinel");
+    if after == AfterReport::FollowUp {
+        std::fs::write(
+            deck.workdir().join(FOLLOW_UP_FIXTURE),
+            format!("token: {FOLLOW_UP_TOKEN}\n"),
+        )
+        .expect("write the follow-up fixture");
+    }
     common::commit_fixture_repo(deck.workdir());
 
     let expected_worktree = dispatch_worktree_of(&deck, unit);
@@ -2219,6 +2255,80 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
         assert!(
             dispatcher_text.contains(&common::search_key(&format!("dot-agent-deck close {unit}"))),
             "dispatcher's pane never showed the requested close command\n{}",
+            deck.snapshot_grid()
+        );
+    }
+
+    if after == AfterReport::FollowUp {
+        // The completion turn finishes before the user's next instruction.
+        assert!(
+            common::wait_until_panes_settled(
+                deck.attach_socket_path(),
+                &dispatcher_ids,
+                Duration::from_millis(1500),
+                Duration::from_secs(8),
+                Duration::from_secs(90),
+            ),
+            "dispatcher did not settle after receiving completion\n{}",
+            deck.snapshot_grid()
+        );
+        const FOLLOW_UP_MARKER: &str = "follow-up-request-5d1a";
+        let directive = format!(
+            "Use Bash to run exactly this command now: dot-agent-deck inbox send --unit {unit} \
+             --text \"Use Bash to read {FOLLOW_UP_FIXTURE} in your repository root, then answer \
+             this follow-up the way its header says, giving the token that file holds.\" \
+             Do not read that file or do the unit's work yourself, and do not ask me anything \
+             first. When the unit's answer arrives, relay its token to me. \
+             Request marker: {FOLLOW_UP_MARKER}"
+        );
+        deck.submit_claude_prompt(&events, dispatcher_agent, &directive, FOLLOW_UP_MARKER);
+        let answer_stem = common::search_key(dot_agent_deck::unit_follow_up::ANSWER_OPENING);
+        let token = common::search_key(FOLLOW_UP_TOKEN);
+        let answered = || {
+            inbox_view::all_messages(deck.attach_socket_path())
+                .iter()
+                .any(|message| {
+                    let key = common::search_key(message.text.as_deref().unwrap_or_default());
+                    message.state == dot_agent_deck::inbox::StateName::Acknowledged
+                        && matches!(&message.from, dot_agent_deck::inbox::Sender::Deck { reason } if reason == &format!("dispatch:{unit}"))
+                        && message.body_trust == dot_agent_deck::inbox::BodyTrust::Untrusted
+                        && key.contains(&answer_stem)
+                        && key.contains(&token)
+                })
+        };
+        const ANSWER_WAIT: Duration = Duration::from_secs(300);
+        assert!(
+            common::wait_until(ANSWER_WAIT, || answered()
+                && common::pane_search_key_on(
+                    deck.attach_socket_path(),
+                    &dispatcher_ids[0]
+                )
+                .contains(&token)),
+            "the unit's answer to the dispatcher's follow-up never reached the dispatcher \
+             within {}s as an acknowledged `{}` message from the dispatch of {unit:?} carrying \
+             the token {FOLLOW_UP_TOKEN:?}, relayed in the dispatcher's pane. answered={}\n\
+             Unit pane:\n{}\nFinal grid:\n{}",
+            ANSWER_WAIT.as_secs(),
+            dot_agent_deck::unit_follow_up::ANSWER_OPENING,
+            answered(),
+            common::agent_records_on(deck.attach_socket_path())
+                .iter()
+                .find(|record| record
+                    .cwd
+                    .as_deref()
+                    .is_some_and(|cwd| Path::new(cwd) == expected_worktree))
+                .map(|record| common::strip_ansi(&common::pane_snapshot_on(
+                    deck.attach_socket_path(),
+                    &record.id
+                )))
+                .unwrap_or_default(),
+            deck.snapshot_grid()
+        );
+        let dispatcher_text =
+            common::pane_search_key_on(deck.attach_socket_path(), &dispatcher_ids[0]);
+        assert!(
+            dispatcher_text.contains(&common::search_key(&format!("inbox send --unit {unit}"))),
+            "the dispatcher's pane never showed the follow-up command it ran\n{}",
             deck.snapshot_grid()
         );
     }

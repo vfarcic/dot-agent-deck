@@ -2661,8 +2661,24 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan being published and the first start; L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); L1 over the status alone (`src/auto_restore.rs`, `tests`); L1 TUI overlay through the interrupted-work seam (`tests/render_interrupted_work.rs`); desktop vitest for the copied sentences (`desktop/src/lib/autoRestoreSentences.test.ts`, `desktop/src/lib/interruptedWork.test.ts`).
 - **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
-- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit tests a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent; and a reclaim, dry run or not, of a clean deck-owned worktree that holds the folder of another item's claimed agent is refused the same way and removes nothing. While planning every item and folder is held, without waiting for the plan, and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients. The TUI's overlay shows the refusal for `d` and for `D` then `y`.
+- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit tests a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent; and a reclaim, dry run or not, of a clean deck-owned worktree that holds the folder of another item's claimed agent is refused the same way and removes nothing. While planning every item and folder is held, without waiting for the plan, unless the start's switch was not on (off, or a config it could not read), whose plan brings nothing back and which holds nothing; and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients. The TUI's overlay shows the refusal for `d` and for `D` then `y`.
 - **Does not assert:** a dismissal sent to a live daemon while its plan is still being made; a request in the moment before the daemon starts its restore; which client sent the second dismissal in the issue's journal; the desktop's dialog drawing the refusal (it shows the daemon's refusal through the desktop copy of `refusal_sentence`, checked by the vitest).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/288 — A restored agent keeps the authoring kind it was started as.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the launch record's serde (`src/launch_records.rs`, `an_authoring_kind_is_an_additive_field`).
+- **Agent:** synthetic resumable Claude panes started with `start-agent` as a `dispatcher`, a `schedule` agent, an `add-deck` agent and a plain agent; a synthetic single-agent unit the dispatcher dispatches; no credentials.
+- **Asserts:** before the restart `list-fleet-views` lists the dispatcher and does not list its unit's pane under `unowned_agents` (the control); after a SIGTERM and an automatic-restore restart, once the restore settled, `list-fleet-views` lists the restored dispatcher's new pane and still does not count the restored unit's pane as unowned (issue #2781: `dispatchers` was empty and every restored pane, the dispatcher's included, was under `unowned_agents`), and `list-agents` reports each restored agent with the kind it was started as (`dispatcher`, `schedule`, `add-deck`) and the plain agent with none. The launch record keeps the kind as an additive field: written for every kind, absent when there is none, and read as none from a record written before it existed, from `null` and from a kind this build does not know.
+- **Does not assert:** a start over, which begins a new conversation that never saw the authoring seed and so comes back with no kind, as a respawn does; a restore by a person's `interrupted restore` (it starts through the same restore path as the automatic one); a pane started by a daemon from before this field, whose launch record holds no kind to restore (it comes back with none); the desktop's Fleet view drawing (it reads the same `list-fleet-views`); the TUI's card, which reads the same `list-agents` record.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/289 — A restored dispatcher whose launch record kept no kind is a dispatcher again once the deck records it dispatching.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the registry and the launch-record rewrite (`src/work_tracking_tests.rs`, `recover_dispatcher_kind_needs_a_restored_agent_with_no_recorded_kind`, `an_authoring_kind_recovered_is_written_to_the_launch_record_once`); L1 over a real dispatch paused at its first prompt (`src/dispatch.rs`, `a_marked_dispatcher_is_settled_before_its_units_first_prompt`).
+- **Agent:** synthetic resumable Claude panes, one started with `start-agent` as a `dispatcher` and one plain; a synthetic single-agent unit the restored dispatcher dispatches; no credentials.
+- **Asserts:** with the dispatcher's launch record stripped of its `authoring_kind`, as a daemon from before v0.52.2 wrote it, an automatic-restore restart brings it back with its conversation and no kind (the control, the issue's starting point); once it dispatches a unit, `list-fleet-views` lists it as a dispatcher whose row owns the unit's pane and does not list that pane under `unowned_agents` (issue #2835: the unit's agents stayed under "Agents with no dispatcher"), `list-agents` reports it as `dispatcher`, and the restored plain agent stays without a kind; a second restart brings it back as `dispatcher` from its rewritten launch record. In the unit tests the kind is recovered only for the pane's live agent marked as restored without a recorded kind, never for an agent it did not mark (a fresh pane), one that has a kind, or one no longer in that pane; a unit the restore carried over before the mark settles it as the mark is set; a dispatch settles a marked dispatcher, on its record and in its launch record, before the unit's first prompt is posted, so a shutdown that cuts that prompt short cannot leave it unsaved; the agent is a dispatcher at once when the launch-record write fails, and the next call writes it; and the rewrite leaves a launch record that already names a kind alone. Before the second restart the test checks the rewritten launch record on disk and closes the unit, so a unit the restart carries over cannot make the dispatcher one again by itself.
+- **Does not assert:** a dispatcher whose units were all closed before the restart (the unit records do not outlive the daemon, so it is recovered when it next dispatches); the desktop's Fleet view and Dispatchers filter drawing (they read the same `list-fleet-views` and `list-agents` record); a pre-v0.52.2 daemon's own record, which the fixture edits rather than writes with an old build; that the restore leaves a start over, a unit's agent and an orchestration role unmarked (the condition in `src/agent_restore.rs`, which no test here drives).
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
@@ -2773,7 +2789,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's dismissal succeeds; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's dismissal succeeds, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -2781,7 +2797,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -6055,7 +6071,7 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Layer:** L1 (the real `run_hook_loop_with_limits` driven against a real Unix hook socket in-process, with a 60s predecessor wait so the result does not depend on load; no PTY, no deck binary, no agent).
 - **Agent:** none (raw OpenCode `session_start` and `quota_blocked` lines, one per connection).
 - **Asserts:** a control session whose two events are written the ordinary way ends Blocked with both applied in order; then, for a second session, a `session_start` connection is accepted ahead of a `quota_blocked` connection but writes its line only after the `quota_blocked` has been sent and the daemon given a second to apply it. The card must read Blocked, the session's applied events must be `session_start` then `quota_blocked`, and the `quota_blocked` must not have been applied during that second. A third session repeats the reordering with the earlier connection sending an `inbox_announce` first and its `session_start` after it on the same connection, as a `SessionStart` hook with an inbox waiter does; the announce must keep the connection's place, with the same three assertions. Before the fix the later connection's task applied its event first and the `session_start` then reset the card to Idle, the symptom in `status/blocked/019`'s quarantine.
-- **Does not assert:** the ordering of events of different sessions and panes, which do not wait for each other (`hook_event_order` unit tests); the production predecessor wait (2s), which `hooks/ingest/010` exercises at a smaller value; ordering of `DaemonMessage` lines such as `question`, which take no part.
+- **Does not assert:** the ordering of events of different sessions and panes, which do not wait for each other (`hook_event_order` unit tests); the production predecessor wait (2s), which `hooks/ingest/010` exercises at a smaller value; ordering of `DaemonMessage` lines, which take no part except a `question` (`hooks/ingest/012`).
 - **Platform coverage:** mac+linux (Unix-domain socket).
 
 ##### hooks/ingest/010 — A connection that never writes holds later events back only for the predecessor wait (issue #1664).
@@ -6070,6 +6086,13 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Agent:** none (synthetic `inbox_announce` and raw event lines).
 - **Asserts:** a genuine `session_start` is applied within 10s, far short of the predecessor wait, when it is accepted behind an open connection whose `inbox_announce` names a pane the daemon never spawned; the same behind an announce presenting a well-formed token the daemon never minted, and an outside agent's event behind that refused announce is applied too, so the refused announce gave up its place; control: a genuine session's `session_start` written late on the earlier connection is still applied ahead of its `quota_blocked`.
 - **Does not assert:** a refused or unattested raw event taking no place ahead of a genuine one, and an attested announce holding back only its own pane, which the `hook_event_order` unit tests cover with paused time; a silent connection, which still holds a genuine event for up to the predecessor wait (`hooks/ingest/010`).
+- **Platform coverage:** mac+linux (Unix-domain socket).
+
+##### hooks/ingest/012 — A held question waits for the prompt its pane sent before it (issue #2795).
+- **Layer:** L1 (as `hooks/ingest/009`, with one `/bin/sh` agent spawned in the registry so its lines carry an attested token, and the 60s predecessor wait).
+- **Agent:** none (synthetic Claude Code `session_start` and `thinking` lines and a held `question` carrying a `PermissionRequest`).
+- **Asserts:** with a pane's `UserPromptSubmit` (`thinking` with a prompt) on a connection accepted ahead of its held question, but written a second after the question, the producer is told the question is `held`, both are applied, and the question is still the pane's pending one; a `waiting_for_input` (what Claude Code's `Notification` hook reports) of the pane sent while the question is still held is applied within 10s, so the question's turn covered its apply and not its hold. Before the fix the question was applied first and the prompt then cleared it (pending `None`), the failure `control-plane/refuse/001` showed under load.
+- **Does not assert:** that a refused question gives up its place, which the `hook_event_order` unit tests cover; an event's restore-warning file I/O no longer holding back the events and questions behind it.
 - **Platform coverage:** mac+linux (Unix-domain socket).
 
 #### hooks/install
@@ -9308,6 +9331,29 @@ without depending on the config struct API.
 - **Asserts:** `close <unit>` exits 1 and its output names `dot-agent-deck interrupted list`; `close <unit> --json` exits 1 with a report carrying `unknown-unit` and the same hint.
 - **Does not assert:** `close --unit-id` with a pre-restart id (its own message, `dispatched_units` unit tests).
 - **Platform coverage:** mac+linux.
+
+#### dispatch/follow-up
+
+##### dispatch/follow-up/001 — A dispatcher follows up with its single unit by dispatch name, the unit answers with `inbox reply`, and the answer reaches the dispatcher framed as a report (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_001_single_unit_follow_up_and_answer_round_trip`): a `TuiDeck` whose New Agent form opens the dispatcher and a sibling, then the real `dispatch`, `work-done`, `inbox send --unit`, `inbox reply` and `close` CLIs run with each pane's own minted identity.
+- **Agent:** none. Identity-recording Python stand-ins that emit a synthetic Claude Code `SessionStart` and exec `cat`.
+- **Asserts:** a sibling dispatcher's `inbox send --unit` is refused `not dispatched by this agent` and an unknown name is refused, each delivering nothing; the dispatcher's follow-up exits 0 naming the unit, and the unit's inbox holds the sentinel after a preface that names the dispatcher, says the text is never the user's approval, and gives `inbox reply <id> --text`; `close` then refuses the reported unit as `not-reported`; an answer from the sibling is refused; the unit's answer exits 0 and reaches the dispatcher's inbox under `the dispatch of` with `ANSWER_OPENING`, and not the sibling's; `close` then succeeds, and a later follow-up is refused `already ended`.
+- **Does not assert:** a daemon without `unit-follow-up` (`daemon_client` withholds the fields, unit-tested), the answer bound and route store (`unit_follow_up::tests`), or a real agent reading either message (`dispatch/follow-up/003`).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/002 — A follow-up to a dispatched team reaches its orchestrator, never its worker, and the orchestrator's answer reaches the dispatcher (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_002_team_follow_up_reaches_the_orchestrator`).
+- **Agent:** none; the same identity-recording stand-ins as two roles of an approved project orchestration.
+- **Asserts:** `inbox send --unit` exits 0 and names `the orchestrator of` the team; the sentinel reaches the orchestrator's inbox and not the worker's; the worker's `inbox reply` is refused; the orchestrator's answer reaches the dispatcher's inbox.
+- **Does not assert:** an orchestrator that has left its pane (`NoLiveOrchestrator`, refused by the same check a single unit's gone agent meets).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/003 — A real interactive Haiku dispatcher follows up with its reported unit, the real unit answers with `inbox reply`, and the dispatcher relays the answer (PRD #1590).
+- **Layer:** L2 PTY-attached real-agent, lane 2, local only (`tests/e2e_dispatcher_mode.rs`, `follow_up_003_real_dispatcher_follows_up_and_relays_the_units_answer`). Shares the genuine dispatch and return setup with `dispatch/return/006` and `dispatch/close-verb/008` (`real_single_dispatch_round_trip`).
+- **Agent:** real interactive Claude Code on Haiku for dispatcher and unit, with imported credentials, pre-seeded project trust and allowed Bash/Read/Write tools; no print mode.
+- **Asserts:** after the unit's completion is acknowledged by the dispatcher, a directive makes the dispatcher run `inbox send --unit` itself, naming a committed fixture file but not the token it holds; the dispatcher's inbox then holds an acknowledged, UNTRUSTED message from the dispatch of the unit opening with `ANSWER_OPENING` and carrying that token, which only the unit could have read; the dispatcher's pane shows the follow-up command and relays the token.
+- **Does not assert:** the refusals (`dispatch/follow-up/001`), a team unit (`dispatch/follow-up/002`), or agents other than Claude Code; the follow-up and its answer travel through the inbox every agent integration serves.
+- **Platform coverage:** mac+linux; credentialed tests run on the developer's machine and nowhere in CI.
 
 #### dispatch/single
 
@@ -16858,7 +16904,7 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/model/006 — A question with more than sixteen options of its own makes its whole form keyboard-only.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none (a Claude Code `AskUserQuestion`, an OpenCode `question.asked` and a Pi `select` dialog built by the deck's own parsers).
-- **Asserts:** a form whose second question has seventeen options is shown with the channel `unsupported`, offers no option, and refuses an answer picking option 1 or option 16 as `unsupported`, for Claude Code and OpenCode; a Pi select of seventeen is the same; at sixteen options each stays held and answerable, Claude Code's Type something. and Chat about this and OpenCode's Type your own answer still listed after the sixteenth, Claude Code's free-text option still answerable; every agent's appended options fit `MAX_APPENDED_OPTIONS`.
+- **Asserts:** a form whose second question has seventeen options is shown with the channel `unsupported`, offers no option, and refuses an answer picking option 1 or option 16 as `unsupported`, for Claude Code and OpenCode; a Pi select of seventeen is the same; at sixteen options each stays held and answerable, Claude Code 2.1.337's Type something. and Chat about this, the newest Claude Code's Type something else and OpenCode's Type your own answer still listed after the sixteenth, Claude Code's free-text option still answerable on both; every agent's appended options fit `MAX_APPENDED_OPTIONS` on each release its table names.
 - **Does not assert:** that any agent sends a question of more than sixteen options; the desktop's keyboard-only row (`question/desktop/*`).
 - **Platform coverage:** mac+linux.
 
@@ -16896,8 +16942,8 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/detect/003 — A two-question `AskUserQuestion` form becomes a held Choice question with Claude Code's appended options.
 - **Layer:** L1/fast unit (`src/hook.rs`, `claude-ask-user-question-form.json`, reconstructed in the observed shape).
 - **Agent:** none.
-- **Asserts:** both questions with their prompts, headers and options, the second multi-select, and each followed by "Type something." (free text) and "Chat about this" (keyboard-only); channel held; the tool named so its own `ToolEnd` clears it.
-- **Version coverage:** on Claude 2.2 the held form's appended free-text answer stays answerable and Chat about this stays keyboard-only.
+- **Asserts:** both questions with their prompts, headers and options, the second multi-select, and each followed by "Type something else" (free text) alone when the version is unknown; channel held; the tool named so its own `ToolEnd` clears it.
+- **Version coverage:** through the hook, with 2.1.337, 2.1.339, 2.1.346 or 2.2 installed, each question ends with an answerable "Type something else", because the hook builds a held form without the version; the question builder given 2.1.337 follows each with "Type something." (free text, answerable) and "Chat about this" (keyboard-only), the options Claude Code drew through 2.1.337 (issue #2805).
 - **Does not assert:** that a real two-question form's payload matches the reconstruction (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
@@ -17502,8 +17548,8 @@ The desktop half of answering by voice. These tests live in the desktop crate (`
 ##### question/live/002 — One client answer fills a real Claude form, including multiple choices.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Haiku Claude Code.
-- **Asserts:** the whole two-question form, multi-select sizes, appended free-text and keyboard-only options, one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
-- **Does not assert:** free-text dictation or keyboard form navigation.
+- **Asserts:** the whole two-question form, multi-select sizes, each question followed in the deck's form by the newest Claude Code's one appended option, an answerable free-text "Type something else", whatever release is installed; the screen showing the appended options the table says the release under test (`claude --version` on the harness's `PATH`, so a `DAD_AGENT_BIN` pin) draws and none of the others, so on 2.1.346 "Type something else" with neither "Type something." nor "Chat about this"; one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
+- **Does not assert:** free-text dictation or keyboard form navigation; that the deck's labels match the screen on a release before 2.1.339, which they do not, because the deck does not probe the version for a form (issue #2805).
 - **Platform coverage:** mac+linux.
 
 ##### question/live/003 — Keyboard denial clears a held Claude question and rejects a late answer.
@@ -20179,6 +20225,80 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Agent:** none; as `desktop/add-deck/010`.
 - **Asserts:** an accepted start whose agent is listed and then dropped before it settled leaves the dialog open over the picker with an alert saying the agent stopped as soon as it started, naming the command and HOME, and neither opens a pane nor closes; an accepted agent that is never listed within the appearance bound does the same; a named voice request while the dialog waits is refused with `ADD_DECK_STARTING` and starts nothing; while it waits its button reads Close, and a local deck that turns disconnected (listing nothing) and comes back with the agent listed is not taken for the agent stopping: no alert and no pane while it is disconnected, past the settle bound, and the pane opens once it is back; a disconnect that outlasts the appearance bound ends the wait with the blocked message saying the daemon stopped answering and naming the command, with no picker, no pane and no close; an outage timed from the render that showed it ends the wait on the first watch turn after a clock jump past the bound, rather than starting the wait over; a daemon that turns incompatible (`error` with `daemonDetected`) ends it saying the app cannot use it, with the app's own sentence and the Dashboard named, not "stopped answering".
 - **Does not assert:** the agent's own output, which the dialog does not show; a real daemon (`desktop/add-deck/012`); a webview that throttles its timers.
+- **Platform coverage:** jsdom on Node.
+
+### Desktop deck order (issue #2801)
+
+The order of the daemons' sections on the desktop Dashboard. Desktop-only: the TUI attaches to one daemon at a time.
+
+##### desktop/deck-order/001 — A deck that answers before the one above it does not jump over it.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; the real Tauri bridge over a mocked `@tauri-apps/api` invoke and event seam.
+- **Asserts:** three configured decks render in the configured order on the first frame (the two remote ones pending), and stay in that order when the third deck's snapshot arrives before the second's. Fails without the saved order: the bridge orders decks by snapshot arrival.
+- **Does not assert:** a real crate, real watchers or their timing.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/002 — A Refresh does not reorder the decks by which one answers first.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** as 001.
+- **Asserts:** after all three decks reported in order, a whole-fleet bootstrap (the dashboard's Refresh) followed by the decks answering in the reverse order leaves the sections in the original order.
+- **Does not assert:** the Refresh button's wiring (`desktop/deck-order/009` presses it in a browser).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/003 — Dragging a deck's handle onto another deck moves it there.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet, drag events fired by hand with a fake `dataTransfer` and a stubbed section box.
+- **Asserts:** a drop on the upper half of a section lands the dragged deck before it and on the lower half after it; the section under the pointer is marked with the drop side while dragging, the mark stays while the pointer moves within that section and goes when it leaves it; a drag of something that is not a deck (no deck drag type) moves nothing.
+- **Does not assert:** a real engine's drag gesture (`desktop/deck-order/008`).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/004 — The arrow keys on a focused handle move its deck one place.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** the handle is a button advertising `ArrowUp ArrowDown`; `↓`/`↑` move its deck one place, focus stays on the handle after the move, and a modified arrow moves nothing.
+- **Does not assert:** screen-reader announcements.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/005 — A deck's ⋯ menu moves it up or down, and not past either end.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** Move up and Move down in a deck's ⋯ menu move it one place; Move up is disabled on the top deck and Move down on the bottom one; a lone deck has no handle and no ⋯ menu.
+- **Does not assert:** the menu's keyboard navigation (`MoreMenu`'s own tests).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/006 — The order is saved and survives a restart of the app.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** a move writes the order to local storage under the deck-order key, and a fresh mount over a fleet listed in another order shows the saved order.
+- **Does not assert:** a real app restart (`desktop/deck-order/008` reloads a browser page).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/007 — A new deck goes last, and a reconnect or a removal moves no other deck.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** with two decks arranged, a third deck listed FIRST by the fleet appears last; a deck going disconnected and back moves nothing; removing the top deck leaves the others in their order.
+- **Does not assert:** Settings' own add and remove flows.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/008 — A dragged deck stays where it was dropped, across a restart.
+- **Layer:** desktop Playwright, Chromium and WebKit (`desktop/e2e/deck-order.spec.ts`).
+- **Agent:** none; the production bundle's live bridge over a mocked Tauri IPC.
+- **Asserts:** dragging the last deck's handle onto the top of the middle deck's section moves it above; after a page reload, with the decks answering in the configured order, the dragged order is shown.
+- **Does not assert:** WebKitGTK or WKWebView under Tauri, or a real daemon.
+- **Platform coverage:** Chromium and Playwright's WebKit.
+
+##### desktop/deck-order/009 — A Refresh does not reorder the decks by which daemon answers first.
+- **Layer:** desktop Playwright, Chromium and WebKit (`desktop/e2e/deck-order.spec.ts`).
+- **Agent:** as 008.
+- **Asserts:** pressing Refresh with the decks then answering in reverse order leaves the sections in their order.
+- **Does not assert:** a real daemon.
+- **Platform coverage:** Chromium and Playwright's WebKit.
+
+##### desktop/deck-order/010 — A spoken move moves the named daemon through the menu's registry entry.
+- **Layer:** desktop jsdom Vitest (`desktop/src/lib/voiceActions.test.ts`).
+- **Agent:** none; the voice resolution is synthetic.
+- **Asserts:** a resolved `move_deck_up` / `move_deck_down` dispatch naming a daemon moves that section one place through `VOICE_ACTIONS.moveDeckUp` / `moveDeckDown`, the entries the ⋯ menu uses, and saves the order. The Rust side (`voice_outcome_move_deck_dispatches_the_named_daemon`, `voice_outcome_move_deck_without_a_daemon_asks_which`) pins the rows' resolution, a disconnected daemon included, and the refusal when no daemon is named.
+- **Does not assert:** a microphone or the real model's phrase matching.
 - **Platform coverage:** jsdom on Node.
 
 ## Desktop agent permissions (webview)

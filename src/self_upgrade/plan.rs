@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(
             terminal.action,
             PlanAction::InstallDeb {
-                asset: "dot-agent-deck-desktop-alpha-linux-amd64.deb".into(),
+                asset: "dot-agent-deck-desktop-linux-amd64.deb".into(),
                 pkexec: None,
             }
         );
@@ -1167,11 +1167,54 @@ mod tests {
             plan.action,
             PlanAction::SwapApp {
                 app: PathBuf::from("/Applications/Agent Deck.app"),
-                asset: "dot-agent-deck-desktop-alpha-macos-arm64.dmg".into(),
+                asset: "dot-agent-deck-desktop-macos-arm64.dmg".into(),
                 team_id: "TEAM123".into(),
             }
         );
         assert!(plan.text().contains("signature and notarization"));
+    }
+
+    /// Issue #2833: this build asks a release only for the desktop asset
+    /// names without `-alpha`, and releases made before the rename carry only
+    /// the `-alpha-` ones. That is safe because a desktop copy is never
+    /// offered a release that is not newer than itself, on either channel:
+    /// a release older than this build, the only kind that can lack the new
+    /// names, is up to date rather than a download. A build that does not know
+    /// its own version is offered nothing at all (plan_033).
+    #[test]
+    fn plan_034_a_desktop_copy_asks_only_newer_releases_for_the_renamed_asset() {
+        let mut found = install(
+            CopyKind::Desktop,
+            "/usr/bin/dot-agent-deck-desktop",
+            Platform::LinuxAmd64,
+            InstallMethod::DesktopDeb,
+        );
+        found.version = "0.53.0".into();
+        for older in ["0.52.2", "0.53.0"] {
+            let plan = plan(&found, &older.into(), &options());
+            assert_eq!(plan.action, PlanAction::UpToDate, "release {older}");
+        }
+        let plan_beta = plan(
+            &found,
+            &Releases {
+                latest: "0.52.2".into(),
+                stable: Some("0.52.2".into()),
+                prerelease: Some("0.53.0-beta.1".into()),
+            },
+            &options(),
+        );
+        assert_eq!(plan_beta.action, PlanAction::UpToDate);
+
+        let newer = plan(&found, &"0.53.1".into(), &options());
+        assert_eq!(
+            newer.action,
+            PlanAction::InstallDeb {
+                asset: "dot-agent-deck-desktop-linux-amd64.deb".into(),
+                pkexec: None,
+            }
+        );
+
+        // plan_033 covers a copy that does not know its own version.
     }
 
     #[test]
@@ -1187,7 +1230,7 @@ mod tests {
             },
         );
         let plan = plan(&found, &"0.46.0".into(), &options());
-        let url = release_asset_url("0.46.0", "dot-agent-deck-desktop-alpha-macos-arm64.dmg");
+        let url = release_asset_url("0.46.0", "dot-agent-deck-desktop-macos-arm64.dmg");
         assert_eq!(plan.action, PlanAction::ManualDownload { url: url.clone() });
         let text = plan.text();
         assert!(

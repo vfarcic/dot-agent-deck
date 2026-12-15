@@ -3041,6 +3041,10 @@ struct QuestionConnection<'a, R, W> {
     /// The bound on the `held` line's write: the connection's idle timeout,
     /// as for every other reply on it (issue #1976).
     write_timeout: Duration,
+    /// The question's place in hook event order (issue #2795), held while the
+    /// question is applied and handed back before any hold, so a held question
+    /// never holds back another connection's events while it waits.
+    turn: Option<crate::hook_event_order::Turn>,
 }
 
 /// PRD #1631: apply a producer's [`crate::event::QuestionSignal`] and, for a
@@ -3154,8 +3158,12 @@ where
             &event.agent_type,
         );
     }
+    // Issue #2795: the events ahead of this one of its session or pane were
+    // applied before it got here; the turn is handed back once it is applied.
+    let turn = conn.turn;
     let Some((id, agent_id, _budget)) = holding else {
         ingest_hook_event(state, event_tx, registry, event, unproven, attested_agent).await;
+        drop(turn);
         return Some(reply(QuestionReply::released(
             question_id.as_deref().unwrap_or(""),
             ReleaseReason::NotHeld,
@@ -3167,7 +3175,9 @@ where
         return Some(reply(QuestionReply::released(&id, ReleaseReason::NotHeld)));
     };
     // Held: the hook-pool slot goes back, so this wait never queues another
-    // producer's hook (audit A6). `_budget` bounds it instead.
+    // producer's hook (audit A6). `_budget` bounds it instead. The turn goes
+    // back too: the events behind it wait for the apply, not the answer.
+    drop(turn);
     drop(conn.slot.take());
     if confirm_hold
         && let Ok(json) = serde_json::to_string(&QuestionReply::held(&id))
@@ -7599,6 +7609,25 @@ enum ReplyWriteError {
     TimedOut,
 }
 
+/// Issue #2795: whether `notice` is newer than every restore-warning notice
+/// already broadcast for its agent, recording it in `sent` when it is. A
+/// hook event hands its turn back before its notice's launch-record write, so
+/// an agent's notices can reach the broadcast out of order; one older than a
+/// notice already sent is stale, and broadcasting it would leave clients
+/// showing the older decision.
+fn newest_restore_notice(
+    sent: &mut std::collections::HashMap<String, u64>,
+    notice: &crate::launch_mark::RestoreWarningNotice,
+) -> bool {
+    let newest = sent
+        .get(&notice.agent_id)
+        .is_none_or(|&previous| previous < notice.revision);
+    if newest {
+        sent.insert(notice.agent_id.clone(), notice.revision);
+    }
+    newest
+}
+
 /// [`run_hook_loop`] with every bound supplied — the seam the PRD #1631 hold
 /// tests use to reach the connection cap, the hold budget and the hold
 /// deadline without spending their production values.
@@ -7625,6 +7654,14 @@ async fn run_hook_loop_with_limits(
     // Issue #1664: the order connections are accepted in, so one session's
     // events apply in the order they were sent.
     let event_order = crate::hook_event_order::HookEventOrder::new(limits.event_order_wait);
+    // Issue #2795: the newest restore-warning notice broadcast for each agent,
+    // by its revision. An event hands its turn back before its notice's file
+    // I/O, so two notices for one agent can finish out of order; the older
+    // one, finishing second, is then not broadcast, since a client keeps the
+    // last notice it receives. Nothing is awaited under it. One small entry
+    // per agent that ever had a launch decided, for the daemon's lifetime.
+    let broadcast_revisions: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+        Arc::default();
     // Whether the cap is currently holding, so the warning below fires on the
     // transition into saturation rather than once per waiting connection.
     let mut at_cap = false;
@@ -7652,6 +7689,7 @@ async fn run_hook_loop_with_limits(
                 // Issue #1664: taken here, in accept order, before the task
                 // that may run ahead of an earlier connection's is spawned.
                 let mut event_order_ticket = Some(event_order.admit());
+                let broadcast_revisions = Arc::clone(&broadcast_revisions);
                 let hold_limit = Arc::clone(&hold_limit);
                 let state = state.clone();
                 let event_tx = event_tx.clone();
@@ -7845,7 +7883,7 @@ async fn run_hook_loop_with_limits(
                         // for it (`run_status_osc_monitor`). The guard marks it
                         // ingested whichever way this line's handling ends.
                         let mut hook_receipt: Option<HookReceipt> = None;
-                        let _event_turn = crate::hook_event_order::turn_for_line(
+                        let mut event_turn = crate::hook_event_order::turn_for_line(
                             &mut event_order_ticket,
                             &line,
                             // Issue #2043: so a line the provenance gate below
@@ -9691,6 +9729,7 @@ async fn run_hook_loop_with_limits(
                                             slot: &mut permit,
                                             holds: &hold_limit,
                                             write_timeout: idle_timeout,
+                                            turn: event_turn.take(),
                                         },
                                     )
                                     .await
@@ -10187,6 +10226,12 @@ async fn run_hook_loop_with_limits(
                                 line_read_at,
                             )
                             .await;
+                            // Issue #2795: the event is applied, so the events
+                            // and questions of its session or pane behind it
+                            // go ahead now rather than after the notice's file
+                            // I/O below. Notices keep their order by revision,
+                            // decided before the apply (`broadcast_revisions`).
+                            drop(event_turn.take());
                             // After the event, so an attached client already
                             // holds the card the notice is for; under the
                             // state's write guard, so a
@@ -10213,7 +10258,15 @@ async fn run_hook_loop_with_limits(
                                 })
                                 .await;
                                 let _guard = state.write().await;
-                                let _ = event_tx.send(BroadcastMsg::RestoreWarning(notice));
+                                let newest = newest_restore_notice(
+                                    &mut broadcast_revisions
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                                    &notice,
+                                );
+                                if newest {
+                                    let _ = event_tx.send(BroadcastMsg::RestoreWarning(notice));
+                                }
                             }
                             drop(hook_receipt);
                         } else {
@@ -11777,6 +11830,7 @@ mod hook_ingestion_tests {
                 slot: &mut slot,
                 holds: &holds,
                 write_timeout: Duration::from_secs(5),
+                turn: None,
             },
         )
         .await;

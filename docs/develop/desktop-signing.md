@@ -28,7 +28,7 @@ The release note is composed from what was published (Decision 10). With `signed
 
 ## Why the key is in its own job
 
-PRD #757 Decision 4, in one paragraph: `desktop-bundle` compiles the desktop crate's full Rust dependency graph and installs `desktop/`'s npm graph, and Renovate automerges cargo patch bumps, and minor bumps of crates already at 1.0 or later, on green CI with no human in the loop. A cargo build script is arbitrary code. Putting `APPLE_CERTIFICATE` in that job's environment — which is what Tauri's documented integrated signing does — would make the private key readable by whatever a dependency update brought in. So `desktop-sign` has no `actions/checkout`; it runs its own inline steps, two SHA-pinned artifact actions (`actions/download-artifact` and `actions/upload-artifact`) and the macOS runner's system tools, and none of its steps invokes the binaries it signs. The two actions are the third-party code on that runner, which is why Renovate holds their updates for a person ([below](#dependency-updates-on-the-signing-runner)).
+PRD #757 Decision 4, in one paragraph: `desktop-bundle` compiles the desktop crate's full Rust dependency graph and installs `desktop/`'s npm graph, and Renovate automerges cargo patch bumps, minor bumps of crates already at 1.0 or later, and (since issue #2790) npm patch and minor bumps, on green CI with no human in the loop. A cargo build script is arbitrary code, and so is the npm code `pnpm build` runs. Putting `APPLE_CERTIFICATE` in that job's environment — which is what Tauri's documented integrated signing does — would make the private key readable by whatever a dependency update brought in. So `desktop-sign` has no `actions/checkout`; it runs its own inline steps, two SHA-pinned artifact actions (`actions/download-artifact` and `actions/upload-artifact`) and the macOS runner's system tools, and none of its steps invokes the binaries it signs. The two actions are the third-party code on that runner, which is why Renovate holds their updates for a person ([below](#dependency-updates-on-the-signing-runner)).
 
 **What the split does not buy, stated so it is not read as more.** `desktop-bundle` can still put anything it likes inside the app, and `desktop-sign` will sign it. The split keeps the key from being *exfiltrated* by build-time code; it does not vouch for what that code produced. Apple's notary scan and its audit trail of submissions are the check on that, and a malicious submission can have its notarization ticket revoked, which is a narrower instrument than revoking the certificate.
 
@@ -269,7 +269,7 @@ The maintainer ran this on v0.42.0 on 2026-09-26, which is what closed PRD #757'
 On a Mac that has never built this source, download the release's `.dmg`, then:
 
 ```sh
-DMG=dot-agent-deck-desktop-alpha-macos-arm64.dmg
+DMG=dot-agent-deck-desktop-macos-arm64.dmg
 gh attestation verify "$DMG" --repo vfarcic/dot-agent-deck --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
 xcrun stapler validate "$DMG"
 spctl -a -t open --context context:primary-signature -v "$DMG"      # accepted, source=Notarized Developer ID

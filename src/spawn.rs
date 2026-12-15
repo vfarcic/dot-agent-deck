@@ -630,6 +630,24 @@ pub async fn spawn_dispatched_unit(
     .await
 }
 
+/// Issue #2835: unit `unit_id` is now recorded with `dispatcher` as its
+/// dispatcher, which settles the kind of a restored dispatcher whose launch
+/// record kept none ([`AgentPtyRegistry::recover_dispatcher_kind`]). Called
+/// once the publication guard is released and before the unit's first
+/// prompt is posted, so a shutdown that cuts that prompt short (and drains
+/// the dispatcher) cannot get in first.
+async fn settle_dispatcher_kind(
+    registry: &Arc<AgentPtyRegistry>,
+    unit_id: Option<&str>,
+    dispatcher: Option<&crate::dispatched_units::Dispatcher>,
+) {
+    if let (Some(_), Some(dispatcher)) = (unit_id, dispatcher) {
+        registry
+            .recover_dispatcher_kind_off_runtime(&dispatcher.pane_id, &dispatcher.agent_id)
+            .await;
+    }
+}
+
 /// [`spawn_dispatched_unit`]'s registration, at the one point both spawn
 /// shapes call it: the unit's identities exist, its task is not yet delivered.
 fn register_dispatched_unit(
@@ -765,6 +783,8 @@ async fn spawn_with_unit(
         crate::dispatch_return::DispatchCaller,
     )>,
 ) -> Result<SpawnHandle, SpawnError> {
+    // Issue #2835: the caller the unit will name as its dispatcher.
+    let dispatcher = unit.as_ref().map(|(origin, _)| origin.dispatcher.clone());
     // PRD #1666 part 3, round 5 (plan D7): a dispatch is the `Some(unit)`
     // argument; every other caller started its orchestration directly.
     let unit_origin = if unit.is_some() {
@@ -976,6 +996,7 @@ async fn spawn_with_unit(
             if let Some(work) = &req.work_id {
                 registry.work().flush_open(work);
             }
+            settle_dispatcher_kind(registry, unit_id.as_deref(), dispatcher.as_ref()).await;
             // PRD #1666 S5: the prompt is the pane's first inbox message, posted
             // now and bound to the agent just spawned. Nothing waits for it to
             // start a session; nothing is typed.
@@ -1504,6 +1525,7 @@ async fn spawn_with_unit(
             if let Some(work) = &req.work_id {
                 registry.work().flush_open(work);
             }
+            settle_dispatcher_kind(registry, unit_id.as_deref(), dispatcher.as_ref()).await;
             // PRD #1666 S5: posted to the orchestrator role's inbox, as above.
             registry.pause_point(PAUSE_DISPATCH_SEED).await;
             if let Err(error) = post_seed(
@@ -1824,6 +1846,8 @@ fn spawn_one(
         // PRD #1886 (design 2.3): a dispatched unit, an orchestration role and
         // a schedule fire all run an agent, whatever their command looks like.
         pane_kind: Some(crate::control_plane::PaneKind::Agent),
+        // None of them is an authoring agent.
+        authoring_kind: None,
     };
     registry.spawn_agent(opts).map_err(|e| {
         if e.is_admission_frozen() {

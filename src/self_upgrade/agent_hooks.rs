@@ -180,6 +180,16 @@ mod tests {
 
     const CLI: &str = "/home/u/.local/bin/dot-agent-deck";
 
+    /// `path args` as a client shows it for the platform's default shell:
+    /// PowerShell's call operator on Windows.
+    fn shown(path: &str, args: &str) -> String {
+        if cfg!(windows) {
+            format!("& '{path}' {args}")
+        } else {
+            format!("{path} {args}")
+        }
+    }
+
     /// A machine whose only command is the installed CLI's `hooks refresh`,
     /// answering `answer`, and which records what it was asked to run.
     struct Fake {
@@ -374,7 +384,7 @@ mod tests {
             assert!(text.contains(why), "{why}: {text}");
             assert_eq!(
                 commands(&lines),
-                vec![format!("{CLI} hooks install --agent claude-code")]
+                vec![shown(CLI, "hooks install --agent claude-code")]
             );
         }
     }
@@ -408,7 +418,7 @@ mod tests {
             lines,
             vec![
                 PlanLine::Text(NOT_INSTALLED.into()),
-                PlanLine::Command(format!("{target} hooks refresh")),
+                PlanLine::Command(shown(target, "hooks refresh")),
             ]
         );
 

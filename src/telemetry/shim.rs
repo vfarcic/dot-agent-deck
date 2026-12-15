@@ -165,6 +165,7 @@ pub const LOG_SUFFIX: &str = ".log";
 
 /// #2492: the most bytes of an acknowledgement [`ack_witness`] reads: a
 /// program name, a path and a length.
+#[cfg(unix)]
 const MAX_ACK_BODY: u64 = 8 * 1024;
 
 /// The longest resume token the shim accepts.
@@ -183,6 +184,7 @@ pub const MAX_TOKEN_LIFETIME_SECS: u64 = 60 * 60;
 pub const ACK_RETIRE_GRACE_SECS: u64 = 60 * 60;
 
 /// The most names one [`retire_expired`] call looks at.
+#[cfg(unix)]
 const MAX_RETIRE_LISTED: usize = 4 * MAX_ACK_ENTRIES;
 
 /// The resume acknowledgements' directory for the shim directory `shim_dir`
@@ -296,6 +298,7 @@ pub fn installed_dir() -> Option<PathBuf> {
 /// back. A restore's or a Start over's request ([`RESUME_ENV_KEYS`],
 /// [`FRESH_ENV_KEYS`]) fails closed instead, as it would run the agent without
 /// what it asked for.
+#[cfg(unix)]
 fn script(deck: &str, dir: &str, name: &str) -> String {
     /// The start of every shim script's second line, this build's and the
     /// earlier ones'.
@@ -1281,12 +1284,14 @@ pub fn token_expiry(token: &str) -> Option<u64> {
 /// only until it, and only when that expiry is within
 /// [`MAX_TOKEN_LIFETIME_SECS`] of `now`. A token of another form has no time
 /// bound; the admission bound ([`MAX_ACK_ENTRIES`]) is what limits those.
+#[cfg(unix)]
 fn token_usable(token: &str, now: u64) -> bool {
     token_expiry(token)
         .is_none_or(|expiry| expiry >= now && expiry <= now.saturating_add(MAX_TOKEN_LIFETIME_SECS))
 }
 
 /// Seconds since the Unix epoch, now.
+#[cfg(unix)]
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1374,6 +1379,7 @@ fn additions(name: &str, dir: &Path, args: &[OsString], env: &EnvMap, pid: u32) 
 }
 
 /// `guard` with `name` added.
+#[cfg(unix)]
 fn guarded(guard: Option<&OsStr>, name: &str) -> OsString {
     match guard.filter(|g| !g.is_empty()) {
         Some(g) => {

@@ -135,6 +135,9 @@ pub struct LaunchDetails<'a> {
     /// PRD #1886: the pane's kind
     /// ([`crate::launch_records::LaunchRecord::pane_kind`]).
     pub pane_kind: Option<crate::control_plane::PaneKind>,
+    /// Issue #2781: the authoring kind the pane was started as
+    /// ([`crate::launch_records::LaunchRecord::authoring_kind`]).
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
 /// How a generation's end reads in the journal.
@@ -1098,6 +1101,7 @@ impl WorkTracker {
             outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
             seat,
             pane_kind: launch.pane_kind,
+            authoring_kind: launch.authoring_kind,
         };
         if let Err(error) = crate::launch_records::write(state_dir, &record) {
             tracing::warn!(
@@ -1166,6 +1170,58 @@ impl WorkTracker {
                 "launch records: could not record whether an agent was started outside the launcher"
             );
         }
+    }
+
+    /// Issue #2835: live generation `agent_id`, restored from a launch
+    /// record that recorded no authoring kind, is now known to be `kind`.
+    /// Rewrites its launch record with it, so the next restart restores it
+    /// as `kind` ([`crate::launch_records::LaunchRecord::authoring_kind`]).
+    /// A record that already names a kind is left alone. Answers `false`
+    /// only when the record could not be read or written, so the caller can
+    /// try again; with no journal, or no record for the generation, there is
+    /// nothing to write. File I/O: call it with no lock held. A failure is
+    /// logged; the running agent keeps the kind on its record either way.
+    pub fn authoring_kind_recovered(
+        &self,
+        agent_id: &str,
+        kind: crate::authoring_seeds::AuthoringKind,
+    ) -> bool {
+        let Some(journal) = self.journal().filter(|j| j.is_enabled()) else {
+            return true;
+        };
+        let (Some(state_dir), Some(attempt)) = (
+            journal.state_dir(),
+            agent_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|agent| journal.attempt_id(agent)),
+        ) else {
+            return true;
+        };
+        // The lock `launch_decided` and `launch_recorded` hold across their
+        // writes of the same record, so neither undoes the other's field.
+        let _held = self
+            .outside_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let written = match crate::launch_records::read_attempt(state_dir, &attempt) {
+            Ok(Some(record)) if record.authoring_kind.is_some() => Ok(()),
+            Ok(Some(mut record)) => {
+                record.authoring_kind = Some(kind);
+                crate::launch_records::write(state_dir, &record)
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(
+                %error,
+                agent_id,
+                "launch records: could not record the authoring kind an agent was recovered as"
+            );
+            return false;
+        }
+        true
     }
 
     /// PRD #1790 PR C: the launch decision held for each live agent of

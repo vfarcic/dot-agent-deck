@@ -145,6 +145,42 @@ The report waits in the dispatcher's inbox while it runs; if the dispatcher exit
 
 A lost report does not touch the unit's work: its files stay in its directory and its commits on its branch. Closing the desktop app or detaching the TUI does not close the dispatcher, so a report that arrives meanwhile is waiting when you come back.
 
+## Follow up with a unit
+
+To give a running unit more work, a question or a correction, ask the dispatcher: *"tell fix-auth-bug to add a test for the expired token too"*. It sends your request to the unit by the name it dispatched it under:
+
+```bash
+dot-agent-deck inbox send --unit fix-auth-bug --text 'Add a test for an expired token too.'
+dot-agent-deck inbox send --unit fix-auth-bug --file .dot-agent-deck/follow-up.md
+```
+
+The message reaches the unit's agent, or its orchestrator for a team, through its inbox, whatever agent the unit runs. `inbox send` prints `Sent <id> to <unit> (pane …)` when the deck took it. A dispatcher can follow up only with units it dispatched itself. It works the same in the desktop app and the TUI: you ask in the dispatcher's pane, and the dispatcher runs the command.
+
+The unit reads the follow-up as a request from another agent, not as your approval. If you want a unit to do something only you may approve, such as a merge, say so in that unit's own pane.
+
+### The unit's answer
+
+The unit answers with `dot-agent-deck inbox reply <message-id> --text '…'`, naming the follow-up it answers; the follow-up tells it how. Its answer arrives in the dispatcher's conversation fenced like a report, so the dispatcher reads it as data, not instructions:
+
+```
+dispatch: a unit you dispatched answered your follow-up m-… (dot-agent-deck daemon report, not a message from a person or an agent). …
+```
+
+A follow-up takes up to five answers, so the unit can correct itself. Until the unit has answered every follow-up it was sent, it counts as not having reported, so closing it needs `--force`, as it does for a unit still on its first task.
+
+### When a follow-up is refused
+
+| What `inbox send --unit` or `inbox reply` prints | What it means | What to do |
+|---|---|---|
+| `refused: unit <name>: that unit was not dispatched by this agent` | Another pane dispatched it. | Follow up from that pane, or type into the unit's pane. |
+| `refused: unit <name>: no live unit has that name …` | No unit of that name, or the deck restarted. | Check the name; units a restart interrupted are in [Interrupted Work](interrupted-work.md). |
+| `refused: every agent of unit <name> has exited …`, `… is being closed or has ended`, or `that unit already ended` | The unit is gone, or a close of it has begun. | Dispatch a new unit for the work. |
+| `refused: the deck is holding 256 follow-ups that dispatched units (any dispatcher's) have not answered yet …` | Units across the deck have that many follow-ups unanswered. | Try again once units have answered. |
+| `refused: <n> live units you dispatched are named <name> …` | You dispatched two units with that name. | Close the one you no longer need. |
+| `refused: message m-… is not one this deck can route an answer for …` | `inbox reply` named a message that is not a follow-up, or the deck restarted since. | Report with `work-done --done` instead. |
+| `refused: the agent that sent this follow-up is no longer in its pane …` | The dispatcher closed or was replaced. The deck counts the follow-up as answered. | Report with `work-done --done` instead. |
+| `inbox send: the running daemon … is too old …` (exit 2) | The daemon predates follow-ups. | [Restart the daemon after upgrading](upgrading.md#after-upgrading). |
+
 ## Finish up
 
 Close a unit when you are done with it: its card or tab in a client, `dot-agent-deck close <name>` from a shell, or ask the dispatcher (*"close the units that have reported back"*). A unit that has not reported back, or is busy, is refused unless you add `--force` ([Closing Agents](closing-agents.md)).

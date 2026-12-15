@@ -1027,6 +1027,14 @@ pub struct SpawnOptions<'a> {
     /// `pane restart` / `pane spawn`, an authoring seed, a schedule fire)
     /// starts agents, so a path that says nothing fails closed.
     pub pane_kind: Option<crate::control_plane::PaneKind>,
+    /// Issue #2781: the authoring kind this spawn starts the agent as,
+    /// decided by the daemon's spawn path and never taken from the wire as
+    /// is: a client's accepted authoring start, or a restore replaying the
+    /// kind its launch record kept. Pinned on the record
+    /// ([`RunningAgent::authoring_kind`]) and kept in the launch record, so a
+    /// later restore of this generation brings it back as the same kind.
+    /// `None` for every other spawn, a respawn included.
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
 impl Default for SpawnOptions<'_> {
@@ -1043,6 +1051,7 @@ impl Default for SpawnOptions<'_> {
             origin: None,
             work_id: None,
             pane_kind: None,
+            authoring_kind: None,
         }
     }
 }
@@ -1116,6 +1125,7 @@ pub struct AgentPty {
 
 /// PRD #1790: where a prepared start's launch record says its child started.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum PreparedLaunchFolder {
     /// An absolute path that, when it was checked, named the verified
     /// directory (a final symlink followed, as `chdir` follows it).
@@ -1565,6 +1575,7 @@ fn force_kill_and_wait(pty: &mut AgentPty) {
 /// [`spawn_with_dir`] saw it right after `spawn_command` returned: the
 /// child's pid and its start time, read before anything could reap it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Forked {
     /// No child was started: the spawn failed before `spawn_command`, or
     /// `spawn_command` failed, which leaves no child (a child whose `exec`
@@ -1587,12 +1598,14 @@ pub(crate) struct ForkWatch(());
 
 impl ForkWatch {
     /// Start watching. Dropping the watch stops it.
+    #[cfg(unix)]
     pub(crate) fn arm() -> Self {
         FORK_WATCH.with(|watch| watch.set(Some(Forked::Nothing)));
         ForkWatch(())
     }
 
     /// What the spawns since [`Self::arm`] forked; the last one wins.
+    #[cfg(unix)]
     pub(crate) fn forked(self) -> Forked {
         FORK_WATCH
             .with(|watch| watch.get())
@@ -4835,6 +4848,14 @@ pub struct RunningAgent {
     /// agent. Per record, so a respawn — a new record with a new prompt —
     /// starts without one.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// Issue #2835: this generation is a plain pane whose conversation a
+    /// restore brought back from a launch record that recorded no kind, so
+    /// the kind it was started as is not known: a daemon from before issue
+    /// #2781 recorded none, even for a dispatcher. A unit the deck records
+    /// it as having dispatched then makes it a dispatcher
+    /// ([`AgentPtyRegistry::recover_dispatcher_kind`]). Per record, so a
+    /// respawn — a new record with a new prompt — starts without it.
+    pub authoring_kind_unrecorded: bool,
     /// PRD #1790 PR C: whether this generation's launch is expected to pass
     /// the deck's launch shim, and what its agent's first report said
     /// ([`crate::launch_mark`]). Per record, so a respawn decides again.
@@ -5468,7 +5489,7 @@ fn is_zero_u16(v: &u16) -> bool {
 /// `ListAgents` reply from a newer daemon over one card's label. An unknown
 /// kind is shown as a single agent, which is what a daemon predating the field
 /// gives.
-fn lenient_authoring_kind<'de, D>(
+pub(crate) fn lenient_authoring_kind<'de, D>(
     deserializer: D,
 ) -> Result<Option<crate::authoring_seeds::AuthoringKind>, D::Error>
 where
@@ -9746,6 +9767,13 @@ pub struct AgentPtyRegistry {
         { crate::lock_rank::LEAF },
         crate::dispatched_units::DispatchedUnits,
     >,
+    /// PRD #1590: where an answer to a follow-up goes. See
+    /// [`crate::unit_follow_up`]. A leaf: never held with
+    /// `dispatched_units`.
+    reply_routes: crate::lock_rank::RankedMutex<
+        { crate::lock_rank::LEAF },
+        crate::unit_follow_up::ReplyRoutes,
+    >,
     /// PRD #2374: the agent cards' reports, delivery state and revisions.
     /// See [`crate::agent_cards`].
     agent_cards: crate::agent_cards::CardStore,
@@ -12411,6 +12439,9 @@ impl AgentPtyRegistry {
             dispatched_units: crate::lock_rank::RankedMutex::new(
                 crate::dispatched_units::DispatchedUnits::default(),
             ),
+            reply_routes: crate::lock_rank::RankedMutex::new(
+                crate::unit_follow_up::ReplyRoutes::default(),
+            ),
             agent_cards: crate::agent_cards::CardStore::default(),
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
             typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
@@ -14334,6 +14365,7 @@ impl AgentPtyRegistry {
     /// PRD #1790 Stage 4: unit `unit_id`'s route, registered orphaned with
     /// no caller when the unit came back before its dispatcher, reports to
     /// `caller` from now on ([`crate::dispatch_return::DispatchReturns::adopt_caller`]).
+    #[cfg(unix)]
     pub(crate) fn adopt_orphaned_dispatch_caller(
         &self,
         unit_id: &str,
@@ -16396,6 +16428,8 @@ impl AgentPtyRegistry {
             .pane_kind
             .get_or_insert(crate::control_plane::PaneKind::Agent);
         let agent_pane = pane_kind == crate::control_plane::PaneKind::Agent;
+        // Issue #2781: read before `opts` is consumed by the spawn below.
+        let spawn_authoring_kind = opts.authoring_kind;
         let attach_pin = match &*self.attach_endpoint.lock().unwrap() {
             AttachEndpoint::Listening(endpoints) => {
                 // The agent path the daemon resolved at startup, never one
@@ -17401,6 +17435,7 @@ impl AgentPtyRegistry {
                 child.process_id().map(|pid| (pid, child_started)),
                 launch_nonce.clone(),
                 pane_kind,
+                spawn_authoring_kind,
             )
         });
         let agent = RunningAgent {
@@ -17456,9 +17491,12 @@ impl AgentPtyRegistry {
             crashed: None,
             // Issue #714: a fresh agent has reported no quota block.
             quota_block: None,
-            // Issue #1496: set after the spawn, by the `StartAgent` handler
-            // that accepted an authoring start.
-            authoring_kind: None,
+            // Issue #1496 / #2781: the kind the spawn path decided — a
+            // client's accepted authoring start, or a restore replaying the
+            // kind its launch record kept.
+            authoring_kind: spawn_authoring_kind,
+            // Issue #2835: set by the restore, once the spawn returns.
+            authoring_kind_unrecorded: false,
             launch_check,
             // PRD #1666 part 3, round 5: moved from the reservation, under
             // the lock that publishes the record.
@@ -17546,6 +17584,7 @@ impl AgentPtyRegistry {
                 identity,
                 launch_nonce,
                 launched_kind,
+                launched_authoring_kind,
             )),
         ) = (&work, &launch_record)
         {
@@ -17565,6 +17604,7 @@ impl AgentPtyRegistry {
                     pid_start: identity.and_then(|(_, started)| started),
                     launch_nonce: launch_nonce.as_deref(),
                     pane_kind: Some(*launched_kind),
+                    authoring_kind: *launched_authoring_kind,
                 },
             );
         }
@@ -18642,6 +18682,8 @@ impl AgentPtyRegistry {
             // Issue #1496: dropped — the fresh child is started with the
             // respawn's prompt, not the authoring seed the kind names.
             authoring_kind: _,
+            // Issue #2835: dropped with it.
+            authoring_kind_unrecorded: _,
             // Issue #1650: dropped — the replacement boots afresh, and
             // `spawn_agent` stamps its own record.
             // The replacement gets a writer, and a PTY thread, of its own.
@@ -18803,6 +18845,9 @@ impl AgentPtyRegistry {
             // attempt of the same work.
             work_id: previous_facts.work.clone(),
             pane_kind: Some(previous_pane_kind),
+            // Issue #1496: a respawn is a new record with a new prompt, so it
+            // starts without the predecessor's authoring kind.
+            authoring_kind: None,
         };
         // PRD #1666 part 3, round 5 (plan D7): from here to the end of the
         // replacement's `publish` there is no `.await`, so the window runs as
@@ -19348,6 +19393,8 @@ impl AgentPtyRegistry {
             // PRD #1886 (design 2.3): nothing records what the pane was, so it
             // is an agent's, the kind that is refused rather than served.
             pane_kind: Some(crate::control_plane::PaneKind::Agent),
+            // Nothing records what the pane was started as.
+            authoring_kind: None,
         })
     }
 
@@ -22007,6 +22054,7 @@ impl AgentPtyRegistry {
                 crashed: None,
                 quota_block: None,
                 authoring_kind: None,
+                authoring_kind_unrecorded: false,
                 launch_check: crate::launch_mark::LaunchCheck::default(),
                 attest_facts: crate::hook_provenance::AttestFacts::default(),
                 composer_install: None,
@@ -22033,6 +22081,114 @@ impl AgentPtyRegistry {
             .ok_or_else(|| AgentPtyError::NotFound(id.to_string()))?;
         agent.authoring_kind = Some(kind);
         Ok(())
+    }
+
+    /// Issue #2835: agent `id`, a plain pane whose conversation a restore
+    /// just brought back, was restored from a launch record that recorded no
+    /// authoring kind, so the kind it was started as is not known
+    /// ([`RunningAgent::authoring_kind_unrecorded`]). A unit the deck
+    /// already records it as having dispatched (one the restore carried
+    /// over) makes it a dispatcher now; a later one does when it is
+    /// recorded. File I/O when it recovers the kind: call it off the async
+    /// runtime ([`Self::note_authoring_kind_unrecorded_off_runtime`]) with
+    /// no lock held.
+    pub fn note_authoring_kind_unrecorded(&self, id: &str) {
+        let pane_id = {
+            let mut inner = self.inner.lock();
+            let Some(agent) = inner.agents.get_mut(id) else {
+                return;
+            };
+            if agent.authoring_kind.is_some() {
+                return;
+            }
+            agent.authoring_kind_unrecorded = true;
+            agent.pane_id_env.clone()
+        };
+        if let Some(pane_id) = pane_id {
+            self.recover_dispatcher_kind(&pane_id, id);
+        }
+    }
+
+    /// [`Self::note_authoring_kind_unrecorded`] on the blocking pool.
+    pub async fn note_authoring_kind_unrecorded_off_runtime(self: &Arc<Self>, id: &str) {
+        let registry = Arc::clone(self);
+        let id = id.to_string();
+        let _ =
+            tokio::task::spawn_blocking(move || registry.note_authoring_kind_unrecorded(&id)).await;
+    }
+
+    /// Issue #2835: when the deck's dispatched-unit records name agent
+    /// `agent_id`, in `pane_id`, as the dispatcher of a live unit, and it is
+    /// that pane's live agent whose kind is not known because the restore
+    /// that brought its conversation back read none
+    /// ([`Self::note_authoring_kind_unrecorded`]), it is a dispatcher: it is
+    /// recorded as one on its record, which both clients and the Fleet view
+    /// read, and in its launch record, so the next restart restores it as
+    /// one (issue #2781). Answers whether this call made it one. A pane that
+    /// was never restored, a start over and a pane with a kind are left as
+    /// they are: their kind is known. The mark stays until the launch record
+    /// holds the kind, so a write that failed is tried again by the next
+    /// call. File I/O: call it off the async runtime
+    /// ([`Self::recover_dispatcher_kind_off_runtime`]) with no lock held.
+    pub fn recover_dispatcher_kind(&self, pane_id: &str, agent_id: &str) -> bool {
+        use crate::authoring_seeds::AuthoringKind;
+        let named = self
+            .dispatched_units()
+            .live()
+            .any(|unit| unit.dispatcher.pane_id == pane_id && unit.dispatcher.agent_id == agent_id);
+        if !named {
+            return false;
+        }
+        let recovered = {
+            let mut inner = self.inner.lock();
+            let Some(agent) = inner.agents.get_mut(agent_id) else {
+                return false;
+            };
+            if !agent.authoring_kind_unrecorded
+                || agent.pane_id_env.as_deref() != Some(pane_id)
+                || agent.exited.load(Ordering::SeqCst)
+            {
+                return false;
+            }
+            match agent.authoring_kind {
+                None => {
+                    agent.authoring_kind = Some(AuthoringKind::Dispatcher);
+                    true
+                }
+                // Recovered by an earlier call whose launch-record write
+                // failed: only the write is tried again.
+                Some(AuthoringKind::Dispatcher) => false,
+                Some(_) => return false,
+            }
+        };
+        if recovered {
+            tracing::info!(
+                agent_id,
+                pane_id,
+                "restore: an agent the deck records as a unit's dispatcher is a dispatcher again"
+            );
+        }
+        if self
+            .work
+            .authoring_kind_recovered(agent_id, AuthoringKind::Dispatcher)
+            && let Some(agent) = self.inner.lock().agents.get_mut(agent_id)
+        {
+            agent.authoring_kind_unrecorded = false;
+        }
+        recovered
+    }
+
+    /// [`Self::recover_dispatcher_kind`] on the blocking pool.
+    pub async fn recover_dispatcher_kind_off_runtime(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> bool {
+        let registry = Arc::clone(self);
+        let (pane_id, agent_id) = (pane_id.to_string(), agent_id.to_string());
+        tokio::task::spawn_blocking(move || registry.recover_dispatcher_kind(&pane_id, &agent_id))
+            .await
+            .unwrap_or(false)
     }
 
     /// PRD #1790 PR C: take what a hook line of the agent `id` — attested to
@@ -23246,6 +23402,20 @@ impl AgentPtyRegistry {
     /// Issue #2620: the presses queued to be typed into agents' input boxes.
     pub fn typed_deliveries(&self) -> &crate::typed_delivery::TypedDeliveryStore {
         &self.typed_deliveries
+    }
+
+    /// PRD #1590: the routes answers to follow-ups take. Held only for pure
+    /// reads and updates of [`crate::unit_follow_up::ReplyRoutes`]; never
+    /// across an await, with `dispatched_units`, or while taking the registry
+    /// lock.
+    pub fn reply_routes(
+        &self,
+    ) -> crate::lock_rank::RankedGuard<
+        '_,
+        { crate::lock_rank::LEAF },
+        crate::unit_follow_up::ReplyRoutes,
+    > {
+        self.reply_routes.lock_recovering()
     }
 
     pub fn dispatched_units(
@@ -41658,7 +41828,11 @@ mod shell_agent_session_tests {
     }
 }
 
-#[cfg(test)]
+// Unix only: both tests ring an unwrapped pane, whose input mode is read from
+// the PTY's termios (`unwrapped_mode`). Windows has no termios, so such a pane
+// never reads as raw there and the ring never reaches its writer; and the
+// fixture's `stty raw` pane is a POSIX shell's.
+#[cfg(all(test, unix))]
 mod paced_withdrawal_tests {
     //! PRD #211 (audit suggestion 3): a doorbell transaction's paced
     //! withdrawal ([`crate::doorbell_txn::Txn::pace_deletes`]) on the real

@@ -105,6 +105,7 @@ async fn hold_with_confirmation(
                 slot: &mut slot,
                 holds: &holds,
                 write_timeout: Duration::from_millis(300),
+                turn: None,
             },
         ),
     )

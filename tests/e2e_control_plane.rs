@@ -272,17 +272,26 @@ impl Plane {
 
     fn pending_question(&self, agent: &Value) -> Value {
         let pending = RefCell::new(Value::Null);
+        let record = RefCell::new(Value::Null);
+        let shown = common::wait_until(common::child_boot_budget(), || {
+            *record.borrow_mut() = self
+                .records()
+                .into_iter()
+                .find(|r| r["id"] == agent["agent"])
+                .unwrap_or_default();
+            *pending.borrow_mut() = record.borrow()["live"]["pending_question"].clone();
+            pending.borrow().is_object()
+        });
+        // The held hook's own output names why a question did not arrive (a
+        // refused or failed hook), which the record alone cannot.
+        let pane = agent["pane"].as_str().unwrap_or_default();
+        let hook_output = std::fs::read_to_string(self.root.path().join(format!("answer-{pane}")))
+            .unwrap_or_else(|error| format!("<unreadable: {error}>"));
         assert!(
-            common::wait_until(common::child_boot_budget(), || {
-                *pending.borrow_mut() = self
-                    .records()
-                    .into_iter()
-                    .find(|r| r["id"] == agent["agent"])
-                    .map(|r| r["live"]["pending_question"].clone())
-                    .unwrap_or_default();
-                pending.borrow().is_object()
-            }),
-            "synthetic permission question must be visible to the client"
+            shown,
+            "synthetic permission question must be visible to the client; agent record: {}; \
+             held hook's output so far: {hook_output:?}",
+            record.borrow()
         );
         pending.into_inner()
     }
@@ -416,6 +425,21 @@ fn agent_socket(client: &Path) -> PathBuf {
         }
         None => client.with_file_name(format!("{stem}-agent")),
     }
+}
+
+/// Whether a recovered endpoint at `path` takes connections. The file appears
+/// at `bind(2)` and the daemon's `listen(2)` follows it, so a connect in between
+/// is refused: a starved run landed `lifecycle/002`'s first request on the
+/// recovered client socket in that gap (issue #2795). The same check as the
+/// harness's wait for a freshly started daemon (`wait_for_attach_socket`); the
+/// probe connection closes at once, which the daemon reads as a connection
+/// that sent nothing.
+fn listening(path: &Path) -> bool {
+    path.exists()
+        && !matches!(
+            std::os::unix::net::UnixStream::connect(path),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        )
 }
 
 fn ok_cli(reply: &Value) {
@@ -1297,7 +1321,7 @@ fn control_plane_lifecycle_002_recovery_keeps_each_listeners_class() {
     );
     std::fs::remove_file(&agent).unwrap();
     assert!(
-        common::wait_until(common::child_boot_budget(), || agent.exists()),
+        common::wait_until(common::child_boot_budget(), || listening(&agent)),
         "agent endpoint must recover after unlink"
     );
     let reply = common::attach_request_on(&agent, &AttachRequest::ListOutcomes).unwrap();
@@ -1319,10 +1343,12 @@ fn control_plane_lifecycle_002_recovery_keeps_each_listeners_class() {
         "agent"
     );
     std::fs::remove_file(&plane.daemon.attach_socket).unwrap();
-    assert!(common::wait_until(common::child_boot_budget(), || plane
-        .daemon
-        .attach_socket
-        .exists()));
+    assert!(
+        common::wait_until(common::child_boot_budget(), || listening(
+            &plane.daemon.attach_socket
+        )),
+        "client endpoint must recover after unlink"
+    );
     let hello = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
     assert_eq!(hello["caller_class"], "client");
     assert_eq!(plane.person(json!({"op":"list-outcomes"}))["ok"], true);

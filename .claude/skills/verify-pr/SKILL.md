@@ -86,7 +86,7 @@ Re-running on a PR that has been pushed to since: `setup.sh <n> --force`.
 
 **`WORKFLOWS_AWAITING_APPROVAL` from Phase 0 is non-zero.** GitHub withholds Actions runs on a fork PR from an outside contributor until a maintainer approves them, so the PR can look checked while every job that matters never ran. Do this now, before Phase 2, so CI runs alongside the local suite and its results are in hand by Phase 6.
 
-**Why this is not optional.** CI is not a duplicate of `checks.sh` — it is the only source for things the local run *cannot* produce, and `security` runs `cargo audit`. **macOS is not one of them on a PR any more:** `build-macos` runs on pushes to `main` (and on a dispatch), not on pull requests, so on a PR it reads `skipped`, which verifies nothing; macOS is checked by `main`'s run after the merge and by `tag-release.yml`'s green-`main` gate ([`docs/develop/ci-on-demand.md`](../../../docs/develop/ci-on-demand.md#where-build-macos-runs)). `build-windows` is `if: false` until Windows ships, so it reports `skipped` too. Locally, `windows-cross` is a type-check proxy that fails outright on machines without an MSVC cross-toolchain, and there is no macOS proxy at all. Measured on #334: `CI` and `Docs` sat at `action_required` on every head commit for two days, so a Linux-only local run was the sole verification of a PR that was otherwise reported as green.
+**Why this is not optional.** CI is not a duplicate of `checks.sh` — it is the only source for things the local run *cannot* produce, and `security` runs `cargo audit`. **macOS is not one of them on a PR any more:** `build-macos` runs on pushes to `main` (and on a dispatch), not on pull requests, so on a PR it reads `skipped`, which verifies nothing; macOS is checked by `main`'s run after the merge and by `tag-release.yml`'s green-`main` gate ([`docs/develop/ci-on-demand.md`](../../../docs/develop/ci-on-demand.md#where-build-macos-runs)). Locally, `windows-cross` is a type-check proxy that fails outright on machines without an MSVC cross-toolchain, and there is no macOS proxy at all. Measured on #334: `CI` and `Docs` sat at `action_required` on every head commit for two days, so a Linux-only local run was the sole verification of a PR that was otherwise reported as green.
 
 **The safety bar here is higher than Phase 0's.** Phase 0 asks "is it safe to check this out on my machine?" Approving asks "is it safe to execute this in CI, where repository secrets live?" Two things follow:
 
@@ -268,10 +268,9 @@ UNVERIFIED. Nothing in CI covers it.>
 
 ## NOT verified
 <skipped real-agent tests; the CLAUDE.md rule 12 cross-version test if it was not run;
-anything --no-e2e or --only skipped. Windows belongs here always while
-`build-windows` is `if: false`, and macOS belongs here always on a PR, since
+anything --no-e2e or --only skipped. macOS belongs here always on a PR, since
 `build-macos` runs on `main`, not on pull requests: a `skipped` conclusion verifies
-nothing, so never report either as verified by CI. Say that macOS is checked by
+nothing, so never report it as verified by CI. Say that macOS is checked by
 `main`'s run after the merge. `security` passing is reported as verified by CI.>
 ```
 

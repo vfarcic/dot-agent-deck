@@ -238,9 +238,10 @@ struct RenovateManager {
 /// datasource, compiled. Found by what they read rather than by position in the
 /// array, and required to number exactly `expected`, so adding another manager
 /// for the same package goes red here instead of leaving a test comparing the
-/// guard against part of what Renovate reads. pnpm has one (issue #1319); the
-/// Rust toolchain, read as package `rustc`, has two — the workflows and
-/// Cargo.toml's `rust-version` (issue #1478).
+/// guard against part of what Renovate reads. pnpm has one (issue #1319), and
+/// so does cargo-nextest (issue #2800); the Rust toolchain, read as package
+/// `rustc`, has two — the workflows and Cargo.toml's `rust-version` (issue
+/// #1478).
 fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateManager> {
     let text = fs::read_to_string(repo_root().join("renovate.json")).expect("read renovate.json");
     let config: serde_json::Value =
@@ -255,8 +256,13 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
         managers.len(),
         expected,
         "renovate.json must carry exactly {expected} customManager(s) reading {dep_name} \
-         from the devbox datasource (issues #1319, #1478)"
+         from the devbox datasource (issues #1319, #1478, #2800)"
     );
+    for manager in &managers {
+        if let Err(why) = reads_versions_as_devbox_does(manager) {
+            panic!("the {dep_name} customManager: {why}");
+        }
+    }
     managers
         .into_iter()
         .map(|manager| {
@@ -289,6 +295,68 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
             }
         })
         .collect()
+}
+
+/// A devbox-datasource customManager must read its bare `X.Y.Z` as the exact
+/// version, as the devbox manager reads devbox.json's half of the same pin:
+/// it sets no `versioningTemplate`, inheriting the datasource's `devbox`
+/// versioning, or sets `devbox` itself. An override such as `cargo` reads
+/// `0.9.151` as the range `^0.9.151` (issue #2566), which leaves the extracted
+/// sites and the group unchanged while the two halves no longer mean the same
+/// version, so neither the site comparisons nor the grouping replay sees it.
+///
+/// A `(?<versioning>…)` capture in a matchString would set the versioning per
+/// match just as an override does, so it is refused too. The other route, a
+/// packageRule setting `versioning`, is checked by
+/// `renovate_automerge_lanes::each_toolchain_moves_in_one_pr`, which replays
+/// the rules for both halves of each pin.
+fn reads_versions_as_devbox_does(manager: &serde_json::Value) -> Result<(), String> {
+    let captures_versioning = manager["matchStrings"].as_array().is_some_and(|ss| {
+        ss.iter()
+            .any(|s| s.as_str().is_some_and(|s| s.contains("(?<versioning>")))
+    });
+    if captures_versioning {
+        return Err(
+            "captures `versioning` in a matchString, so a match can choose a \
+                    versioning other than the devbox one devbox.json's half is read with \
+                    (issues #2566, #2800)"
+                .to_string(),
+        );
+    }
+    match manager.get("versioningTemplate") {
+        None => Ok(()),
+        Some(v) if v == "devbox" => Ok(()),
+        Some(other) => Err(format!(
+            "sets `versioningTemplate: {other}`, so it does not read its pin as the exact \
+             version devbox.json's half is read as; drop the override to inherit the devbox \
+             datasource's `devbox` versioning (issues #2566, #2800)"
+        )),
+    }
+}
+
+/// Scenario: A devbox-datasource manager that inherits or names `devbox`
+/// versioning passes, and one overridden to `cargo` or `semver`, or capturing
+/// `versioning` from the file, is refused, so a versioning regression cannot
+/// hide behind unchanged sites.
+#[test]
+fn a_devbox_manager_with_another_versioning_is_refused() {
+    let with = |v: serde_json::Value| -> serde_json::Value {
+        let mut m =
+            serde_json::json!({"datasourceTemplate": "devbox", "depNameTemplate": "cargo-nextest"});
+        if !v.is_null() {
+            m["versioningTemplate"] = v;
+        }
+        m
+    };
+    assert!(reads_versions_as_devbox_does(&with(serde_json::Value::Null)).is_ok());
+    assert!(reads_versions_as_devbox_does(&with("devbox".into())).is_ok());
+    assert!(reads_versions_as_devbox_does(&with("cargo".into())).is_err());
+    assert!(reads_versions_as_devbox_does(&with("semver".into())).is_err());
+    let mut capturing = with(serde_json::Value::Null);
+    capturing["matchStrings"] = serde_json::json!([
+        "tool:\\s*cargo-nextest@(?<currentValue>\\d+\\.\\d+\\.\\d+)(?<versioning>\\S*)"
+    ]);
+    assert!(reads_versions_as_devbox_does(&capturing).is_err());
 }
 
 /// What `managers` extract under `root`, as `<file>:<line> <version>` — the
@@ -340,8 +408,8 @@ fn renovate_pnpm_sites(root: &Path) -> Vec<String> {
 }
 
 /// What `scripts/check-pin-lockstep.sh <mode>` reports under `root`, for
-/// `--pnpm-sites` or `--toolchain-sites`: the sites it reads, sorted, and its
-/// `!ERR` lines for the ones it rejects.
+/// `--pnpm-sites`, `--toolchain-sites` or `--nextest-sites`: the sites it
+/// reads, sorted, and its `!ERR` lines for the ones it rejects.
 fn guard_sites(mode: &str, root: &Path) -> (Vec<String>, Vec<String>) {
     let out = Command::new("bash")
         .arg(script())
@@ -660,35 +728,54 @@ fn renovate_ages_both_halves_of_each_opencode_pin_alike() {
     }
 }
 
-/// Issue #2566: under the `crate` datasource's default `cargo` versioning a
-/// bare `0.9.149` is the requirement `^0.9.149`, which every later 0.9.x
-/// satisfies, so the workflows' nextest manager offered no update. It must
-/// read the pin as an exact version.
+/// What renovate.json's cargo-nextest customManager extracts under `root`.
+fn renovate_nextest_sites(root: &Path) -> Vec<String> {
+    renovate_sites(&renovate_devbox_managers("cargo-nextest", 1), root)
+}
+
+/// Issue #2800, cargo-nextest's copy of the pnpm and toolchain tests above.
+/// The workflows' `tool: cargo-nextest@` pins are read from the devbox
+/// datasource and grouped with devbox.json's cargo-nextest, so one PR moves
+/// both halves; a pin the guard compares and the regex misses is one that
+/// grouped PR would leave behind, failing the lockstep check on the PR meant to
+/// satisfy it. This runs the matchString out of renovate.json over the real
+/// workflows and requires exactly the sites, lines and versions the guard
+/// reads, with nothing rejected. It replaces #2566's check that the manager
+/// read crates.io with `semver` versioning: the devbox datasource's own
+/// versioning reads the bare pin as the exact version it is.
 #[test]
-fn renovate_reads_the_workflow_nextest_pin_as_an_exact_version() {
-    let config = read_json("renovate.json");
-    let managers: Vec<&serde_json::Value> = config["customManagers"]
-        .as_array()
-        .expect("customManagers")
-        .iter()
-        .filter(|m| m["depNameTemplate"] == "cargo-nextest" && m["datasourceTemplate"] == "crate")
-        .collect();
-    let [manager] = managers[..] else {
-        panic!(
-            "renovate.json must carry exactly one crate-datasource cargo-nextest manager, found {}",
-            managers.len()
-        );
-    };
+fn renovate_reads_exactly_the_nextest_sites_the_guard_finds() {
+    if !bash_present() {
+        eprintln!("SKIP: the pin-lockstep guard needs `bash` on PATH");
+        return;
+    }
+    let root = repo_root();
+    let (guard, errors) = guard_sites("--nextest-sites", &root);
+    assert!(
+        errors.is_empty(),
+        "scripts/check-pin-lockstep.sh rejects a cargo-nextest site in .github/workflows/:\n{}",
+        errors.join("\n")
+    );
+    assert!(
+        !guard.is_empty(),
+        "the guard found no `tool: cargo-nextest@` site at all, so this comparison \
+         would pass vacuously"
+    );
     assert_eq!(
-        manager["versioningTemplate"], "semver",
-        "the workflows' cargo-nextest manager must use semver versioning; under cargo's a \
-         bare X.Y.Z is a caret requirement and no 0.9.x bump is ever offered (issue #2566)"
+        renovate_nextest_sites(&root),
+        guard,
+        "renovate.json's cargo-nextest customManager and scripts/check-pin-lockstep.sh \
+         disagree about which cargo-nextest pins exist in .github/workflows/ (left: \
+         what Renovate extracts, right: what the guard reads). A site only the guard \
+         reads is one the grouped cargo-nextest PR never bumps (issue #2800)."
     );
 }
 
-/// Issue #2568: the same gap as #2566, for every other custom manager that
-/// reads the `crate` datasource (tauri-driver, cross) or takes its datasource
-/// from the file it reads, which for cargo-shear and cargo-mutants is `crate`.
+/// Issue #2568: the gap #2566 found in the workflows' cargo-nextest manager
+/// while it read crates.io, for every custom manager that reads the `crate`
+/// datasource (tauri-driver, cross) or takes its datasource from the file it
+/// reads, which for cargo-shear and cargo-mutants is `crate`. (cargo-nextest
+/// reads the devbox datasource since issue #2800.)
 /// Each must read its pin as an exact version, so a manager added later in
 /// either shape is held to it too.
 #[test]
@@ -711,7 +798,7 @@ fn renovate_reads_every_crate_custom_pin_as_an_exact_version() {
     let crate_managers: Vec<&serde_json::Value> =
         managers.iter().filter(|m| can_read_crate(m)).collect();
     let names: Vec<String> = crate_managers.iter().map(|m| label(m)).collect();
-    for expected in ["cargo-nextest", "tauri-driver", "cross"] {
+    for expected in ["tauri-driver", "cross"] {
         assert!(
             names.iter().any(|n| n == expected),
             "expected a crate-datasource custom manager for {expected}, found {names:?}; \

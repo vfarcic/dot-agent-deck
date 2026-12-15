@@ -78,7 +78,26 @@ pub const CLI_MANIFEST: &str = "checksums.txt";
 
 /// The release's checksum manifest for the desktop assets (`release.yml`'s
 /// "Generate desktop checksums" step).
-pub const DESKTOP_MANIFEST: &str = "checksums-desktop-alpha.txt";
+///
+/// Until issue #2833 the desktop assets and this manifest carried `-alpha` in
+/// their names, and a desktop app installed before then still asks every newer
+/// release for those names. `release.yml` keeps publishing byte-identical
+/// copies under them, with a manifest of their own, until the overlap that
+/// `docs/develop/self-upgrade.md` describes ends. This build never asks for
+/// them: it only ever upgrades to a release newer than itself, and every such
+/// release carries the names here.
+pub const DESKTOP_MANIFEST: &str = "checksums-desktop.txt";
+
+/// The checksum manifest that lists `asset`: [`DESKTOP_MANIFEST`] for a
+/// desktop asset ([`Platform::desktop_asset`]), [`CLI_MANIFEST`] for every
+/// other release asset.
+pub fn manifest_for(asset: &str) -> &'static str {
+    if asset.starts_with("dot-agent-deck-desktop-") {
+        DESKTOP_MANIFEST
+    } else {
+        CLI_MANIFEST
+    }
+}
 
 /// The Debian package the desktop `.deb` installs (Tauri derives it from
 /// `productName` in `desktop/src-tauri/tauri.conf.json`; `docs/installation.md`

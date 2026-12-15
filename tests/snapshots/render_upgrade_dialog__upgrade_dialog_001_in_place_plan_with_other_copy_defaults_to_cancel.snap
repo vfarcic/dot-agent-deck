@@ -13,8 +13,8 @@ expression: text
   │                                                                                                                  │  
   │ DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)                                             │  
   │ Installed from the DOT Deck `.deb` (package `agent-deck`).                                                       │  
-  │ Upgrading downloads `dot-agent-deck-desktop-alpha-linux-amd64.deb` from release v0.47.0 and checks it. The       │  
-  │ command to install it, which checks the checksum again before `sudo`, is shown once the download is verified.    │  
+  │ Upgrading downloads `dot-agent-deck-desktop-linux-amd64.deb` from release v0.47.0 and checks it. The command to  │  
+  │ install it, which checks the checksum again before `sudo`, is shown once the download is verified.               │  
   │ Its checksum is checked against the release's checksum file. Build provenance will NOT be checked: the GitHub    │  
   │ CLI (`gh`) is not installed.                                                                                     │  
   │                                                                                                                  │  
