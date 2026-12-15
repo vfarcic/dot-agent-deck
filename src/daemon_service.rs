@@ -1708,7 +1708,6 @@ mod tests {
         };
         for expected in [
             "<LogonType>InteractiveToken</LogonType>",
-            "<RunLevel>LeastPrivilege</RunLevel>",
             "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
             "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
             "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
@@ -1721,6 +1720,19 @@ mod tests {
                 "the registered task lacks {expected}:\n{registered}"
             );
         }
+
+        // `LeastPrivilege` is Task Scheduler's default run level, which it
+        // leaves out when it writes the definition back (measured on the
+        // `build-windows` runner); what must never appear is elevation.
+        assert!(
+            !registered.contains("HighestAvailable"),
+            "the registered task runs elevated:\n{registered}"
+        );
+        assert!(
+            !registered.contains("<RunLevel>")
+                || registered.contains("<RunLevel>LeastPrivilege</RunLevel>"),
+            "{registered}"
+        );
 
         for step in task_uninstall_steps(true, &name) {
             let out = schtasks(&step).unwrap();
