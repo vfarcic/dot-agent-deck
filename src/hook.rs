@@ -3403,6 +3403,54 @@ pub fn send_and_await_reply(json: &str) -> SocketReply {
     request_from_socket_inner(json, Some(DELEGATE_REPLY_TIMEOUT))
 }
 
+/// Issue #929 (review on PR #2778, F7): the budget for a `delegate`'s reply
+/// from a daemon that advertises
+/// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`]. Such a daemon
+/// starts an on-demand instance for each worker role a delegate names before
+/// it answers — a number written to disk and an agent spawned and registered
+/// per role — and then waits for the posts as before
+/// ([`crate::state::handle_attested_delegate`]), so [`DELEGATE_REPLY_TIMEOUT`]
+/// can run out on a healthy daemon. 60 s covers several starts on a loaded
+/// machine. A delegate that still gets no answer is reported as unconfirmed,
+/// not as a success: the daemon is known to answer this verb, so silence is
+/// not an older daemon's.
+pub const ON_DEMAND_DELEGATE_REPLY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
+/// [`send_and_await_reply`], bounded by [`ON_DEMAND_DELEGATE_REPLY_TIMEOUT`],
+/// with the [`NoReplyKind`] behind a [`SocketReply::NoReply`] when there is
+/// one.
+///
+/// Review (PR #2778, CI on `0eedb6b9`): the caller reports an unanswered
+/// delegate in words that must match what happened. A daemon that closed the
+/// connection at once without writing a byte did not "fail to answer within
+/// 60 seconds", and against a daemon whose capability probe learned nothing
+/// that close is the older daemon's shape, which keeps the legacy silent
+/// success.
+pub fn send_and_await_on_demand_delegate_reply(json: &str) -> (SocketReply, Option<NoReplyKind>) {
+    let (reply, cause) = request_from_socket_at_detailed(
+        &client_socket_path(),
+        json,
+        Some(ON_DEMAND_DELEGATE_REPLY_TIMEOUT),
+    );
+    (reply, cause.map(|cause| cause.kind()))
+}
+
+/// Why a request got [`SocketReply::NoReply`], cut along what a caller may
+/// say about it. Every kind is still "may have been delivered": none of them
+/// licenses a resend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoReplyKind {
+    /// The request went out in full and the daemon closed the connection
+    /// without writing a single byte.
+    ClosedWithoutReply,
+    /// The reply budget ran out before a reply line completed.
+    TimedOut,
+    /// The exchange broke: the request write broke partway, a read failed, or
+    /// the reply was not UTF-8.
+    Broken,
+}
+
 /// Issue #868: `pane restart`'s own CLI round-trip budget —
 /// [`DELEGATE_REPLY_TIMEOUT`] (5s) is smaller than what the respawn spends
 /// inside the daemon on a HEALTHY one (`AGENT_TERMINATE_GRACE` +
@@ -3553,6 +3601,15 @@ pub const GATED_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs
 /// The longest line [`send_gated`] reads.
 const GATED_MAX_LINE: usize = 64 * 1024;
 
+/// Issue #929 (audit A3): the longest answer to an `instance list` or
+/// `instance close` the CLI reads. A list names every open instance of an
+/// orchestration, and the deck sets no limit on how many there are, so
+/// [`GATED_MAX_LINE`] could cut one short; the daemon refuses a list longer
+/// than this with [`crate::state::on_demand::instance_code::REPLY_TOO_LARGE`]
+/// rather than send a line the CLI would not read. 1 MiB holds thousands of
+/// instances under ordinary role names, more agents than one machine runs.
+pub const INSTANCE_REPLY_MAX_LINE: usize = 1024 * 1024;
+
 /// PRD #1666 part 3, round 5 (plan D1): ask the daemon, on one connection,
 /// whether it serves a verb (`question`), and send `mutation` on the same
 /// connection only when `confirms` accepts the answer. It never reconnects,
@@ -3582,6 +3639,29 @@ pub fn send_gated_at(
     confirms: impl Fn(&str) -> Result<(), Option<(String, String)>>,
     question_wait: std::time::Duration,
     reply_wait: std::time::Duration,
+) -> Gated {
+    send_gated_at_within(
+        path,
+        question,
+        mutation,
+        confirms,
+        question_wait,
+        reply_wait,
+        GATED_MAX_LINE,
+    )
+}
+
+/// [`send_gated_at`] reading an answer of at most `reply_max_line` bytes
+/// rather than [`GATED_MAX_LINE`], for a verb whose answer is a list
+/// (issue #929's `instance list`, [`INSTANCE_REPLY_MAX_LINE`]).
+pub fn send_gated_at_within(
+    path: &std::path::Path,
+    question: &str,
+    mutation: &str,
+    confirms: impl Fn(&str) -> Result<(), Option<(String, String)>>,
+    question_wait: std::time::Duration,
+    reply_wait: std::time::Duration,
+    reply_max_line: usize,
 ) -> Gated {
     let not_confirmed = |why| Gated::NotConfirmed { refusal: None, why };
     // Each wait is a deadline for its whole exchange, not a timeout per read
@@ -3627,7 +3707,7 @@ pub fn send_gated_at(
     {
         return Gated::Unconfirmed("the report could not be written whole");
     }
-    match read_gated_line(&mut client, reply_deadline) {
+    match read_gated_line_within(&mut client, reply_deadline, reply_max_line) {
         Ok(Some(line)) => Gated::Reply(line),
         Ok(None) => Gated::Unconfirmed("the daemon closed the connection with no answer"),
         Err(_) => Gated::Unconfirmed("no answer within the wait"),
@@ -3740,6 +3820,15 @@ fn read_gated_line(
     client: &mut crate::platform::ipc::IpcClient,
     deadline: std::time::Instant,
 ) -> std::io::Result<Option<String>> {
+    read_gated_line_within(client, deadline, GATED_MAX_LINE)
+}
+
+/// [`read_gated_line`] for a line of at most `max_line` bytes.
+fn read_gated_line_within(
+    client: &mut crate::platform::ipc::IpcClient,
+    deadline: std::time::Instant,
+    max_line: usize,
+) -> std::io::Result<Option<String>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -3757,7 +3846,7 @@ fn read_gated_line(
                     std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8")
                 });
             }
-            _ if line.len() >= GATED_MAX_LINE => {
+            _ if line.len() >= max_line => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "the line is too long",
@@ -3853,6 +3942,49 @@ pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
         };
     };
     send_gated(&question, &mutation, confirms_fleet_view)
+}
+
+/// Issue #929: whether a capabilities answer confirms
+/// [`crate::event::ON_DEMAND_INSTANCES`], by equality. A refusal of the
+/// question comes back with its code and message.
+pub fn confirms_on_demand_instances(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.on_demand_instances == Some(crate::event::ON_DEMAND_INSTANCES) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// Issue #929: send `instance list` or `instance close`, only on a connection
+/// whose capabilities answer named [`crate::event::ON_DEMAND_INSTANCES`], so
+/// an older daemon is never sent it and the CLI can say to replace it.
+pub fn send_instance_request(request: &crate::event::InstanceRequest) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: request.pane_id.clone(),
+            token: request.token.clone(),
+        });
+    let mutation = crate::event::DaemonMessage::Instance(request.clone());
+    let (Ok(question), Ok(mutation)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(&mutation),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated_at_within(
+        &client_socket_path(),
+        &question,
+        &mutation,
+        confirms_on_demand_instances,
+        GATED_QUESTION_WAIT,
+        GATED_REPLY_WAIT,
+        INSTANCE_REPLY_MAX_LINE,
+    )
 }
 
 /// Issue #1784: whether a capabilities answer confirms
@@ -4502,6 +4634,17 @@ enum NoReplyCause {
     PartialWrite { written: usize, total: usize },
     /// The request went out in full and no reply line came back.
     Read(ReplyReadError),
+}
+
+impl NoReplyCause {
+    fn kind(&self) -> NoReplyKind {
+        match self {
+            Self::Read(ReplyReadError::ClosedWithoutReply) => NoReplyKind::ClosedWithoutReply,
+            Self::Read(ReplyReadError::DeadlineExpired) => NoReplyKind::TimedOut,
+            Self::Read(ReplyReadError::Io(_) | ReplyReadError::InvalidUtf8)
+            | Self::PartialWrite { .. } => NoReplyKind::Broken,
+        }
+    }
 }
 
 impl std::fmt::Display for NoReplyCause {

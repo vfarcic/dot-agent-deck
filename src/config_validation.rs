@@ -599,6 +599,7 @@ mod tests {
     fn make_orchestration(name: &str, roles: Vec<OrchestrationRoleConfig>) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles,
         }
@@ -607,6 +608,7 @@ mod tests {
     fn make_orch_config(orchestrations: Vec<OrchestrationConfig>) -> ProjectConfig {
         ProjectConfig {
             legacy_modes_declared: false,
+            unnamed_orchestrations: Vec::new(),
             orchestrations,
             worker_response_timeout_minutes:
                 crate::project_config::DEFAULT_WORKER_RESPONSE_TIMEOUT_MINUTES,
@@ -1392,6 +1394,7 @@ description = "Does worker tasks"
         OrchestrationConfig {
             name: name.to_string(),
             default,
+            on_demand: false,
             roles: vec![make_role("orchestrator", true), make_role("worker", false)],
         }
     }
@@ -1470,6 +1473,7 @@ description = "Does worker tasks"
             OrchestrationConfig {
                 name: "placeholder".to_string(),
                 default: true,
+                on_demand: false,
                 roles: vec![],
             },
             declaring("real", false),

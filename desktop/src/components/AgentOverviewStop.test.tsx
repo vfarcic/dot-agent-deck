@@ -2,9 +2,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
 import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
-import { StopRefusedError } from "../lib/actionError";
+import { StopRefusedError, UnsavedWorkError } from "../lib/actionError";
+import { STOP_ANYWAY } from "../lib/agentWork";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
 import { AgentOverview, agentKey } from "./AgentOverview";
+import { dispatchVoiceAction, VOICE_ACTIONS } from "../lib/voiceActions";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 /**
  * PRD #1223 U4 — closing what the New agent flow creates, from the overview:
@@ -73,6 +77,136 @@ it("substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark 
   view.rerender(<AgentOverview runtime={runtime(vi.fn(), mixed("43"))} onNavigate={vi.fn()} />);
   expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "42" })}`)).toBeNull();
   check("43");
+});
+
+describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
+  function instances(): DeckFleet {
+    return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
+      ...deck,
+      agents: [
+        role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0),
+        { ...role(FIXTURE_REMOTE_DAEMON_ID, "first", "reviewer-1", 1), status: "idle" as const, daemonStatus: "idle" as const },
+        role(FIXTURE_REMOTE_DAEMON_ID, "second", "reviewer-2", 1),
+      ],
+    }));
+  }
+
+  /// Scenario: The daemon lists the orchestrator and two reviewer instances sharing the declared reviewer's role index. The orchestration view shows both by name, including the first's Idle status, and a later listing without reviewer-1 removes only its row.
+  it("shows both instance names and removes a closed instance without a declared-role slot", () => {
+    const fleet = instances();
+    const runAction = vi.fn();
+    const view = render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} />);
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "orch")).toHaveTextContent("orchestrator");
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "first")).toHaveTextContent("reviewer-1");
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "first")).toHaveTextContent(/idle/i);
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "second")).toHaveTextContent("reviewer-2");
+    expect(screen.queryByText("reviewer", { exact: true })).toBeNull();
+    expect(screen.queryByText("coder", { exact: true })).toBeNull();
+    const remaining = fleet.map((deck) => ({ ...deck, agents: deck.agents.filter((agent) => agent.id !== "first") }));
+    view.rerender(<AgentOverview runtime={runtime(runAction, remaining)} onNavigate={vi.fn()} />);
+    expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "first" })}`)).toBeNull();
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "second")).toHaveTextContent("reviewer-2");
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "orch")).toHaveTextContent("orchestrator");
+  });
+
+  /// Scenario: The daemon lists reviewer-10 before reviewer-2 and reports that reviewer-3 and reviewer-4 crashed while reviewer-2 still runs. The view orders the live instances by number and shows a crashed row for each of reviewer-3 and reviewer-4, though they share reviewer-2's role index.
+  it("orders sibling instances by number and shows every crashed instance beside a live one", () => {
+    const fleet = instances().map((deck) => ({
+      ...deck,
+      agents: [deck.agents[0], role(FIXTURE_REMOTE_DAEMON_ID, "tenth", "reviewer-10", 1), deck.agents[2]],
+      endedRoles: ["reviewer-4", "reviewer-3"].map((roleName, n) => ({ paneId: `pane-dead-${n}`, agentId: `dead-${n}`, roleIndex: 1, roleName, orchestrationId: "orc-loop", orchestrationName: "loop", reason: "exited with status 1", headline: "", lastOutput: [] })),
+    }));
+    render(<AgentOverview runtime={runtime(vi.fn(), fleet)} onNavigate={vi.fn()} />);
+    const names = screen.getAllByRole("row").map((r) => r.textContent ?? "").filter((text) => /reviewer-\d+/.test(text)).map((text) => /reviewer-\d+/.exec(text)![0]);
+    expect(names).toEqual(["reviewer-2", "reviewer-10", "reviewer-3", "reviewer-4"]);
+    expect(screen.getAllByTestId("overview-ended-role")).toHaveLength(2);
+  });
+
+  /// Scenario: Close reviewer-2 using its orchestration row or the existing stop-agent voice action. Both open a confirmation naming that instance, send nothing until Close agent is pressed, and then stop only reviewer-2 on its own daemon.
+  it.each(["button", "voice"] as const)("closes only the chosen instance through %s", async (via) => {
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
+    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
+    render(<AgentOverview runtime={runtime(runAction, instances())} onNavigate={vi.fn()} voiceChannel={channel as never} />);
+    if (via === "button") {
+      fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "second")).getByTestId("overview-stop-agent"));
+    } else {
+      expect(VOICE_ACTIONS.confirmStopAgent.voice).toBe(true);
+      const source = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
+      const command = source.split(/^\[\[commands\]\]\s*$/m).find((chunk) => /^id\s*=\s*"stop_agent"/m.test(chunk));
+      expect(command).toMatch(/^invoke\s*=\s*"confirmStopAgent"/m);
+      expect(command).toMatch(/kind\s*=\s*"agent_ref"/);
+      act(() => {
+        expect(dispatchVoiceAction("confirmStopAgent", { ...channel.current, navigate: vi.fn(), closeAgentView: vi.fn(), reportRefused: vi.fn() }, { deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "second", from: "overview", incarnation: "listed-process-a" })).toBe(true);
+      });
+    }
+    expect(confirmation()).toHaveTextContent("reviewer-2");
+    expect(runAction).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close agent" })));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "second", incarnation: "listed-process-a" });
+    expect(confirmation()).toBeNull();
+  });
+});
+
+describe("closing an on-demand instance asks the TUI's question (issue #929)", () => {
+  /** An orchestrator, an instance and a DECLARED role named like one, on the remote deck. */
+  function onDemandFleet(): DeckFleet {
+    const tabOf = (agent: AgentSession, onDemandInstance?: boolean): AgentSession => ({ ...agent, tab: { ...agent.tab, ...(onDemandInstance ? { onDemandInstance } : {}) } as AgentSession["tab"] });
+    return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
+      ...deck,
+      agents: [
+        tabOf(role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0)),
+        tabOf(role(FIXTURE_REMOTE_DAEMON_ID, "instance", "reviewer-2", 1), true),
+        tabOf(role(FIXTURE_REMOTE_DAEMON_ID, "declared", "tester-1", 2)),
+      ],
+    }));
+  }
+  const askToClose = (id: string, fleet = onDemandFleet()) => {
+    render(<AgentOverview runtime={runtime(vi.fn(), fleet)} onNavigate={vi.fn()} />);
+    fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, id)).getByTestId("overview-stop-agent"));
+    return confirmation()!;
+  };
+
+  /// Scenario: Press Close on reviewer-2, which the daemon lists as an on-demand instance. The dialog asks "Close this instance only?", names reviewer-2, says the rest of the orchestration keeps running, and does not say a role goes missing.
+  it("asks to close this instance only and says the rest keeps running", () => {
+    const dialog = askToClose("instance");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
+    expect(dialog).toHaveTextContent("Close agent stops only reviewer-2; the rest of demo-project-orchestrator-1 keeps running.");
+    expect(dialog).not.toHaveTextContent("one role short");
+    expect(within(dialog).getByRole("button", { name: "Close agent" })).toHaveClass("leads");
+  });
+
+  /// Scenario: Press Close agent on reviewer-2, an on-demand instance in Substrate whose work does not come back. The question that follows keeps the instance's title, names what is lost and offers Stop anyway, which sends the same close discarding that work.
+  it("keeps the instance's question when its work does not come back", async () => {
+    const fleet = onDemandFleet().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.id === "instance" ? { ...agent, placement: "Substrate" } : agent)) }));
+    const runAction = vi.fn(async (action: Parameters<DeckRuntimeState["runAction"]>[0]): Promise<DeckActionResult> => {
+      if (action.type === "stop_agent" && action.work === "save") throw new UnsavedWorkError(["Its last commit."], ["instance"]);
+      return { ok: true };
+    });
+    render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} />);
+    fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "instance")).getByTestId("overview-stop-agent"));
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close agent" })));
+    const asked = await waitFor(() => { const dialog = confirmation()!; within(dialog).getByRole("button", { name: STOP_ANYWAY }); return dialog; });
+    expect(within(asked).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
+    expect(asked).toHaveTextContent("Its last commit.");
+    await act(async () => fireEvent.click(within(asked).getByRole("button", { name: STOP_ANYWAY })));
+    expect(runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "stop_agent", agentId: "instance", work: "discard", discard: ["instance"] }));
+  });
+
+  /// Scenario: Press Close on tester-1, a declared role whose name only looks like an instance's. The dialog keeps the declared role's words: its own name in the title, and the orchestration left one role short.
+  it("still says one role short for a declared role named like an instance", () => {
+    const dialog = askToClose("declared");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close tester-1\?$/);
+    expect(dialog).toHaveTextContent("Close agent stops only tester-1, leaving demo-project-orchestrator-1 one role short; its other roles keep running.");
+  });
+
+  /// Scenario: The deck reports no orchestration id, so only Close agent is offered. The instance's dialog still asks the instance question and says the rest keeps running.
+  it("says the same when the deck reports no orchestration id", () => {
+    const fleet = onDemandFleet().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => ({ ...agent, tab: { ...agent.tab, orchestrationId: undefined } as AgentSession["tab"] })) }));
+    const dialog = askToClose("instance", fleet);
+    expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
+    expect(dialog).toHaveTextContent("This closes only this instance; the rest of the orchestration keeps running.");
+    expect(dialog).not.toHaveTextContent("one role short");
+  });
 });
 
 describe("desktop/config-gen/002: generating configuration from an agent", () => {

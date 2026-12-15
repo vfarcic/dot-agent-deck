@@ -58,6 +58,11 @@ pub enum TabError {
     /// could run them a second time.
     #[error("Pane error after {started} of its roles started or may have started: {source}")]
     PartlyStarted { started: usize, source: PaneError },
+    /// Issue #929: an `on_demand` orchestration refused before any role
+    /// started, because the daemon does not support on-demand orchestrations
+    /// (or could not be asked). Carries the sentence the user reads.
+    #[error("{0}")]
+    OnDemandUnsupported(String),
 }
 
 impl TabError {
@@ -200,6 +205,12 @@ pub enum Tab {
         /// project (`agent_pty::is_own_context_path`). Left `None`, the tab
         /// re-arms with no task and the TUI says so (issue #1395).
         context_path: Option<std::path::PathBuf>,
+        /// Issue #929 (review R4): the role names of the slots this tab added
+        /// for on-demand instances, so a slot is known to be an instance
+        /// from how it was added, not guessed from its name: a declared role
+        /// named `reviewer-1` is a declared role. A closed instance's slot is
+        /// removed from the tab with its name ([`TabManager::forget_closed_panes`]).
+        instance_names: Vec<String>,
         /// PRD #82: whether [`Self::Orchestration::context_path`] came from the
         /// daemon's record of this orchestration's start role, which means the
         /// daemon records a context file for it and, when it advertises
@@ -656,6 +667,12 @@ impl TabManager {
         // start role is started whatever this says.
         start_roles: Option<&[bool]>,
     ) -> Result<(usize, Vec<String>), TabError> {
+        // Issue #929: an on-demand orchestration opens only against a daemon
+        // that starts its workers on delegate; an older one would start none
+        // of them, so the open is refused before any role starts.
+        self.pane_controller
+            .require_on_demand_orchestration(config.on_demand)
+            .map_err(TabError::OnDemandUnsupported)?;
         let mut role_pane_ids: Vec<String> = Vec::with_capacity(config.roles.len());
         let (spawn_rows, spawn_cols) = spawn_dims;
 
@@ -740,7 +757,11 @@ impl TabManager {
             .iter()
             .enumerate()
             .filter(|(role_index, _)| {
+                // Issue #929: an `on_demand` worker starts later, when the
+                // daemon is handed a task for it, so this is the one place
+                // that can refuse a daemon that would run it on its own machine.
                 *role_index == orch_idx
+                    || config.on_demand
                     || start_roles
                         .is_none_or(|start| start.get(*role_index).copied().unwrap_or(true))
             })
@@ -756,9 +777,13 @@ impl TabManager {
         for (role_index, role) in config.roles.iter().enumerate() {
             // Issue #929: a role the restored snapshot did not record as running
             // keeps its card, as a dead slot named by this tab's identity, and
-            // starts no process. The start role always starts.
+            // starts no process. The start role always starts. In an
+            // `on_demand` orchestration it is the only role started at open: a
+            // delegate starts each worker.
             let start_this_role = role_index == orch_idx
-                || start_roles.is_none_or(|start| start.get(role_index).copied().unwrap_or(true));
+                || (!config.on_demand
+                    && start_roles
+                        .is_none_or(|start| start.get(role_index).copied().unwrap_or(true)));
             if !start_this_role {
                 role_pane_ids.push(crate::ui::dead_slot_pane_id(
                     &crate::state::OrchestrationIdentity {
@@ -906,6 +931,7 @@ impl TabManager {
             // Issue #1233: set by the caller that published the context
             // (`set_orchestration_context_path`), which knows the file.
             context_path: None,
+            instance_names: Vec::new(),
             context_recorded_by_daemon: false,
         });
 
@@ -1167,6 +1193,7 @@ impl TabManager {
             // Set afterwards from the daemon's record of the start role, when it
             // has one (`set_orchestration_context_path`, issue #1395).
             context_path: None,
+            instance_names: Vec::new(),
             context_recorded_by_daemon: false,
         });
 
@@ -1289,6 +1316,17 @@ impl TabManager {
             *start_role_index += 1;
         }
         Ok((role_index, true))
+    }
+
+    /// Issue #929 (review R4): record that the slot named `name` in
+    /// orchestration tab `tab_index` holds an on-demand instance, because the
+    /// caller added it as one ([`crate::ui::on_demand_instance_role`]).
+    pub fn mark_instance_slot(&mut self, tab_index: usize, name: &str) {
+        if let Some(Tab::Orchestration { instance_names, .. }) = self.tabs.get_mut(tab_index)
+            && !instance_names.iter().any(|instance| instance == name)
+        {
+            instance_names.push(name.to_string());
+        }
     }
 
     /// PRD #1223: the synthetic DEAD-SLOT pane id currently standing in for the
@@ -1543,8 +1581,37 @@ impl TabManager {
                 role_pane_ids,
                 role_statuses,
                 focused_role_pane_id,
+                config,
+                start_role_index,
+                instance_names,
                 ..
             } => {
+                // Issue #929 (review R6): a closed on-demand instance does not
+                // come back in its slot — the next delegate starts a new one
+                // under a new number — so its slot leaves the tab, rather
+                // than stay as a dead slot that counts toward the role-index
+                // cap for as long as the tab is open.
+                let mut slot = 0;
+                while slot < role_pane_ids.len() {
+                    let is_closed_instance = gone.contains(role_pane_ids[slot].as_str())
+                        && config
+                            .roles
+                            .get(slot)
+                            .is_some_and(|role| instance_names.contains(&role.name));
+                    if !is_closed_instance || slot == *start_role_index {
+                        slot += 1;
+                        continue;
+                    }
+                    let name = config.roles.remove(slot).name;
+                    instance_names.retain(|instance| *instance != name);
+                    role_pane_ids.remove(slot);
+                    if slot < role_statuses.len() {
+                        role_statuses.remove(slot);
+                    }
+                    if slot < *start_role_index {
+                        *start_role_index -= 1;
+                    }
+                }
                 for (slot, id) in role_pane_ids.iter_mut().enumerate() {
                     if gone.contains(id.as_str()) {
                         id.clear();
@@ -1592,8 +1659,20 @@ impl TabManager {
             Tab::Dashboard { .. } => false,
         })?;
         self.forget_closed_panes(index, &[pane_id.to_string()]);
-        let (has_live_pane, dead_slot_pane_ids) = match &self.tabs[index] {
-            Tab::Orchestration { role_pane_ids, .. } => (
+        Some(self.remove_tab_if_no_live_pane(index))
+    }
+
+    /// Remove the orchestration tab at `index` when it holds no live pane at
+    /// all — every role slot empty or a synthetic dead slot — with
+    /// `close_tab`'s active-index rule, as
+    /// [`Self::forget_externally_closed_pane`] does once it has struck a pane.
+    /// A tab with a live pane, and a Dashboard tab, are kept. Issue #929
+    /// (review on PR #2778, "Reconnect can leave an empty team tab"): also
+    /// what the resync runs on a tab it built only from dead slots once none
+    /// of the instances it was built for attached.
+    pub fn remove_tab_if_no_live_pane(&mut self, index: usize) -> ExternalPaneClose {
+        let (has_live_pane, dead_slot_pane_ids) = match self.tabs.get(index) {
+            Some(Tab::Orchestration { role_pane_ids, .. }) => (
                 role_pane_ids
                     .iter()
                     .any(|id| !id.is_empty() && !crate::ui::is_dead_slot_pane_id(id)),
@@ -1603,14 +1682,14 @@ impl TabManager {
                     .cloned()
                     .collect(),
             ),
-            Tab::Dashboard { .. } => (true, Vec::new()),
+            Some(Tab::Dashboard { .. }) | None => (true, Vec::new()),
         };
         if has_live_pane {
-            return Some(ExternalPaneClose {
+            return ExternalPaneClose {
                 tab_removed: false,
                 was_active: index == self.active_index,
                 dead_slot_pane_ids: Vec::new(),
-            });
+            };
         }
         let was_active = index == self.active_index;
         self.tabs.remove(index);
@@ -1622,11 +1701,11 @@ impl TabManager {
         } else if self.active_index == index {
             self.active_index = 0;
         }
-        Some(ExternalPaneClose {
+        ExternalPaneClose {
             tab_removed: true,
             was_active,
             dead_slot_pane_ids,
-        })
+        }
     }
 
     /// Collect every live pane ID owned by an orchestration tab — the panes
@@ -1757,6 +1836,8 @@ mod tests {
         /// Whether a call [`Self::fail_from`] fails reports that its start
         /// may have run ([`PaneError::MayHaveStarted`]).
         fail_may_have_started: Mutex<bool>,
+        /// The places each `preflight_role_placement` call asked about.
+        preflights: Mutex<Vec<Vec<crate::daemon_protocol::RunsIn>>>,
     }
 
     impl MockPaneController {
@@ -1769,6 +1850,7 @@ mod tests {
                 seeds: Mutex::new(Vec::new()),
                 fail_from: Mutex::new(None),
                 fail_may_have_started: Mutex::new(false),
+                preflights: Mutex::new(Vec::new()),
             }
         }
 
@@ -1782,6 +1864,16 @@ mod tests {
     }
 
     impl PaneController for MockPaneController {
+        fn preflight_role_placement(
+            &self,
+            runs_in: &[crate::daemon_protocol::RunsIn],
+        ) -> Result<(), PaneError> {
+            self.preflights.lock().unwrap().push(runs_in.to_vec());
+            Ok(())
+        }
+        fn require_on_demand_orchestration(&self, _on_demand: bool) -> Result<(), String> {
+            Ok(())
+        }
         fn create_pane(
             &self,
             _command: Option<&str>,
@@ -1862,6 +1954,7 @@ mod tests {
     fn orch_config(name: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -1889,6 +1982,35 @@ mod tests {
                     env_passthrough: Vec::new(),
                 },
             ],
+        }
+    }
+
+    /// PRD #2662 M3 and issue #929: opening an on-demand orchestration asks
+    /// whether the daemon can place every role, its worker included, although
+    /// that worker starts only on a delegate and the restored snapshot did not
+    /// record it running: the daemon starts it without asking this client. An
+    /// ordinary one asks only about the roles it starts.
+    #[test]
+    fn an_on_demand_open_checks_the_placement_of_workers_it_does_not_start() {
+        use crate::daemon_protocol::RunsIn::{Local, Substrate};
+        for (on_demand, asked) in [(true, vec![Local, Substrate]), (false, vec![Local])] {
+            let panes = Arc::new(MockPaneController::new());
+            let mut tabs = TabManager::new(panes.clone());
+            let mut config = orch_config("team");
+            config.on_demand = on_demand;
+            config.roles[1].runs_in = Substrate;
+            tabs.open_orchestration_tab_restoring(
+                &config,
+                "/work",
+                None,
+                None,
+                (24, 80),
+                None,
+                &[true, false],
+            )
+            .expect("opens");
+            assert_eq!(*panes.preflights.lock().unwrap(), [asked]);
+            assert_eq!(panes.memberships.lock().unwrap().len(), 1);
         }
     }
 
@@ -1941,6 +2063,7 @@ mod tests {
             let mut tm = TabManager::new(pc.clone());
             let config = OrchestrationConfig {
                 default: false,
+                on_demand: false,
                 name: "seat".to_string(),
                 roles,
             };
@@ -2002,6 +2125,7 @@ mod tests {
         };
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "seat".to_string(),
             roles: vec![role("coder"), role("orchestrator")],
         };
@@ -2058,6 +2182,7 @@ mod tests {
         let mut tm = TabManager::new(pc.clone());
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "seat".to_string(),
             roles: vec![role("coder", "echo coder"), role("orchestrator", "pi")],
         };
@@ -2271,6 +2396,69 @@ mod tests {
             None,
             "the Dashboard"
         );
+    }
+
+    /// Issue #929 (review R6): a closed on-demand instance's slot leaves the
+    /// tab with its name, keeping the role vectors aligned and the start role
+    /// in place, so a long-lived tab that opens and closes instances one at a
+    /// time never reaches the role-index cap. A declared role's closed slot
+    /// stays, as before.
+    #[test]
+    fn a_closed_instance_slot_leaves_the_tab() {
+        let pc = Arc::new(MockPaneController::new());
+        let mut tm = TabManager::new(pc);
+        let mut config = orch_config("team");
+        config.on_demand = true;
+        let (idx, _) = tm
+            .open_orchestration_tab_with_existing_role_panes(
+                &config,
+                "/work",
+                vec![Some("lead".into()), Some("coder".into())],
+                None,
+                None,
+            )
+            .expect("open the tab");
+        let instance = |n: usize| OrchestrationRoleConfig {
+            name: format!("coder-{n}"),
+            ..config.roles[1].clone()
+        };
+        for n in 1..=crate::agent_pty::ORCHESTRATION_ROLE_INDEX_MAX + 10 {
+            let (slot, grew) = tm
+                .add_role_to_existing_orchestration(
+                    idx,
+                    instance(n),
+                    format!("pane-{n}"),
+                    &config.roles,
+                )
+                .unwrap_or_else(|e| panic!("instance {n} must fit: {e:?}"));
+            assert!(grew);
+            assert_eq!(slot, 2);
+            tm.mark_instance_slot(idx, &format!("coder-{n}"));
+            let kept = tm.forget_externally_closed_pane(&format!("pane-{n}"));
+            assert!(kept.is_some_and(|close| !close.tab_removed));
+        }
+        let Some(Tab::Orchestration {
+            role_pane_ids,
+            role_statuses,
+            config: tab_config,
+            start_role_index,
+            instance_names,
+            ..
+        }) = tm.tabs().get(idx)
+        else {
+            panic!("the orchestration tab");
+        };
+        assert_eq!(role_pane_ids, &["lead", "coder"]);
+        assert_eq!(role_statuses.len(), 2);
+        assert_eq!(tab_config.roles.len(), 2);
+        assert_eq!(*start_role_index, 0);
+        assert!(instance_names.is_empty());
+        // A declared role's slot stays when its pane closes.
+        tm.forget_externally_closed_pane("coder");
+        let Some(Tab::Orchestration { role_pane_ids, .. }) = tm.tabs().get(idx) else {
+            panic!("the orchestration tab");
+        };
+        assert_eq!(role_pane_ids, &["lead", ""]);
     }
 
     /// PRD #1223: a pane another client stopped is struck from its tab without
@@ -2605,6 +2793,7 @@ mod tests {
             zoomed: false,
             orchestration_id: None,
             context_path: None,
+            instance_names: Vec::new(),
             context_recorded_by_daemon: false,
         };
         let idx = crate::ui::sync_and_derive_selection(&mut orch, None, filtered, None);
@@ -2639,6 +2828,7 @@ mod tests {
             zoomed: false,
             orchestration_id: None,
             context_path: None,
+            instance_names: Vec::new(),
             context_recorded_by_daemon: false,
         };
         assert_eq!(
@@ -2722,6 +2912,7 @@ mod tests {
     fn orch_config_4(name: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {

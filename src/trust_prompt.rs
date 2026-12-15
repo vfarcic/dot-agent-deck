@@ -788,6 +788,7 @@ mod tests {
     fn orchestration(coder_command: &str) -> OrchestrationConfig {
         OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "team".to_string(),
             roles: vec![role("orchestrator", "cat"), role("coder", coder_command)],
         }

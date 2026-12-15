@@ -150,6 +150,7 @@ fn serve(op: &str) -> AttachResponse {
                     start: true,
                     runs_in: Default::default(),
                 }],
+                on_demand: false,
             },
             dot_agent_deck::daemon_protocol::PrepareSpelling::Orchestration,
         ),

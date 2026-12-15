@@ -89,6 +89,13 @@ pub struct HydratedPane {
     /// PRD #2662 M2: where the agent runs when that is not the daemon's
     /// machine ([`crate::agent_pty::AgentRecord::placement`]).
     pub placement: Option<crate::agent_pty::PlacementView>,
+    /// Issue #929 (review on PR #2778, F8): the daemon lists this agent among
+    /// its on-demand instances
+    /// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]), so
+    /// hydration gives it a slot of its own whether or not this client can
+    /// read the project's config file. `false` from an older daemon, which
+    /// lists none.
+    pub on_demand_instance: bool,
 }
 
 /// Commands the per-pane I/O task drains from `input_rx`. `Input` carries
@@ -2702,10 +2709,14 @@ impl EmbeddedPaneController {
         // timeout the listing is reported as failed (the user can reconnect)
         // and a debug line makes the cause observable.
         let list_client = client.clone();
-        let (records, incarnation) = match runtime.block_on(async move {
+        let (records, incarnation, instance_agents) = match runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
         }) {
-            Ok(Ok(listing)) => (listing.records, listing.incarnation),
+            Ok(Ok(listing)) => (
+                listing.records,
+                listing.incarnation,
+                listing.on_demand_instance_agents,
+            ),
             Ok(Err(e)) => {
                 tracing::debug!(
                     error = %e,
@@ -2884,6 +2895,7 @@ impl EmbeddedPaneController {
                 parser_rows,
                 parser_cols,
             );
+            let on_demand_instance = instance_agents.contains(&agent_id);
             hydrated.push(HydratedPane {
                 pane_id,
                 agent_id,
@@ -2899,6 +2911,7 @@ impl EmbeddedPaneController {
                 incarnation: attached_on,
                 restore_warning: record.restore_warning.clone(),
                 placement: record.placement.clone(),
+                on_demand_instance,
             });
         }
         Some(hydrated)
@@ -5945,6 +5958,39 @@ impl PaneController for EmbeddedPaneController {
         // agent that is not coming.
         let removed = self.panes.lock().unwrap().remove(pane_id);
         removed.is_some()
+    }
+
+    /// Issue #929: asked of the daemon this controller attaches to, through
+    /// its capability handshake (cached per endpoint), and only for an
+    /// on-demand orchestration: an ordinary one opens exactly as before,
+    /// without a round trip. A daemon that cannot be asked in time refuses
+    /// the open too, since nothing then says it would start the workers.
+    fn require_on_demand_orchestration(&self, on_demand: bool) -> Result<(), String> {
+        if !on_demand {
+            return Ok(());
+        }
+        let client = self.client.clone();
+        match self.runtime.block_on(async move {
+            tokio::time::timeout(TRUST_REQUEST_TIMEOUT, client.capabilities()).await
+        }) {
+            Ok(Ok(capabilities)) => {
+                capabilities
+                    .require_on_demand_orchestration(true)
+                    .map_err(|e| match e {
+                        ClientError::Server(message) => message,
+                        other => other.to_string(),
+                    })
+            }
+            Ok(Err(e)) => Err(format!(
+                "could not ask the daemon whether it supports on-demand orchestrations ({e}); \
+                 nothing was started"
+            )),
+            Err(_) => Err(format!(
+                "the daemon did not say within {}s whether it supports on-demand \
+                 orchestrations; nothing was started",
+                TRUST_REQUEST_TIMEOUT.as_secs()
+            )),
+        }
     }
 
     fn create_pane_with_options(

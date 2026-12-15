@@ -3560,7 +3560,7 @@ fn assert_cross_build_action(text: &str) {
     };
     let build_at = find("cross build --release --target \"$TARGET\"");
     let verify_at = find(
-        "scripts/verify-baked-version.sh\" \"target/$TARGET/release/dot-agent-deck\" \"$DAD_VERSION\"",
+        "scripts/verify-baked-version.sh\" \"target/$TARGET/release/dot-agent-deck\" \"$DAD_VERSION\" \"$(git rev-parse HEAD)\"",
     );
     let build = &all_steps[build_at];
     for required in [
@@ -3679,10 +3679,13 @@ fn the_cross_build_step_guard_rejects_action_mutations() {
     }
 }
 
-/// Scenario: Runs `verify-baked-version.sh` against fixture binaries and checks
-/// it passes one that contains the version, and fails one that does not, a
-/// missing binary, and an empty version (which `grep -F` would otherwise match
-/// against anything).
+/// Scenario: Runs `verify-baked-version.sh` against fixture binaries laid out
+/// like a real artifact's rodata and checks it passes ones whose build id is
+/// the version followed by the built commit's sha, and fails one without the
+/// version, ones whose real version only contains the expected one (a `git
+/// describe` prerelease fallback, `0.52.2` inside `0.52.20`, a prerelease named
+/// like a build-id suffix), one with no commit in its build id, a missing
+/// binary, an empty version and a commit that is not a full sha.
 #[cfg(unix)]
 #[test]
 fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
@@ -3697,39 +3700,111 @@ fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
-    let with = dir.path().join("with");
-    let without = dir.path().join("without");
-    fs::write(
-        &with,
-        b"\x7fELF\x00rodata 0.0.0-crossbuild-check.42 more\x00",
-    )
-    .expect("fixture");
-    fs::write(&without, b"\x7fELF\x00rodata 0.52.2 more\x00").expect("fixture");
+    // Rust string literals carry no terminator, so rodata packs the version
+    // flush against its neighbours. These fixtures copy that layout from the
+    // v0.52.2 aarch64 artifact, where the version appeared as
+    // `confirmed0.52.2RestartDaemon` and the build id as
+    // `semver0.52.2-g1db3548dot-agent-deck-desktop`.
+    let fixture = |name: &str, version: &str, build_id_suffix: &str| {
+        let path = dir.path().join(name);
+        let body = format!(
+            "\x7fELF\x00confirmed{version}RestartDaemon\x00semver{version}-{build_id_suffix}dot-agent-deck-desktop\x00"
+        );
+        fs::write(&path, body).expect("fixture");
+        path
+    };
+    let commit = "1db3548c0ffee0123456789abcdef0123456789a";
+    let version = "0.0.0-crossbuild-check.42";
+    let with = fixture("with", version, "g1db3548");
+    let with_longer_sha = fixture("with-longer-sha", version, "g1db3548c0");
+    let with_dirty = fixture("with-dirty", version, "g1db3548-dirty");
+    let without = fixture("without", "0.52.2", "g1db3548");
+    // Issue #2826: a release whose DAD_VERSION did not reach the container
+    // falls back to `git describe`. A previous tag that merely extends the
+    // expected version used to pass a substring match; one whose prerelease is
+    // named like a build-id suffix passed a match on the suffix's shape.
+    let prerelease_fallback = fixture("prerelease-fallback", "0.52.2-rc.1", "g1db3548");
+    let longer_patch = fixture("longer-patch", "0.52.20", "g1db3548");
+    let sha_named_prerelease = fixture("sha-named-prerelease", "0.52.2-gdeadbee", "g1db3548");
+    let unknown_named_prerelease =
+        fixture("unknown-named-prerelease", "0.52.2-unknown", "g1db3548");
+    // No git in the build container: the version may be right, but nothing
+    // ties the binary to the commit, so the check refuses it.
+    let no_commit = fixture("no-commit", version, "unknown");
     let script = repo_root().join(VERIFY_BAKED_VERSION);
-    let run = |bin: &Path, version: &str| {
+    let run = |bin: &Path, version: &str, commit: &str| {
         Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail"])
             .arg(&script)
             .arg(bin)
             .arg(version)
+            .arg(commit)
             .output()
             .expect("run verify-baked-version.sh")
     };
-    let version = "0.0.0-crossbuild-check.42";
 
-    let ok = run(&with, version);
-    assert!(
-        ok.status.success(),
-        "a binary carrying the version must pass: {}",
-        String::from_utf8_lossy(&ok.stdout)
-    );
-    let absent = dir.path().join("absent");
-    for (label, bin, v) in [
-        ("binary without the version", without.as_path(), version),
-        ("missing binary", absent.as_path(), version),
-        ("empty version", with.as_path(), ""),
+    for (label, bin) in [
+        ("a `-g<sha>` build id", &with),
+        ("a build id with a longer short sha", &with_longer_sha),
+        ("a `-dirty` build id", &with_dirty),
     ] {
-        let out = run(bin, v);
+        let ok = run(bin, version, commit);
+        assert!(
+            ok.status.success(),
+            "a binary carrying the version in {label} must pass: {}",
+            String::from_utf8_lossy(&ok.stdout)
+        );
+    }
+    let absent = dir.path().join("absent");
+    for (label, bin, v, c) in [
+        (
+            "binary without the version",
+            without.as_path(),
+            version,
+            commit,
+        ),
+        (
+            "binary built as a prerelease of the version",
+            prerelease_fallback.as_path(),
+            "0.52.2",
+            commit,
+        ),
+        (
+            "binary whose version extends the expected one",
+            longer_patch.as_path(),
+            "0.52.2",
+            commit,
+        ),
+        (
+            "binary built as a prerelease named like a `-g<sha>` suffix",
+            sha_named_prerelease.as_path(),
+            "0.52.2",
+            commit,
+        ),
+        (
+            "binary built as a prerelease named `-unknown`",
+            unknown_named_prerelease.as_path(),
+            "0.52.2",
+            commit,
+        ),
+        (
+            "binary whose build id carries no commit",
+            no_commit.as_path(),
+            version,
+            commit,
+        ),
+        (
+            "binary built from another commit",
+            with.as_path(),
+            version,
+            "deadbee00000000000000000000000000000000a",
+        ),
+        ("missing binary", absent.as_path(), version, commit),
+        ("empty version", with.as_path(), "", commit),
+        ("empty commit", with.as_path(), version, ""),
+        ("abbreviated commit", with.as_path(), version, "1db3548"),
+    ] {
+        let out = run(bin, v, c);
         assert!(
             !out.status.success(),
             "{label} must fail the check:\n{}",

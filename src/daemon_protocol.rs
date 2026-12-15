@@ -1374,6 +1374,19 @@ pub const CAP_AGENT_CARDS_CATALOG_EDIT: &str = "agent-cards-catalog-edit";
 /// arm is not `#[cfg]`-gated.
 pub const CAP_AGENT_OPENED: &str = "agent-opened";
 
+/// Capability string for issue #929's on-demand orchestrations
+/// (`on_demand = true` in `.dot-agent-deck.toml`): this daemon starts a new
+/// instance of a role (`<role>-<N>`) for each `delegate --to <role>` from such
+/// an orchestration, so a client may open one starting only its orchestrator.
+/// No request carries it: the mode is read from the project config, which an
+/// older daemon parses without the key, so it would neither start a worker on
+/// delegate nor refuse. Every client open path therefore checks this with
+/// [`crate::daemon_client::DaemonCapabilities::require_on_demand_orchestration`]
+/// and refuses, telling the user to upgrade the daemon, rather than falling
+/// back to starting every role. Additive: no [`PROTOCOL_VERSION`] bump.
+/// Advertised on every platform.
+pub const CAP_ON_DEMAND_ORCHESTRATION: &str = "on-demand-orchestration";
+
 /// Capability string for PRD #2557's fleet view:
 /// [`AttachRequest::ListFleetViews`], [`AttachRequest::RequestFleetView`] and
 /// [`AttachRequest::FleetControl`]. Each is withheld by its
@@ -1844,7 +1857,9 @@ fn invalid_client_id_message() -> String {
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
 /// arms is `#[cfg]`-gated. PRD #2662 M2's [`CAP_SUBSTRATE_AGENTS`] is on the
-/// Unix list only: the remote backend is `cfg(unix)`.
+/// Unix list only: the remote backend is `cfg(unix)`. Issue #929's
+/// [`CAP_ON_DEMAND_ORCHESTRATION`] is on both lists: the delegate path that
+/// starts an instance is not `#[cfg]`-gated.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1905,6 +1920,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_SUBSTRATE_NETWORK,
     CAP_SUBSTRATE_WORK,
     CAP_SUBSTRATE_SETUP,
+    CAP_ON_DEMAND_ORCHESTRATION,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1951,6 +1967,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TYPED_PRESSES,
     CAP_SUBSTRATE_SETTINGS,
     CAP_VIEWER_SHOWN,
+    CAP_ON_DEMAND_ORCHESTRATION,
 ];
 
 // ---------------------------------------------------------------------------
@@ -5447,6 +5464,17 @@ pub struct AttachResponse {
     /// `None` and shows what it showed before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_roles: Option<Vec<crate::ended_role::EndedRole>>,
+    /// Issue #929: the ids of the listed agents that are on-demand instances
+    /// ([`crate::state::AppState::on_demand_instance_agents`]), populated on
+    /// the [`AttachRequest::ListAgents`] reply to a person's client. Reported
+    /// rather than left to the client to read from the name, because a
+    /// declared role may be named like an instance (`reviewer-1`).
+    ///
+    /// Additive and optional, so no [`PROTOCOL_VERSION`] bump: an older client
+    /// ignores the key. `None` is a daemon with no open instance, or one that
+    /// predates on-demand orchestrations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_demand_instance_agents: Option<Vec<String>>,
     /// Issue #1637: the agents whose hooks run a `dot-agent-deck` older than
     /// this daemon (or that this deck could not install hooks for, issue
     /// #1157), with what to do about each. Set on the [`AttachRequest::Hello`]
@@ -7548,7 +7576,8 @@ struct RolePlace {
 ///
 /// Fails closed (audit H3): a config that exists but cannot be read or parsed
 /// is an `Err`, and so (re-audit H3 remainder) is a config that declares no
-/// such orchestration, or no such role in it: the start names a role the
+/// such orchestration, or no such role in it (an on-demand instance is placed
+/// as the role it is an instance of): the start names a role the
 /// config has, at least in part, stopped describing, and is refused rather
 /// than run here.
 ///
@@ -7590,12 +7619,7 @@ fn configured_role_config(membership: &TabMembership) -> Result<RolePlace, Strin
         ));
     }
     let (orchestration, role) = declared
-        .find_map(|o| {
-            o.roles
-                .iter()
-                .find(|r| r.name == *role_name)
-                .map(|r| (o, r))
-        })
+        .find_map(|o| crate::state::on_demand::role_started_as(o, role_name).map(|role| (o, role)))
         .ok_or_else(|| {
             format!("the project config's orchestration {name:?} declares no role {role_name:?}")
         })?;
@@ -8406,13 +8430,21 @@ pub(crate) async fn rearm_orchestrator(
         .await;
         return None;
     }
+    // Issue #929: the open instances of an on-demand orchestration go with
+    // its role, so one the orchestrator forgot is in front of it again.
+    let mut prompt = published.prompt;
+    if let Some(instances) =
+        crate::state::on_demand::orchestrator_remit_instances(state, registry, &rearm.pane_id).await
+    {
+        prompt.push_str(&instances);
+    }
     let resp = post_message_as(
         "orchestrator-rearm",
         registry,
         &rearm.pane_id,
         Some(rearm.agent_id.as_str()),
         ORCHESTRATOR_REMIT_SUBJECT.to_string(),
-        published.prompt,
+        prompt,
         None,
         crate::inbox_hub::PostOrigin::OrchestratorRemit,
     );
@@ -9820,7 +9852,15 @@ async fn handle_connection(
             // them. Read under its own short guard rather than inside the join
             // loop above — it is one snapshot of the whole map, not a per-record
             // lookup.
-            let orchestration_roles = state.read().await.live_orchestration_roles(&registry);
+            // Issue #929: which of the listed agents are on-demand instances,
+            // under the same guard.
+            let (orchestration_roles, instances) = {
+                let guard = state.read().await;
+                (
+                    guard.live_orchestration_roles(&registry),
+                    guard.on_demand_instance_agents(&records),
+                )
+            };
             // Issue #856: the binary name each record reports, resolved from
             // THIS daemon's `agent_registry`. After the live join above, not
             // before — `attach_cli_names` reads the identity the reply carries
@@ -9845,6 +9885,7 @@ async fn handle_connection(
             resp.orchestration_roles = Some(orchestration_roles);
             // Issue #1965: the roles the live records above no longer list.
             resp.ended_roles = Some(registry.ended_roles());
+            resp.on_demand_instance_agents = (!instances.is_empty()).then_some(instances);
             // Issue #887: the client's only observable of the schedule seed the
             // daemon's project list draws on. See `AttachResponse::schedule_revision`.
             resp.schedule_revision = Some(scheduler.revision());
@@ -10925,6 +10966,24 @@ async fn handle_connection(
                     // broadcast, and one that does not see it registers and
                     // announces nothing — it would re-create a role and a card
                     // for a pane already closed.
+                    // Issue #929 (review R1): a client that starts an
+                    // on-demand instance again under its name (a saved
+                    // session reopened) has it adopted as the instance it is
+                    // as it is registered; the config is read before the
+                    // guard is taken.
+                    let instance_names = match orchestration_meta.as_ref() {
+                        Some(meta) => {
+                            crate::state::on_demand::instance_role_names_for(
+                                meta.orchestration_cwd
+                                    .as_deref()
+                                    .or(cwd_for_state.as_deref()),
+                                &meta.name,
+                                &meta.role_name,
+                            )
+                            .await
+                        }
+                        None => None,
+                    };
                     registry.before_role_registration().await;
                     {
                         let mut state = state.write().await;
@@ -10955,6 +11014,9 @@ async fn handle_connection(
                                     identity.clone(),
                                     cwd_for_state.as_deref(),
                                 );
+                                if let Some(names) = instance_names.as_ref() {
+                                    state.adopt_restored_instances(&identity, names);
+                                }
                                 // Issue #697: outside cards the registration
                                 // dropped leave every attached client's view too.
                                 state.announce_unproven_evictions(&event_tx);
@@ -12608,10 +12670,23 @@ async fn handle_connection(
             pane_id,
             expected_agent_id,
             subject,
-            body,
+            mut body,
             spill_path,
             origin,
         } => {
+            // Issue #929: a client's role message to an on-demand
+            // orchestration's orchestrator carries its open instances, as the
+            // daemon's own re-arm does. A spilled body is the client's whole
+            // text already saved elsewhere, so it is left as it is.
+            if origin == crate::inbox_hub::PostOrigin::OrchestratorRemit
+                && spill_path.is_none()
+                && let Some(instances) = crate::state::on_demand::orchestrator_remit_instances(
+                    &state, &registry, &pane_id,
+                )
+                .await
+            {
+                body.push_str(&instances);
+            }
             let resp = post_message(
                 &registry,
                 &pane_id,
@@ -14060,7 +14135,7 @@ async fn handle_subscribe_events_with_snapshot(
 ) -> io::Result<()> {
     let guard = Arc::clone(state).read_owned().await;
     let registry_for_snapshot = Arc::clone(registry);
-    let (rx, mut records, notices) = tokio::task::spawn_blocking(move || {
+    let (rx, mut records, notices, instances) = tokio::task::spawn_blocking(move || {
         let registry = registry_for_snapshot;
         let (rx, records) = registry.inbox().with_summaries(|summarize| {
             let rx = event_tx.subscribe();
@@ -14070,7 +14145,11 @@ async fn handle_subscribe_events_with_snapshot(
             crate::agent_pty::attach_inbox_summaries_from(&mut records, summarize);
             (rx, records)
         });
-        (rx, records, guard.hook_binaries.notices())
+        // Issue #929 (review, PR #2778): which of the listed agents are
+        // on-demand instances, as the `ListAgents` reply says, so a client
+        // recovering from a stream gap gives each its own card.
+        let instances = guard.on_demand_instance_agents(&records);
+        (rx, records, guard.hook_binaries.notices(), instances)
     })
     .await
     .map_err(io::Error::other)?;
@@ -14087,6 +14166,7 @@ async fn handle_subscribe_events_with_snapshot(
     // and after the `AppState` guard went with the blocking task above.
     crate::agent_pty::attach_project_config_exists(&mut records).await;
     let mut resp = AttachResponse::agent_records(records);
+    resp.on_demand_instance_agents = (!instances.is_empty()).then_some(instances);
     // Issue #1637: read under the same guard as the receiver, so a notice
     // change is either in this reply or on the stream.
     resp.hook_binary_notices = Some(notices);
@@ -15082,6 +15162,48 @@ mod tests {
     }
     use spec::spec;
 
+    /// PRD #2662 M3 and issue #929: an on-demand instance is placed as the
+    /// role it is an instance of. A name that is no instance of a worker, and
+    /// an instance's name in an orchestration that is not on-demand, is still
+    /// a role the config does not declare.
+    #[test]
+    fn an_on_demand_instance_is_placed_as_its_declared_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let placed = |role: &str| {
+            configured_role_config(&TabMembership::Orchestration {
+                name: "team".into(),
+                role_index: 1,
+                role_name: role.into(),
+                is_start_role: false,
+                orchestration_cwd: Some(dir.path().display().to_string()),
+                display_title: None,
+                orchestration_id: Some("orch-instance-placement".into()),
+            })
+            .map(|place| place.runs_in)
+        };
+        let write = |on_demand: bool| {
+            std::fs::write(
+                dir.path().join(".dot-agent-deck.toml"),
+                format!(
+                    "[[orchestrations]]\nname='team'\non_demand={on_demand}\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\nruns_in='substrate'\ncommand='sh'\n[[orchestrations.roles]]\nname='worker-1'\ncommand='sh'\n"
+                ),
+            )
+            .unwrap();
+        };
+        write(true);
+        assert_eq!(placed("worker-2"), Ok(RunsIn::Substrate));
+        assert_eq!(
+            placed("worker-1"),
+            Ok(RunsIn::Local),
+            "a declared role is itself, however it is named"
+        );
+        for not_declared in ["worker-02", "worker-0", "orchestrator-1", "tester-1"] {
+            assert!(placed(not_declared).is_err(), "{not_declared}");
+        }
+        write(false);
+        assert!(placed("worker-2").is_err(), "not on-demand");
+    }
+
     /// `substrate/placement/004`: a role's placement is read fail-closed and
     /// held to the client's expected one (audit H3).
     ///
@@ -16066,6 +16188,7 @@ mod tests {
         let cwd = tmp.path().to_string_lossy().to_string();
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "loop".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -20847,6 +20970,7 @@ mod tests {
                 "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md \
                      for your role."
                     .into(),
+            on_demand: false,
         }
     }
 

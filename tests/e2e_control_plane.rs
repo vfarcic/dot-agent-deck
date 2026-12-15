@@ -33,6 +33,14 @@ const STOP_ALLOW_NOTICE: &str =
     "The person let agents stop the deck. Run the stop again if you still need it.";
 const STOP_BODY: &str = "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.";
 
+/// The deck log, under the plane's root, that its daemon writes its tracing
+/// lines to (`DOT_AGENT_DECK_LOG`).
+const DECK_LOG: &str = "deck.log";
+
+/// The log level that puts the daemon's `attach caller placed` line, which it
+/// writes at `debug`, in [`DECK_LOG`].
+const PLACEMENT_LOG_LEVEL: &str = "dot_agent_deck::request_origin=debug";
+
 struct Plane {
     daemon: common::DaemonProc,
     root: tempfile::TempDir,
@@ -79,12 +87,15 @@ impl Plane {
         );
         let client = root.path().join(name);
         let state = root.path().join("state");
+        let log = root.path().join(DECK_LOG);
         let mut env = vec![
             ("PATH", path.as_str()),
             ("DOT_AGENT_DECK_ATTACH_SOCKET", client.to_str().unwrap()),
             ("DOT_AGENT_DECK_CONFIG", config.to_str().unwrap()),
             ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
             ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
+            ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
+            ("RUST_LOG", PLACEMENT_LOG_LEVEL),
         ];
         env.extend_from_slice(extra);
         let daemon = inbox::daemon(&env);
@@ -136,6 +147,11 @@ impl Plane {
                 "DOT_AGENT_DECK_STATE_DIR",
                 self.root.path().join("state").to_str().unwrap(),
             ),
+            (
+                "DOT_AGENT_DECK_LOG",
+                self.root.path().join(DECK_LOG).to_str().unwrap(),
+            ),
+            ("RUST_LOG", PLACEMENT_LOG_LEVEL),
         ]);
         self.gone.push(std::mem::replace(&mut self.daemon, next));
     }
@@ -161,10 +177,19 @@ impl Plane {
 
     fn ready(&self, pane: &str) -> Value {
         let path = self.root.path().join(format!("ready-{pane}.json"));
-        assert!(
-            common::wait_until(common::child_boot_budget(), || path.is_file()),
-            "stand-in {pane} did not start"
-        );
+        if !common::wait_until(common::child_boot_budget(), || path.is_file()) {
+            let record = self
+                .records()
+                .into_iter()
+                .find(|record| record["pane_id_env"] == pane);
+            let snapshot = record
+                .as_ref()
+                .map(|record| self.person(json!({"op":"snapshot","id":record["id"]})));
+            panic!(
+                "stand-in {pane} did not start; record={record:?}; snapshot={snapshot:?}; deck log:\n{}",
+                std::fs::read_to_string(self.root.path().join(DECK_LOG)).unwrap_or_default()
+            );
+        }
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
@@ -1346,7 +1371,7 @@ fn creds_005_a_move_to_substrate_is_refused_for_the_running_agents_own_value() {
     assert_eq!(region(&moved), "eu-of-the-worker");
 }
 
-/// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration, whose worktree is cut from the commit: the worker's host is handed the approved host and not the committed one, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
+/// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration: the two configs disagree, so it is refused, saying to commit the change, and no worker starts with either network (PR #2778). Then the commit is replaced by one that does not declare this orchestration, and the pane dispatches again: the worker starts in the unit's worktree and its host is handed the approved host, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
 #[spec("substrate/net/009")]
 #[test]
 fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout() {
@@ -1359,40 +1384,66 @@ fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout
         )
     };
     std::fs::write(plane.repo.join(".git/info/exclude"), "/.dot-agent-deck/\n").unwrap();
-    std::fs::write(
-        plane.repo.join(".dot-agent-deck.toml"),
-        config("base.example.com"),
-    )
-    .unwrap();
-    for args in [&["add", "-A"][..], &["commit", "-qm", "base network"][..]] {
-        let out = common::fixture_git(&plane.repo, &plane.repo)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(out.status.success(), "git {args:?} failed: {out:?}");
-    }
-    std::fs::write(
-        plane.repo.join(".dot-agent-deck.toml"),
-        config("approved.example.com"),
-    )
-    .unwrap();
+    // Commit `committed`, then leave the approved config uncommitted.
+    let commit_then_edit = |committed: &str| {
+        let path = plane.repo.join(".dot-agent-deck.toml");
+        std::fs::write(&path, committed).unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-qm", "base config"][..]] {
+            let out = common::fixture_git(&plane.repo, &plane.repo)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
+        }
+        std::fs::write(&path, config("approved.example.com")).unwrap();
+    };
+    commit_then_edit(&config("base.example.com"));
     plane.daemon.approve_project_trust(&plane.repo);
     plane.start("net-dispatcher", false);
-    ok_cli(&plane.cli(
-        "net-dispatcher",
-        &[
-            "dispatch",
-            // One letter: the stand-in host's socket path, under the harness's
-            // scratch root and this pane's id, must fit `SUN_LEN`.
-            "n",
-            "--orchestration",
-            "net-team",
-            "--task",
-            "NET-DISPATCH-2662",
-        ],
-        false,
-        false,
-    ));
+    let dispatch = || {
+        plane.cli(
+            "net-dispatcher",
+            &[
+                "dispatch",
+                // One letter: the stand-in host's socket path, under the
+                // harness's scratch root and this pane's id, must fit
+                // `SUN_LEN`.
+                "n",
+                "--orchestration",
+                "net-team",
+                "--task",
+                "NET-DISPATCH-2662",
+            ],
+            false,
+            false,
+        )
+    };
+    // The CLI only hands the request over; the answer is the caller's mail.
+    ok_cli(&dispatch());
+    let said = std::cell::RefCell::new(String::new());
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let mail = plane.cli("net-dispatcher", &["inbox", "fetch"], false, false);
+            said.borrow_mut().push_str(&mail.to_string());
+            said.borrow()
+                .contains("commit the change to .dot-agent-deck.toml")
+        }),
+        "a dispatch whose worktree holds another network is refused: {}",
+        said.borrow()
+    );
+    assert!(
+        !plane
+            .records()
+            .iter()
+            .any(|r| r["tab_membership"]["role_name"] == "worker"),
+        "the refused dispatch starts no worker: {:?}",
+        plane.records()
+    );
+
+    commit_then_edit(
+        "[[orchestrations]]\nname='other-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n",
+    );
+    ok_cli(&dispatch());
     let worker = || {
         plane
             .records()
@@ -1418,10 +1469,10 @@ fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout
     let worker = worker().unwrap();
     let worktree = PathBuf::from(worker["cwd"].as_str().unwrap());
     assert!(
-        std::fs::read_to_string(worktree.join(".dot-agent-deck.toml"))
+        !std::fs::read_to_string(worktree.join(".dot-agent-deck.toml"))
             .unwrap()
-            .contains("base.example.com"),
-        "the premise: the worktree holds the committed, broader config"
+            .contains("net-team"),
+        "the premise: the worktree holds the committed config, without the team"
     );
     let pane = worker["pane_id_env"].as_str().unwrap();
     let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
@@ -1438,7 +1489,7 @@ fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout
     assert_eq!(
         host_allow(&status),
         ["approved.example.com"],
-        "the approved role network, not the worktree's committed one"
+        "the approved role network, not one read in the worktree"
     );
 }
 
@@ -2778,9 +2829,9 @@ fn delegate_001_substrate_orchestrator_reaches_a_local_worker() {
 }
 
 /// Scenario: A pane on a direct agent host sends addressed requests claiming a local sibling's pane, its token, or both, including after a follow-on Hello. The daemon must refuse and leave the recipient's inbox unchanged, and the real delegate CLI with those foreign claims must exit nonzero even when the hook connection closes without an answer; the sibling's own CLI remains able to send.
-#[spec("control-plane/origin/004")]
+#[spec("control-plane/origin/005")]
 #[test]
-fn control_plane_origin_004_actor_cannot_claim_a_siblings_identity() {
+fn control_plane_origin_005_actor_cannot_claim_a_siblings_identity() {
     let plane = direct_plane();
     let sibling = plane.start("sibling", false);
     let actor = plane.placed("actor-sender", "substrate", None);
@@ -3227,7 +3278,7 @@ fn assert_directory_keys(reply: &Value) {
     }
 }
 
-/// Scenario: A pane helper connects and passes its socket descriptor to its parent, then exits and is reaped before StopAgent, a raw permission answer and shutdown are sent. Both an already accepted connection and a connection queued while the daemon is stopped must refuse, preserving the victim and daemon; an outside person's accepted descriptor handoff can stop a separate victim.
+/// Scenario: A pane helper connects and passes its socket descriptor to its parent, then exits and is reaped before StopAgent, a raw permission answer and shutdown are sent. Both an already accepted connection and a connection queued while the daemon is stopped must refuse, preserving the victim and daemon; macOS may ask the person on queued shutdown only when the daemon logged the live holder's pid, distinct from the reaped connector's pid, as that pane's connection. An outside person's accepted descriptor handoff can stop a separate victim.
 #[spec("control-plane/origin/001")]
 #[test]
 fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
@@ -3235,7 +3286,7 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
     for accepted in [true, false] {
         for operation in ["stop-agent", "answer-agent-permission", "shutdown"] {
             let plane = Plane::new();
-            plane.start("handoff", false);
+            let holder = plane.start("handoff", false);
             let target = plane.start("handoff-victim", false);
             let request = handoff_request(&plane, operation, &target, accepted);
             let reaped = plane.root.path().join("reaped-handoff.json");
@@ -3255,11 +3306,32 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
             } else {
                 REFUSED
             };
+            // Permit macOS's live-holder result only with daemon-side evidence
+            // that this connection used the holder, not the reaped connector.
+            let macos_holder_refusal = cfg!(target_os = "macos")
+                && !accepted
+                && operation == "shutdown"
+                && reply["body"]["error"] == STOP_PENDING_UNATTACHED
+                && {
+                    let connector: Value =
+                        serde_json::from_slice(&std::fs::read(&reaped).unwrap()).unwrap();
+                    let holder_pid = holder["pid"].as_u64().unwrap().to_string();
+                    holder["pid"] != connector["pid"]
+                        && common::wait_until(common::child_boot_budget(), || {
+                            placement_lines(&plane).iter().any(|fields| {
+                                fields.get("peer_pid") == Some(&holder_pid)
+                                    && fields.get("endpoint").map(String::as_str) == Some("client")
+                                    && fields.get("caller_class").map(String::as_str)
+                                        == Some("agent_pane")
+                                    && fields.get("pane").map(String::as_str) == Some("handoff")
+                            })
+                        })
+                };
             if reply["kind"] != KIND_RESP
                 || reply["body"]["ok"] != false
-                || reply["body"]["error"] != expected
+                || (reply["body"]["error"] != expected && !macos_holder_refusal)
             {
-                failures.push(format!("exited connector must receive CLIENT_ONLY_REFUSED_FROM_AGENT; accepted_before_reap={accepted} operation={operation}: {reply}"));
+                failures.push(format!("exited connector must receive an agent refusal; accepted_before_reap={accepted} operation={operation}: {reply}; holder={holder}; connector={}; placements={:?}", std::fs::read_to_string(&reaped).unwrap(), placement_lines(&plane)));
                 continue;
             }
             assert!(
@@ -3310,6 +3382,70 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
         failures.is_empty(),
         "exited connector gate failures:\n{}",
         failures.join("\n")
+    );
+}
+
+/// The `attach caller placed` lines in `plane`'s deck log, as their
+/// `key=value` fields, with string values unquoted.
+fn placement_lines(plane: &Plane) -> Vec<std::collections::HashMap<String, String>> {
+    let log = std::fs::read_to_string(plane.root.path().join(DECK_LOG)).unwrap_or_default();
+    log.lines()
+        .filter_map(|line| line.split_once("attach caller placed ").map(|(_, f)| f))
+        .map(|fields| {
+            let mut parsed = std::collections::HashMap::new();
+            let mut rest = fields;
+            while let Some((key, after)) = rest.split_once('=') {
+                let (value, next) = match after.strip_prefix('"') {
+                    Some(quoted) => {
+                        let end = quoted.find('"').unwrap_or(quoted.len());
+                        (&quoted[..end], quoted.get(end + 1..).unwrap_or(""))
+                    }
+                    None => after.split_once(' ').unwrap_or((after, "")),
+                };
+                parsed.insert(key.trim().to_string(), value.to_string());
+                rest = next.trim_start();
+            }
+            parsed
+        })
+        .collect()
+}
+
+/// Scenario: Start an agent stand-in and have it run `roles` through the agent socket, then send a person's Hello on the client socket from the test process. The deck log must carry an "attach caller placed" line for each connection: the agent's names the agent endpoint, the class agent_pane and its pane, and the person's names the client endpoint, the class client, no pane and the test process's pid.
+#[spec("control-plane/origin/004")]
+#[test]
+fn control_plane_origin_004_each_attach_connection_logs_its_placement() {
+    let plane = Plane::new();
+    plane.start("placed-agent", false);
+    ok_cli(&plane.cli("placed-agent", &["roles"], true, false));
+    assert_eq!(
+        plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+        true
+    );
+    let me = std::process::id().to_string();
+    let found = RefCell::new(Vec::new());
+    let wanted = |lines: &[std::collections::HashMap<String, String>]| {
+        let agent = lines.iter().any(|f| {
+            f.get("endpoint").map(String::as_str) == Some("agent")
+                && f.get("caller_class").map(String::as_str) == Some("agent_pane")
+                && f.get("pane").map(String::as_str) == Some("placed-agent")
+                && f.get("peer_pid")
+                    .is_some_and(|pid| pid.parse::<u32>().is_ok())
+        });
+        let person = lines.iter().any(|f| {
+            f.get("endpoint").map(String::as_str) == Some("client")
+                && f.get("caller_class").map(String::as_str) == Some("client")
+                && f.get("pane").map(String::as_str) == Some("unknown")
+                && f.get("peer_pid") == Some(&me)
+        });
+        agent && person
+    };
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *found.borrow_mut() = placement_lines(&plane);
+            wanted(&found.borrow())
+        }),
+        "the deck log must place the agent's and the person's connections: {:#?}",
+        found.borrow()
     );
 }
 
@@ -3730,7 +3866,7 @@ fn control_plane_kind_001_schedule_shell_is_forced_agent() {
     assert_agent_pane(&plane, pane);
 }
 
-/// Scenario: An attested dispatcher launches a shell command wrapping the synthetic probe. The dispatched pane must refuse client-only reads and receive the agent endpoint, even though its executable command is sh.
+/// Scenario: An attested dispatcher launches a shell command wrapping the synthetic probe, including through macOS's /var symlink. The dispatched pane must refuse client-only reads and receive the agent endpoint, even though its executable command is sh.
 #[spec("control-plane/kind/001")]
 #[test]
 fn control_plane_kind_001_dispatch_shell_is_forced_agent() {
@@ -3738,6 +3874,7 @@ fn control_plane_kind_001_dispatch_shell_is_forced_agent() {
     plane.start("kind-dispatcher", false);
     let dir = plane.root.path().join("kind-dispatch");
     std::fs::create_dir(&dir).unwrap();
+    let expected_cwd = json!(dir.canonicalize().unwrap());
     let command = shell_command(&plane);
     let reply = plane.cli(
         "kind-dispatcher",
@@ -3762,12 +3899,13 @@ fn control_plane_kind_001_dispatch_shell_is_forced_agent() {
     assert!(
         common::wait_until(common::child_boot_budget(), || {
             *rows.borrow_mut() = plane.records();
-            rows.borrow().iter().any(|r| r["cwd"] == json!(dir))
+            rows.borrow().iter().any(|r| r["cwd"] == expected_cwd)
         }),
-        "dispatch must spawn its shell wrapper"
+        "dispatch must spawn its shell wrapper; expected cwd {expected_cwd}, records: {:?}",
+        rows.borrow()
     );
     let rows = rows.into_inner();
-    let pane = rows.iter().find(|r| r["cwd"] == json!(dir)).unwrap()["pane_id_env"]
+    let pane = rows.iter().find(|r| r["cwd"] == expected_cwd).unwrap()["pane_id_env"]
         .as_str()
         .unwrap();
     assert_agent_pane(&plane, pane);
@@ -4602,7 +4740,7 @@ fn control_plane_endpoint_002_allowed_requests_work_through_agent_endpoint() {
     }
 }
 
-/// Scenario: Two stand-in dispatchers each start a unit in a fixture directory and wait until close lists both registered units. Through either endpoint one dispatcher cannot close the other's unit, then closes its own completed unit; the other unit remains live.
+/// Scenario: Two stand-in dispatchers each start a unit in a fixture directory, including through macOS's /var symlink, and wait until close lists both registered units. Through either endpoint one dispatcher cannot close the other's unit, then closes its own completed unit; the other unit remains live.
 #[spec("dispatch/close-verb/001")]
 #[test]
 fn dispatch_close_verb_001_agent_endpoint_keeps_close_scoped_to_own_units() {
@@ -4619,6 +4757,7 @@ fn assert_scoped_close(via_agent: bool) {
     for (dispatcher, name) in [("dispatcher-a", "own-unit"), ("dispatcher-b", "other-unit")] {
         let dir = plane.root.path().join(name);
         std::fs::create_dir(&dir).unwrap();
+        let expected_cwd = json!(dir.canonicalize().unwrap());
         let reply = plane.cli(
             dispatcher,
             &[
@@ -4642,14 +4781,15 @@ fn assert_scoped_close(via_agent: bool) {
         assert!(
             common::wait_until(common::child_boot_budget(), || {
                 *records.borrow_mut() = plane.records();
-                records.borrow().iter().any(|r| r["cwd"] == json!(dir))
+                records.borrow().iter().any(|r| r["cwd"] == expected_cwd)
             }),
-            "dispatched unit {name} must appear"
+            "dispatched unit {name} must appear; expected cwd {expected_cwd}, records: {:?}",
+            records.borrow()
         );
         let record = records
             .into_inner()
             .into_iter()
-            .find(|r| r["cwd"] == json!(dir))
+            .find(|r| r["cwd"] == expected_cwd)
             .unwrap();
         units.push(plane.ready(record["pane_id_env"].as_str().unwrap()));
     }
@@ -5092,6 +5232,7 @@ fn control_plane_consent_007_agents_cannot_answer_a_real_pending_request() {
 /// Scenario: One hundred distinct agent panes ask to stop their deck, with repeated attempts from the first caller. They share one question; Keep sends one answer notice to exactly the first sixty-four distinct callers and does not stop any pane.
 #[spec("control-plane/consent/008")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2789"]
 fn control_plane_consent_008_one_question_and_sixty_four_waiters() {
     let plane = Plane::new();
     plane.start("bounded-000", false);

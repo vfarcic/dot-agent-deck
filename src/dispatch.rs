@@ -1459,6 +1459,60 @@ pub async fn handle_dispatch_at(
         }
     };
     let branch_label = branch.clone().unwrap_or_default();
+    let resolved_target = if matches!(
+        resolved_target,
+        crate::spawn::SpawnTarget::Orchestration { .. }
+    ) {
+        let dir = unit_dir.clone();
+        let unit_config = tokio::task::spawn_blocking(move || {
+            crate::project_config::load_project_config(&dir)
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten();
+        let bound = bind_orchestration_name_to_unit(
+            resolved_target,
+            &config_dir,
+            caller_config.as_ref(),
+            &unit_dir,
+            unit_config.as_ref(),
+        );
+        // Review (PR #2778, Qodo "Dispatched teams open without workers"):
+        // the unit's own config is the one the daemon reads for the life of
+        // the unit, so a launch from a caller's config that disagrees with it
+        // is refused here, before anything starts, rather than started from
+        // one file and routed from the other.
+        if let Some(why) =
+            unit_config_disagreement(&bound, &config_dir, &unit_dir, unit_config.as_ref())
+        {
+            if existing_dir.is_some() {
+                return refuse(format!(
+                    "{why} (no worktree or branch was created, and {} was not removed)",
+                    unit_dir.display()
+                ));
+            }
+            let outcome = rollback_dispatched_worktree(
+                &ctx.registry,
+                &ctx.worktrees,
+                &paths.worktree_dir,
+                &clone_dir,
+                &paths.branch,
+            )
+            .await;
+            let cleanup_note = rollback_note(&outcome, &paths.worktree_dir, &paths.branch);
+            return DispatchResult {
+                worktree_dir: paths.worktree_dir,
+                success: false,
+                message: format!("dispatch: {why}{cleanup_note}"),
+                unit_id: None,
+            };
+        }
+        bound
+    } else {
+        resolved_target
+    };
 
     // PRD #2374: the agent-card catalog is appended to the TASK, before the
     // shape branch, so the single-agent prompt and an orchestration's task
@@ -1947,10 +2001,279 @@ async fn rollback_dispatched_worktree(
 // `/tmp/.tmpYN3lNF` during a recorded `cargo test-e2e` — and the lib target does
 // not link `tests/common/`, so nothing else moves them off the RAM-backed `/tmp`.
 // `linkage-check` rule 8 covers this file, so a bare constructor cannot come back.
+/// Issue #929: whether a dispatch of `shape` from `dir` would open an
+/// orchestration that sets `on_demand = true`, read from `config` the way the
+/// daemon resolves the target ([`crate::spawn::decide_target_with_override`]):
+/// a named orchestration by its resolved name, a bare `--orchestration` or no
+/// shape at all by [`crate::project_config::default_orchestration`], and
+/// `--single` never. The `dispatch` CLI asks this before it sends anything, so
+/// an on-demand dispatch is refused against a daemon that would start every
+/// role. A name the config does not define answers `false`, leaving the
+/// refusal to the daemon, which names what is defined.
+pub fn dispatch_opens_on_demand(
+    config: Option<&crate::project_config::ProjectConfig>,
+    dir: &std::path::Path,
+    shape: Option<&crate::event::DispatchShape>,
+) -> bool {
+    use crate::event::DispatchShape;
+    let Some(config) = config else {
+        return false;
+    };
+    match shape {
+        Some(DispatchShape::SingleAgent) => false,
+        Some(DispatchShape::Orchestration { name: Some(want) }) => {
+            config.orchestrations.iter().any(|o| {
+                o.on_demand
+                    && !o.roles.is_empty()
+                    && crate::project_config::resolve_orchestration_name(&o.name, dir) == *want
+            })
+        }
+        Some(DispatchShape::Orchestration { name: None }) | None => {
+            crate::project_config::default_orchestration(config, dir)
+                .is_some_and(|chosen| chosen.config.on_demand)
+        }
+    }
+}
+
+/// Review (PR #2778, F5): the name a dispatched orchestration runs under is
+/// the name its config gives it as read from the unit's own directory, which
+/// is where the daemon reads it from afterwards — to start on-demand
+/// instances, answer `instance` commands, wrap a delegate in its role's
+/// `prompt_template`, check its approval and restore it. The target was
+/// resolved from the caller's checkout (`config_dir`), where an unnamed block
+/// takes that directory's name (`repo`); in a fresh worktree the same block
+/// is named after the worktree (`repo-dispatch-<slug>`), so a name kept from
+/// the caller's checkout matched nothing there, and an on-demand team started
+/// no workers.
+///
+/// Review (PR #2778, Qodo "Dispatched teams can use unrelated roles"): the
+/// decision is made from what each file says, not from how the names are
+/// spelled. The loader has already replaced an unnamed block's empty name by
+/// the time the target is resolved, so an unnamed block and one named after
+/// the caller's directory read the same; [`crate::project_config::ProjectConfig::orchestration_was_unnamed`]
+/// keeps the difference. The name is moved to the unit's directory name only
+/// when the block the caller selected (`caller_config`'s block under `name`)
+/// was unnamed and the block the daemon will find under the unit's directory
+/// name in `unit_config` was unnamed too. A named block keeps its name
+/// whatever the unit holds, so an explicitly named block missing from the
+/// unit's config is never swapped for an unrelated unnamed one there.
+fn bind_orchestration_name_to_unit(
+    target: crate::spawn::SpawnTarget,
+    config_dir: &std::path::Path,
+    caller_config: Option<&crate::project_config::ProjectConfig>,
+    unit_dir: &std::path::Path,
+    unit_config: Option<&crate::project_config::ProjectConfig>,
+) -> crate::spawn::SpawnTarget {
+    use crate::project_config::resolve_orchestration_name;
+    let crate::spawn::SpawnTarget::Orchestration {
+        name,
+        roles,
+        config,
+    } = target
+    else {
+        return target;
+    };
+    let unit_name = resolve_orchestration_name("", unit_dir);
+    let unnamed_in = |config: Option<&crate::project_config::ProjectConfig>,
+                      want: &str,
+                      dir: &std::path::Path| {
+        config.is_some_and(|c| {
+            c.orchestration_index_named(want, dir)
+                .is_some_and(|index| c.orchestration_was_unnamed(index))
+        })
+    };
+    let rebind = name != unit_name
+        && unnamed_in(caller_config, &name, config_dir)
+        && unnamed_in(unit_config, &unit_name, unit_dir);
+    crate::spawn::SpawnTarget::Orchestration {
+        name: if rebind { unit_name } else { name },
+        roles,
+        config,
+    }
+}
+
+/// Review (PR #2778, Qodo "Dispatched teams open without workers"): why the
+/// orchestration `target` launches from a config that disagrees with the one
+/// the unit's directory holds, or `None` when they agree.
+///
+/// The target was resolved from the caller's checkout (`config_dir`), which
+/// can hold uncommitted edits, while the unit's worktree is cut from a commit.
+/// The daemon reads the unit's config (`unit_config`, from `unit_dir`) for
+/// the life of the unit: to decide whether a delegate starts an on-demand
+/// instance, which roles and commands it starts, and what it restores. So
+/// that file is authoritative, and a launch is allowed only when it would do
+/// what that file says:
+/// - the unit's block under the name the team runs as must equal the launched
+///   one, apart from its name and `default` flag, which only select a block;
+/// - a unit with no such block is a disagreement only for an on-demand launch,
+///   whose workers the daemon could then never start. An eager team's
+///   workers start at launch and are routed by what was registered then, as
+///   before.
+fn unit_config_disagreement(
+    target: &crate::spawn::SpawnTarget,
+    config_dir: &std::path::Path,
+    unit_dir: &std::path::Path,
+    unit_config: Option<&crate::project_config::ProjectConfig>,
+) -> Option<String> {
+    let crate::spawn::SpawnTarget::Orchestration { name, config, .. } = target else {
+        return None;
+    };
+    let unit_block = unit_config.and_then(|c| c.orchestrations.iter().find(|o| &o.name == name));
+    let detail = match unit_block {
+        Some(unit) => {
+            let mut launched = (**config).clone();
+            launched.name = unit.name.clone();
+            launched.default = unit.default;
+            if launched == *unit {
+                return None;
+            }
+            let mode = |on_demand: bool| if on_demand { "on-demand" } else { "eager" };
+            if launched.on_demand != unit.on_demand {
+                format!(
+                    "the caller's config opens it {} while the unit's opens it {}",
+                    mode(launched.on_demand),
+                    mode(unit.on_demand)
+                )
+            } else {
+                "its roles differ between the two configs".to_string()
+            }
+        }
+        None if config.on_demand => {
+            "the caller's config opens it on-demand, but the unit's config has no such \
+             orchestration, so no worker could be started"
+                .to_string()
+        }
+        None => return None,
+    };
+    Some(crate::untrusted_text::escape_control_and_bidi(&format!(
+        "orchestration '{name}' was not started: the config in {} does not match the one \
+         the unit reads in {} ({detail}). The unit runs from its own worktree's config, \
+         which is cut from a commit: commit the change to .dot-agent-deck.toml and \
+         dispatch again",
+        config_dir.display(),
+        unit_dir.display()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::worktree::{create_worktree, new_worktree_registry};
+
+    /// Review (PR #2778, F5): an unnamed on-demand orchestration dispatched
+    /// from `repo` into the worktree `repo-dispatch-a` runs under the name
+    /// the daemon finds when it reads the worktree's config, so its delegates
+    /// start instances there; a named orchestration keeps its name.
+    #[test]
+    fn a_dispatched_unnamed_orchestration_is_named_as_its_unit_reads_it() {
+        const UNNAMED: &str = "[[orchestrations]]\non_demand = true\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"sh\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (caller, unit) = (tmp.path().join("repo"), tmp.path().join("repo-dispatch-a"));
+        for dir in [&caller, &unit] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(crate::project_config::CONFIG_FILE_NAME), UNNAMED).unwrap();
+        }
+        let load = |dir: &std::path::Path| {
+            crate::project_config::load_project_config(dir)
+                .unwrap()
+                .unwrap()
+        };
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let bound = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        );
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } = bound else {
+            panic!("an orchestration stays an orchestration");
+        };
+        assert_eq!(name, "repo-dispatch-a");
+        assert!(
+            unit_config
+                .orchestrations
+                .iter()
+                .any(|o| o.name == name && o.on_demand),
+            "the daemon's lookup in the unit finds the on-demand orchestration by {name}"
+        );
+
+        // A block named `repo` is found under that name in the unit too.
+        let named = UNNAMED.replacen("on_demand", "name = \"repo\"\non_demand", 1);
+        for dir in [&caller, &unit] {
+            std::fs::write(dir.join(crate::project_config::CONFIG_FILE_NAME), &named).unwrap();
+        }
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        ) else {
+            panic!("an orchestration stays an orchestration");
+        };
+        assert_eq!(name, "repo");
+    }
+
+    /// Review (PR #2778, Qodo "Dispatched teams can use unrelated roles"): a
+    /// block the caller's working copy names explicitly after its directory
+    /// (`name = "repo"`) is not an unnamed block, so it keeps its name even
+    /// when the unit's committed config holds a different, unnamed block; the
+    /// unit's unrelated block is never put in its place.
+    #[test]
+    fn an_explicitly_named_block_is_not_rebound_to_the_units_unnamed_block() {
+        const EXPLICIT: &str = "[[orchestrations]]\nname = \"repo\"\non_demand = true\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"sh\"\n";
+        const OTHER_UNNAMED: &str = "[[orchestrations]]\n\n\
+            [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"tester\"\ncommand = \"sh\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (caller, unit) = (tmp.path().join("repo"), tmp.path().join("repo-dispatch-a"));
+        std::fs::create_dir_all(&caller).unwrap();
+        std::fs::create_dir_all(&unit).unwrap();
+        std::fs::write(
+            caller.join(crate::project_config::CONFIG_FILE_NAME),
+            EXPLICIT,
+        )
+        .unwrap();
+        std::fs::write(
+            unit.join(crate::project_config::CONFIG_FILE_NAME),
+            OTHER_UNNAMED,
+        )
+        .unwrap();
+        let load = |dir: &std::path::Path| {
+            crate::project_config::load_project_config(dir)
+                .unwrap()
+                .unwrap()
+        };
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        ) else {
+            panic!("an orchestration stays an orchestration");
+        };
+        assert_eq!(
+            name, "repo",
+            "the explicitly named block keeps its name; the unit's unnamed block is unrelated"
+        );
+    }
 
     /// Build a real git repo with one commit, so the `git worktree` primitives
     /// under test operate on a genuine repo rather than a stubbed one.
@@ -3165,6 +3488,7 @@ mod tests {
             roles: Vec::new(),
             config: Box::new(OrchestrationConfig {
                 default: false,
+                on_demand: false,
                 name: "demo-orch".to_string(),
                 roles: vec![OrchestrationRoleConfig {
                     agent: None,
@@ -4354,6 +4678,7 @@ mod tests {
                     roles: vec![role(0, "orchestrator"), role(1, "worker")],
                     config: Box::new(OrchestrationConfig {
                         default: false,
+                        on_demand: false,
                         name: "nit-r1".to_string(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,
@@ -4606,6 +4931,7 @@ mod tests {
                     roles: vec![role(0, "orchestrator"), role(1, "worker")],
                     config: Box::new(OrchestrationConfig {
                         default: false,
+                        on_demand: false,
                         name: slug.to_string(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,
@@ -5068,6 +5394,140 @@ mod tests {
             "the path is bounded: {} chars",
             logged.chars().count()
         );
+    }
+
+    /// Review (PR #2778, Qodo "Dispatched teams open without workers"): the
+    /// caller's working copy turns `on_demand = true` on for an unnamed block
+    /// whose committed copy, the one the unit's worktree holds, is eager. The
+    /// dispatch is refused before any agent starts, saying the two configs
+    /// disagree, and its worktree and branch are rolled back, rather than the
+    /// team being opened on-demand from one file and routed as eager from the
+    /// other. With the configs in agreement the check stays quiet.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dispatch_whose_uncommitted_mode_disagrees_with_the_units_is_refused() {
+        const EAGER: &str = "[[orchestrations]]\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"cat\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        std::fs::write(repo.join(".dot-agent-deck.toml"), EAGER).unwrap();
+        git_in(tmp.path(), &repo, &["add", "-A"]);
+        git_in(tmp.path(), &repo, &["commit", "-qm", "add orchestration"]);
+        // Uncommitted: only the caller's working copy opens it on-demand.
+        std::fs::write(
+            repo.join(".dot-agent-deck.toml"),
+            EAGER.replacen(
+                "[[orchestrations]]\n",
+                "[[orchestrations]]\non_demand = true\n",
+                1,
+            ),
+        )
+        .unwrap();
+        // Approved as the caller reads it, so the approval gate lets it past.
+        crate::project_trust::approve_all_for_test(&repo);
+
+        let (event_tx, _rx) = tokio::sync::broadcast::channel(64);
+        let ctx = DispatchContext {
+            caller_work: None,
+            working_dir: repo.clone(),
+            registry: Arc::new(AgentPtyRegistry::new()),
+            event_tx,
+            worktrees: new_worktree_registry(),
+            default_command: None,
+            state: None,
+            caller: None,
+        };
+        let result = handle_dispatch(
+            &ctx,
+            "mode-unit",
+            "task",
+            Some(&crate::event::DispatchShape::Orchestration { name: None }),
+            LaunchChoice::default(),
+        )
+        .await;
+        struct Guard(std::path::PathBuf, Arc<AgentPtyRegistry>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.1.shutdown_all();
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(result.worktree_dir.clone(), ctx.registry.clone());
+
+        assert!(
+            !result.success,
+            "a launch the unit's config disagrees with must be refused: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("does not match")
+                && result.message.contains("on-demand")
+                && result.message.contains("eager"),
+            "the refusal names the two modes: {}",
+            result.message
+        );
+        assert!(
+            ctx.registry.agent_records().is_empty(),
+            "nothing may be started from the caller's config"
+        );
+        assert!(
+            !result.worktree_dir.exists(),
+            "the refused dispatch's worktree is rolled back"
+        );
+        assert!(
+            !branch_exists(tmp.path(), &repo, "agent/dispatch-mode-unit"),
+            "…and its branch deleted"
+        );
+    }
+
+    /// Control for the test above: configs that agree, an eager block both
+    /// committed and in the working copy, or a unit with no block at all for
+    /// an eager launch, are not a disagreement.
+    #[test]
+    fn agreeing_configs_are_not_a_unit_config_disagreement() {
+        const EAGER: &str = "[[orchestrations]]\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"sh\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (caller, unit) = (tmp.path().join("repo"), tmp.path().join("repo-dispatch-a"));
+        for dir in [&caller, &unit] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(crate::project_config::CONFIG_FILE_NAME), EAGER).unwrap();
+        }
+        let load = |dir: &std::path::Path| {
+            crate::project_config::load_project_config(dir)
+                .unwrap()
+                .unwrap()
+        };
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let bound = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        );
+        assert_eq!(
+            unit_config_disagreement(&bound, &caller, &unit, Some(&unit_config)),
+            None
+        );
+        assert_eq!(unit_config_disagreement(&bound, &caller, &unit, None), None);
+
+        // A role that differs is a disagreement too, whatever the mode.
+        std::fs::write(
+            unit.join(crate::project_config::CONFIG_FILE_NAME),
+            EAGER.replace("name = \"reviewer\"", "name = \"tester\""),
+        )
+        .unwrap();
+        let unit_config = load(&unit);
+        let why = unit_config_disagreement(&bound, &caller, &unit, Some(&unit_config))
+            .expect("different roles disagree");
+        assert!(why.contains("roles differ"), "{why}");
     }
 
     /// A shape the repo cannot satisfy must be refused BEFORE any git work, so a

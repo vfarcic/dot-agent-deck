@@ -360,6 +360,15 @@ pub fn render_rows(screen: &vt100::Screen) -> String {
                 out.push_str("<span class=\"wide\">");
                 push_escaped(&mut out, text);
                 out.push_str("</span>");
+            } else if !text.is_ascii() {
+                // Issue #929: a glyph outside ASCII, box drawing above all,
+                // may come from a fallback font whose advance is not one
+                // cell (the bold heavy box characters did), which pushed the
+                // rest of its row off the grid. A box of exactly one column
+                // keeps every later cell in its column, whatever font draws it.
+                out.push_str("<span class=\"cell\">");
+                push_escaped(&mut out, text);
+                out.push_str("</span>");
             } else {
                 push_escaped(&mut out, text);
             }
@@ -421,6 +430,7 @@ pub fn render_page(screen: &vt100::Screen, title: &str, options: &RenderOptions)
         lh = options.line_height
     );
     out.push_str(".wide { display: inline-block; width: 2ch; }\n");
+    out.push_str(".cell { display: inline-block; width: 1ch; }\n");
     out.push_str("</style>\n</head>\n<body>\n");
     let _ = writeln!(
         out,
@@ -536,11 +546,22 @@ mod tests {
         assert!(rows.contains("<span class=\"wide\">日</span>x "));
     }
 
+    /// Issue #929: each box-drawing cell, bold or not, sits in a box of
+    /// exactly one column, so a fallback font's wider or narrower advance
+    /// cannot move the cells after it; ASCII stays as plain text.
     #[test]
-    fn box_drawing_passes_through_untouched() {
-        let parser = screen(1, 3, "┌─┐".as_bytes());
+    fn a_non_ascii_cell_is_held_to_one_column() {
+        let parser = screen(1, 5, "┏━\x1b[1m┓\x1b[0mab".as_bytes());
         let rows = render_rows(parser.screen());
-        assert!(rows.contains("┌─┐"));
+        for glyph in ["┏", "━", "┓"] {
+            assert!(
+                rows.contains(&format!("<span class=\"cell\">{glyph}</span>")),
+                "{glyph}: {rows}"
+            );
+        }
+        assert!(rows.contains("</span><span>ab</span>"), "{rows}");
+        let page = render_page(parser.screen(), "t", &RenderOptions::default());
+        assert!(page.contains(".cell { display: inline-block; width: 1ch; }"));
     }
 
     /// WCAG 2 contrast ratio of two colours.

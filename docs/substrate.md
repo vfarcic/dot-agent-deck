@@ -148,7 +148,7 @@ command = "claude"
 runs_in = "substrate"
 ```
 
-The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. It works in the team as a local role does: it receives tasks through `delegate`, reports with `work-done`, gets mail and the doorbell as below, and, when it is the orchestrator, delegates to the other roles wherever they run. It carries the same badge as any agent in Substrate (below), and keeps it when a fresh agent replaces it; the team's local roles carry none.
+The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, with `pane spawn` or `pane restart`, and for each [on-demand](orchestration-on-demand.md) instance, which gets a sandbox of its own. It works in the team as a local role does: it receives tasks through `delegate`, reports with `work-done`, gets mail and the doorbell as below, and, when it is the orchestrator, delegates to the other roles wherever they run. It carries the same badge as any agent in Substrate (below), and keeps it when a fresh agent replaces it; the team's local roles carry none.
 
 **A restarted role keeps its sandbox.** When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there. So is anything else the previous agent left behind, in its work folder or its home folder, including any program it started that outlived it: a restart is not a clean start. For a clean one, stop the agent, which deletes its sandbox, and start the role again, for example with `pane spawn`.
 

@@ -294,6 +294,7 @@ fn work_003_a_tab_whose_role_is_refused_after_the_save_asks_again() {
     };
     let team = OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "team".to_string(),
         roles: vec![role("orchestrator", true), role("coder", false)],
     };
@@ -346,6 +347,7 @@ fn two_roles(panes: &Arc<WorkingPanes>) -> TabManager {
     };
     let team = OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "team".to_string(),
         roles: vec![role("orchestrator", true), role("coder", false)],
     };
@@ -540,6 +542,7 @@ fn work_003_roles_that_share_a_name_are_told_apart_by_their_agent() {
     };
     let team = OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "team".to_string(),
         roles: vec![role(true), role(false)],
     };
@@ -815,6 +818,7 @@ fn work_003_a_loss_whose_role_shares_its_name_with_another_role_names_its_agent(
     };
     let team = OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "team".to_string(),
         roles: vec![role(true), role(false)],
     };
