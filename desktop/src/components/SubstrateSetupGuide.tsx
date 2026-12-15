@@ -80,6 +80,12 @@ const GUIDE_STILL_READING = "The Set up Substrate guide is still reading the dec
 const PLACEMENT_WHILE_SAVING = "The Set up Substrate guide is still saving this step's answers, so nothing was chosen. Say it again once they are saved.";
 /** A choice asked for while the last one is still being saved (fix round 3, R3-1). */
 const CHOICE_WHILE_CHOOSING = "The Set up Substrate guide is still saving your last choice, so nothing else was chosen. Say it again once it is saved.";
+/**
+ * e2efix review round 1, finding 3: a choice the deck may have saved, whose
+ * settings could not be read back. The step's fields depend on it, so Next
+ * waits until choosing it again (or a later save) shows what the deck holds.
+ */
+export const CHOICE_UNREAD = "The deck's settings could not be read back, so this step does not know which fields the choice brings. Choose it again to save it, then press Next.";
 /** Why the guide did not run the connection check (fix round 2, R2-1 and V1). */
 const CHECK_STILL_READING = "The Set up Substrate guide is still reading the deck's settings, so the check did not run. Say it again in a moment.";
 const CHECK_NOT_SHOWN = "The Set up Substrate guide has no Test connection step to show the check on, so it did not run.";
@@ -149,7 +155,7 @@ const fieldsOf = (view: SubstrateSettingsView, order: number) => {
 /** The required settings still unset, for the last step's warning. */
 const stillUnset = (view: SubstrateSettingsView) => view.entries.filter((entry) => entry.required && entry.source === "unset").map((entry) => entry.key);
 
-export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: SubstrateSetupGuideProps) {
+export function SubstrateSetupGuide({ api, deckId, deckName, onClose: closeNow }: SubstrateSetupGuideProps) {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const [index, setIndex] = useState(0);
   /** Each field's text, by key. */
@@ -214,6 +220,18 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const placing = useRef(0);
   /** `placing` for the buttons, which wait for it too (fix round 3, R3-1). */
   const [placingNow, setPlacingNow] = useState(false);
+  /**
+   * e2efix review round 1, finding 3: a placement or sign-in choice was saved
+   * unconfirmed and its settings could not be read back, so the fields shown
+   * may be another choice's. Next on a step with fields waits until a reply
+   * shows the stored settings: a readback, or a later save the deck answers.
+   */
+  const unread = useRef(false);
+  const [unreadNow, setUnreadNow] = useState(false);
+  const setUnread = useCallback((value: boolean) => {
+    unread.current = value;
+    setUnreadNow(value);
+  }, []);
   const setBusy = useCallback((value: boolean) => {
     busy.current = value;
     setSaving(value);
@@ -228,6 +246,32 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     return () => { mounted.current = false; };
   }, []);
 
+  /**
+   * e2efix security audit F3: a close (Escape, the scrim, Leave, Save without
+   * testing, Finish) while a choice or a step is still being saved waits for
+   * the save to land, so whoever opened the guide reads the settings after it,
+   * not before: a placement saved after New agent read the options again would
+   * leave that form starting where the deck no longer starts agents. The
+   * first close asked for is the one made.
+   */
+  const closeAfter = useRef<SubstrateSetupOutcome | undefined>(undefined);
+  const [closingNow, setClosingNow] = useState(false);
+  const onClose = useCallback((outcome: SubstrateSetupOutcome) => {
+    if (closeAfter.current !== undefined) return;
+    if (!busy.current && placing.current === 0) {
+      closeNow(outcome);
+      return;
+    }
+    closeAfter.current = outcome;
+    setClosingNow(true);
+  }, [closeNow]);
+  useEffect(() => {
+    if (saving || placingNow || closeAfter.current === undefined) return;
+    if (busy.current || placing.current > 0) return;
+    const outcome = closeAfter.current;
+    closeAfter.current = undefined;
+    closeNow(outcome);
+  }, [saving, placingNow, closingNow, closeNow]);
   const leave = useCallback(() => onClose("left"), [onClose]);
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, leave);
 
@@ -408,6 +452,8 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
         if (mounted.current && round > shownRound.current) {
           shownRound.current = round;
           show(reply.answer, keys);
+          // What the deck holds is on screen again.
+          setUnread(false);
         }
         return undefined;
       }
@@ -417,14 +463,20 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
         // what is stored, as the Substrate panel and the TUI do. A sign-in
         // saved this way then brings its own fields. The sentence still says
         // the save is unconfirmed.
+        // Unread (finding 3), a choice's fields stay unsettled until a
+        // reply shows the stored settings: Next on a step with fields waits.
+        const choice = keys.includes(SIGN_IN_KEY) || keys.includes(PLACEMENT_KEY);
         try {
           const stored = await api.settings(deckId);
-          if (stored.state === "answered" && mounted.current && round > shownRound.current) {
-            shownRound.current = round;
-            show(stored.answer, keys);
-          }
+          if (stored.state === "answered") {
+            if (mounted.current && round > shownRound.current) {
+              shownRound.current = round;
+              show(stored.answer, keys);
+              setUnread(false);
+            }
+          } else if (choice && mounted.current && round > shownRound.current) setUnread(true);
         } catch {
-          // Unread: the guide keeps what it showed, and says the save is unconfirmed.
+          if (choice && mounted.current && round > shownRound.current) setUnread(true);
         }
       }
       return reply.message;
@@ -435,7 +487,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       // settings before it (fix round 2, V1).
       if (mounted.current) stale();
     }
-  }, [api, deckId, show]);
+  }, [api, deckId, show, setUnread]);
   /** Save `key` as `value` on the deck. */
   const save = useCallback((key: string, value: string) => saveWith([key], () => api.set(deckId, key, value)), [api, deckId, saveWith]);
   /**
@@ -463,6 +515,11 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     if (loaded.state !== "ready" || !step || busy.current) return;
     // A choice still being saved decides which fields this step saves (R1-1).
     if (placing.current > 0 && fieldsOf(loaded.view, step.order).length > 0) return;
+    // Nor do they while a choice's settings went unread (finding 3).
+    if (unread.current && fieldsOf(loaded.view, step.order).length > 0) {
+      setRefusal(CHOICE_UNREAD);
+      return;
+    }
     setRefusal(undefined);
     setBusy(true);
     const entries = entriesOf(loaded.view, step.order);
@@ -533,7 +590,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       placing.current -= 1;
       if (!mounted.current) return;
       setPlacingNow(placing.current > 0);
-      if (refused !== undefined) setRefusal(`${PLACEMENT_KEY}: ${refused}`);
+      if (refused !== undefined) setRefusal(unread.current ? `${PLACEMENT_KEY}: ${refused} ${CHOICE_UNREAD}` : `${PLACEMENT_KEY}: ${refused}`);
     });
     return undefined;
   }, [loaded.state, ready, placementStep, save]);
@@ -559,7 +616,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       placing.current -= 1;
       if (!mounted.current) return;
       setPlacingNow(placing.current > 0);
-      if (refused !== undefined) setRefusal(`${SIGN_IN_KEY}: ${refused}`);
+      if (refused !== undefined) setRefusal(unread.current ? `${SIGN_IN_KEY}: ${refused} ${CHOICE_UNREAD}` : `${SIGN_IN_KEY}: ${refused}`);
     });
     return undefined;
   }, [loaded.state, ready, signInStep, save]);
@@ -793,13 +850,14 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                 </>
               )}
               {refusal && <p className="settings-error" role="alert" data-testid="substrate-setup-refusal">{refusal}</p>}
+              {closingNow && <p className="add-deck-status" role="status" data-testid="substrate-setup-closing">Saving your last choice before the guide closes…</p>}
             </>
           )}
         </div>
         <div className="add-daemon-actions">
           <button type="button" className="button secondary" onClick={leave}>Leave</button>
           {loaded.state === "ready" && step && index > 0 && <button type="button" className="button secondary" disabled={saving} onClick={back}>Back</button>}
-          {loaded.state === "ready" && step && !last && <button type="button" className="button primary" disabled={saving || (placingNow && fields.length > 0)} onClick={() => void next()}>{saving ? "Saving…" : "Next"}</button>}
+          {loaded.state === "ready" && step && !last && <button type="button" className="button primary" disabled={saving || ((placingNow || unreadNow) && fields.length > 0)} onClick={() => void next()}>{saving ? "Saving…" : "Next"}</button>}
           {last && <button type="button" className="button secondary" onClick={() => onClose("saved")}>Save without testing</button>}
           {last && <button type="button" className="button primary" disabled={!passed} onClick={() => onClose("finished")}>Finish</button>}
         </div>

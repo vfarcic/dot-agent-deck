@@ -636,8 +636,20 @@ reason = "New agent: picks the mode; voice picks it with `choose_mode`."
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onClick"
-code = "() => setRunIn(choice.id)"
+code = "() => chooseRunIn(choice.id)"
 reason = "New agent: picks where the agent runs (PRD #2662); voice picks it with `run_new_agent_in_substrate` and `run_new_agent_locally`."
+
+[[site]]
+file = "desktop/src/components/NewAgentDialog.tsx"
+handler = "onClick"
+code = "() => chooseRunIn(choice.id)"
+reason = "New agent: the Run in row while Substrate, asked for by the Set up Substrate guide's Finish, is not yet confirmed (PRD #2662 e2efix review round 1); Substrate checks again and Local starts on this machine, and voice picks them with `run_new_agent_in_substrate` and `run_new_agent_locally`."
+
+[[site]]
+file = "desktop/src/components/NewAgentDialog.tsx"
+handler = "onClick"
+code = "readOptionsAgain"
+reason = "New agent: reads the chosen daemon's options again after they could not be read, which nothing may start without (PRD #2662 e2efix security audit F1). It changes nothing on the deck; voice reaches it by choosing the same daemon again with `choose_new_agent_deck`, which reads the options again when they could not be read."
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"

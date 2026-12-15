@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureSubstrateApi, fixtureUnconfirmed, WITHHELD_VALUE, type SubstrateApi } from "../lib/substrate";
 import { chooseGuidePlacement, GUIDE_NOT_OPEN, guideSignInChooser, PLACEMENT_NOT_HEARD, placementOf, SIGN_IN_NOT_HEARD, SIGN_IN_OPENCODE_NOTE, signInOf, substrateGuideOpen, type ClaudeSignIn } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
-import { SubstrateSetupGuide } from "./SubstrateSetupGuide";
+import { CHOICE_UNREAD, SubstrateSetupGuide } from "./SubstrateSetupGuide";
 
 const DECK = "deck-000000000000aaaa";
 
@@ -72,6 +72,45 @@ describe("the Set up Substrate guide (PRD #2662 M5c)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByTestId("substrate-setup-refusal")).toHaveTextContent(/^image: /);
     expect(screen.getByText("Image", { exact: true })).toBeVisible();
+  });
+
+  /// Scenario: On Where agents run, press Substrate while the deck is slow to save it, then dismiss the guide by Escape, by Leave or by its backdrop. The guide says it is saving and does not close until the save lands, so whatever opened it reads the settings after the new default; with no save outstanding, Escape closes at once.
+  it.each([
+    ["Escape", () => fireEvent.keyDown(screen.getByTestId("substrate-setup"), { key: "Escape" })],
+    ["Leave", () => fireEvent.click(screen.getByRole("button", { name: "Leave" }))],
+    ["the backdrop", () => fireEvent.mouseDown(screen.getByTestId("substrate-setup").parentElement!)],
+  ])("waits for an outstanding placement save before it closes (%s)", async (_how, dismiss) => {
+    const fixture = fixtureSubstrateApi();
+    let land: (() => void) | undefined;
+    const api: SubstrateApi = {
+      ...fixture,
+      set: (deckId, key, value) => (key === "default_runs_in" ? new Promise((resolve) => { land = () => resolve(fixture.set(deckId, key, value)); }) : fixture.set(deckId, key, value)),
+    };
+    const onClose = vi.fn();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={onClose} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Where agents run");
+    fireEvent.click(screen.getByRole("button", { name: "Substrate" }));
+    await waitFor(() => expect(land).toBeDefined());
+
+    dismiss();
+    expect(await screen.findByTestId("substrate-setup-closing")).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => { land?.(); });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onClose).toHaveBeenCalledWith("left");
+    expect((await saved(fixture, "default_runs_in"))?.value).toBe("substrate");
+  });
+
+  /// Scenario: With no save outstanding, Escape closes the guide at once.
+  it("closes at once on Escape when nothing is being saved", async () => {
+    const onClose = vi.fn();
+    render(<SubstrateSetupGuide api={fixtureSubstrateApi()} deckId={DECK} onClose={onClose} />);
+    await screen.findByText("Cluster", { exact: true });
+    fireEvent.keyDown(screen.getByTestId("substrate-setup"), { key: "Escape" });
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith("left"));
+    expect(screen.queryByTestId("substrate-setup-closing")).toBeNull();
   });
 
   /// Scenario: On the Where agents run step press This machine, then Substrate. Each saves the deck's default_runs_in at once and shows as pressed; the step has no text field for it.
@@ -873,6 +912,49 @@ describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () 
     await waitFor(() => expect(screen.getByRole("button", { name: "Subscription" })).toHaveAttribute("aria-pressed", "true"));
     expect(screen.getByRole("textbox", { name: "claude_token_secret" })).toBeVisible();
     expect((await saved(api, "claude_sign_in"))?.value).toBe("subscription");
+  });
+
+  /// Scenario: On Credentials, choose Subscription; the deck does not confirm the save and the settings cannot be read back, first by a failed read and then by an unsupported one. Next stays disabled and the refusal says to choose again; choosing Subscription again, now answered, shows its token field and Next moves on.
+  it.each([
+    ["a failed read", () => Promise.reject(new Error("connection reset"))],
+    ["an unsupported read", () => Promise.resolve({ state: "unsupported" as const, message: "this deck cannot read its settings" })],
+  ])("keeps Credentials unresolved when the settings cannot be read back after an unconfirmed sign-in save (%s)", async (_name, failRead) => {
+    const fixture = fixtureSubstrateApi({ unansweredSaves: new Set(["claude_sign_in"]) });
+    let readBackFails = false;
+    let unanswered = true;
+    const api: SubstrateApi = {
+      ...fixture,
+      settings: (deckId) => (readBackFails ? failRead() : fixture.settings(deckId)),
+      set: async (deckId, key, value) => {
+        if (key === "claude_sign_in" && !unanswered) {
+          // Answered the second time: what the deck holds comes back with it.
+          await fixture.set(deckId, key, value);
+          const stored = await fixture.settings(deckId);
+          if (stored.state !== "answered") throw new Error("fixture settings unreadable");
+          return { state: "answered", answer: stored.answer };
+        }
+        return fixture.set(deckId, key, value);
+      },
+    };
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Credentials");
+    readBackFails = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
+
+    expect(await screen.findByTestId("substrate-setup-refusal")).toHaveTextContent(CHOICE_UNREAD);
+    expect(screen.queryByRole("textbox", { name: "claude_token_secret" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+    expect(stepTitle()).toBe("Credentials");
+
+    unanswered = false;
+    fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
+    expect(await screen.findByRole("textbox", { name: "claude_token_secret" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "claude_token_secret" }), { target: { value: "agent-secrets/claude/token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
   });
 
   /// Scenario: With Subscription chosen on Credentials, type a token itself (a fabricated sk-ant-oat01-… value) into claude_token_secret and press Next: the deck refuses it and the guide stays. Type the Secret's name instead and press Next: it is saved and the guide moves on.
