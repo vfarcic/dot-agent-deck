@@ -37,7 +37,7 @@ Releases carry the desktop app as one package per platform, at the same version 
 | macOS Apple silicon | `dot-agent-deck-desktop-macos-arm64.dmg` | Signed and notarized, unless the release notes say otherwise |
 | Linux amd64 | `dot-agent-deck-desktop-linux-amd64.deb` | Unsigned |
 
-There is no desktop app for Windows yet. Until mid-2027, releases also carry the same two files under their earlier names, `dot-agent-deck-desktop-alpha-*`, with their own `checksums-desktop-alpha.txt`, so that a desktop app installed before the rename still finds its upgrade. Download the names without `alpha`.
+There is no desktop app for Windows yet. Releases also carry copies named `dot-agent-deck-desktop-alpha-*` for older desktop apps; download the names without `alpha`.
 
 Download from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest). Its notes say whether its `.dmg` is signed. A release can ship without one or both desktop packages, so check its assets.
 
@@ -80,7 +80,7 @@ sudo apt install ./dot-agent-deck-desktop-linux-amd64.deb
 
 With no daemon running, the Dashboard shows **Daemon disconnected** with **Start daemon**: press it and confirm ([Desktop app → Daemons → Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)). Or start one yourself: `dot-agent-deck` (the TUI) starts one if none is running, and `dot-agent-deck daemon serve` runs one in the foreground until `Ctrl+C` (on macOS without the CLI, `"/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck" daemon serve`). Both clients can be open at once.
 
-A daemon with no clients, no agents and no enabled [schedules](scheduled-tasks.md) exits after about 30 seconds, including one just started that nothing has connected to yet; `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 dot-agent-deck daemon serve` keeps it up. Quitting the desktop app, or the TUI with **Detach**, leaves agents running; quitting the TUI with **Stop** shuts the daemon down, and the app then shows **Daemon disconnected**.
+A daemon with no clients, no agents and no enabled [schedules](scheduled-tasks.md) exits after about 30 seconds; `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 dot-agent-deck daemon serve` keeps it up. Quitting the desktop app, or the TUI with **Detach**, leaves agents running; quitting the TUI with **Stop** shuts the daemon down, and the app then shows **Daemon disconnected**.
 
 If you set `DOT_AGENT_DECK_ATTACH_SOCKET` for the TUI, set it in the app's environment too. A **remote** daemon needs the deck installed on its host ([Desktop app → Daemons](desktop/daemons.md#what-a-remote-daemon-must-already-have)).
 
@@ -269,7 +269,7 @@ The hooks call the binary by its absolute path, so moving or deleting it breaks 
 
 ## How it runs
 
-The first `dot-agent-deck` run starts a per-user background daemon that owns the agents, reached over a Unix socket (`$XDG_RUNTIME_DIR/dot-agent-deck-attach.sock`, or under the system temp directory; `DOT_AGENT_DECK_ATTACH_SOCKET` overrides it). A [remote](remote-environments.md) host runs its own. Quitting the TUI with **Detach** leaves agents running. About 30 seconds after the last client disconnects, with no agent running and no enabled schedule, the daemon exits; `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` sets that window in seconds, `0` disables it.
+The first `dot-agent-deck` run starts a per-user background daemon that owns the agents (`DOT_AGENT_DECK_ATTACH_SOCKET` sets where clients reach it). A [remote](remote-environments.md) host runs its own. Quitting the TUI with **Detach** leaves agents running, and an idle daemon exits on its own ([How the desktop app gets a daemon](#how-the-desktop-app-gets-a-daemon)).
 
 ## Upgrading
 

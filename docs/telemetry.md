@@ -27,7 +27,7 @@ Set an endpoint, and the headers your backend wants, in the environment the **da
 - **Certificates.** An `https` endpoint is checked against the certificates your operating system trusts, so a private certificate authority works once it is in the system's trust store.
 - **No client certificates (mutual TLS).** The deck does not read `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` or `OTEL_EXPORTER_OTLP_CLIENT_KEY`. For such a backend, run an [OpenTelemetry Collector](#trim-what-is-sent) on the same machine, point the deck at `http://127.0.0.1:4318`, and give the Collector the certificates.
 - **No redirects.** A redirect fails that send, and the log says so; your headers go only to the URL you configured.
-- **Retries.** On HTTP 429, 502, 503 or 504, or when the backend cannot be reached, the deck retries (honouring a `Retry-After` in seconds) until `OTEL_EXPORTER_OTLP_TIMEOUT` runs out, then drops that batch.
+- **Retries.** When the backend is overloaded, unavailable or unreachable, the deck retries until `OTEL_EXPORTER_OTLP_TIMEOUT` runs out, then drops that batch.
 - **Dropped spans.** Spans not sent within a few seconds of the daemon stopping are dropped (`telemetry: the final flush ran out of time; spans dropped`). Spans the backend rejects are logged as `telemetry: the OTLP backend did not accept every span`; its own diagnostics say why.
 
 ### Where to set the variables
@@ -146,7 +146,7 @@ OpenCode sends its own logs and traces whenever `OTEL_EXPORTER_OTLP_ENDPOINT` is
 
 ### Codex
 
-When the deck starts Codex, it adds `-c otel.trace_exporter=…` and `-c otel.metrics_exporter=…` pointing at your endpoint for each signal. Codex reads your headers from `OTEL_EXPORTER_OTLP_HEADERS` (they are not put on the command line) and tags its data with the run's attributes. The deck leaves Codex's **logs** off, because they include tool-call arguments and output; turn them on with `otel.exporter` in Codex's configuration if your backend may hold that.
+When the deck starts Codex, it switches on Codex's traces and metrics, sent to your endpoint. Codex reads your headers from `OTEL_EXPORTER_OTLP_HEADERS` (they are not put on the command line) and tags its data with the run's attributes. The deck leaves Codex's **logs** off, because they include tool-call arguments and output; turn them on with `otel.exporter` in Codex's configuration if your backend may hold that.
 
 - Codex is switched on however it is started by name: in a pane, through `devbox run`, from a script, or by another agent in the pane (`codex exec`).
 - It is not switched on when started by its full path (such as `/usr/local/bin/codex`), with `PATH` replaced or a directory holding the real Codex put first, or on Windows. Only a standard install is switched on: Codex's own program, the npm launcher, or the Nix or devbox one.
@@ -155,7 +155,7 @@ When the deck starts Codex, it adds `-c otel.trace_exporter=…` and `-c otel.me
 
 ### Devin
 
-For each Devin run, the deck starts Devin with `--config` pointing at a private copy of your Devin configuration with an `otel` block added (your endpoint, the run's attributes, prompt and tool logging off), removed when the run ends. Devin then sends events and metrics, no traces; `OTEL_LOGS_EXPORTER=none` or `OTEL_METRICS_EXPORTER=none` drops one. It is reached like [Codex](#codex), with the same limits.
+For each Devin run, the deck turns on Devin's telemetry (your endpoint, the run's attributes, prompt and tool logging off) without changing your Devin configuration. Devin then sends events and metrics, no traces; `OTEL_LOGS_EXPORTER=none` or `OTEL_METRICS_EXPORTER=none` drops one. It is reached like [Codex](#codex), with the same limits.
 
 An `otel` block already in your Devin configuration is kept; the deck adds only missing resource attributes. **To keep Devin's telemetry off, put `"enabled": false` in that block.** Nothing is added when Devin's arguments pass `--config`, with `OTEL_SDK_DISABLED=true`, or with `grpc`.
 

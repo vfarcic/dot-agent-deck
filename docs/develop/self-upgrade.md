@@ -129,3 +129,10 @@ Build provenance is only as strong as `gh` is: a plan run where `gh` is missing 
 ## The privileged binary install is not atomic
 
 An accepted residual risk. The writable binary is replaced atomically (`atomic_replace`: a temporary file beside the target, checked, then renamed over it). The binary installed behind `pkexec` is not: `pkexec /usr/bin/install -m 0755 <staged> <target>` writes the target in place, so an install stopped part way, by the timeout or by a failure, can leave it partly written. Making it atomic means copying beside the target and renaming as root, and `pkexec` runs one command: that needs either a root shell (`sh -c`, a shell parsing a string as root) or a second command and so a second password prompt. Neither was judged worth it. The mitigation is the check after an install that did not complete (item 9 of the verification chain): the target is hashed, the user is told whether it holds the previous version, the new one, or neither, a target that matches neither is never run, and the install command is offered again when the target is not the new version.
+
+## Detail cut from the user page in the third trim (PRD #2662)
+
+A third trim made room under the `llms-full.txt` cap for PRD #2662's pages. It took these search paths off [Upgrading](../upgrading.md); they still describe the behaviour.
+
+- The desktop app looks for `dot-agent-deck` on the login shell's `PATH`, then in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `/home/linuxbrew/.linuxbrew/bin`.
+- The TUI and `dot-agent-deck upgrade` look for the app in `/Applications` and `~/Applications` on macOS, and for the `agent-deck` package on Linux.

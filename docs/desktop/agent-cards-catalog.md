@@ -95,4 +95,4 @@ always = true
 - The Card tab shows every field, whatever its `placement`.
 - An entry with a mistake (an unknown type, a missing description, a bad name) is skipped; `dot-agent-deck card catalog` warns about each. A mistake elsewhere in the file still leaves the `[catalog]` tables in use, with a warning; a mistake inside them leaves the defaults in use.
 - A `[catalog]` table in a project's `.dot-agent-deck.toml` is not used: the user configuration file's applies.
-- Changes apply to cards already published. A removed action disappears from cards that offered it by its catalog name. After a field's type changes, a value that does not fit is hidden until the agent reports it again.
+- Changes apply to cards already published. A removed action disappears from the cards that offered it.

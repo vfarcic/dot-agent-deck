@@ -126,7 +126,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 
 ### Daemon socket security
 
-The sockets are owner-only (mode `0600`), and a client checks that the listening process runs as the same user, so other unprivileged users cannot use them. On a shared host, put them in a directory you own:
+The sockets are owner-only (mode `0600`), so other unprivileged users cannot use them. On a shared host, put them in a directory you own:
 
 ```bash
 mkdir -p ~/.local/state/dot-agent-deck && chmod 700 ~/.local/state/dot-agent-deck
@@ -141,11 +141,11 @@ A `umask 077` in the unit or login profile is a sound default on a shared host.
 
 ## macOS as a remote host
 
-A Mac works as a host, Apple Silicon or Intel (a Claude Code agent has not been run on an Intel host). Differences from Linux:
+A Mac works as a host, Apple Silicon or Intel. Differences from Linux:
 
 **Enable Remote Login** in System Settings → General → Sharing.
 
-**Log Claude Code in once, inside the pane.** Claude Code on macOS keeps credentials in the login Keychain, which an ssh session cannot unlock, so the first agent prints `Not logged in · Please run /login`. Run `/login` there once. Codex and OpenCode need no such step. `ANTHROPIC_API_KEY` for the daemon's user also works, billed as API usage.
+**Log Claude Code in once, inside the pane.** The first agent prints `Not logged in · Please run /login`. Run `/login` there once. Codex and OpenCode need no such step. `ANTHROPIC_API_KEY` for the daemon's user also works, billed as API usage.
 
 **Stop the Mac from sleeping.** System sleep suspends the agents; display sleep does not:
 
@@ -155,7 +155,7 @@ sudo pmset -a displaysleep 15  # screen off after 15 minutes
 sudo pmset -a disksleep 0
 ```
 
-**Sockets are in the temp directory**, since macOS sets no `XDG_RUNTIME_DIR`, unless you set the socket variables in `~/.zshenv` ([Daemon socket security](#daemon-socket-security)).
+**Sockets are in the temp directory** unless you set the socket variables in `~/.zshenv` ([Daemon socket security](#daemon-socket-security)).
 
 **Restarting after a reboot** needs the LaunchAgent that `~/.local/bin/dot-agent-deck daemon install` writes; launchd restarts it after a crash. It starts at GUI login, not at boot, so an unattended Mac needs automatic login (which FileVault blocks at startup), and it does not read your shell profile apart from `PATH`: put variables such as `ANTHROPIC_API_KEY` in its `EnvironmentVariables` ([Run the Daemon as a Service](daemon-service.md#macos)).
 

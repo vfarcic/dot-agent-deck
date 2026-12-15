@@ -132,7 +132,7 @@ These keys work in command mode (press `Ctrl+d` first if you are typing in a pan
 
 ### Prompt suggestions are off in workers
 
-The deck starts Claude Code workers with prompt suggestions off, since each costs a model request. The orchestrator keeps them as you configured Claude Code ([Configuration](configuration-environment.md#set-by-the-deck)).
+The deck starts Claude Code workers with prompt suggestions off. The orchestrator keeps them as you configured Claude Code ([Configuration](configuration-environment.md#set-by-the-deck)).
 
 ### Closing an orchestration
 
@@ -149,7 +149,7 @@ Both run only in the orchestrator's pane, and are refused when the roles changed
 
 ### When the orchestrator's conversation is compacted or cleared
 
-When the orchestrator's conversation is compacted or cleared with `/clear`, the deck sends it its role again (its `prompt_template`, the workers, how to delegate and its task) so it keeps coordinating. For an orchestration started from the desktop app, by `dispatch` or by a schedule, the deck sends the instructions it started with; for one opened in the TUI with `Ctrl+n`, the TUI sends them while attached ([Approving Project Commands](project-trust.md#an-orchestrators-instructions-after-compaction-or-clear)).
+When the orchestrator's conversation is compacted or cleared with `/clear`, the deck sends it its role again (its `prompt_template`, the workers, how to delegate and its task) so it keeps coordinating. For one opened in the TUI with `Ctrl+n`, this happens only while a TUI is attached ([Approving Project Commands](project-trust.md#an-orchestrators-instructions-after-compaction-or-clear)).
 
 | Orchestrator | After a compaction | After `/clear` |
 |---|---|---|

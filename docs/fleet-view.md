@@ -40,7 +40,7 @@ A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispat
 
 Under the page, the deck shows how your press is doing, with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
 
-A press still waiting for the dispatcher keeps its line and its **Cancel** when you press another button, a press that was not sent or not confirmed keeps its line, with the reason, when you press another button or a new page arrives, until you dismiss it, and a press refused before anything was sent (the last one is still on its way, or was not confirmed) says so there. The dispatcher answers a press by sending an updated page, which shows what it did. Once the deck has taken a press, the page's other buttons still work: unlike an item's buttons, they are not one decision.
+Pressing another button leaves a press's line in place: a press still waiting for the dispatcher keeps its **Cancel**, and one that was not sent or not confirmed keeps its reason until you dismiss it. The dispatcher answers a press by sending an updated page, which shows what it did.
 
 A dispatcher can also build its view from the deck's own parts instead (items, cards, choices, charts), described in the sections below.
 
@@ -53,7 +53,7 @@ A pull request, issue or agent named in a view is drawn from the deck's own chec
 - **The default branch's CI** shows whether the newest commit's checks pass, fail or run, labelled such as `main CI`.
 - **An agent** shows its live status.
 
-**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote; a link on the dispatcher's own page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
+**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. A link on the dispatcher's own page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
 
 ## Items: one thing that needs you, in one place
 
@@ -69,14 +69,14 @@ Every control sends text to the dispatcher that composed the view, and nothing e
 - **Not sent** and why: nothing was sent, and the button works again.
 - Work going well usually offers no controls.
 
-A text box takes at most 4000 characters. Invisible characters, or ones that change the order text reads in, are refused: the box names the character, the button shows it as a marker such as `⟦U+200B⟧`, and the button stays disabled until you delete it. Emoji and joined scripts work, though the flags of England, Scotland and Wales are refused. A button never starts with `/`, `!` or `#`, so typing one of those first in a field the button starts with disables it; start with a word.
+A text box takes at most 4000 characters. Invisible characters, or ones that change the order text reads in, are refused: the box names the character, the button shows it as a marker such as `⟦U+200B⟧`, and the button stays disabled until you delete it. Emoji and joined scripts work. A button never starts with `/`, `!` or `#`, so typing one of those first in a field the button starts with disables it; start with a word.
 
 ### When a press is not confirmed
 
 If the deck took a press but its answer was lost, the button says **not confirmed**: it may have been sent, and its decision stays disabled. It shows as sent if Fleet then sees it.
 
 - **Check again** asks the deck whether it took the press, and sends nothing (**Not checked** if the deck could not be asked).
-- **Press again** appears when the deck cannot say (it remembers a press for about ten minutes, or it restarted). It sends the text as a new press, which the dispatcher may get twice: check its pane first.
+- **Press again** appears when the deck cannot say. It sends the text as a new press, which the dispatcher may get twice: check its pane first.
 - **I checked, clear this** removes the warning without sending anything.
 
 Presses still waiting when the daemon restarts are dropped and read **Not confirmed: the deck restarted after this press was last seen waiting**; check the dispatcher's pane before pressing again.
@@ -130,7 +130,7 @@ dot-agent-deck fleet catalog --catalog-version 3
 dot-agent-deck fleet send --file view.json
 ```
 
-`fleet catalog` prints the components a view can use, for the catalog version your app draws (without `--catalog-version`, version 1). Version 3 adds the page a dispatcher designs in HTML, and the request asks for a page by default; an older app asks for version 2 and gets a view built from the deck's parts. `dot-agent-deck fleet send` sends the view, from a file or from standard input with `--file -`, and refuses one that uses anything outside the catalog, with the reasons. If a view keeps failing for nesting too deeply, ask the dispatcher for a flatter one.
+`fleet catalog` prints the components a view can use, for the catalog version your app draws. `dot-agent-deck fleet send` sends the view, from a file or from standard input with `--file -`, and refuses one that uses anything outside the catalog, with the reasons. If a view keeps failing for nesting too deeply, ask the dispatcher for a flatter one.
 
 | `fleet send` exits with | Meaning |
 | --- | --- |
@@ -182,7 +182,7 @@ With [voice control](desktop/voice.md) on, on the Dashboard, say a button's, opt
 | "open" and a reference, such as "open issue 2616", "open pull request 2523", "open main CI", or an agent's name | Opens it as a click does. |
 | "details for" and an item, such as "details for issue 2616" | Shows or hides its details. |
 
-The buttons and links of a page the dispatcher designed are not reached by voice: they change with every page, so there is nothing fixed to say. Press them with the mouse or keyboard; the message box and **Refresh** work by voice as above.
+The buttons and links of a page the dispatcher designed are not reached by voice. Press them with the mouse or keyboard; the message box and **Refresh** work by voice as above.
 
 Voice does not press or pick text holding a symbol that changes its meaning: a math or comparison sign, a minus next to a number, `%`, a currency sign or an emoji. "set retries 1" never sends "Set retries −1"; use the mouse or keyboard. Ordinary punctuation does not matter: "press hold 2523" sends `Hold #2523`. Text boxes are typed with the keyboard, and a held button is not pressed by voice either.
 
