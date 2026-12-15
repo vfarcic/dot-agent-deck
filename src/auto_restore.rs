@@ -207,6 +207,7 @@ impl RunFile {
 
 /// A started-over unit's saved task, held for Send saved task.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct HeldTask {
     pub(crate) work: WorkId,
     /// The unit's item, which sending the task closes.
@@ -1013,11 +1014,13 @@ impl AutoRestore {
     /// Review N4: the automatic restore is about to start an agent in
     /// `pane_id`, so the registry says so as it publishes it
     /// ([`Self::publishing`]).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn expect(&self, pane_id: &str) {
         self.lock().expected.insert(pane_id.to_string());
     }
 
     /// The start in `pane_id` published no agent.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn unexpect(&self, pane_id: &str) {
         self.lock().expected.remove(pane_id);
     }
@@ -1036,6 +1039,7 @@ impl AutoRestore {
     }
 
     /// Take agent `agent_id`'s held saved task, so it is sent once.
+    #[cfg(unix)]
     pub(crate) fn take_saved_task(&self, agent_id: &str) -> Option<HeldTask> {
         self.lock().held_tasks.remove(agent_id)
     }

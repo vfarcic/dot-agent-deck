@@ -872,6 +872,74 @@ action_words = ["host", "resource", "usage", "disk", "machine", "memory", "cpu",
   kind     = "deck_ref"
   optional = true
 
+# Issue #2801 — a daemon's place on the agent dashboard, by voice: what Move up
+# and Move down in the daemon's ⋯ menu do, and the arrow keys on its drag
+# handle. The order is the user's and is saved; a move is undone by the
+# opposite one and starts, stops and changes nothing else, so a wrong "yes"
+# from the meaning check reaches a visible, reversible change.
+#
+# **The daemon is required**: there is no "the" daemon to move, and a row that
+# moved whichever one the model chose would move one the user never named. It
+# resolves against every daemon on the dashboard, a disconnected one included
+# (`outcome::resolve_param` keeps these rows off the New agent dialog's
+# eligibility check), because a daemon that is not answering still has a place.
+#
+# Two rows rather than one with a direction: the table has no resolver kind
+# for a closed set of words like up and down, and each row's description is
+# what the meaning check reads. Dragging to a position has no row (the
+# `placeDeck` entry's `no_voice` reason says why).
+#
+# `screens = ["overview"]` and `requires = ["new_agent_dialog_closed"]` for
+# `show_host_metrics`' reason: the sections are on the agent dashboard only,
+# and the New agent dialog is modal over them. `action_words` are set aside
+# before the daemon is looked for in what was said, so "move up" names no
+# daemon whose host is called "move" (Qodo on PR #2808).
+[[commands]]
+id          = "move_deck_up"
+description = """Move one daemon's section UP the agent dashboard by one place, above the daemon
+listed before it: what Move up in that daemon's ⋯ (More) menu does. The dashboard keeps the order
+the user gives it. Use for move the build box up, move the build box daemon up, move build box
+higher, raise the build box, and with deck for daemon (move the build box deck up). It moves
+exactly one place: NOT for putting one daemon above or below another named daemon. Set `deck` to
+the daemon the user named, exactly as listed in `decks`. It only changes where that daemon is shown on the dashboard: it starts, stops,
+connects and closes nothing. Moving it DOWN is `move_deck_down`; changing which daemon the app
+shows is `switch_deck`; scrolling the dashboard is `scroll_up`."""
+invoke      = "moveDeckUp"
+action_words = ["move", "up", "higher", "raise"]
+screens     = ["overview"]
+requires    = ["new_agent_dialog_closed"]
+unavailable_hint = "daemons are moved on the agent dashboard, once the agent's pane and the New agent dialog are closed"
+report      = "Moved {deck} up."
+asks_to     = "move a daemon up the dashboard"
+try_saying  = "move {deck} up"
+
+  [[commands.params]]
+  name = "deck"
+  kind = "deck_ref"
+
+[[commands]]
+id          = "move_deck_down"
+description = """Move one daemon's section DOWN the agent dashboard by one place, below the daemon
+listed after it: what Move down in that daemon's ⋯ (More) menu does. The dashboard keeps the order
+the user gives it. Use for move the build box down, move the build box daemon down, move build box
+lower, lower the build box, and with deck for daemon (move the build box deck down). It moves
+exactly one place: NOT for putting one daemon above or below another named daemon. Set `deck` to
+the daemon the user named, exactly as listed in `decks`. It only changes where that daemon is shown on the dashboard: it starts, stops,
+connects and closes nothing. Moving it UP is `move_deck_up`; changing which daemon the app
+shows is `switch_deck`; scrolling the dashboard is `scroll_down`."""
+invoke      = "moveDeckDown"
+action_words = ["move", "down", "lower"]
+screens     = ["overview"]
+requires    = ["new_agent_dialog_closed"]
+unavailable_hint = "daemons are moved on the agent dashboard, once the agent's pane and the New agent dialog are closed"
+report      = "Moved {deck} down."
+asks_to     = "move a daemon down the dashboard"
+try_saying  = "move {deck} down"
+
+  [[commands.params]]
+  name = "deck"
+  kind = "deck_ref"
+
 # Issue #2312 follow-up — the agent dashboard's counters button, by voice. The
 # button dispatches through the same registry entry (`showDashboardCounters`),
 # so this row exposes the click rather than a second route to the popover.
@@ -2355,7 +2423,8 @@ try_saying  = "use {agent_type}"
 id          = "name_new_agent"
 description = """In the New agent form, set the Name field to what the user says. Use for name it
 billing worker, call it the api reviewer, set the name to docs bot — or any other words for naming
-it (title it, label it, give it the name). Answer with `prefix` set to
+it (title it, label it, give it the name). The words after them are the new name, so they name
+nothing that already exists and need not match any agent, daemon or directory. Answer with `prefix` set to
 the exact introducing words and NOTHING else — "name it", "call it", "set the name to" — copied
 from the user's own sentence; the app takes the name from the words after them. Never answer with
 the name itself. Only the Name field: never the Command field, which is `set_new_agent_command`,
@@ -2654,7 +2723,7 @@ id          = "discard_new_agent"
 description = """Discard what is entered in the New agent dialog and close it — the dialog's Discard
 button, whose accessible name is "Discard new agent". Use for discard, discard it, discard this,
 discard the form, discard the draft, discard new agent, discard the new agent, or discard the new
-agent form — said on their own. Every OTHER way of closing the dialog — close, cancel, never mind —
+agent form — said on their own — or the same request in other words. Every OTHER way of closing the dialog — close, cancel, never mind —
 keeps what was entered for the next time it opens, and that is `close`, not this one. It starts
 nothing and stops nothing."""
 invoke      = "discardNewAgent"

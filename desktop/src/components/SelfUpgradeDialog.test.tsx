@@ -19,7 +19,7 @@ const APP_SWAP: SelfUpgradePlan = {
   provenance: { checked: true, reason: null },
   lines: [
     { text: "DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)", command: null },
-    { text: "DOT Deck at /Applications/Agent Deck.app. Upgrading downloads `dot-agent-deck-desktop-alpha-macos-arm64.dmg` from release v0.47.0, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v0.47.0.", command: null },
+    { text: "DOT Deck at /Applications/Agent Deck.app. Upgrading downloads `dot-agent-deck-desktop-macos-arm64.dmg` from release v0.47.0, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v0.47.0.", command: null },
   ],
 };
 
@@ -29,7 +29,7 @@ const APP_DEB: SelfUpgradePlan = {
   lines: [
     APP_SWAP.lines[0],
     { text: "Installed from the DOT Deck `.deb` (package `agent-deck`).", command: null },
-    { text: "Upgrading downloads `dot-agent-deck-desktop-alpha-linux-amd64.deb` from release v0.47.0, checks it, and asks for your password to install it. If the prompt does not install it, the command to install it is shown then.", command: null },
+    { text: "Upgrading downloads `dot-agent-deck-desktop-linux-amd64.deb` from release v0.47.0, checks it, and asks for your password to install it. If the prompt does not install it, the command to install it is shown then.", command: null },
     { text: "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.", command: null },
   ],
 };
@@ -42,7 +42,7 @@ const APP_NOT_WRITABLE: SelfUpgradePlan = {
   lines: [
     APP_SWAP.lines[0],
     { text: "/Applications is not writable by you, so DOT Deck cannot be replaced from here.", command: null },
-    { text: "Download https://github.com/vfarcic/dot-agent-deck/releases/download/v0.47.0/dot-agent-deck-desktop-alpha-macos-arm64.dmg, open it, and drag Agent Deck.app into /Applications, replacing the old one.", command: null },
+    { text: "Download https://github.com/vfarcic/dot-agent-deck/releases/download/v0.47.0/dot-agent-deck-desktop-macos-arm64.dmg, open it, and drag Agent Deck.app into /Applications, replacing the old one.", command: null },
   ],
 };
 

@@ -436,6 +436,21 @@ fn agent_socket(client: &Path) -> PathBuf {
     }
 }
 
+/// Whether a recovered endpoint at `path` takes connections. The file appears
+/// at `bind(2)` and the daemon's `listen(2)` follows it, so a connect in between
+/// is refused: a starved run landed `lifecycle/002`'s first request on the
+/// recovered client socket in that gap (issue #2795). The same check as the
+/// harness's wait for a freshly started daemon (`wait_for_attach_socket`); the
+/// probe connection closes at once, which the daemon reads as a connection
+/// that sent nothing.
+fn listening(path: &Path) -> bool {
+    path.exists()
+        && !matches!(
+            std::os::unix::net::UnixStream::connect(path),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        )
+}
+
 fn ok_cli(reply: &Value) {
     assert_eq!(
         reply["code"], 0,
@@ -3563,7 +3578,7 @@ fn control_plane_lifecycle_002_recovery_keeps_each_listeners_class() {
     );
     std::fs::remove_file(&agent).unwrap();
     assert!(
-        common::wait_until(common::child_boot_budget(), || agent.exists()),
+        common::wait_until(common::child_boot_budget(), || listening(&agent)),
         "agent endpoint must recover after unlink"
     );
     let reply = common::attach_request_on(&agent, &AttachRequest::ListOutcomes).unwrap();
@@ -3585,10 +3600,12 @@ fn control_plane_lifecycle_002_recovery_keeps_each_listeners_class() {
         "agent"
     );
     std::fs::remove_file(&plane.daemon.attach_socket).unwrap();
-    assert!(common::wait_until(common::child_boot_budget(), || plane
-        .daemon
-        .attach_socket
-        .exists()));
+    assert!(
+        common::wait_until(common::child_boot_budget(), || listening(
+            &plane.daemon.attach_socket
+        )),
+        "client endpoint must recover after unlink"
+    );
     let hello = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
     assert_eq!(hello["caller_class"], "client");
     assert_eq!(plane.person(json!({"op":"list-outcomes"}))["ok"], true);

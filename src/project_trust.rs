@@ -1264,10 +1264,16 @@ start = true
             refusal.contains(&check.project.display().to_string()),
             "{refusal}"
         );
+        // The folder is quoted for the shell when it needs it, as every
+        // Windows path does for its `\`.
+        let folder = if cfg!(windows) {
+            format!("'{}'", project.display())
+        } else {
+            project.display().to_string()
+        };
         assert!(
             refusal.contains(&format!(
-                "dot-agent-deck trust approve {} --orchestration team",
-                project.display()
+                "dot-agent-deck trust approve {folder} --orchestration team"
             )),
             "{refusal}"
         );

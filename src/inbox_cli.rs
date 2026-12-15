@@ -11,11 +11,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
+#[cfg(unix)]
+use crate::event::InboxOneShotSender;
 use crate::event::{
     DaemonMessage, InboxClaimReply, InboxClaimRequest, InboxComponent, InboxFetchConsumer,
-    InboxFetchRequest, InboxListReply, InboxListRequest, InboxOfferRequest, InboxOneShotSender,
-    InboxPostReply, InboxPublishRequest, InboxWaitMode, InboxWaitReply, InboxWaitRequest,
-    InboxWaitSession, InboxWake,
+    InboxFetchRequest, InboxListReply, InboxListRequest, InboxOfferRequest, InboxPostReply,
+    InboxPublishRequest, InboxWaitMode, InboxWaitReply, InboxWaitRequest, InboxWaitSession,
+    InboxWake,
 };
 use crate::inbox_hub::AGENT_FRAMING;
 

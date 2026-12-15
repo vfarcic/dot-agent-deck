@@ -170,7 +170,7 @@ description = "Every DOT Deck TUI keyboard shortcut and mouse action, the prompt
 [[page]]
 slug = "desktop/index"
 title = "Desktop App"
-description = "What DOT Deck's desktop app (alpha) for AI coding agents is, how it gets a daemon, how it upgrades itself, and what it has and lacks compared with the TUI."
+description = "What DOT Deck's desktop app for AI coding agents is, how it gets a daemon, how it upgrades itself, and what it has and lacks compared with the TUI."
 
 [[page]]
 slug = "desktop/dashboard"

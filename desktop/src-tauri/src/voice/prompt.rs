@@ -764,6 +764,8 @@ pub(crate) mod tests {
                 "add_daemon".to_string(),
                 "add_deck_with_agent".to_string(),
                 "show_host_metrics".to_string(),
+                "move_deck_up".to_string(),
+                "move_deck_down".to_string(),
                 "show_dashboard_counters".to_string(),
                 "show_interrupted_work".to_string(),
                 "reclaim_interrupted".to_string(),

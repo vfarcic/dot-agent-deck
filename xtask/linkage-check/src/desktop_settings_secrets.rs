@@ -730,7 +730,7 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 38] = [
 /// code that last named them: the startup cleanup and the Agent Profiles
 /// migration banner, removed with the Orchestrations and Agent Profiles
 /// screens (issues #1311, #1312).
-const PINNED_STORAGE_KEYS: [(&str, &str, bool); 6] = [
+const PINNED_STORAGE_KEYS: [(&str, &str, bool); 7] = [
     (
         "FIXTURE_SETTINGS_KEY",
         "dot-agent-deck.desktop-settings",
@@ -739,6 +739,16 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 6] = [
     (
         "OVERVIEW_COLUMNS_STORAGE_KEY",
         "dot-agent-deck.desktop.overview-columns.v1",
+        true,
+    ),
+    // Issue #2801 — the order of the daemons' sections on the Dashboard, as
+    // the user arranged it: a view choice for this display, like the column
+    // choice above. It holds the decks' opaque `deck-…` tokens and nothing
+    // else — no credential, no address, no project content — one per distinct deck
+    // address ever shown, uncapped (`desktop/src/lib/deckOrder.ts` says why).
+    (
+        "DECK_ORDER_STORAGE_KEY",
+        "dot-agent-deck.desktop.deck-order.v1",
         true,
     ),
     // Issue #1496 — `sessionStorage`, not `localStorage`: the dashboard

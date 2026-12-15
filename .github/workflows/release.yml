@@ -9,7 +9,7 @@ on:
         description: 'Version to release (e.g. 0.2.0)'
         required: true
       skip_desktop:
-        description: 'Skip the desktop GUI alpha bundles (use when the bundler is known-broken)'
+        description: 'Skip the desktop app bundles (use when the bundler is known-broken)'
         type: boolean
         required: false
         default: false
@@ -288,7 +288,7 @@ jobs:
           # in two different ways that both bit v0.41.1. `finalize` creating
           # the release SILENTLY TRUNCATED a 131,299-character body to exactly
           # 125,000, ending mid-sentence. Then `desktop-publish`, which appends
-          # the unsigned-alpha note afterwards, was rejected outright with
+          # the desktop note afterwards, was rejected outright with
           # `HTTP 422: body is too long (maximum is 125000 characters)` -- so
           # the .dmg and .deb shipped with no Gatekeeper instructions and no
           # `gh attestation verify` command at all.
@@ -390,6 +390,15 @@ jobs:
 
   build:
     needs: prepare
+    # Issue #2797: this job compiles every crate's `build.rs` and installs
+    # `cross`, third-party code that Renovate can land on `main` with no human
+    # in the loop, so it gets a read-only token instead of the workflow-level
+    # `contents: write`. It writes nothing to the repository: its outputs are
+    # run artifacts (`upload-artifact`) and the Rust cache, which authenticate
+    # with the runner's own token, not GITHUB_TOKEN. `finalize` is what
+    # publishes them. Job-level permissions REPLACE the workflow-level set.
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -418,6 +427,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # Issue #2797: keep the token out of `.git/config`, where the build
+          # scripts this job runs could read it. Nothing after the checkout
+          # talks to the remote: `build.rs` runs `git describe` on the local
+          # tags `fetch-depth: 0` already fetched.
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
@@ -431,128 +445,55 @@ jobs:
         # Issue #323: `--locked` pins cross's own dependency GRAPH, not the
         # version of cross being installed, so without `--version` this resolved
         # whatever crates.io called newest. 0.2.5 is not an arbitrary choice —
-        # it is the version the `CROSS_BUILD_ENV_PASSTHROUGH` measurement below
-        # was taken on, and an unpinned install is what let that measurement
+        # it is the version the `CROSS_BUILD_ENV_PASSTHROUGH` measurement in
+        # `.github/actions/cross-build` was taken on, and an unpinned install is what let that measurement
         # silently stop describing the binary actually running. The same pin is
         # in aarch64-crossbuild-check.yml, which exists to mirror this leg.
         run: cargo install cross --locked --version 0.2.5
+      # Issue #250: bake the version being released into the binary rather than
+      # letting `build.rs` re-derive it from the checkout.
+      #
+      # On a TAG PUSH this changes nothing: `prepare` computes
+      # `${GITHUB_REF_NAME#v}`, which is exactly what
+      # `git describe --tags --abbrev=0` already resolved to in the tagged
+      # checkout, and `build.rs` strips the same `v` prefix. Same value, same
+      # artifact.
+      #
+      # On `workflow_dispatch` the checkout is `main` and the new tag does not
+      # exist yet, so `git describe` returns the *previous* release and the
+      # binary published as vX.Y.Z claimed to be the version before it. The
+      # injection is the only thing that can fix that, because the version is
+      # only known to the `prepare` job.
+      #
+      # The native legs get DAD_VERSION straight from this step's `env:` with
+      # no boundary to lose it at. An empty value degrades safely: `build.rs`
+      # treats blank as "not injected" and falls back to git.
       - name: Build
-        # Issue #250: bake the version being released into the binary rather than
-        # letting `build.rs` re-derive it from the checkout.
-        #
-        # On a TAG PUSH this changes nothing: `prepare` computes
-        # `${GITHUB_REF_NAME#v}`, which is exactly what
-        # `git describe --tags --abbrev=0` already resolved to in the tagged
-        # checkout, and `build.rs` strips the same `v` prefix. Same value, same
-        # artifact.
-        #
-        # On `workflow_dispatch` the checkout is `main` and the new tag does not
-        # exist yet, so `git describe` returns the *previous* release and the
-        # binary published as vX.Y.Z claimed to be the version before it. The
-        # injection is the only thing that can fix that, because the version is
-        # only known to the `prepare` job.
-        #
-        # An empty value degrades safely: `build.rs` treats blank as "not
-        # injected" and falls back to git, i.e. today's behavior.
+        if: ${{ !matrix.use_cross }}
         env:
           DAD_VERSION: ${{ needs.prepare.outputs.version }}
-          # `cross` runs cargo inside a container and forwards only the
-          # `CARGO_*` / `CROSS_*` host variables by default, so DAD_VERSION has
-          # to be named explicitly. This env var is cross's equivalent of
-          # `build.env.passthrough` in a `Cross.toml` (whitespace-separated
-          # list) and is inert for the plain `cargo build` targets.
-          #
-          # MEASURED, not assumed (cross 0.2.5, now the version the install step
-          # above pins explicitly): with this set, the build script inside
-          # the aarch64 container observes DAD_VERSION and resolves
-          # `source=INJECTED`; with it unset the variable is absent inside the
-          # container and the script falls back to the checkout's git tag. That
-          # fallback is exactly issue #250's failure — a `workflow_dispatch`
-          # release would publish the ARM64 artifact under the new tag while the
-          # binary reported the previous one.
-          CROSS_BUILD_ENV_PASSTHROUGH: DAD_VERSION
-          # Second, independent channel for the same value, because the line
-          # above is the only thing standing between a dispatch release and a
-          # mislabeled ARM64 binary — a cross release could rename or retire its
-          # passthrough allowlist and this leg would go quiet rather than fail.
-          # Since #323 the install is version-pinned, so such a change can now
-          # only arrive with a visible bump to that pin rather than on its own;
-          # this channel stays as the second, independent line of defense.
-          # `CROSS_CONTAINER_OPTS` is appended to cross's `docker run` argv, so
-          # `-e DAD_VERSION` forwards the host value through docker itself,
-          # below cross's own config layer. Measured to be sufficient ON ITS OWN
-          # with the passthrough allowlist removed, and to combine with it
-          # without a duplicate-argument error. Both degrade safely: with
-          # DAD_VERSION empty or unset, `docker run -e` sets nothing (or an
-          # empty string, which `build.rs` treats as "not injected") and the
-          # build falls back to git exactly as it does today.
-          CROSS_CONTAINER_OPTS: -e DAD_VERSION
-          # `matrix.*` values are static literals in this file, so these two are
-          # defense in depth rather than a live hole — bound anyway so that every
-          # `run:` script in this workflow is uniformly free of `${{ … }}` and a
-          # future matrix entry cannot silently reintroduce the pattern.
-          MATRIX_USE_CROSS: ${{ matrix.use_cross }}
+          # `matrix.*` values are static literals in this file, so this is
+          # defense in depth rather than a live hole — bound anyway so that
+          # every `run:` script in this workflow is uniformly free of `${{ … }}`
+          # and a future matrix entry cannot silently reintroduce the pattern.
           MATRIX_TARGET: ${{ matrix.target }}
-        run: |
-          if [ "$MATRIX_USE_CROSS" = "true" ]; then
-            cross build --release --target "$MATRIX_TARGET"
-          else
-            cargo build --release --target "$MATRIX_TARGET"
-          fi
-      # Issue #250 is "an artifact published under one version while reporting
-      # another", so the release path asserts that it did not just do that.
-      #
-      # WHY THIS EXISTS EVEN THOUGH THE TWO ENV CHANNELS ABOVE ARE BOTH MEASURED
-      # TO WORK: both are *preventive*, and both live on the far side of the
-      # container boundary — if forwarding ever breaks, whatever depended on
-      # forwarding breaks with it, silently. A strictness flag baked into
-      # `build.rs` would have exactly that defect: it would have to be forwarded
-      # too. This check runs on the HOST, against the finished artifact, so it
-      # cannot be defeated by the failure it is looking for.
-      #
-      # SCOPED TO THE CROSS LEG on purpose. The native legs get DAD_VERSION
-      # straight from this job's `env:` block with no boundary to lose it at;
-      # the container is the only place the value travels between environments.
-      #
-      # `build.rs` deliberately keeps falling back (env -> git -> placeholder)
-      # rather than failing, and that stays: its audience is packagers, Nix,
-      # `cargo install --git` and dev checkouts, where no version is injected
-      # and a hard failure would break every such build. The release job is the
-      # one caller that knows exactly which version it is publishing, so it is
-      # the right place — and the only correct place — to turn a silent fallback
-      # into a failed release.
-      - name: Verify the released version is baked into the artifact
+        run: cargo build --release --target "$MATRIX_TARGET"
+      # The cross leg: the container is the one place the version travels
+      # between environments, so the build forwards it through two channels
+      # and then asserts, on the host, that the finished binary carries it --
+      # turning a lost injection into a failed release rather than an ARM64
+      # artifact published under one version while reporting another (#250).
+      # Issue #2798: the build and that assertion live in
+      # `.github/actions/cross-build`, which `aarch64-crossbuild-check.yml`
+      # runs too, so the presubmit check exercises this exact injection
+      # instead of a bare `cross build` that could pass while this leg failed.
+      # The action's comments carry the measurements behind each channel.
+      - name: Build with cross and verify the released version
         if: matrix.use_cross
-        env:
-          DAD_VERSION: ${{ needs.prepare.outputs.version }}
-          MATRIX_TARGET: ${{ matrix.target }}
-          MATRIX_BINARY_EXT: ${{ matrix.binary_ext }}
-        run: |
-          set -euo pipefail
-          BIN="target/${MATRIX_TARGET}/release/dot-agent-deck${MATRIX_BINARY_EXT}"
-          # An empty needle would make `grep -F` match anything, so the vacuous
-          # pass is rejected explicitly rather than relying on `prepare`'s
-          # SemVer gate to have made it impossible.
-          if [ -z "$DAD_VERSION" ]; then
-            echo "::error::Refusing to publish: the prepared release version is empty, so the artifact cannot be verified."
-            exit 1
-          fi
-          # Checked separately so a build that produced no binary reports that,
-          # rather than being blamed on the injection below.
-          if [ ! -f "$BIN" ]; then
-            echo "::error::Refusing to publish: expected ${MATRIX_TARGET} binary at ${BIN}, but it does not exist."
-            exit 1
-          fi
-          # `env!("DAD_VERSION")` is a &'static str reached at runtime, so the
-          # exact version is in the binary's rodata (measured: 6 occurrences in
-          # a real aarch64 artifact). When injection is lost the value is a
-          # different string entirely and the count is 0 — verified by building
-          # this crate for aarch64 both ways.
-          if ! grep -a -q -F -- "$DAD_VERSION" "$BIN"; then
-            echo "::error::${MATRIX_TARGET} artifact does not contain the version being released (${DAD_VERSION}). The injected DAD_VERSION did not reach the build script inside the cross container, so this binary reports a different version than the tag it would be published under (issue #250). Refusing to publish it."
-            exit 1
-          fi
-          echo "OK: ${MATRIX_TARGET} artifact reports ${DAD_VERSION}"
+        uses: ./.github/actions/cross-build
+        with:
+          target: ${{ matrix.target }}
+          version: ${{ needs.prepare.outputs.version }}
       - name: Package
         env:
           MATRIX_TARGET: ${{ matrix.target }}
@@ -724,7 +665,7 @@ jobs:
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 
-  # PRD #740: bundle the desktop GUI (`desktop/`) as an alpha artifact. The
+  # PRD #740: bundle the desktop GUI (`desktop/`) as a release asset. The
   # Linux leg's `.deb` is the release asset; since PRD #757 M4 the macOS leg
   # produces an unsigned `.app` for `desktop-sign`, which builds the `.dmg`.
   # This job holds no signing credential.
@@ -781,9 +722,21 @@ jobs:
             # supply-chain property a release pipeline should have. Re-adding
             # it is one word here once it is pinned. See PRD #740 Decision 7.
             bundles: deb
+    # Issue #2797: read-only for the same reason as `build`. This job compiles
+    # the desktop crate's Rust graph and runs `pnpm install` over `desktop/`'s
+    # npm graph, both of which Renovate can update unattended, and it writes
+    # nothing to the repository: it hands its bundles on as run artifacts, and
+    # `desktop-publish` uploads them to the release.
+    permissions:
+      contents: read
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Issue #2797: keep the token out of `.git/config`, where the build
+          # scripts and npm install scripts this job runs could read it.
+          # Nothing after the checkout talks to the remote.
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
@@ -907,7 +860,7 @@ jobs:
             case "$src" in
               *"$RELEASE_VERSION"*) versioned=1 ;;
             esac
-            dest="dist-desktop/dot-agent-deck-desktop-alpha-${ASSET_SUFFIX}.${ext}"
+            dest="dist-desktop/dot-agent-deck-desktop-${ASSET_SUFFIX}.${ext}"
             cp "$src" "$dest"
             echo "collected: $src -> $dest"
             found=$((found + 1))
@@ -966,7 +919,7 @@ jobs:
             exit 1
           fi
           mkdir -p dist-desktop-app
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist-desktop-app/dot-agent-deck-desktop-alpha-${ASSET_SUFFIX}.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist-desktop-app/dot-agent-deck-desktop-${ASSET_SUFFIX}.app.zip"
           ls -la dist-desktop-app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: runner.os == 'Linux'
@@ -1076,7 +1029,7 @@ jobs:
           DOWNLOAD_OUTCOME: ${{ steps.app.outcome }}
         run: |
           set -eu
-          if [ "$DOWNLOAD_OUTCOME" != "success" ] || [ ! -f app-archive/dot-agent-deck-desktop-alpha-macos-arm64.app.zip ]; then
+          if [ "$DOWNLOAD_OUTCOME" != "success" ] || [ ! -f app-archive/dot-agent-deck-desktop-macos-arm64.app.zip ]; then
             echo "::error::no desktop-app-macos-arm64 artifact: the macOS desktop-bundle leg failed or its artifact could not be downloaded, so there is no app to sign and no .dmg will be published. The Linux .deb and the CLI release are unaffected."
             exit 1
           fi
@@ -1168,7 +1121,7 @@ jobs:
       # and anything about what the files CONTAIN -- see the job comment above.
       - name: Validate the app archive before extracting it
         env:
-          APP_ARCHIVE: app-archive/dot-agent-deck-desktop-alpha-macos-arm64.app.zip
+          APP_ARCHIVE: app-archive/dot-agent-deck-desktop-macos-arm64.app.zip
         run: |
           set -eu
           python3 - "$APP_ARCHIVE" <<'PY'
@@ -1327,7 +1280,7 @@ jobs:
           set -eu
           UNPACK="$RUNNER_TEMP/app"
           mkdir -p "$UNPACK"
-          ditto -x -k app-archive/dot-agent-deck-desktop-alpha-macos-arm64.app.zip "$UNPACK"
+          ditto -x -k app-archive/dot-agent-deck-desktop-macos-arm64.app.zip "$UNPACK"
           # The second half of the check above, against what `ditto` actually
           # wrote rather than what the archive claimed: no device, fifo or
           # socket file, and no symlink whose fully resolved target leaves the
@@ -1704,7 +1657,7 @@ jobs:
           mkdir -p "$STAGE" dist-desktop
           ditto "$APP" "$STAGE/$(basename "$APP")"
           ln -s /Applications "$STAGE/Applications"
-          DMG=dist-desktop/dot-agent-deck-desktop-alpha-macos-arm64.dmg
+          DMG=dist-desktop/dot-agent-deck-desktop-macos-arm64.dmg
           # `hdiutil create` intermittently fails on hosted runners with
           # "Resource busy"; retried rather than failing a release on it.
           ok=0
@@ -1731,7 +1684,7 @@ jobs:
           APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
         run: |
           set -eu
-          DMG=dist-desktop/dot-agent-deck-desktop-alpha-macos-arm64.dmg
+          DMG=dist-desktop/dot-agent-deck-desktop-macos-arm64.dmg
           umask 077
           # Rewritten rather than reused from the previous step, so that step's
           # cleanup (or its absence) cannot decide whether this one works.
@@ -1839,11 +1792,45 @@ jobs:
         # Unsigned artifacts make integrity verification more valuable, not
         # less. Kept in their own file so `checksums.txt` stays exactly what it
         # is today for CLI users.
+        #
+        # Issue #2833: the desktop assets and their manifest lost `-alpha` from
+        # their names. A desktop app installed before that asks every newer
+        # release for `dot-agent-deck-desktop-alpha-<platform>.<ext>` and
+        # `checksums-desktop-alpha.txt` by exact name
+        # (`src/self_upgrade/detect.rs` and `src/self_upgrade/mod.rs` at the
+        # time), so this step also publishes a byte-identical copy of each
+        # bundle under its old name, and a manifest of its own listing those
+        # copies. Without them every install from before the rename would stop
+        # finding its upgrade. Each manifest lists exactly one name set, so the
+        # current client and the old one each find exactly one entry for the
+        # name they ask for. The copies are made with `cp` from the files the
+        # first manifest hashes, which is what makes them byte-identical, and
+        # `gh attestation verify` finds a file's attestation by its digest, so
+        # the attestation `attest` makes for each bundle covers its copy too.
+        # The old names go when issue #2834 ends the overlap (on or after 2027-06-30).
         run: |
           set -eu
           cd dist-desktop
+          # Only the current names arrive here (`desktop-bundle-*` artifacts),
+          # so the first glob is exactly the current set. Refuse anything else
+          # rather than let an old-name file into the current manifest.
+          for f in dot-agent-deck-desktop-alpha-*; do
+            if [ -e "$f" ]; then
+              echo "::error::${f} arrived in a desktop-bundle artifact. Bundles are named dot-agent-deck-desktop-<platform>.<ext>; the -alpha- copies are made here and nowhere else."
+              exit 1
+            fi
+          done
+          shasum -a 256 dot-agent-deck-desktop-* > checksums-desktop.txt
+          while read -r _ name; do
+            cp "$name" "dot-agent-deck-desktop-alpha-${name#dot-agent-deck-desktop-}"
+          done < checksums-desktop.txt
           shasum -a 256 dot-agent-deck-desktop-alpha-* > checksums-desktop-alpha.txt
-          cat checksums-desktop-alpha.txt
+          # The two manifests must hold the same digests, one per bundle.
+          if [ "$(cut -d' ' -f1 checksums-desktop.txt | sort)" != "$(cut -d' ' -f1 checksums-desktop-alpha.txt | sort)" ]; then
+            echo "::error::the -alpha- copies do not hash the same as the bundles they were copied from."
+            exit 1
+          fi
+          cat checksums-desktop.txt checksums-desktop-alpha.txt
       - name: Upload the desktop assets to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1884,10 +1871,12 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-checksums-desktop
-          path: dist-desktop/checksums-desktop-alpha.txt
+          path: |
+            dist-desktop/checksums-desktop.txt
+            dist-desktop/checksums-desktop-alpha.txt
           if-no-files-found: error
           overwrite: true
-      - name: Note the unsigned alpha, or the signed macOS build, in the release body
+      - name: Note the desktop app and how it is signed in the release body
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -1923,27 +1912,43 @@ jobs:
         # marker existed, which always ran to the end of the body; everything
         # from it onward is dropped and rewritten, including any text a human
         # added after such a note.
+        #
+        # Issue #2833 renamed the markers from `desktop-alpha` to
+        # `desktop-app`. The old pair is still recognised, so a run that
+        # rewrites the note of a release whose body still carries the old
+        # markers (a `workflow_dispatch` of an earlier version) replaces that
+        # note rather than appending a second one; it is always written back
+        # with the new markers.
         run: |
           set -eu
-          MARKER="<!-- desktop-alpha -->"
-          END_MARKER="<!-- /desktop-alpha -->"
+          MARKER="<!-- desktop-app -->"
+          END_MARKER="<!-- /desktop-app -->"
+          OLD_MARKER="<!-- desktop-alpha -->"
+          OLD_END_MARKER="<!-- /desktop-alpha -->"
           PREFIX="$RUNNER_TEMP/release-body-before-note.md"
           SUFFIX="$RUNNER_TEMP/release-body-after-note.md"
           # `--repo`, for the reason given on the step above: no checkout in
           # this job means no git context for `gh` to fall back on.
           gh release view "v$RELEASE_VERSION" --repo "$REPO" --json body -q .body > "$RUNNER_TEMP/release-body-current.md"
-          python3 - "$RUNNER_TEMP/release-body-current.md" "$MARKER" "$END_MARKER" "$PREFIX" "$SUFFIX" <<'SPLICE'
+          python3 - "$RUNNER_TEMP/release-body-current.md" "$MARKER" "$END_MARKER" "$PREFIX" "$SUFFIX" "$OLD_MARKER" "$OLD_END_MARKER" <<'SPLICE'
           import re, sys
-          body_path, start, end, prefix_path, suffix_path = sys.argv[1:]
+          body_path, start, end, prefix_path, suffix_path, *older = sys.argv[1:]
           body = open(body_path, encoding="utf-8").read()
           line = lambda m: re.compile(r"^[ \t]*" + re.escape(m) + r"[ \t\r]*$", re.M)
-          starts = list(line(start).finditer(body))
+          # The current marker pair first, then any earlier pairs still
+          # recognised. The block is the LAST start line of any pair, closed by
+          # that pair's own end line.
+          pairs = [(start, end)] + list(zip(older[0::2], older[1::2]))
+          starts = sorted(
+              ((m, close_marker) for open_marker, close_marker in pairs for m in line(open_marker).finditer(body)),
+              key=lambda found: found[0].start(),
+          )
           if not starts:
               before, after = body, ""
           else:
-              at = starts[-1]
+              at, end_of_block = starts[-1]
               before = body[:at.start()]
-              close = line(end).search(body, at.end())
+              close = line(end_of_block).search(body, at.end())
               after = body[close.end():] if close else ""
           # Whole blank lines only -- the separators this step writes around
           # the block -- and never whitespace inside a line. `str.strip()` here
@@ -1965,8 +1970,8 @@ jobs:
           open(suffix_path, "w", encoding="utf-8").write(after)
           print(f"release body: {len(body)} chars; kept {len(before)} before the note and {len(after)} after it")
           SPLICE
-          MAC_DMG=dist-desktop/dot-agent-deck-desktop-alpha-macos-arm64.dmg
-          LINUX_DEB=dist-desktop/dot-agent-deck-desktop-alpha-linux-amd64.deb
+          MAC_DMG=dist-desktop/dot-agent-deck-desktop-macos-arm64.dmg
+          LINUX_DEB=dist-desktop/dot-agent-deck-desktop-linux-amd64.deb
           # Anything other than an explicit `true` beside a published `.dmg`
           # is described as unsigned. That is the safe direction to be wrong
           # in: calling a signed build unsigned costs a user a needless step,
@@ -1984,13 +1989,9 @@ jobs:
               printf "\n\n"
             fi
             printf "%s\n" "$MARKER"
-            if [ "$SIGNED" = "true" ]; then
-              printf "### Desktop GUI (alpha)\n\n"
-            else
-              printf "### Desktop GUI (alpha, unsigned)\n\n"
-            fi
-            printf "The \`dot-agent-deck-desktop-alpha-*\` assets are an early preview of the desktop GUI, and they are not covered by the support expectations of the CLI. Each platform's paragraph below says whether its asset is signed.\n\n"
-            printf "**Verify what you downloaded, before you do anything else with it.** No OS checks build provenance on your behalf, so this is the step that tells you where the file actually came from -- for an unsigned asset it is the only one, and it is the prerequisite for the platform steps below rather than an alternative to them. Every asset this release uploads carries [build provenance](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations) -- the CLI binaries, the desktop packages, and both \`checksums.txt\` and \`checksums-desktop-alpha.txt\`. That is a stronger claim than a checksum: it says this exact file was produced by this repository's release workflow, from a named commit, rather than merely that it matches a number printed on the same page that served it. The manifests are covered for the same reason you would read one at all -- a list of hashes you check everything else against is the file worth swapping. GitHub's own **Source code** archives are the one exception: GitHub synthesizes those from the tag rather than this workflow uploading them.\n\n"
+            printf "### Desktop app\n\n"
+            printf "The \`dot-agent-deck-desktop-<platform>.<ext>\` assets are DOT Deck's desktop app. Each platform's paragraph below says whether its asset is signed. The \`dot-agent-deck-desktop-alpha-*\` packages are byte-identical copies of these under the names that desktop apps from earlier releases look for when they upgrade themselves, and \`checksums-desktop-alpha.txt\` lists their checksums under those names; download the names without \`alpha\`.\n\n"
+            printf "**Verify what you downloaded, before you do anything else with it.** No OS checks build provenance on your behalf, so this is the step that tells you where the file actually came from -- for an unsigned asset it is the only one, and it is the prerequisite for the platform steps below rather than an alternative to them. Every asset this release uploads carries [build provenance](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations) -- the CLI binaries, the desktop packages, and the \`checksums.txt\`, \`checksums-desktop.txt\` and \`checksums-desktop-alpha.txt\` manifests. That is a stronger claim than a checksum: it says this exact file was produced by this repository's release workflow, from a named commit, rather than merely that it matches a number printed on the same page that served it. The manifests are covered for the same reason you would read one at all -- a list of hashes you check everything else against is the file worth swapping. GitHub's own **Source code** archives are the one exception: GitHub synthesizes those from the tag rather than this workflow uploading them.\n\n"
             printf "\`\`\`sh\ngh attestation verify <the-file-you-downloaded> --repo vfarcic/dot-agent-deck --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml\n\`\`\`\n\n"
             printf "If that does not report a verified attestation from this repository's release workflow, stop there: do not install the file, and do not override any warning your OS raises about it.\n\n"
           } > "$NOTE"
@@ -2024,9 +2025,15 @@ jobs:
   # That heading described an intention rather than the job until issue #1152.
   # The subject collection matched only `dot-agent-deck-*` and
   # `dot-agent-deck-desktop-alpha-*`, so of the eight assets a full release
-  # publishes, the two checksum manifests carried nothing -- and a manifest is
-  # the file a user leans on to validate every other asset. It now covers all
-  # eight. It does NOT cover GitHub's auto-generated "Source code" archives:
+  # then published, the two checksum manifests carried nothing -- and a
+  # manifest is the file a user leans on to validate every other asset. It now
+  # covers the binaries, the bundles and every manifest. The `-alpha-` copies
+  # of the bundles that `desktop-publish` makes for installs from before issue
+  # #2833 are not subjects of their own: they are byte-identical to the
+  # bundles attested here, and `gh attestation verify` finds an attestation by
+  # the file's digest, not its name. Their manifest, which differs from the
+  # current one, is a subject. It does NOT cover GitHub's auto-generated
+  # "Source code" archives:
   # those are synthesized by GitHub from the tag rather than uploaded here, so
   # no job ever holds their bytes.
   #
@@ -2083,11 +2090,11 @@ jobs:
           pattern: desktop-bundle-*
           path: dist-desktop
           merge-multiple: true
-      # Issue #1152: the two checksum manifests, each carried here by the job
+      # Issue #1152: the checksum manifests, each carried here by the job
       # that published it rather than regenerated (see the upload steps for
       # why). Downloaded into the same two directories as the assets they
       # describe, which is also why neither `find` below changes: the manifests
-      # match neither `dot-agent-deck-*` nor `dot-agent-deck-desktop-alpha-*`.
+      # match neither `dot-agent-deck-*` nor `dot-agent-deck-desktop-*`.
       #
       # NOT tolerated, unlike the download above: `attest` runs only when
       # `finalize` succeeded, and `finalize` cannot succeed without publishing
@@ -2118,7 +2125,7 @@ jobs:
         # because a glob that matches nothing is an error there -- and
         # `dist-desktop/` legitimately holds nothing when both bundler legs
         # failed. Expanding here lets that case attest the CLI assets and move
-        # on. Every subject is either `dot-agent-deck-*` or one of the two
+        # on. Every subject is either `dot-agent-deck-*` or one of the
         # `checksums*.txt` manifests, and none carries a space; for the bundles
         # that is guaranteed by the rename step in `desktop-bundle` (the `.deb`,
         # whose Tauri output name "Agent Deck_<version>_amd64.deb" has one) and
@@ -2140,7 +2147,7 @@ jobs:
             echo "::error::dist/checksums.txt did not arrive. finalize publishes it and uploads it as the release-checksums artifact; this job attests that published file rather than recomputing the hashes here, so there is nothing safe to attest in its place."
             exit 1
           fi
-          desktop=$(find dist-desktop -maxdepth 1 -type f -name 'dot-agent-deck-desktop-alpha-*' 2>/dev/null | sort || true)
+          desktop=$(find dist-desktop -maxdepth 1 -type f -name 'dot-agent-deck-desktop-*' 2>/dev/null | sort || true)
           if [ -z "$desktop" ]; then
             echo "::warning::no desktop bundles to attest; that platform's leg failed. Attesting the CLI assets."
           fi
@@ -2164,13 +2171,25 @@ jobs:
           # and attest what is here. Erroring in THAT case would throw away the
           # CLI binaries' attestations every time a bundler failed, which is the
           # #768 defect this job's `if:` gate already exists to avoid.
-          desktop_manifest=""
-          if [ -f dist-desktop/checksums-desktop-alpha.txt ]; then
-            desktop_manifest=dist-desktop/checksums-desktop-alpha.txt
-          elif [ "$DESKTOP_PUBLISH_RESULT" = "success" ]; then
-            echo "::error::desktop-publish succeeded, so checksums-desktop-alpha.txt is on the release and the release body now says it carries provenance -- but the release-checksums-desktop artifact did not arrive here. Attesting without it would publish a claim this run did not make good. Refusing; re-run this job."
+          #
+          # Two desktop manifests since issue #2833: `checksums-desktop.txt`
+          # for the current names and `checksums-desktop-alpha.txt` for the
+          # copies under the names installs from before the rename look for.
+          # `desktop-publish` writes and uploads both or neither, so either
+          # one missing after it succeeded is the same broken hand-off.
+          desktop_manifests=""
+          missing_manifests=""
+          for manifest in checksums-desktop.txt checksums-desktop-alpha.txt; do
+            if [ -f "dist-desktop/$manifest" ]; then
+              desktop_manifests=$(printf '%s\n%s' "$desktop_manifests" "dist-desktop/$manifest")
+            else
+              missing_manifests="$missing_manifests $manifest"
+            fi
+          done
+          if [ -n "$missing_manifests" ] && [ "$DESKTOP_PUBLISH_RESULT" = "success" ]; then
+            echo "::error::desktop-publish succeeded, so${missing_manifests} is on the release and the release body now says it carries provenance -- but the release-checksums-desktop artifact did not bring it here. Attesting without it would publish a claim this run did not make good. Refusing; re-run this job."
             exit 1
-          elif [ -n "$desktop" ]; then
+          elif [ -z "$desktop_manifests" ] && [ -n "$desktop" ]; then
             echo "::warning::desktop bundles are here but desktop-publish did not succeed (result: ${DESKTOP_PUBLISH_RESULT}), so no desktop asset reached the release and there is no manifest to attest. Attesting the bundles that were built."
           fi
           # Accumulated into ONE list that is both emitted and logged, rather
@@ -2184,8 +2203,9 @@ jobs:
           if [ -n "$desktop" ]; then
             subjects=$(printf '%s\n%s' "$subjects" "$desktop")
           fi
-          if [ -n "$desktop_manifest" ]; then
-            subjects=$(printf '%s\n%s' "$subjects" "$desktop_manifest")
+          if [ -n "$desktop_manifests" ]; then
+            # `desktop_manifests` starts with the newline each append adds.
+            subjects=$(printf '%s%s' "$subjects" "$desktop_manifests")
           fi
           {
             echo "paths<<SUBJECTS_EOF"

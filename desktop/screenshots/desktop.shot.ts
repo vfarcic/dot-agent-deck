@@ -80,6 +80,56 @@ desktopScenario("dashboard-fleet", async (page) => {
   await expect(page.getByText("API implementation", { exact: true })).toBeVisible();
 });
 
+// Issue #2801 — desktop-only: the TUI attaches to one daemon at a time, so a
+// Dashboard of several daemons, and their order, exists only here. The same
+// two daemons as `dashboard-fleet`; each scene starts with no saved order.
+async function allDaemons(page: Page): Promise<Locator> {
+  await overview(page, "docs-fleet");
+  await page.getByTestId("deck-selector-toggle").click();
+  await page.getByTestId("deck-selector-option-all").click();
+  const groups = page.getByTestId("daemon-group");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.first()).toContainText("Local daemon");
+  return groups;
+}
+
+// The second daemon's ⋯ menu opened: Move up, and Move down disabled because
+// it is already last. The drag handle sits left of each daemon's name.
+desktopScenario("deck-order-menu", async (page) => {
+  const groups = await allDaemons(page);
+  const second = groups.nth(1);
+  await second.scrollIntoViewIfNeeded();
+  await second.getByTestId("daemon-more").click();
+  await expect(page.getByTestId("daemon-move-up")).toBeEnabled();
+  await expect(page.getByTestId("daemon-move-down")).toBeDisabled();
+});
+
+// The second daemon dragged by its handle over the upper half of the first:
+// the dragged section dims and a line marks where it will land.
+desktopScenario("deck-order-drag", async (page) => {
+  const groups = await allDaemons(page);
+  const handle = groups.nth(1).getByTestId("daemon-drag-handle");
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  await handle.dispatchEvent("dragstart", { dataTransfer: transfer });
+  await expect(groups.nth(1)).toHaveClass(/is-dragged/);
+  const box = await groups.first().boundingBox();
+  if (!box) throw new Error("the first daemon's section has no box");
+  await groups.first().dispatchEvent("dragover", { dataTransfer: transfer, clientY: box.y + 4 });
+  await expect(groups.first()).toHaveAttribute("data-drop", "before");
+  await page.evaluate(() => window.scrollTo(0, 0));
+});
+
+// After Move up on the second daemon: it now heads the Dashboard, and stays
+// there across a Refresh and a restart.
+desktopScenario("deck-order-moved", async (page) => {
+  const groups = await allDaemons(page);
+  await groups.nth(1).getByTestId("daemon-more").click();
+  await page.getByTestId("daemon-move-up").click();
+  await expect(groups.first()).not.toContainText("Local daemon");
+  await expect(groups.nth(1)).toContainText("Local daemon");
+  await page.evaluate(() => window.scrollTo(0, 0));
+});
+
 // Issue #1496 — desktop-only: the TUI's dashboard has no filter. The same two
 // daemons as `dashboard-fleet`, filtered to Working through the Filter menu.
 desktopScenario("dashboard-filter", async (page) => {

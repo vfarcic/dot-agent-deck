@@ -848,6 +848,8 @@ mod tests {
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",
+                "move_deck_up",
+                "move_deck_down",
                 "show_dashboard_counters",
                 "show_interrupted_work",
                 "reclaim_interrupted",

@@ -25,16 +25,20 @@ use std::path::Path;
 use crate::agent_registry::StoreWitness;
 
 /// The most bytes one [`WitnessWatch::poll`] reads.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 const MAX_READ_PER_POLL: usize = 1024 * 1024;
 
 /// The most bytes a watch reads in all: a confirmation comes in the first
 /// record or few a resumed agent writes.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 const MAX_READ_TOTAL: u64 = 64 * 1024 * 1024;
 
 /// The longest line a watch looks at; a longer one is skipped whole.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 const MAX_LINE: usize = 4 * 1024 * 1024;
 
 /// What the shim recorded of a witness file before it started the agent.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mark {
     /// The file's length: only what is past it is read.
@@ -51,6 +55,7 @@ impl From<u64> for Mark {
 }
 
 /// What one [`WitnessWatch::poll`] read.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Witnessed {
     /// No complete line says either.
@@ -63,6 +68,7 @@ pub(crate) enum Witnessed {
 }
 
 /// Reading one witness file past the shim's mark.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug)]
 pub(crate) struct WitnessWatch {
     file: File,
@@ -74,6 +80,7 @@ pub(crate) struct WitnessWatch {
     chunk: Vec<u8>,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 impl WitnessWatch {
     /// Open `path`, named by the shim for conversation `id`, positioned at
     /// `mark`. `None` when the witness does not accept the name, the file is

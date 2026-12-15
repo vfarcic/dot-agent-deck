@@ -400,11 +400,14 @@ test.describe("a daemon that has not reported yet (PRD #742 M14)", () => {
 
     // Its own note, and NOT the disconnected one — whose remedy is a Reconnect
     // that would re-establish the whole fleet to hurry a daemon already on its
-    // way. There is nothing here for the reader to press.
+    // way. Nothing here re-establishes anything.
     await expect(waiting.getByTestId("overview-pending")).toBeVisible();
     await expect(waiting.getByTestId("overview-disconnected")).toHaveCount(0);
     await expect(waiting.getByTestId("overview-loading")).toHaveCount(0);
-    await expect(waiting.locator("button")).toHaveCount(0);
+    // Nothing to press but the controls that move it (issue #2801): a waiting
+    // daemon has a place on the Dashboard like any other.
+    await expect(waiting.locator("button:not([data-testid='daemon-drag-handle']):not([data-testid='daemon-more'])")).toHaveCount(0);
+    await expect(waiting.getByTestId("daemon-drag-handle")).toHaveCount(1);
     await expect(waiting.locator(".overview-row")).toHaveCount(0);
     await expect(waiting.locator(".daemon-pips")).toHaveCount(0);
 

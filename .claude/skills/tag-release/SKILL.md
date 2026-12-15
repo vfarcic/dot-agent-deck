@@ -141,7 +141,7 @@ Then read the outcome:
 
 - **Every job `success`, and the Release published (`draft=false`) with a CLI archive for every target the `build` matrix lists:** the release is done. Report the Release URL and the run.
 - **`prepare`, `build` or `finalize` failed:** the CLI did not ship, or shipped incomplete (`finalize` publishes the GitHub Release, then the Homebrew formula and the Scoop manifest). Go to "If it fails halfway" below, choosing its branch by whether `prepare` finished.
-- **Only desktop jobs (`desktop-bundle`, `desktop-sign`, `desktop-publish`) failed:** the CLI shipped (CLAUDE.md rule 18: the CLI ships even when the bundle does not), and some desktop alpha assets may have too. `desktop-publish` uploads whichever platform's bundle exists, so a failed macOS leg or signing step can still leave the Linux `.deb` published, and the job can fail after an upload. Read the Release's asset list to see which desktop assets are there, and report what shipped, what is missing, and the failed job's reason. Rebuilding the missing ones is the user's call.
+- **Only desktop jobs (`desktop-bundle`, `desktop-sign`, `desktop-publish`) failed:** the CLI shipped (CLAUDE.md rule 18: the CLI ships even when the bundle does not), and some desktop assets may have too. `desktop-publish` uploads whichever platform's bundle exists, so a failed macOS leg or signing step can still leave the Linux `.deb` published, and the job can fail after an upload. Read the Release's asset list to see which desktop assets are there, and report what shipped, what is missing, and the failed job's reason. Rebuilding the missing ones is the user's call.
 - **`docs` or `attest` failed:** the binaries shipped. Report the failed job, because the published docs or the CLI's provenance attestations are missing until it is re-run.
 
 `ci.yml` also runs against the tagged tree, because the pin commit deliberately carries no skip marker. A red there is worth surfacing even though nothing gates on it.
@@ -410,6 +410,31 @@ git worktree prune
 ### Report
 
 Say what was removed without asking, grouped by kind, each directory with the size taken before it went, and the reaper's and `clean-targets`' totals. **For every abandoned entry, say what was lost with it**, in plain words from its labels and `KEEP:` lines: "2 unpushed commits in `<path>` (`<subjects>`)", "5 untracked files", "a local tag `v1`". Then what the user confirmed and was removed; and what was kept or skipped and why — a held directory or a live deck unit, an open PR, a gate that refused, a `--holders` exit, an entry that changed between the runs, a branch blocked by the open-PR check, a check that was unavailable.
+
+## Step 6 — Upgrade the box's agents that are not running
+
+After a release, move the agent CLIs that do not update themselves (Codex, Pi, OpenCode 2.x) to their latest releases, so the box's real-agent tests run against what users install (issue #2806). Claude Code updates itself and is left alone. This runs here, not on a schedule, because the box almost always has agents running and the updater skips any agent it finds running: right after a release, when the maintainer often upgrades the deck on the box and its agents are stopped, is the likeliest quiet moment. [`docs/develop/box-agent-updates.md`](../../../docs/develop/box-agent-updates.md) says what the updater does.
+
+**Run the installed updater by its path, under a deadline, into a result file of this release's own.** The path is the one `scripts/box/bootstrap.sh` installs, so a different `dad-agent-update` earlier on `PATH` is never run. `timeout` sends `TERM` first, which makes the updater put back an OpenCode it had moved aside, and kills it only 25 minutes later: the updater acts on `TERM` only once a running install has returned, and each install has its own 20-minute limit plus a minute's grace, so the restore runs before any kill. The result file holds this run's output and exit status alone, so the report never picks up an earlier run's lines from the shared log:
+
+```bash
+U="$HOME/.local/bin/dad-agent-update"
+R="$HOME/.local/state/dad-agent-update-v<X.Y.Z>.txt"
+[ -x "$U" ] || { echo "dad-agent-update is not installed here; skipping"; exit 0; }
+{ timeout --kill-after=25m 2h "$U"; echo "exit=$?"; } > "$R" 2>&1; cat "$R"
+```
+
+**Where it runs depends on whether the user is upgrading the deck on this machine**, so ask rather than guess when that is unclear:
+
+- **Upgrading the deck:** the agents are stopped only while the deck is down. A deck that restores its sessions on start brings them straight back, and this session runs inside the deck too, so it cannot run the updater in that window itself. Give the user the block above, with the version filled in, to run between stopping the old deck and starting the new one. When you are back, read `$R`; if it is missing, or has no `exit=` line, say the run did not happen or did not finish, and report nothing from the shared log.
+- **Not upgrading:** run the block here. It can take up to the two-hour deadline, so run it in the background and read `$R` when it ends.
+
+How to read the result:
+
+- **`exit=0`** is a finished run; **`exit=124`** means the deadline stopped it, and **`exit=143`** that it was stopped some other way: report which. **`exit=137`** means it was killed outright, which can leave OpenCode's install moved aside as `node_modules.dad-agent-update-prev`: before any OpenCode session starts again (before the deck starts, in the hand-off), run the block once more, since a later run puts a copy left aside back once no install is busy in that prefix, and report what it says. A run that found another one holding its lock prints `another run holds … nothing done` and upgraded nothing.
+- **It decides per agent**: an agent with any process running is skipped and keeps its version until the next release's run, and the others are upgraded. So run it whether or not some agents are open. Do not stop an agent to make room for it.
+- **Report one line per agent**: `upgraded <old> -> <new>`, `<version> is current`, or `skipped, busy` with the version that is waiting.
+- **Report every `WARNING` line with its text, and do not assume the agent is intact.** Most say what happened: `restored <version>` means the old install is back; `skipped` means nothing was installed. Two need attention before sessions of that agent are started again: `could NOT restore` (OpenCode's install is missing; the line names where its copy was moved) and `now <version>` after a failed upgrade, or a `--version` that reports something else (the install changed and may not run). Name the agent and the line, and leave the repair to the user rather than retrying blindly.
 
 ## Guidelines
 

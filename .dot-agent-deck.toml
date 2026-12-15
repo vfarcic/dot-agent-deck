@@ -9,7 +9,7 @@ worker_response_timeout_minutes = 120
 # who has credentials for only one provider can still run the team, and so work
 # survives one provider's credits drying up mid-PRD:
 #
-#   mixed      the dogfooding default — five harnesses across three providers
+#   mixed      the dogfooding default — four harnesses across two providers
 #   anthropic  Claude everywhere
 #   GPT        OpenCode on GPT models everywhere
 #
@@ -39,7 +39,7 @@ worker_response_timeout_minutes = 120
 # every later worker is delegated to without its prompt_template and without its
 # clear flag — the daemon logs a warning saying so. Close the tab first.
 
-# Dogfood: mixed agents — orchestrator/coder=claude (Opus), reviewer=Antigravity on Gemini (`agy-neon`, gemini-4-neon-high, Gemini API key; issue #2440), release=pi on GPT (`pi-release`, gpt-6.1-sol at low thinking, since release is procedural), and two other GPT harnesses: auditor=opencode, tester=codex — each at xhigh reasoning effort (opencode's comes from the `agent.build.variant` in opencode.json, since its TUI has no CLI flag for it). Flip any role via the commented alternative `command` and `agent` under it, or switch the whole team with `--orchestration 'anthropic'` / `--orchestration 'GPT'`.
+# Dogfood: mixed agents — orchestrator/coder=claude (Opus), release=claude (Sonnet), reviewer=pi on GPT (`pi-sol`, high thinking), and two GPT harnesses: auditor=opencode, tester=codex — each at xhigh reasoning effort (opencode's comes from the `agent.build.variant` in opencode.json, since its TUI has no CLI flag for it). Flip any role via the commented alternative `command` and `agent` under it, or switch the whole team with `--orchestration 'anthropic'` / `--orchestration 'GPT'`.
 # DO NOT commit a provider outage here. `mixed` has been flipped to all-Claude twice for exhausted OpenAI credits (2026-08-26/09-06, restored by #1024; 2026-09-13, restored by #1079) and each time it silently became a near-duplicate of `anthropic`, removing the cross-provider choice this file exists to offer. One machine's billing state is not a repo-wide default: if a provider is unavailable to you, dispatch with `--orchestration 'anthropic'` instead of editing this.
 [[orchestrations]]
 name = "mixed"
@@ -87,9 +87,9 @@ When the user's request relates to a PRD, read only the PRD to understand scope:
 
    **The go-ahead is usually one word — "merge", "go ahead" — and it means the whole path to a merged PR.** Run that path without asking the user to spell it out: it is the procedure in `.claude/skills/issue-queue/SKILL.md`, section "Bug-fix units review, fix and merge their own PR", carried out through your workers. Before this was written down, the maintainer typed it out by hand to agents waiting at a PR twelve times in two days (issue #2095):
    - **Conflicts first.** If `gh pr view <pr> --json mergeStateStatus` reads `DIRTY`, delegate to **coder**: merge `origin/main` into the branch, resolve, run the gates, push. Then have **release** wait for the re-review with `wait-reviews.sh <pr>` and answer and resolve whatever it raises.
-   - **Then the agent review.** Delegate to **release**: request it with `gh workflow run pr-review-batch.yml -f pr_number=<pr> -f dry_run=false` (a manual dispatch defaults to `dry_run=true`, which casts no vote), watch that run, and report `reviewDecision`. On `CHANGES_REQUESTED`, route the fixes to coder/tester and request again, at most three rounds.
+   - **Then the agent review.** Delegate to **release**: request it with `gh workflow run pr-review-batch.yml -f pr_number=<pr> -f dry_run=false` (a manual dispatch defaults to `dry_run=true`, which casts no vote), watch that run, and report `reviewDecision` together with the reviewer App's own record for the current head, read as step 2 of that procedure says: a live `dot-agent-deck-reviewer` approval naming the head, and any `No vote cast` notice by that App for the head posted after it, which makes it that procedure's no-vote outcome whatever `reviewDecision` reads. On `CHANGES_REQUESTED`, route the fixes to coder/tester and request again, at most three rounds.
    - **Then the merge.** Once it is approved for the current head, delegate to **release** to merge through `/merge-pr`, which runs the overlap check and watches `main`'s CI run for the merge commit.
-   - **Stop for the user only where that procedure stops for a person**: an approval carrying `needs-human-eye` or touching a sensitive path, a review naming a manual obligation, three rounds spent. Say which in a `needs input` notification and pause; merge only on a go-ahead the user gives after you have told them which.
+   - **Stop for the user only where that procedure stops for a person**: a review naming a manual obligation, an `INSUFFICIENT` or other no-vote outcome it says needs a person, three rounds spent. Say which in a `needs input` notification and pause; merge only on a go-ahead the user gives after you have told them which. An approval carrying `needs-human-eye` or touching a sensitive path is not such a stop since the maintainer's decision of 2026-12-13 (issue #2793): merge it, and name the sensitive files it merged in the run's report, as that procedure's step 5 says. Read them yourself from the merged PR's file list, as that procedure's step 2 does, rather than from release's report, which does not carry them.
 
 **Keep the run readable at a glance.** After each worker report, and before you wait on anything that takes more than a few minutes, write a status of at most four lines: the phase you are in, what landed since the last status, what is running now (which worker, which command, and roughly how long it takes), and what you need from the user, if anything. When you pause for the user, end with that status, so someone coming back to the pane after a while can tell where the run is without scrolling back through worker reports. "Is it still running?" and "what's the status?" are the questions this answers before they are asked (issue #2095).
 
@@ -136,10 +136,12 @@ prompt_template = "Implement the requested change. If the task references a PRD 
 
 [[orchestrations.roles]]
 name = "reviewer"
-command = "devbox run agy-neon"   # Antigravity on Gemini (gemini-4-neon-high, Gemini API key)
-agent = "agy"
-# command = "devbox run pi-sol"   # pi on GPT (gpt-6.1-sol, high thinking)
-# agent = "pi"
+command = "devbox run pi-sol"   # pi on GPT (gpt-6.1-sol, high thinking)
+agent = "pi"
+# Antigravity on Gemini through a Gemini API key: dogfooded here 2026-12-01 to 2026-12-14 (issue #2440)
+# and taken out because API-key use is too expensive; docs/develop/antigravity-api-key.md.
+# command = "devbox run agy-neon"   # Antigravity on Gemini (gemini-4-neon-high, Gemini API key)
+# agent = "agy"
 # command = "devbox run pi-big"   # pi on Opus
 # agent = "pi"
 # command = "devbox run agent-reviewer"   # all-claude default
@@ -181,10 +183,10 @@ Whenever you are blocked or missing critical context — including the out-of-re
 
 [[orchestrations.roles]]
 name = "release"
-command = "devbox run pi-release"   # pi on GPT (gpt-6.1-sol, low thinking)
-agent = "pi"
-# command = "devbox run agent-release"   # claude (Sonnet)
-# agent = "claude"
+command = "devbox run agent-release"   # claude (Sonnet)
+agent = "claude"
+# command = "devbox run pi-release"   # pi on GPT (gpt-6.1-sol, low thinking; issue #2440)
+# agent = "pi"
 # command = "devbox run oc-release"
 # agent = "opencode"
 clear = false
@@ -260,7 +262,7 @@ agent = "claude"
 # carries no such coupling it is reused: `agent-reviewer-oc` / `agent-auditor-oc`
 # (gpt-5.5, deliberately a different model from the implementers, mirroring how
 # `mixed` runs its review roles on a different harness) and `oc-release`
-# (gpt-5.4-mini, mirroring how `mixed` runs its release role cheaper than its implementers).
+# (gpt-5.4-mini, mirroring `mixed`'s cheaper Sonnet release role).
 # ---------------------------------------------------------------------------
 [[orchestrations]]
 name = "GPT"

@@ -1050,7 +1050,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("v0.47.0/dot-agent-deck-desktop-alpha-macos-arm64.dmg"),
+            text.contains("v0.47.0/dot-agent-deck-desktop-macos-arm64.dmg"),
             "{text}"
         );
         // Still noticed: a copy that cannot be replaced from here is behind all

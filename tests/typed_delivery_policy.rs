@@ -173,6 +173,9 @@ fn typed_007_user_written_commands_keep_their_exact_text() {
 
 static BIND: Mutex<()> = Mutex::new(());
 
+/// Numbers each Windows pipe name this file binds, so no two collide.
+static PIPES: AtomicUsize = AtomicUsize::new(0);
+
 /// Scenario: Connect the typed press, batch and cancel clients to a daemon advertising various capability combinations. Unless Hello has both typed-presses and hello-follow-on, each client returns Unsupported without sending a command; with both it sends exactly one and decodes the answer.
 #[test]
 #[spec("fleet-view/typed/008")]
@@ -195,7 +198,16 @@ fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
                     let (dir, path, listener) = {
                         let _lock = BIND.lock().unwrap();
                         let dir = common::harness_tempdir().unwrap();
-                        let path = dir.path().join("typed.sock");
+                        // A Windows endpoint is a named pipe, not a file.
+                        let path = if cfg!(windows) {
+                            std::path::PathBuf::from(format!(
+                                r"\\.\pipe\dad-typed-008-{}-{}",
+                                std::process::id(),
+                                PIPES.fetch_add(1, Ordering::Relaxed)
+                            ))
+                        } else {
+                            dir.path().join("typed.sock")
+                        };
                         let listener = bind_attach_listener(&path).unwrap();
                         (dir, path, listener)
                     };

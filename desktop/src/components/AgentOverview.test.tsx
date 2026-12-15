@@ -3138,8 +3138,10 @@ describe("AgentOverview across a fleet (PRD #742 M4)", () => {
     expect(within(waiting).queryByTestId("overview-loading")).toBeNull();
     expect(within(waiting).queryByTestId("overview-unconfigured")).toBeNull();
     // Nothing to press: Reconnect would re-establish the whole fleet to hurry
-    // one deck that is already on its way.
-    expect(within(waiting).queryByRole("button")).toBeNull();
+    // one deck that is already on its way. What it does have is a place on the
+    // dashboard, so its drag handle and the ⋯ menu that moves it (issue #2801).
+    const buttons = within(waiting).queryAllByRole("button").map((button) => button.getAttribute("data-testid"));
+    expect(buttons).toEqual(["daemon-drag-handle", "daemon-more"]);
 
     // Unknown rather than none, and the sentence says which kind of unknown.
     const unknown = within(waiting).getByTestId("daemon-unknown");

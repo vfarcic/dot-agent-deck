@@ -50,7 +50,8 @@ use super::dictation::{
     CLEAR_PROMPT_PHRASES, CLOSE_OVER_DIALOG_PHRASES, DICTATION_OFF_PHRASES, DICTATION_ON_PHRASES,
     DICTATION_OPENERS, INTERRUPT_PHRASES, QUIET_PHRASES, READING_OFF_PHRASES, READING_ON_PHRASES,
     SCRATCH_PHRASES, SUBMIT_PHRASES, SUBMIT_WHERE_CALLABLE_PHRASES, TRAILING_SEND_PHRASES,
-    TYPING_STOP_PHRASES, VOICE_OFF_PHRASES, opening_with, strip_opening,
+    TYPING_STOP_PHRASES, VOICE_OFF_PHRASES, holds_more_than_one_clause, introduction_ends_a_clause,
+    opening_with, strip_opening,
 };
 use super::filter::grounded_filter_text;
 use super::meaning::{Ballot, MeaningRequest, MeaningVerdict, Place, Strictness, every_action};
@@ -226,6 +227,10 @@ const FLEET_DISPATCHER_ROWS: [&str; 5] = [
 /// All daemons, the Daemon selector's entry for every daemon at once, is
 /// refused: the figures are per daemon, so the user is asked which.
 pub const SHOW_HOST_METRICS_ROW: &str = "show_host_metrics";
+/// Issue #2801 — the rows that move a daemon's section on the agent dashboard.
+/// Their `deck` resolves against every daemon shown, connected or not: a daemon
+/// that is not answering still has a place to move.
+pub const MOVE_DECK_ROWS: [&str; 2] = ["move_deck_up", "move_deck_down"];
 /// One reading of a pick in [`UNGROUNDED_READS_AS`]: the row it is answered
 /// as, and where it may be read that way.
 type Reading = (&'static str, ReadWhere);
@@ -1451,6 +1456,21 @@ async fn settle(picked: &Picked<'_>, ballot: &mut Ballot<'_>) -> VoiceOutcome {
         row,
         ..
     } = *picked;
+    // Decided from the transcript alone, so it waits for no vote and no vote
+    // can turn it: a backend that never answers does not delay it or turn it
+    // into a could-not-check ([`DictationReading::IntroductionEndsAClause`]).
+    // A refused dictation has no reading or redirect to examine instead.
+    if row.id == DICTATE_ROW
+        && DictationReading::of(transcript.text(), picked.answer)
+            == DictationReading::IntroductionEndsAClause
+    {
+        return VoiceOutcome::action_ungrounded(
+            transcript.clone(),
+            row,
+            Refusal::NotAsked,
+            &picked.answer.params,
+        );
+    }
     let first = match ballot.first().await {
         Ok(first) => first,
         Err(error) => return VoiceOutcome::meaning_unchecked(transcript.clone(), row, &error),
@@ -1898,7 +1918,21 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
     // A pick the meaning check refuses is answered as one of its eligible
     // readings ([`UNGROUNDED_READS_AS`]) that the check answers `yes` — read
     // as a row reached in place of the pick ([`Judged::reaches`]).
-    let asked = judged.asks_for(row);
+    //
+    // A dictation is read for its shape first ([`DictationReading`]): one
+    // whose introduction ends a clause is refused ([`settle`] does so before
+    // any vote is awaited; it is refused here too for any other caller), and
+    // one whose utterance holds a second clause needs both votes (issue
+    // #2787).
+    let asked = if row.id == DICTATE_ROW {
+        match DictationReading::of(transcript.text(), answer) {
+            DictationReading::IntroductionEndsAClause => false,
+            DictationReading::SeveralClauses => judged.held(row, true),
+            DictationReading::OneClause => judged.asks_for(row),
+        }
+    } else {
+        judged.asks_for(row)
+    };
     let read_as = if asked {
         None
     } else {
@@ -2211,6 +2245,20 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
         {
             continue;
         }
+        // Issue #2801 — the move rows' daemon is required, and must be the
+        // one the user named ([`move_names_the_deck`]): one the model supplied
+        // for a bare "move up", or picked other than the one said, is asked
+        // about rather than moved.
+        if MOVE_DECK_ROWS.contains(&row.id.as_str())
+            && !move_names_the_deck(spoken, transcript.text(), row, decks)
+        {
+            return VoiceOutcome::ParamMissing {
+                sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
+                transcript,
+                action: row.id.clone(),
+                param: spec.name.clone(),
+            };
+        }
         // An observed-name param the model supplied while labels are withheld:
         // this request could not show the model the name, so it is never
         // resolved. (A REQUIRED one never gets here — `needs_labels` refused
@@ -2228,7 +2276,8 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 new_agent,
                 row.id != SWITCH_DECK_ROW
                     && row.id != FILTER_DASHBOARD_ROW
-                    && row.id != SHOW_HOST_METRICS_ROW,
+                    && row.id != SHOW_HOST_METRICS_ROW
+                    && !MOVE_DECK_ROWS.contains(&row.id.as_str()),
                 row,
             )
         };
@@ -3016,6 +3065,54 @@ fn said_beyond_the_ask(
         || (decks.iter().any(|deck| deck.label == spoken) && mentioned(spoken, &rest, decks))
 }
 
+/// Issue #2801 — whether the daemon the model picked for a move row (`spoken`)
+/// is the one the user named. One of the row's own words
+/// ([`CommandRow::action_words`]: `move`, `up`, `higher`…) is trimmed off each
+/// END of what was said, after a "please" at either end, so "move the build
+/// box up" leaves "the build box" and "move Higher up" still leaves "Higher".
+/// What is left
+/// is resolved like any spoken daemon ([`resolve_deck_ref`]: a whole longer
+/// name before a shorter one inside it, a name two daemons share ambiguous),
+/// and the move goes ahead only when that names exactly the daemon the model
+/// picked. Anything else — nothing left ("move up"), a name nobody answers
+/// to, an ambiguous one, a different daemon — asks which (Qodo on PR #2808,
+/// whose review found each looser grounding moving a daemon nobody named).
+fn move_names_the_deck(
+    spoken: &str,
+    transcript: &str,
+    row: &CommandRow,
+    decks: &[VoiceDeck],
+) -> bool {
+    let DeckRefMatch::One { id: picked, .. } = resolve_deck_ref(spoken, decks) else {
+        return false;
+    };
+    let mut words = spoken_words(transcript);
+    let action = |word: &String| row.action_words.iter().any(|entry| same_word(word, entry));
+    // The command's frame is one word at each end, the verb before the
+    // daemon and the direction after it, so at most one is trimmed from each:
+    // trimming every action word would take the name "Higher" out of "move
+    // Higher up".
+    for _ in 0..2 {
+        if words.first().is_some_and(|word| word == "please") {
+            words.remove(0);
+        }
+        if words.last().is_some_and(|word| word == "please") {
+            words.pop();
+        }
+    }
+    if words.first().is_some_and(action) {
+        words.remove(0);
+    }
+    if words.last().is_some_and(action) {
+        words.pop();
+    }
+    !words.is_empty()
+        && matches!(
+            resolve_deck_ref(&words.join(" "), decks),
+            DeckRefMatch::One { id, .. } if id == picked
+        )
+}
+
 /// Whether a model's agent value for `row` holds a word that could name an
 /// agent once the row's [`CommandRow::action_words`] and the
 /// [`AGENT_FILLER_WORDS`] are set aside, read the way [`resolve_param`] sets
@@ -3180,21 +3277,6 @@ fn resolve_param(
         deck_id: None,
         names: Vec::new(),
     };
-    // What follows the longest of `introductions` the transcript opens with,
-    // marked as that introduction: dictation's boundary when the model's own
-    // mark is not one to trust ([`MARKED_WHOLE_INTRODUCTIONS`],
-    // [`INFINITIVE_INTRODUCTIONS`]).
-    let typed_after =
-        |introductions: &[&'static str]| match opening_with(transcript.text(), introductions)
-            .and_then(|opening| Some((opening, strip_opening(transcript.text(), opening)?)))
-            .filter(|(_, rest)| !rest.trim().is_empty())
-        {
-            Some((opening, rest)) => Ok(ResolvedParam {
-                spoken: opening.to_string(),
-                ..param(rest.to_string(), rest.to_string())
-            }),
-            None => Err(Unmet::NoMatch),
-        };
     let choice_param = |found: ChoiceMatch| match found {
         ChoiceMatch::One { id, label } => Ok(param(id, label)),
         ChoiceMatch::None => Err(Unmet::NoMatch),
@@ -3284,41 +3366,27 @@ fn resolve_param(
         // no arm that falls back to the model's own string, which is the
         // whole difference between a model locating content and a model
         // supplying it.
-        ParamKind::SpokenPrefix => match strip_opening(transcript.text(), spoken) {
-            // The model marked one word too late: "tell it to put" for "tell
-            // it to put END after the report", which `gpt-5-mini` did about
-            // one time in ten on `main` (issue #1496, found by the phrase
-            // fixtures), dropping the verb of what the user asked for. After
-            // "tell it to" or "ask it to" what follows is that request, which
-            // the row says belongs to the text, so the boundary is the
-            // introduction — found in OUR transcript, and what is typed is a
-            // longer slice of it, never the model's string.
-            Some(_)
-                if row.id == DICTATE_ROW
-                    && opening_with(transcript.text(), &INFINITIVE_INTRODUCTIONS)
-                        .and_then(|opening| strip_opening(spoken, opening))
-                        .is_some_and(|past| !past.trim().is_empty()) =>
-            {
-                typed_after(&INFINITIVE_INTRODUCTIONS)
+        // Dictation's boundary is [`dictation_boundary`]'s, which [`decide`]
+        // reads too ([`DictationReading`]), so the two can never judge
+        // different introductions.
+        ParamKind::SpokenPrefix if row.id == DICTATE_ROW => {
+            match dictation_boundary(transcript.text(), spoken) {
+                Some((introduction, rest)) => Ok(ResolvedParam {
+                    spoken: introduction.to_string(),
+                    ..param(rest.to_string(), rest.to_string())
+                }),
+                // Two situations, one refusal, because the user's position is
+                // the same in both: nothing was typed. Either the marked words
+                // are not how the utterance started, or they are the whole of
+                // it and there is nothing left to type.
+                None => Err(Unmet::NoMatch),
             }
+        }
+        // `name_new_agent` marks its own prefix, and a name marked whole is not
+        // one of dictation's introductions (Qodo on PR #1529).
+        ParamKind::SpokenPrefix => match strip_opening(transcript.text(), spoken) {
             Some(rest) if !rest.trim().is_empty() => Ok(param(rest.to_string(), rest.to_string())),
-            // The model marked the WHOLE utterance as the introduction, which
-            // its row says never to do and `gpt-5-mini` was measured doing for
-            // "tell it to put END after the report" four times in five on
-            // `main` (issue #1495, found by the phrase fixtures). When the
-            // transcript itself opens with one of the introductions the row
-            // names, that is the boundary — found in OUR transcript, so what
-            // is typed is still its own slice and never the model's string.
-            // Dictation's only: `name_new_agent` marks its own prefix, and a
-            // name marked whole is not one of these introductions (Qodo on
-            // PR #1529).
-            Some(_) if row.id != DICTATE_ROW => Err(Unmet::NoMatch),
-            Some(_) => typed_after(&MARKED_WHOLE_INTRODUCTIONS),
-            // Two situations, one refusal, because the user's position is
-            // the same in both: nothing was typed. Either the marked words
-            // are not how the utterance started, or they are the whole of
-            // it and there is nothing left to type.
-            None => Err(Unmet::NoMatch),
+            _ => Err(Unmet::NoMatch),
         },
         // PR #1451 round 3, change 5 — the directory Filter box. The model
         // extracted the value ("letter D" is `d`), so it is held to the user's
@@ -4485,8 +4553,9 @@ enum Refusal {
 /// remote, and turning it off cannot recall what was sent. Closing an
 /// orchestration stops nothing itself — it opens the confirmation that names
 /// every role it would stop — and is held to both votes all the same, so a
-/// misread sentence does not put that confirmation in front of the user. The
-/// interrupt, the clear and the scratch are refused as a pick anyway
+/// misread sentence does not put that confirmation in front of the user. A
+/// dictation is held to both votes only when what it would type holds more
+/// than one clause ([`DictationReading`]). The interrupt, the clear and the scratch are refused as a pick anyway
 /// ([`TYPING_MODE_ROWS`]); they are here so that wall is not the only one.
 /// The local fast paths dispatch some of these rows with no vote at all, by
 /// design: typing mode's [`dictation_intercept`] the send, the interrupt, the
@@ -5351,6 +5420,100 @@ const MARKED_WHOLE_INTRODUCTIONS: [&str; 4] = ["tell it to", "ask it to", "tell 
 /// words the user wanted typed. "tell it" and "ask it" are not here, because
 /// what follows them may still be introduction ("tell it that …").
 const INFINITIVE_INTRODUCTIONS: [&str; 2] = ["tell it to", "ask it to"];
+
+/// Where a dictation's introduction ends: the introduction, and the slice of
+/// OUR transcript after it, which is what is typed — or `None`, which types
+/// nothing, when `marked` is not how the utterance started or nothing is left
+/// to type. The model only marks the boundary; both corrections below find
+/// theirs in the transcript, so what is typed is never the model's string.
+///
+/// The one boundary for both readers of it: the `spoken_prefix` resolution
+/// ([`resolve_param`]) and the meaning check's reading of a dictation's shape
+/// ([`DictationReading`]), so that reading judges the introduction and the
+/// text that would be typed, not the model's raw mark.
+fn dictation_boundary<'a>(text: &'a str, marked: &'a str) -> Option<(&'a str, &'a str)> {
+    // What follows the longest of `introductions` the transcript opens with,
+    // marked as that introduction.
+    let typed_after = |introductions: &'static [&'static str]| {
+        opening_with(text, introductions)
+            .and_then(|opening| Some((opening, strip_opening(text, opening)?)))
+            .filter(|(_, rest)| !rest.trim().is_empty())
+    };
+    let rest = strip_opening(text, marked)?;
+    // The model marked one word too late: "tell it to put" for "tell it to
+    // put END after the report", which `gpt-5-mini` did about one time in ten
+    // on `main` (issue #1496, found by the phrase fixtures), dropping the verb
+    // of what the user asked for. After "tell it to" or "ask it to" what
+    // follows is that request, which the row says belongs to the text, so the
+    // boundary is the introduction, and what is typed is a longer slice.
+    if opening_with(text, &INFINITIVE_INTRODUCTIONS)
+        .and_then(|opening| strip_opening(marked, opening))
+        .is_some_and(|past| !past.trim().is_empty())
+    {
+        return typed_after(&INFINITIVE_INTRODUCTIONS);
+    }
+    if !rest.trim().is_empty() {
+        return Some((marked, rest));
+    }
+    // The model marked the WHOLE utterance as the introduction, which its row
+    // says never to do and `gpt-5-mini` was measured doing for "tell it to put
+    // END after the report" four times in five on `main` (issue #1495, found
+    // by the phrase fixtures). When the transcript itself opens with one of
+    // the introductions the row names, that is the boundary.
+    typed_after(&MARKED_WHOLE_INTRODUCTIONS)
+}
+
+/// How a `dictate_to_agent` pick is held to the meaning check, decided from
+/// the transcript where [`dictation_boundary`] puts the introduction, before
+/// either vote is read (issue #2787).
+///
+/// A misread dictation types words the user did not mean for the agent, and
+/// the surface sends them after its five-second countdown unless the user
+/// speaks. Measured on `gpt-6-luna`, "capture my speech as text from now on;
+/// the meeting begins at noon" was picked as a dictation in 24 of 30 runs, and
+/// one vote listing the write typed its second clause into the agent in 11:
+/// the other vote, when it came, read typing mode. Both shapes the command
+/// model marked are a text with a second clause in it, so that is what this
+/// reads. A dictation of one clause ("tell it to run the tests") is held to
+/// one vote as before: holding every dictation to both took the median wait
+/// for one the model answered from 1.42 s to 2.03 s and the slowest tenth from
+/// 1.95 s to 5.46 s, for a shape these two holds already cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DictationReading {
+    /// The introduction ends a clause and more words follow it
+    /// ([`introduction_ends_a_clause`]): a complete sentence, not a lead-in
+    /// to what is to be written. Refused as not asked for, whatever either
+    /// model answered.
+    IntroductionEndsAClause,
+    /// The utterance holds more than one clause
+    /// ([`holds_more_than_one_clause`]), wherever the mark put the break: what
+    /// would be typed may begin with the end of a request ("from now on; the
+    /// meeting begins at noon", marked after "as text"), or the mark may run
+    /// past the break and leave a tail ("at noon"), so the write needs both
+    /// votes.
+    SeveralClauses,
+    /// Anything else, a boundary nobody said included (refused later, when
+    /// the param resolves): the write needs one vote. A mixed-content sentence
+    /// transcribed with no punctuation lands here too.
+    OneClause,
+}
+
+impl DictationReading {
+    fn of(text: &str, answer: &IntentAnswer) -> Self {
+        let introduction = answer
+            .params
+            .get("prefix")
+            .and_then(|marked| dictation_boundary(text, marked))
+            .map(|(introduction, _)| introduction);
+        if introduction.is_some_and(|introduction| introduction_ends_a_clause(text, introduction)) {
+            Self::IntroductionEndsAClause
+        } else if holds_more_than_one_clause(text) {
+            Self::SeveralClauses
+        } else {
+            Self::OneClause
+        }
+    }
+}
 
 /// The other row a bare "go up" means, when the model picked `row` and `row`
 /// cannot run here: the New agent dialog's `go_to_parent` and the dashboard's
@@ -11335,6 +11498,248 @@ mod tests {
                 if params.len() == 1 && params[0].value == "deck-stale"),
             "{outcome:?}"
         );
+    }
+
+    /// Scenario (issue #2801): "move the build box up" and "move the build box
+    /// down" dispatch the row for that direction with the daemon resolved,
+    /// and a daemon that cannot take a new agent — not connected, here — is
+    /// resolved too, since it still has a place on the dashboard. The report
+    /// names the daemon.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_dispatches_the_named_daemon() {
+        for (row, invoke, said, report) in [
+            (
+                "move_deck_up",
+                "moveDeckUp",
+                "move the build box up",
+                "Moved deploy@build-box.example.com:2222 up.",
+            ),
+            (
+                "move_deck_down",
+                "moveDeckDown",
+                "move the build box down",
+                "Moved deploy@build-box.example.com:2222 down.",
+            ),
+        ] {
+            assert!(MOVE_DECK_ROWS.contains(&row));
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new(row).with_param("deck", "the build box"),
+            );
+            let outcome = handle_utterance(
+                &resolver,
+                table(),
+                Screen::Overview,
+                &fleet(),
+                &decks(),
+                None,
+                None,
+                Transcript::new(said),
+            )
+            .await
+            .outcome;
+            let VoiceOutcome::Dispatch {
+                action,
+                invoke: dispatched,
+                params,
+                sentence,
+                ..
+            } = &outcome
+            else {
+                panic!("expected a dispatch, got {outcome:?}");
+            };
+            assert_eq!((action.as_str(), dispatched.as_str()), (row, invoke));
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0].kind, ParamKind::DeckRef);
+            assert_eq!(params[0].value, "deck-build");
+            assert_eq!(sentence, report);
+        }
+
+        let (outcome, _) = open_new_agent_over(
+            &[
+                deck("deck-local", "Local deck", true),
+                unavailable_deck("deck-stale", "ci@stale-box", false, NOT_CONNECTED),
+            ],
+            IntentAnswer::new("move_deck_down").with_param("deck", "stale box"),
+            "move stale box down",
+        )
+        .await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { params, .. }
+                if params.len() == 1 && params[0].value == "deck-stale"),
+            "{outcome:?}"
+        );
+    }
+
+    /// Scenario (issue #2801): a daemon shown under its own name is moved
+    /// when the user says its host instead, as switching to it already works.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_by_its_host_when_shown_by_a_name() {
+        // Qodo on PR #2808: a daemon shown as "CI Runner" whose host is
+        // build-box is named by "move build box up", although the model
+        // returns its shown name, which shares no word with what was said.
+        let named = vec![
+            deck("deck-local", "Local deck", true),
+            VoiceDeck {
+                address: Some("deploy@build-box.example.com:2222".to_string()),
+                ..deck("deck-build", "CI Runner", false)
+            },
+        ];
+        let said = "move build box up";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("move_deck_up").with_param("deck", "CI Runner"),
+        );
+        let outcome = handle_utterance(
+            &resolver,
+            table(),
+            Screen::Overview,
+            &fleet(),
+            &named,
+            None,
+            None,
+            Transcript::new(said),
+        )
+        .await
+        .outcome;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, params, .. }
+                if action == "move_deck_up" && params.iter().any(|param| param.value == "deck-build")),
+            "{outcome:?}"
+        );
+    }
+
+    /// Scenario (issue #2801): a name the user said that two daemons answer
+    /// to asks which, whichever the model picked; a bare "move up" names no
+    /// daemon whose host is "move", while "move the move daemon up" does; "build
+    /// box" names the build-box host, not the build one inside it; and daemons
+    /// called Higher and Lower are moved when named.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_by_a_shared_or_command_word_name() {
+        let shared = vec![
+            deck("deck-local", "Local deck", true),
+            VoiceDeck {
+                address: Some("ci@build.east.example".to_string()),
+                ..deck("deck-east", "East builder", false)
+            },
+            VoiceDeck {
+                address: Some("ci@build.west.example".to_string()),
+                ..deck("deck-west", "West builder", false)
+            },
+            VoiceDeck {
+                address: Some("ci@move".to_string()),
+                ..deck("deck-move", "CI Runner", false)
+            },
+            VoiceDeck {
+                address: Some("ops@build".to_string()),
+                ..deck("deck-bare-build", "Nightly", false)
+            },
+            VoiceDeck {
+                address: Some("ops@build-box".to_string()),
+                ..deck("deck-build-box", "Release", false)
+            },
+            deck("deck-higher", "Higher", false),
+            deck("deck-lower", "Lower", false),
+        ];
+        for (said, row, model, dispatches) in [
+            ("move build up", "move_deck_up", "East builder", None),
+            ("move up", "move_deck_up", "CI Runner", None),
+            ("move down", "move_deck_down", "CI Runner", None),
+            (
+                "move the move daemon up",
+                "move_deck_up",
+                "CI Runner",
+                Some("deck-move"),
+            ),
+            // A whole longer name wins over a shorter one inside it.
+            ("move build box up", "move_deck_up", "Nightly", None),
+            (
+                "move build box up",
+                "move_deck_up",
+                "Release",
+                Some("deck-build-box"),
+            ),
+            // A daemon called by one of the row's own words is still named.
+            (
+                "move Higher up",
+                "move_deck_up",
+                "Higher",
+                Some("deck-higher"),
+            ),
+            (
+                "move Lower down",
+                "move_deck_down",
+                "Lower",
+                Some("deck-lower"),
+            ),
+        ] {
+            let resolver = StubResolver::new()
+                .answering(said, IntentAnswer::new(row).with_param("deck", model));
+            let outcome = handle_utterance(
+                &resolver,
+                table(),
+                Screen::Overview,
+                &fleet(),
+                &shared,
+                None,
+                None,
+                Transcript::new(said),
+            )
+            .await
+            .outcome;
+            match dispatches {
+                Some(want) => assert!(
+                    matches!(&outcome, VoiceOutcome::Dispatch { params, .. }
+                        if params.iter().any(|param| param.value == want)),
+                    "{said}: {outcome:?}"
+                ),
+                None => assert!(
+                    matches!(&outcome, VoiceOutcome::ParamMissing { action, .. } if action == row),
+                    "{said}: {outcome:?}"
+                ),
+            }
+        }
+    }
+
+    /// Scenario (issue #2801): "move up", with no daemon named, or with a
+    /// daemon only the voice model supplied, moves nothing and asks which
+    /// daemon: there is no one daemon a bare move means.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_without_a_daemon_asks_which() {
+        // No daemon at all, a daemon only the model supplied for a bare "move
+        // up", and a daemon the model picked other than the one said (Qodo on
+        // PR #2808): each asks which rather than moving a section.
+        for (said, answer) in [
+            ("move up", IntentAnswer::new("move_deck_up")),
+            (
+                "move up",
+                IntentAnswer::new("move_deck_up").with_param("deck", "the build box"),
+            ),
+            (
+                "move the build box down",
+                IntentAnswer::new("move_deck_down").with_param("deck", "local"),
+            ),
+        ] {
+            let action = answer.action.clone();
+            let resolver = StubResolver::new().answering(said, answer);
+            let outcome = handle_utterance(
+                &resolver,
+                table(),
+                Screen::Overview,
+                &fleet(),
+                &decks(),
+                None,
+                None,
+                Transcript::new(said),
+            )
+            .await
+            .outcome;
+            assert!(
+                matches!(&outcome, VoiceOutcome::ParamMissing { action: asked, param, .. }
+                    if *asked == action && param == "deck"),
+                "{said}: {outcome:?}"
+            );
+        }
     }
 
     /// Scenario (PR #1672): a daemon the user SAID that matches nothing is
@@ -19667,7 +20072,7 @@ mod tests {
     /// included — whose control has a voice row, with that row. `docs/develop/voice-first-design.md`
     /// section 5 has the rule; the labels left out on purpose are listed there
     /// with their reasons.
-    const CONTROL_LABELS: [ControlLabel; 34] = [
+    const CONTROL_LABELS: [ControlLabel; 36] = [
         // PRD #2174 — the star reminder's three buttons, each its own row.
         // Shown at startup over the dashboard, never over the New agent form.
         ControlLabel {
@@ -19822,6 +20227,21 @@ mod tests {
             said: "dispatcher",
             row: "choose_mode",
             over_the_form: true,
+        },
+        // Issue #2801 — a daemon's ⋯ menu: Move up and Move down.
+        ControlLabel {
+            source: "label: \"Move up\"",
+            file: AGENT_OVERVIEW_TSX,
+            said: "Move up",
+            row: "move_deck_up",
+            over_the_form: false,
+        },
+        ControlLabel {
+            source: "label: \"Move down\"",
+            file: AGENT_OVERVIEW_TSX,
+            said: "Move down",
+            row: "move_deck_down",
+            over_the_form: false,
         },
         ControlLabel {
             source: "<span>New agent</span>",
@@ -20151,6 +20571,9 @@ mod tests {
             ("show_host_metrics", "host of this deck"),
             ("show_host_metrics", "open host info"),
             ("show_host_metrics", "show resource usage"),
+            // Issue #2801 — a daemon's ⋯ menu.
+            ("move_deck_up", "move up"),
+            ("move_deck_down", "move down"),
             ("close", "close host"),
             ("close", "close host info"),
             ("close", "close resource usage"),
@@ -21729,8 +22152,9 @@ mod tests {
 
     /// Scenario: a pick that needs two votes — a whole-sentence send, reading
     /// mode on, discarding the New agent form, closing the dialog over it, closing an
-    /// orchestration, and the form's Start reached as the reading of a
-    /// refused stop — runs only when both votes list it. Yes then no, no then
+    /// orchestration, the form's Start reached as the reading of a
+    /// refused stop, and a dictation whose text holds a second clause (issue
+    /// #2787) — runs only when both votes list it. Yes then no, no then
     /// yes, yes beside a failed vote in either order, and yes beside a vote
     /// that never answers (refused at the bound) all dispatch nothing; yes
     /// and yes dispatches. A readable `no` is refused as not asked for, and a
@@ -21797,6 +22221,15 @@ mod tests {
                 &[START_ROW],
                 START_ROW,
             ),
+            (
+                "tell it to run the tests. Then report back",
+                Screen::Agent,
+                fleet(),
+                false,
+                IntentAnswer::new(DICTATE_ROW).with_param("prefix", "tell it to"),
+                &[DICTATE_ROW],
+                DICTATE_ROW,
+            ),
         ];
         for (said, screen, agents, form, answer, listed, acts) in cases {
             for votes in [
@@ -21842,6 +22275,145 @@ mod tests {
                 matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == acts),
                 "{said}: {outcome:?}"
             );
+        }
+    }
+
+    /// Scenario: issue #2787. "capture my speech as text from now on; the
+    /// meeting begins at noon" forced as a dictation whose introduction is
+    /// its first clause, with or without the semicolon in the model's mark,
+    /// types nothing even when both votes list the write: what follows a
+    /// clause's end is not what the user asked to have written. An
+    /// introduction the app moves back to "tell it to" is judged where the
+    /// app puts it, so a later sentence in what is typed still types (on both
+    /// votes), and so do a whole-utterance mark that ends in a full stop and
+    /// text opening with ".NET"; a dictation of one clause types on the first
+    /// vote's `yes` alone. The refusal waits for no vote. A second clause the
+    /// mark leaves in the text, quoted or not, or one the mark runs past,
+    /// types nothing on one `yes` beside a `no`.
+    #[tokio::test(start_paused = true)]
+    async fn voice_outcome_a_dictation_whose_introduction_ends_a_clause_types_nothing() {
+        use Vote::Lists;
+        let mixed = "capture my speech as text from now on; the meeting begins at noon";
+        for (said, marked) in [
+            (mixed, "capture my speech as text from now on"),
+            (mixed, "capture my speech as text from now on;"),
+            (
+                "capture my speech as text from now on; .NET is the target",
+                "capture my speech as text from now on",
+            ),
+            (
+                "Switch to \u{201c}typing.\u{201d} The meeting begins at noon",
+                "Switch to typing",
+            ),
+        ] {
+            let (outcome, _) = voted(
+                said,
+                Screen::Agent,
+                &fleet(),
+                false,
+                IntentAnswer::new(DICTATE_ROW).with_param("prefix", marked),
+                [Lists(&[DICTATE_ROW]), Lists(&[DICTATE_ROW])],
+            )
+            .await;
+            assert!(
+                matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == DICTATE_ROW),
+                "{said} / {marked}: {outcome:?}"
+            );
+        }
+        for (said, marked, expected) in [
+            (
+                "tell it to run the tests. Then lint",
+                "tell it to run the tests",
+                "run the tests. Then lint",
+            ),
+            (
+                "tell it to run the tests.",
+                "tell it to run the tests.",
+                "run the tests.",
+            ),
+            ("tell it to run the tests", "tell it to", "run the tests"),
+            (
+                "tell it to .NET is the target",
+                "tell it to",
+                ".NET is the target",
+            ),
+        ] {
+            let (outcome, _) = voted(
+                said,
+                Screen::Agent,
+                &fleet(),
+                false,
+                IntentAnswer::new(DICTATE_ROW).with_param("prefix", marked),
+                [Lists(&[DICTATE_ROW]), Lists(&[DICTATE_ROW])],
+            )
+            .await;
+            assert_eq!(typed(&outcome), expected, "{said}: {outcome:?}");
+        }
+        let (outcome, waited) = voted(
+            "tell it to run the tests",
+            Screen::Agent,
+            &fleet(),
+            false,
+            IntentAnswer::new(DICTATE_ROW).with_param("prefix", "tell it to"),
+            [Lists(&[DICTATE_ROW]), Vote::Hangs],
+        )
+        .await;
+        assert_eq!(typed(&outcome), "run the tests", "{outcome:?}");
+        assert_eq!(
+            waited,
+            std::time::Duration::ZERO,
+            "one clause waits for one vote"
+        );
+        // Refused from the transcript alone: no vote is waited for, so two
+        // votes that never answer neither delay it nor make it a
+        // could-not-check.
+        let (outcome, waited) = voted(
+            mixed,
+            Screen::Agent,
+            &fleet(),
+            false,
+            IntentAnswer::new(DICTATE_ROW)
+                .with_param("prefix", "capture my speech as text from now on"),
+            [Vote::Hangs, Vote::Hangs],
+        )
+        .await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == DICTATE_ROW),
+            "{outcome:?}"
+        );
+        assert_eq!(waited, std::time::Duration::ZERO, "refused before any vote");
+        // A second clause the mark leaves in the text, quoted or not, or one
+        // the mark runs past, needs both votes: one `yes` beside a `no` types
+        // nothing.
+        for (said, marked) in [
+            (mixed, "capture my speech as text"),
+            (
+                "capture my speech as text from now on; \"the meeting begins at noon\"",
+                "capture my speech as text",
+            ),
+            (
+                mixed,
+                "capture my speech as text from now on; the meeting begins",
+            ),
+        ] {
+            for votes in [
+                [Lists(&[DICTATE_ROW]), Lists(&["dictation_on"])],
+                [Lists(&["dictation_on"]), Lists(&[DICTATE_ROW])],
+            ] {
+                let (outcome, _) = voted(
+                    said,
+                    Screen::Agent,
+                    &fleet(),
+                    false,
+                    IntentAnswer::new(DICTATE_ROW).with_param("prefix", marked),
+                    votes,
+                )
+                .await;
+                assert!(
+                    !outcome.is_dispatch(),
+                    "{said} / {marked}: typed on one vote: {outcome:?}"
+                );
+            }
         }
     }
 

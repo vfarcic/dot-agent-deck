@@ -59,11 +59,14 @@ on:
   merge_group:
     types: [checks_requested]
   # Issue #2090 — a manual run of the full matrix against a pushed branch
-  # (docs/develop/ci-on-demand.md). Both inputs default to today's behaviour,
-  # so `gh workflow run ci.yml --ref <branch>` with no `-f` still runs every
-  # job. They exist so an agent's pre-PR sweep can drop the halves it already
-  # has: `build_macos=false` when its gates ran on macOS, and
-  # `linux_jobs=false` for `build-macos` alone.
+  # (docs/develop/ci-on-demand.md). All three inputs default to today's
+  # behaviour, so `gh workflow run ci.yml --ref <branch>` with no `-f` still
+  # runs every job. They exist so an agent's pre-PR sweep can drop the halves
+  # it already has: `build_macos=false` when its gates ran on macOS,
+  # `linux_jobs=false` for the non-Linux jobs alone, and (issue #2827)
+  # `build_windows=false` to leave out `build-windows`, so
+  # `-f linux_jobs=false -f build_windows=false` is `build-macos` alone and
+  # `-f linux_jobs=false -f build_macos=false` is `build-windows` alone.
   # The inputs are read only on this event; every other event ignores them.
   workflow_dispatch:
     inputs:
@@ -71,8 +74,12 @@ on:
         description: Run build-macos and the two jobs it aggregates (the only macOS jobs). false skips them.
         type: boolean
         default: true
+      build_windows:
+        description: Run build-windows (the only Windows job). false skips it.
+        type: boolean
+        default: true
       linux_jobs:
-        description: Run the Linux jobs, cross-version included. false skips them, for a sweep that needs only build-macos.
+        description: Run the Linux jobs, cross-version included. false skips them, for a sweep that needs only build-macos or build-windows.
         type: boolean
         default: true
 
@@ -255,9 +262,10 @@ jobs:
       # runs only when a job here will build (the same conditions those jobs
       # carry), so a lock-only PR cannot go red over a tag it would not use. On
       # a manual run with `linux_jobs=false` (issue #2090), `build-macos` runs
-      # only when `build_macos` is on.
+      # only when `build_macos` is on and `build-windows` only when
+      # `build_windows` is on (issue #2827), so either keeps this step running.
       - id: version
-        if: steps.detect.outputs.devbox_only != 'true' && steps.detect.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.linux_jobs || inputs.build_macos)
+        if: steps.detect.outputs.devbox_only != 'true' && steps.detect.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.linux_jobs || inputs.build_macos || inputs.build_windows)
         env:
           REPO: ${{ github.repository }}
         run: |
@@ -1650,28 +1658,27 @@ jobs:
   # red locally and is not a gate (issue #368). Porting the harness to Windows
   # named pipes + ConPTY and running full integration/e2e on a Windows VM is
   # tracked by #164 (M10). aarch64-pc-windows-msvc is #164 (M9), not M8.
-  # SKIPPED UNTIL WINDOWS SHIPS. No release so far has carried a Windows build (all
-  # 108 up to v0.46.0 checked on 2026-10-18) — release.yml
-  # builds no `*-pc-windows-*` target for the CLI and no Windows desktop bundle —
-  # so this job gated every PR, for 13-19 minutes, on a platform no user can
-  # install. It is switched off with `if: false` rather than deleted or commented
-  # out: `build-windows` is a REQUIRED context, and a required job skipped by its
-  # own condition counts as passing (docs/develop/governance.md), so no ruleset,
-  # `scripts/apply-branch-protection.sh` or reviewer change is needed; and
-  # Renovate keeps the pins below current while it is off.
   #
-  # What remains for Windows is `windows-cross-check`, a type-check of the
-  # workspace, tests included, for the Windows target, on every PR the `changes`
-  # gate does not skip. It is ADVISORY, not required, so while this job is off a
-  # Windows-only compile break can merge with every required check green. Making
-  # it required is a ruleset change (`scripts/apply-branch-protection.sh`), not a
-  # workflow one.
+  # ON AGAIN since issue #2827 (2026-12-14), on pull requests and pushes to
+  # `main`. #1739 switched it off with `if: false` on 2026-10-18 because no
+  # release carried a Windows build, and in the two months it was off `main`
+  # gained 66 Windows-only lint errors and 99 Windows-only test failures, almost
+  # all from features that landed meanwhile. #164 (the Windows release) needs
+  # this job's test run as its evidence, so it runs before Windows ships rather
+  # than after. A manual run skips it with `build_windows=false`, and
+  # `linux_jobs=false` leaves it on (docs/develop/ci-on-demand.md).
   #
-  # To re-enable it when Windows ships, restore this condition:
-  #   if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
+  # `windows-cross-check` (above) stays: it type-checks the workspace for the
+  # Windows target in about a minute on Linux, where this job takes far longer.
+  #
+  # Whether this job is a REQUIRED context is the ruleset's business
+  # (`scripts/apply-branch-protection.sh`), not this file's, and it is the
+  # maintainer's call. A required job skipped by its own condition counts as
+  # passing (docs/develop/governance.md), which is why `if: false` needed no
+  # ruleset change and why switching it back on needs none either.
   build-windows:
     needs: changes
-    if: false
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
     runs-on: windows-latest
     env:
       # Issue #326: see the `changes` job's `version` step.
@@ -2117,8 +2124,9 @@ jobs:
   # Duplication is kept honest by Renovate rather than by discipline: the
   # `customManagers` entries in renovate.json track both pinned values (Rust from
   # the devbox datasource, grouped into one PR with devbox.json's Rust packages
-  # and Cargo.toml's `rust-version` since issue #1478; nextest from the crates.io
-  # datasource) and open the same upgrade PRs the devbox pins get. The upstream-breakage signal that the
+  # and Cargo.toml's `rust-version` since issue #1478; nextest from the devbox
+  # datasource too, grouped with devbox.json's cargo-nextest since issue #2800)
+  # and open the same upgrade PRs the devbox pins get. The upstream-breakage signal that the
   # old floating refs provided now arrives as those PRs — visible and gated on
   # CI, rather than landing unannounced in the middle of an unrelated change.
   #

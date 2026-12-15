@@ -8,6 +8,7 @@ dot_agent_deck_test_harness::link!();
 mod questions;
 
 use common::TuiDeck;
+use dot_agent_deck::agent_registry::{CLAUDE_CODE_QUESTIONS, MenuKind};
 use dot_agent_deck::daemon_client::AnswerReport;
 use dot_agent_deck::question::{AnswerChannel, AnswerRefusal, OptionRole, QuestionKind};
 use questions::*;
@@ -42,8 +43,15 @@ fn submit_claude(deck: &TuiDeck, id: &str, prompt: &str, probe: &str) {
 fn screen_no(deck: &TuiDeck, q: &dot_agent_deck::question::PendingQuestion) -> u32 {
     let options = &q.questions[0].options;
     let no = options.last().unwrap().index;
-    // Claude Code 2.1.346 lowercases "esc"; older releases capitalized it.
-    visible(deck, "to cancel");
+    // Claude Code 2.1.346 draws the hint as "esc to cancel"; earlier releases
+    // capitalised it.
+    assert!(
+        deck.wait_for_grid_predicate_within(TURN, |grid| grid
+            .to_lowercase()
+            .contains("esc to cancel")),
+        "pane never displayed the prompt's \"esc to cancel\" hint:\n{}",
+        deck.snapshot_grid()
+    );
     let grid = deck.snapshot_grid();
     let left_out = options
         .iter()
@@ -107,8 +115,9 @@ fn question_live_001_claude_permission_allow_once_continues() {
     visible(&deck, "Idle");
 }
 
-/// Scenario: Interactive Haiku asks a two-question form with multiple sizes and shows its free-text and chat controls, accepting the labels used by older and newer Claude releases.
-/// Answer Green plus Small and Large in one client request; the pane reports all three chosen labels and the pending form clears.
+/// Scenario: Interactive Haiku asks a two-question form with multiple sizes.
+/// Answer Green plus Small and Large in one client request; the pane reports
+/// all three chosen labels and the pending form clears.
 #[spec("question/live/002")]
 #[test]
 fn question_live_002_claude_whole_multiselect_form() {
@@ -121,29 +130,38 @@ fn question_live_002_claude_whole_multiselect_form() {
     submit_claude(&deck, &id, &prompt, "question_form_248bf106");
     let q = pending(&deck, &id, QuestionKind::Choice);
     assert_eq!(q.channel, AnswerChannel::Held);
-    assert_form(&q, true, "Type something.");
+    assert_form(&q, true, "Type something else");
     for question in &q.questions {
-        assert!(
-            question
-                .options
-                .iter()
-                .any(|o| o.label == "Chat about this" && o.keyboard_only)
+        let appended: Vec<_> = question.options[3..]
+            .iter()
+            .map(|o| (o.label.as_str(), o.role, o.keyboard_only))
+            .collect();
+        assert_eq!(
+            appended,
+            [("Type something else", OptionRole::FreeText, false)],
+            "Claude Code appends only its free-text option (issue #2805)"
         );
     }
-    visible(&deck, "Type something");
-    // Newer Claude releases draw the chat control as an Ask tab.
-    assert!(
-        deck.wait_for_grid_predicate_within(TURN, |grid| {
-            grid.contains("Chat about this")
-                || grid.lines().any(|line| {
-                    ["Ask", "Colour", "Sizes", "Submit"]
-                        .iter()
-                        .all(|label| line.contains(label))
-                })
-        }),
-        "form never displayed its chat control:\n{}",
-        deck.snapshot_grid()
-    );
+    // The deck lists the newest release's options whatever is installed (it
+    // does not probe the version for a form); the screen shows the options of
+    // the release under test, which `DAD_AGENT_BIN` may pin to an older one.
+    let release = installed_claude_release();
+    eprintln!("Claude Code release under test: {release:?}");
+    let (drawn, not_drawn): (Vec<_>, Vec<_>) = CLAUDE_CODE_QUESTIONS
+        .menu(MenuKind::ChoiceAppended)
+        .iter()
+        .partition(|o| o.drawn_on(Some(release)));
+    for option in &drawn {
+        visible(&deck, option.label);
+    }
+    let screen = deck.snapshot_grid();
+    for option in &not_drawn {
+        assert!(
+            !screen.contains(option.label),
+            "Claude Code {release:?} does not draw {:?}:\n{screen}",
+            option.label
+        );
+    }
     assert_eq!(
         answer(
             &deck,
@@ -155,6 +173,19 @@ fn question_live_002_claude_whole_multiselect_form() {
     );
     finished(&deck, &id);
     visible(&deck, "Green|Small|Large");
+}
+
+/// The Claude Code release the harness's `PATH` resolves, which a pane spawns.
+fn installed_claude_release() -> (u64, u64, u64) {
+    let output = std::process::Command::new("claude")
+        .arg("--version")
+        .env("PATH", path())
+        .output()
+        .expect("claude --version runs");
+    let line = String::from_utf8(output.stdout).unwrap();
+    let version = semver::Version::parse(line.split_whitespace().next().unwrap_or_default())
+        .unwrap_or_else(|e| panic!("unparseable claude --version {line:?}: {e}"));
+    (version.major, version.minor, version.patch)
 }
 
 /// Scenario: Deny a genuine held Haiku permission prompt by typing the number Claude draws beside No.
@@ -187,7 +218,7 @@ fn question_live_003_claude_keyboard_deny_refuses_late_answer() {
 }
 
 /// Scenario: Codex on a cheap model asks to run a command outside its read-only sandbox, then a two-question Plan form.
-/// Verify the Plan indicator and cwd in the footer, whether on one row or two; on a verified version the client answers, while on a newer minor it is refused and the keyboard completes both prompts, creating the sentinel and reporting the choices.
+/// On a verified version the client answers; on a newer minor it is refused and the keyboard completes both prompts, creating the sentinel and reporting the choices.
 #[spec("question/live/004")]
 #[test]
 fn question_live_004_codex_permission_and_whole_form_by_keys() {
@@ -286,21 +317,19 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
     let mut plan_mode = false;
     while std::time::Instant::now() < mode_deadline {
         // The slash-menu description also says "Plan mode". Require the
-        // actual footer below the composer, allowing the mode and cwd to
-        // occupy separate rows. Retry if Codex has not finished its turn yet.
+        // actual footer, and retry if Codex has not finished its turn yet.
         if deck.snapshot_grid().contains("Ask Codex to do anything") {
             deck.send_keys(b"/plan");
         }
         deck.send_keys(b"\r");
         if deck.wait_for_grid_predicate_within(std::time::Duration::from_secs(2), |grid| {
-            let footer = grid
-                .lines()
-                .skip_while(|line| !line.contains("› Ask Codex to do anything"))
-                .collect::<Vec<_>>();
-            footer.iter().any(|line| line.contains("Plan mode"))
-                && footer
-                    .iter()
-                    .any(|line| line.contains(deck.workdir().to_string_lossy().as_ref()))
+            // The footer names the mode beside the folder, or, from Codex
+            // 0.169.0, on the line below it with its cycling hint.
+            grid.lines().any(|line| {
+                line.contains("Plan mode")
+                    && (line.contains(deck.workdir().to_string_lossy().as_ref())
+                        || line.contains("Plan mode (shift+tab to cycle)"))
+            })
         }) {
             plan_mode = true;
             break;

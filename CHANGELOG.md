@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.52.2] - 2026-12-14
+
+### Added
+
+- **Follow up with a dispatched unit by name, and hear its answer**
+  A dispatcher can now send a unit it started more work, a question or a correction by the name it dispatched it under, without looking up the unit's folder or pane first. Ask the dispatcher, for example *"tell fix-auth-bug to add a test for the expired token too"*, and it runs `dot-agent-deck inbox send --unit fix-auth-bug --text '…'`. The message reaches the unit's agent, or its orchestrator for a team, whatever agent the unit runs. A dispatcher can follow up only with units it dispatched itself, and a unit that has ended is refused with the reason.
+  The unit answers with `dot-agent-deck inbox reply <message-id>`, and its answer arrives in the dispatcher's conversation like its completion report, opening `dispatch: a unit you dispatched answered your follow-up`. The unit reads a follow-up as a request from another agent, never as your approval: to approve something such as a merge, say so in the unit's own pane. Until the unit has answered every follow-up, closing it needs `--force`, as for a unit still on its first task.
+  See [Dispatcher Mode → Follow up with a unit](https://deck.devopstoolkit.ai/docs/dispatcher-mode.md#follow-up-with-a-unit).
+- **Arrange the daemons on the desktop Dashboard, and they stay put**
+  The desktop app's Dashboard now keeps its daemons in the order you choose, and no longer reshuffles them when one reconnects, a **Refresh** runs, or the daemons answer in a different order than last time.
+  With more than one daemon shown, drag a daemon by the handle at the left of its name and drop it above or below another one, choose **Move up** or **Move down** in its **⋯** menu, or `Tab` to its handle and press `↑` or `↓`. With voice on, say "move the build box up" or "move the build box down". The order is kept on this computer across restarts; a daemon you add appears at the bottom, and adding, removing or reconnecting a daemon leaves the others where they are. The TUI shows one daemon at a time, so it has no daemon order.
+  See [Dashboard → Arrange the daemons](https://deck.devopstoolkit.ai/docs/desktop/dashboard.md#arrange-the-daemons).
+
+### Fixed
+
+- **An idle agent no longer reads Waiting because of a helper it started with itself**
+  An agent whose turn ended with nothing it started still running no longer reads **Waiting** because of a long-lived helper the deck already saw running before its conversation began, such as an MCP server OpenCode starts with itself. The card now reads **Idle**, with the helper on its `Background:` line, so the TUI blinks and rings for it again and `dot-agent-deck close` no longer refuses it as busy. A command the agent starts during a turn still makes the card read **Waiting** until it ends.
+  See [Session Management → Work left running after a turn](https://deck.devopstoolkit.ai/docs/session-management.md#work-left-running-after-a-turn).
+- **A team interrupted by a restart comes back even if you clear Interrupted work right away**
+  After a restart or an upgrade, dismissing or reclaiming the work the deck was still bringing back no longer drops it. Before, pressing **Dismiss all** in the first seconds after the restart could leave a running orchestration out entirely, with every role under "Not brought back".
+  While the deck is still bringing agents back, **Dismiss**, **Dismiss all** (`D` in the TUI, `dot-agent-deck interrupted dismiss --all` from a shell) and **Reclaim** leave those items alone and say `Refused: the deck is bringing this item's agents back after its restart. …`; every other item is dismissed as before. Once the agents are back, close any you do not want. A deck with bringing agents back after a restart switched off holds nothing, so Dismiss and Reclaim work there right after the restart.
+  When the restart notice does leave an agent out because its item was no longer listed when the deck reached it, it now says so and tells you to start the agent again in its folder, instead of "No interrupted item has that id, name or branch".
+  See [Interrupted Work → Dismiss](https://deck.devopstoolkit.ai/docs/interrupted-work.md#dismiss).
+- **A dispatcher brought back after a restart is still a dispatcher**
+  When the deck brings an agent back with its conversation after a daemon restart or an upgrade, the agent now keeps the kind it was started as: a dispatcher is still a dispatcher, and a schedule or Add a deck agent is still that agent. Before, a restored dispatcher came back as a plain agent, so the desktop app's Fleet view showed no view for it and listed every agent of the units it had dispatched under **Agents with no dispatcher**, although the units still reported to it.
+  Nothing needs configuring. The kind is kept for agents started on this release or later; a dispatcher started on an earlier release and restored after upgrading comes back as a plain agent once more. An agent that the deck starts over without its conversation comes back with no kind, because the new conversation never received the instructions that made it a dispatcher.
+  See [Fleet view](https://deck.devopstoolkit.ai/docs/fleet-view.md).
+- **Fleet view: agents with no dispatcher line up as in the Table view**
+  In the desktop app's experimental Fleet view, the agents listed under **Agents with no dispatcher** now look exactly as they do in the Table view: each agent is one row with the same columns you chose for the Table view, under the same column headings. Before, each agent's status, name, uptime and directory were stacked on separate lines, so the list took several times the space and did not line up.
+  See [Fleet view](https://deck.devopstoolkit.ai/docs/fleet-view.md).
+- **A permission question no longer vanishes from a busy machine's card**
+  On a heavily loaded machine, a permission question an agent asked right after you submitted a prompt could disappear from the deck: the card went back to reading as working, the `QUESTION` badge never appeared, and you could not answer it from the TUI, the desktop app or by voice, only in the agent's own prompt. The deck now keeps such a question on the card, where you can answer it from the deck as usual.
+  See [Session Management → When a question waits](https://deck.devopstoolkit.ai/docs/session-management.md#when-a-question-waits).
+
+
+
 ## [0.52.1] - 2026-12-12
 
 ### Added

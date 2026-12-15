@@ -1742,6 +1742,7 @@ pub(crate) fn effective_private_group() -> Option<u32> {
 /// member list omits accounts whose *primary* group it is, so a group can look
 /// private from the member list alone while another account writes as it.
 /// Pure, so the decision is testable without the box's account database.
+#[cfg(unix)]
 fn is_private_group(
     user: &[u8],
     uid: u32,

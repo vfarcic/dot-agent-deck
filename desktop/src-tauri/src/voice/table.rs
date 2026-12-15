@@ -1459,6 +1459,8 @@ mod tests {
                 ("add_daemon", "addDaemon", vec!["overview"]),
                 ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
+                ("move_deck_up", "moveDeckUp", vec!["overview"]),
+                ("move_deck_down", "moveDeckDown", vec!["overview"]),
                 (
                     "show_dashboard_counters",
                     "showDashboardCounters",
@@ -2768,6 +2770,8 @@ mod tests {
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",
+                "move_deck_up",
+                "move_deck_down",
                 "show_dashboard_counters",
                 "show_interrupted_work",
                 "reclaim_interrupted",
@@ -3701,6 +3705,8 @@ mod tests {
             vec![
                 "open_agent",
                 "show_host_metrics",
+                "move_deck_up",
+                "move_deck_down",
                 "show_interrupted_work",
                 "switch_deck",
                 "open_pr",

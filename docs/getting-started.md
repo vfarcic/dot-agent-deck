@@ -5,7 +5,7 @@ This page takes you from nothing to one agent running in DOT Deck (`dot-agent-de
 ## How the pieces fit
 
 - **The daemon** runs in the background and owns the agents: their processes, terminals and statuses. The first `dot-agent-deck` run starts it; you do not start it yourself.
-- **The desktop app** (alpha) is a client of that daemon. It covers the dashboard, starting agents, several daemons at once, settings and voice control; see [Desktop app](desktop/index.md). It can start a daemon itself.
+- **The desktop app** is a client of that daemon. It covers the dashboard, starting agents, several daemons at once, settings and voice control; see [Desktop app](desktop/index.md). It can start a daemon itself.
 - **The TUI** (`dot-agent-deck`) is a terminal client of the same daemon. An agent started from either client shows up in both. Quitting the TUI can leave the agents running.
 
 Each step below gives the desktop app first, then the TUI.

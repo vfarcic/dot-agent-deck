@@ -167,6 +167,21 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "deck-order-menu",
+        description: "The desktop Dashboard across two daemons with the second one's ⋯ menu open: Move up, and Move down disabled because it is last, beside the drag handle left of each daemon's name (issue #2801).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "deck-order-drag",
+        description: "The desktop Dashboard across two daemons while the second is dragged by its handle over the top of the first: the dragged daemon dimmed and a line where it will land (issue #2801).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "deck-order-moved",
+        description: "The desktop Dashboard after Move up on the second daemon: it now heads the Dashboard, above Local daemon (issue #2801).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "dashboard-filter",
         description: "The desktop Dashboard across two daemons, filtered to working agents, with the filter line and Show all.",
         clients: &[Client::Desktop],

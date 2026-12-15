@@ -483,6 +483,14 @@ fn offered_values(outcome: &VoiceOutcome) -> Option<Vec<String>> {
 // the start words in `TOOL_INSTRUCTIONS` it was green on the last three full
 // runs in a row, and in 5 of the 6 full runs on the final wording
 // (`paraphrase-clear-directory-filter-restore` answered `none` once).
+// Issue #2787 (2026-12-14, `gpt-6-luna`): `mixed-content-dictation-on`
+// alone typed its second clause into the agent in 11 of 30 runs, and 4 of 6
+// full runs were green; with a dictation read for its shape
+// (`outcome::DictationReading`) and `discard_new_agent`'s description
+// admitting other words, 0 of 30, and 6 of 6 full runs green. A later run
+// met `paraphrase-name-new-agent-label` answered `none` (2 of 30 alone);
+// with `name_new_agent`'s description saying the name need match nothing
+// listed, 30 of 30.
 async fn voice_desktop_phrases_002_paraphrase_fixtures_match_the_default_backend() {
     run_fixtures(paraphrase_manifest()).await;
 }

@@ -6312,6 +6312,7 @@ pub(crate) const ENDPOINT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// What a probe of the inode at a daemon endpoint found.
 #[derive(Debug)]
+#[cfg_attr(not(unix), allow(dead_code))]
 enum EndpointProbe {
     /// A listener took the connection.
     Live,

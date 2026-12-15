@@ -28,7 +28,8 @@
 # against what renovate.json's pnpm regex extracts from the same files.
 # `--toolchain-sites` does the same for the Rust toolchain scanner, which
 # `pin_lockstep.rs` compares against renovate.json's workflow `rustc` regex
-# (issue #1478).
+# (issue #1478), and `--nextest-sites` for the cargo-nextest scanner, which it
+# compares against renovate.json's cargo-nextest regex (issue #2800).
 #
 # WHERE IT RUNS
 #
@@ -67,7 +68,7 @@
 # this script never needs touching when a pin moves — only when a new pin class
 # starts being duplicated across the two.
 #
-# Usage: scripts/check-pin-lockstep.sh [--pnpm-sites | --toolchain-sites] [REPO_ROOT]
+# Usage: scripts/check-pin-lockstep.sh [--pnpm-sites | --toolchain-sites | --nextest-sites] [REPO_ROOT]
 # Exit:  0 = the pins agree, 1 = they do not (details on stderr).
 
 set -euo pipefail
@@ -83,6 +84,10 @@ case "${1:-}" in
     ;;
   --toolchain-sites)
     toolchain_sites_only=1
+    shift
+    ;;
+  --nextest-sites)
+    nextest_sites_only=1
     shift
     ;;
 esac
@@ -656,6 +661,10 @@ if [ "${pnpm_sites_only:-0}" -eq 1 ]; then
 fi
 if [ "${toolchain_sites_only:-0}" -eq 1 ]; then
   scan_workflow_toolchain
+  exit 0
+fi
+if [ "${nextest_sites_only:-0}" -eq 1 ]; then
+  scan_workflow_nextest
   exit 0
 fi
 

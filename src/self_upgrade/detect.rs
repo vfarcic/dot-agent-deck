@@ -59,8 +59,8 @@ impl Platform {
     /// one (`release.yml`'s desktop `asset_suffix` matrix).
     pub fn desktop_asset(self) -> Option<&'static str> {
         match self {
-            Self::MacosArm64 => Some("dot-agent-deck-desktop-alpha-macos-arm64.dmg"),
-            Self::LinuxAmd64 => Some("dot-agent-deck-desktop-alpha-linux-amd64.deb"),
+            Self::MacosArm64 => Some("dot-agent-deck-desktop-macos-arm64.dmg"),
+            Self::LinuxAmd64 => Some("dot-agent-deck-desktop-linux-amd64.deb"),
             Self::LinuxArm64 | Self::MacosAmd64 => None,
         }
     }
@@ -891,6 +891,37 @@ mod tests {
         );
         assert_eq!(Platform::LinuxArm64.desktop_asset(), None);
         assert_eq!(Platform::MacosAmd64.desktop_asset(), None);
+        // Issue #2833: the desktop assets lost `-alpha` from their names. The
+        // release still publishes copies under the old names for apps
+        // installed before the change (`release.yml`'s "Generate desktop
+        // checksums"), but this build asks only for these.
+        assert_eq!(
+            Platform::MacosArm64.desktop_asset(),
+            Some("dot-agent-deck-desktop-macos-arm64.dmg")
+        );
+        assert_eq!(
+            Platform::LinuxAmd64.desktop_asset(),
+            Some("dot-agent-deck-desktop-linux-amd64.deb")
+        );
+        assert_eq!(super::super::DESKTOP_MANIFEST, "checksums-desktop.txt");
+        for platform in [Platform::MacosArm64, Platform::LinuxAmd64] {
+            let asset = platform.desktop_asset().unwrap();
+            assert_eq!(super::super::manifest_for(asset), "checksums-desktop.txt");
+        }
+        for platform in [
+            Platform::LinuxAmd64,
+            Platform::LinuxArm64,
+            Platform::MacosAmd64,
+            Platform::MacosArm64,
+        ] {
+            assert_eq!(
+                super::super::manifest_for(platform.cli_asset()),
+                "checksums.txt"
+            );
+            if let Some(collector) = platform.collector_asset() {
+                assert_eq!(super::super::manifest_for(collector), "checksums.txt");
+            }
+        }
         assert_eq!(
             Platform::from_os_arch("macos", "aarch64"),
             Some(Platform::MacosArm64)

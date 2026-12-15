@@ -181,6 +181,7 @@ fn start_from(
 ) -> Arc<Telemetry> {
     launch::remove_leftover_config_files(&config_dir);
     exporter::remove_leftover_usage_files(&config_dir);
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut telemetry = Telemetry::start_in(env, config_dir.clone());
     // PRD #1790 stage 3: the shim is written whether or not telemetry is on,
     // since a restore resumes an agent through it. PR C: once installed, an

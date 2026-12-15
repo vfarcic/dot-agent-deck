@@ -2386,6 +2386,27 @@ pub struct TableOption {
     /// For an "always" option: what it covers, for the confirmation.
     pub scope: Option<&'static str>,
     pub when: TableWhen,
+    /// The first agent release that draws this option; `None` for every
+    /// release from the oldest ([`TableOption::drawn_on`]).
+    pub drawn_from: Option<(u64, u64, u64)>,
+    /// The first agent release that no longer draws this option; `None` when
+    /// the newest still does. An unknown version counts as newer than every
+    /// bound, so it gets the newest release's options.
+    pub drawn_until: Option<(u64, u64, u64)>,
+}
+
+impl TableOption {
+    /// Whether `version` draws this option ([`TableOption::drawn_from`],
+    /// [`TableOption::drawn_until`]).
+    pub fn drawn_on(&self, version: Option<(u64, u64, u64)>) -> bool {
+        match version {
+            None => self.drawn_until.is_none(),
+            Some(v) => {
+                self.drawn_from.is_none_or(|from| v >= from)
+                    && self.drawn_until.is_none_or(|until| v < until)
+            }
+        }
+    }
 }
 
 const fn table_option(
@@ -2401,6 +2422,8 @@ const fn table_option(
         maybe_hidden: false,
         scope: None,
         when: TableWhen::Always,
+        drawn_from: None,
+        drawn_until: None,
     }
 }
 
@@ -2424,16 +2447,37 @@ const fn when(mut option: TableOption, when: TableWhen) -> TableOption {
     option
 }
 
+/// An option first drawn by release `from`.
+const fn drawn_from(mut option: TableOption, from: (u64, u64, u64)) -> TableOption {
+    option.drawn_from = Some(from);
+    option
+}
+
+/// An option last drawn by the release before `until`.
+const fn drawn_until(mut option: TableOption, until: (u64, u64, u64)) -> TableOption {
+    option.drawn_until = Some(until);
+    option
+}
+
+/// Claude Code's first release whose `AskUserQuestion` form appends "Type
+/// something else" alone, without "Type something." and "Chat about this":
+/// 2.1.339 [read from the published linux-x64 binaries for issue #2805: 2.1.337
+/// carries the old two labels and not the new one, 2.1.339, 2.1.340, 2.1.341,
+/// 2.1.345 and 2.1.346 the new one and neither old one; 2.1.338 was not
+/// published].
+const CLAUDE_TYPE_SOMETHING_ELSE_FROM: (u64, u64, u64) = (2, 1, 339);
+
 use crate::question::OptionRole::{AllowAlways, AllowOnce, Choice, Deny, FreeText};
 
-/// Claude Code, verified on 2.1.289 (PRD #1631 M1 and follow-up b). The
+/// Claude Code, verified on 2.1.289 (PRD #1631 M1 and follow-up b), and its
+/// `AskUserQuestion` appended options on 2.1.346 (issue #2805). The
 /// `PermissionRequest` hook it rests on is installed from 2.1.136
 /// ([`crate::hooks_manage::PERMISSION_REQUEST_MIN_CLAUDE_VERSION`]). Permission
 /// and choice answers go through the held hook, so they name no keys; plan
 /// approval is answered by keys because a hook decision does not dismiss it.
 pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (2, 1, 136),
-    verified_on: (2, 1, 289),
+    verified_on: (2, 1, 346),
     menus: &[
         MenuTable {
             menu: MenuKind::Permission,
@@ -2502,8 +2546,27 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::ChoiceAppended,
             options: &[
-                table_option("Type something.", FreeText, None),
-                keyboard_only(table_option("Chat about this", Choice, None)),
+                // Chosen by release ([`TableOption::drawn_on`]). The hook does
+                // not probe the version for a held form (PR #2228 kept the
+                // `--version` probe off held questions), so a form is built
+                // with an unknown version and lists the newest release's options; on
+                // 2.1.337 or older that names the free-text option, at the
+                // same index, by its newer label and leaves out "Chat about
+                // this". Through 2.1.337 [observed on 2.1.289]:
+                drawn_until(
+                    table_option("Type something.", FreeText, None),
+                    CLAUDE_TYPE_SOMETHING_ELSE_FROM,
+                ),
+                drawn_until(
+                    keyboard_only(table_option("Chat about this", Choice, None)),
+                    CLAUDE_TYPE_SOMETHING_ELSE_FROM,
+                ),
+                // From 2.1.339 [observed on 2.1.346, issue #2805]: the
+                // free-text option is relabelled and "Chat about this" is gone.
+                drawn_from(
+                    table_option("Type something else", FreeText, None),
+                    CLAUDE_TYPE_SOMETHING_ELSE_FROM,
+                ),
             ],
         },
         MenuTable {

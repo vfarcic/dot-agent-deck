@@ -449,7 +449,22 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// This copy, at a path that is absolute where the tests run: a report
+    /// never gives a command that names a path which is not.
+    #[cfg(not(windows))]
     const THIS: &str = "/home/u/.local/bin/dot-agent-deck";
+    #[cfg(windows)]
+    const THIS: &str = r"C:\Users\u\.local\bin\dot-agent-deck.exe";
+
+    /// This copy's `hooks install` for Claude Code, as the platform's shell
+    /// is given it: PowerShell's call operator on Windows.
+    fn install_claude() -> String {
+        if cfg!(windows) {
+            format!("& '{THIS}' hooks install --agent claude-code")
+        } else {
+            format!("{THIS} hooks install --agent claude-code")
+        }
+    }
 
     fn deck() -> DeckIdentity {
         DeckIdentity {
@@ -588,11 +603,7 @@ mod tests {
                 .iter()
                 .filter_map(|l| l.command.clone())
                 .collect();
-            assert_eq!(
-                commands,
-                vec![format!("{THIS} hooks install --agent claude-code")],
-                "{kept:?}"
-            );
+            assert_eq!(commands, vec![install_claude()], "{kept:?}");
             assert!(kept.lines[0].text.starts_with("Codex hooks now run"));
             assert!(kept.render().iter().any(|line| line.contains(other)));
             assert_eq!(kept.lines.last().unwrap().text, RESTART_AFTER);
@@ -640,8 +651,7 @@ mod tests {
             report
                 .lines
                 .iter()
-                .any(|line| line.command
-                    == Some(format!("{THIS} hooks install --agent claude-code"))),
+                .any(|line| line.command == Some(install_claude())),
             "{report:?}"
         );
     }
@@ -710,10 +720,7 @@ mod tests {
                 .iter()
                 .filter_map(|line| line.command.clone())
                 .collect();
-            assert_eq!(
-                commands,
-                vec![format!("{THIS} hooks install --agent claude-code")]
-            );
+            assert_eq!(commands, vec![install_claude()]);
         }
     }
 

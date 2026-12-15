@@ -4407,6 +4407,111 @@ fn journal_restore_288_a_restored_agent_keeps_its_authoring_kind() {
     }
 }
 
+/// Scenario: Start a dispatcher and a plain agent, strip the dispatcher's kind from its launch record as a daemon before v0.52.2 wrote it, and restart with automatic restore: the dispatcher comes back with no kind. It then dispatches a unit, so the deck records it as that unit's dispatcher; the Fleet view lists it and counts the unit's agent as its own, `list-agents` reports it as a dispatcher, the plain agent stays plain, and a second restart brings it back as a dispatcher.
+#[spec("journal/restore/289")]
+#[test]
+fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_authoring_pane("dispatcher-289", "dispatcher");
+    let plain = decks.start_pane("plain-289");
+    let attempt = string(&decks.attempt(&string(&dispatcher, "agent")), "attempt");
+    // The launch record as a daemon from before issue #2781 wrote it.
+    decks.stop_live();
+    edit_launch(&decks, &attempt, |record| {
+        assert_eq!(record["authoring_kind"], "dispatcher", "{record}");
+        record.as_object_mut().unwrap().remove("authoring_kind");
+    });
+    let next = automatic_daemon(&decks.state, &decks.path, &[]);
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    decks.auto_status("settled");
+    let restored = decks.relationship_successor(&dispatcher);
+    let restored_plain = decks.relationship_successor(&plain);
+    // Control: the issue's starting point, a dispatcher the restart brought
+    // back with its conversation but with no kind to restore.
+    assert_eq!(
+        authoring_kind_of(&decks, &restored),
+        Value::Null,
+        "control: a launch record with no kind restores none"
+    );
+
+    let (unit, _) = decks.dispatch_from(&restored, "fleet-289");
+    let fleet = |decks: &Decks| inbox::attach(&decks.live, json!({"op":"list-fleet-views"}));
+    let observed = RefCell::new(Value::Null);
+    let owned = common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+        *observed.borrow_mut() = fleet(&decks);
+        let list = &observed.borrow()["fleet_views"];
+        let owns = list["dispatchers"].as_array().is_some_and(|d| {
+            d.iter().any(|d| {
+                d["dispatcher_pane_id"] == restored["pane"]
+                    && d["unit_panes"]
+                        .as_array()
+                        .is_some_and(|panes| panes.contains(&unit["pane"]))
+            })
+        });
+        let unowned = list["unowned_agents"]
+            .as_array()
+            .is_none_or(|u| u.contains(&unit["pane"]));
+        owns && !unowned
+    });
+    assert!(
+        owned,
+        "issue #2835: the restored dispatcher (pane {}) dispatched unit pane {}, so it must be \
+         listed as a dispatcher that owns it, not leave it under agents with no dispatcher; \
+         fleet: {}",
+        restored["pane"],
+        unit["pane"],
+        observed.borrow()
+    );
+    assert_eq!(authoring_kind_of(&decks, &restored), json!("dispatcher"));
+    assert_eq!(
+        authoring_kind_of(&decks, &restored_plain),
+        Value::Null,
+        "an agent no unit names as its dispatcher stays plain"
+    );
+
+    // The recovered kind is in the launch record, so the next restart
+    // restores it the issue #2781 way, before the pane dispatches again.
+    // Agent ids restart in each daemon, so the restored generation's record
+    // is the newest one under the pane's name, not one found by agent id.
+    let kept = launch_record_paths(&decks.state)
+        .into_iter()
+        .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap())
+        .filter(|record| record["name"] == "dispatcher-289")
+        .max_by_key(|record| record["ts_ms"].as_u64())
+        .expect("the restored dispatcher's launch record");
+    assert_ne!(
+        kept["attempt"],
+        json!(attempt),
+        "the restored generation's record"
+    );
+    assert_eq!(kept["authoring_kind"], "dispatcher", "{kept}");
+    // Its unit is closed first: a unit the restart carried over would name
+    // it as a dispatcher again, and hide a kind the launch record lost.
+    exit(
+        &decks.actor(&restored, &["close", "fleet-289", "--force"]),
+        0,
+    );
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    // Both earlier panes share the conversation, so the third is the one
+    // that is neither.
+    let starts = decks.starts();
+    let again = starts
+        .iter()
+        .find(|s| {
+            s["session"] == restored["session"]
+                && s["pane"] != dispatcher["pane"]
+                && s["pane"] != restored["pane"]
+        })
+        .unwrap_or_else(|| panic!("the dispatcher must come back again; starts: {starts:?}"));
+    let again = decks.wait_start(&string(again, "pane"));
+    assert_eq!(
+        authoring_kind_of(&decks, &again),
+        json!("dispatcher"),
+        "the recovered kind must survive the next restart; restored as {again}"
+    );
+}
+
 /// Scenario: Restart a daemon that ran an agent with automatic restore on, then restart its successor too. Each start's automatic status names, as the runs it decided, the daemon process it replaced and that process alone, so a client can tell which stopped agents each notice accounts for.
 #[spec("journal/restore/181")]
 #[test]
@@ -7190,16 +7295,28 @@ const LAUNCH_WARNING: &str =
     "Won't come back after a restart: it was started outside the deck's launcher.";
 
 fn card_has_launch_warning(grid: &str, name: &str) -> bool {
-    let Some(edge) = common::role_pane_left_edge(grid, name) else {
-        return false;
-    };
+    card_launch_warning(grid, name) == Some(true)
+}
+
+/// The card is drawn in `grid` and carries no launch warning. Not the
+/// negation of [`card_has_launch_warning`]: a frame the card cannot be found
+/// in (one caught mid-redraw) says nothing about the warning, so it must not
+/// count as the warning having cleared (journal/restore/138 under load).
+fn card_lacks_launch_warning(grid: &str, name: &str) -> bool {
+    card_launch_warning(grid, name) == Some(false)
+}
+
+/// Whether the card named `name` shows the launch warning, or `None` when
+/// the card's edge cannot be found in `grid`.
+fn card_launch_warning(grid: &str, name: &str) -> Option<bool> {
+    let edge = common::role_pane_left_edge(grid, name)?;
     // The narrow sidebar wraps the sentence. Exclude the adjacent terminal
     // before joining rows so its output cannot interrupt or supply the words.
     let sidebar: String = grid
         .lines()
         .flat_map(|line| line.chars().take(edge))
         .collect();
-    common::search_key(&sidebar).contains(&common::search_key(LAUNCH_WARNING))
+    Some(common::search_key(&sidebar).contains(&common::search_key(LAUNCH_WARNING)))
 }
 
 fn launch_warning_card(command: impl FnOnce(&Decks) -> String, warned: bool) {
@@ -7463,7 +7580,7 @@ fn assert_launch_warning_surfaces(
         // Journal ingestion can precede the attached client's redraw. Let a
         // previous launch's warning clear before checking that it stays gone.
         attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
-            !card_has_launch_warning(grid, name)
+            card_lacks_launch_warning(grid, name)
         }) && !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
             card_has_launch_warning(grid, name)
         })

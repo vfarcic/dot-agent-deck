@@ -407,8 +407,9 @@ EXACTLY AS PUSHING IS — a rerun and a dispatch are the same act by two names.
     GitHub's runners instead of this box: reach for it when the box is
     loaded, when a change needs build-macos, or as a sweep after your fixes,
     never as a per-edit gate. Sweep only the half you are missing:
-    `gh workflow run ci.yml --ref <headRefName> -f linux_jobs=false` for
-    build-macos alone, since the PR runs the Linux jobs itself, or
+    `gh workflow run ci.yml --ref <headRefName> -f linux_jobs=false
+    -f build_windows=false` for build-macos alone, since the PR runs the
+    Linux jobs and build-windows itself, or
     `gh workflow run ci.yml --ref <headRefName>` for the whole matrix, with
     `-f build_macos=false` when your gates ran `cargo test-fast` on macOS
     and the change leaves `build-macos`'s own job alone. Take the run id from
