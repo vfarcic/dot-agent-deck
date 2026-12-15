@@ -277,8 +277,16 @@ fn cli_against_stub_reply(args: &[&str], reply: Option<&str>) -> std::process::O
     // (`dispatch` and `work-done`) are not `delegate`, so the capability
     // probe's verdict on an unanswered close does not apply, and pinning keeps
     // the developer's real daemon out of reach of a run inside a deck pane.
+    //
+    // The CLI runs in the temp dir, not the checkout (issue #929). `dispatch`
+    // with no `--dir` falls back to this process's working directory when the
+    // daemon cannot name the caller's, and reads `.dot-agent-deck.toml` there:
+    // under the checkout that is the repository's own config, whose default
+    // orchestration is on-demand, so the CLI refused the dispatch before it
+    // connected and the stub's `accept` never returned.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
         .args(args)
+        .current_dir(dir.path())
         .env("DOT_AGENT_DECK_SOCKET", &socket_path)
         .env(
             "DOT_AGENT_DECK_ATTACH_SOCKET",
@@ -288,6 +296,12 @@ fn cli_against_stub_reply(args: &[&str], reply: Option<&str>) -> std::process::O
         .env_remove("DOT_AGENT_DECK_PANE_CAPABILITY")
         .output()
         .expect("run the real CLI");
+    // A CLI that exited without connecting would leave the stub blocked in
+    // `accept` and the test hung until nextest's timeout; one connection of
+    // our own releases it, so the assertions report what the CLI did instead.
+    // When the CLI did connect, the stub has dropped its listener and this
+    // connect is refused, which is ignored.
+    let _ = std::os::unix::net::UnixStream::connect(&socket_path);
     stub.join().expect("stub thread");
     output
 }
