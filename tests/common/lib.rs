@@ -1876,6 +1876,20 @@ impl TuiDeck {
         self.wait_until_grid(&format!("absence of {needle:?}"), |g| !g.contains(needle));
     }
 
+    /// Wait until the New Agent form is open, on No mode, and drawn in its
+    /// settled layout, before a test clicks in it. The form opens at once and
+    /// asks the daemon whether it offers Substrate; on a Unix deck the answer
+    /// adds the **Run in** row (`[Local] [Set up Substrate…]` on a deck not set
+    /// up, `[Local] [Substrate]` on one that is) or the old-daemon notice,
+    /// which makes the popup taller and re-centres it, so every button and
+    /// chip moves. A click aimed at the first frame then lands a row off.
+    /// Keyboard input needs no wait: it does not depend on where the form is.
+    /// Not for a form with a mode or an orchestration chosen, which shows
+    /// neither the row nor the notice.
+    pub fn wait_for_new_agent_form(&self) {
+        self.wait_until_grid("the New Agent form, settled", new_agent_form_settled);
+    }
+
     /// Opt-in fast wait when the test knows the screen contents it is
     /// looking for. Decision 21: use sparingly.
     pub fn wait_for_string(&self, needle: &str) {
@@ -2887,6 +2901,19 @@ impl TuiDeck {
 
 /// How long [`poll_grid_for`] sleeps between reads of the grid.
 pub(crate) const GRID_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Whether `grid` shows the New Agent form whole and in the layout it keeps
+/// once the daemon has answered whether it offers Substrate
+/// ([`TuiDeck::wait_for_new_agent_form`]): on Unix, with its **Run in** row or
+/// the old-daemon notice in its place; elsewhere the daemon offers neither.
+pub fn new_agent_form_settled(grid: &str) -> bool {
+    let whole = grid.contains("┌ New Agent") && grid.contains("[Submit]");
+    let answered = !cfg!(unix)
+        || grid.contains("Run in:")
+        // The notice wraps to the form's width; its first words stay whole.
+        || grid.contains("This deck's daemon is too old");
+    whole && answered
+}
 
 /// Scan one already-captured grid for `needle`, returning the 0-based
 /// `(col, row)` of its first occurrence.

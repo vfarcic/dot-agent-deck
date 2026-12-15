@@ -31,7 +31,7 @@ fn start_agent(control: &TuiDeck, viewer: &TuiDeck, name: &str, command: &str) -
     control.send_keys(b" ");
     // The dashboard button bar also says "New Agent". Wait for the form's
     // bordered title so the keystrokes below cannot land before it is up.
-    control.wait_for_string("┌ New Agent");
+    control.wait_for_new_agent_form();
     control.send_keys(b"\t");
     control.send_keys(name.as_bytes());
     control.send_keys(b"\t");

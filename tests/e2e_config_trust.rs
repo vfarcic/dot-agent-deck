@@ -1969,7 +1969,7 @@ fn dispatch_worktree_of(deck: &TuiDeck, unit: &str) -> PathBuf {
 fn open_caller(deck: &TuiDeck) -> String {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // confirm current dir -> New Agent form
-    deck.wait_for_string("┌ New Agent");
+    deck.wait_for_new_agent_form();
     deck.send_keys(b"\t"); // Mode (No mode) -> Name
     deck.send_keys(&[0x7f; 96]);
     deck.send_keys(b"caller");

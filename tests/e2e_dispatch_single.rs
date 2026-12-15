@@ -127,7 +127,7 @@ fn read_log(path: &Path) -> String {
 fn open_caller(deck: &TuiDeck, command: &str) -> dot_agent_deck::agent_pty::AgentRecord {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // confirm current dir -> new-pane form
-    deck.wait_for_string("┌ New Agent");
+    deck.wait_for_new_agent_form();
     deck.send_keys(b"\t"); // Mode -> Name
     deck.send_keys(&[0x7f; 96]); // clear the cwd-derived default name
     deck.send_keys(b"caller");

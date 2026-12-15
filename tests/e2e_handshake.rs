@@ -1530,7 +1530,7 @@ fn handshake_012_refused_daemon_gets_no_new_pane_start_or_listing() {
     // New agent: the directory picker, then the form, then Submit.
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
-    deck.wait_for_string("┌ New Agent");
+    deck.wait_for_new_agent_form();
     deck.send_keys(b"\t");
     deck.send_keys(&[0x7f; 96]);
     deck.send_keys(b"refused-new-pane");
