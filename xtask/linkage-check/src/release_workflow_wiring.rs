@@ -3679,10 +3679,11 @@ fn the_cross_build_step_guard_rejects_action_mutations() {
     }
 }
 
-/// Scenario: Runs `verify-baked-version.sh` against fixture binaries and checks
-/// it passes one that contains the version, and fails one that does not, a
-/// missing binary, and an empty version (which `grep -F` would otherwise match
-/// against anything).
+/// Scenario: Runs `verify-baked-version.sh` against fixture binaries laid out
+/// like a real artifact's rodata and checks it passes ones whose build id
+/// carries the version, and fails one without it, ones whose real version only
+/// contains the expected one (a `git describe` prerelease fallback, `0.52.2`
+/// inside `0.52.20`), a missing binary, and an empty version.
 #[cfg(unix)]
 #[test]
 fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
@@ -3697,14 +3698,28 @@ fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
-    let with = dir.path().join("with");
-    let without = dir.path().join("without");
-    fs::write(
-        &with,
-        b"\x7fELF\x00rodata 0.0.0-crossbuild-check.42 more\x00",
-    )
-    .expect("fixture");
-    fs::write(&without, b"\x7fELF\x00rodata 0.52.2 more\x00").expect("fixture");
+    // Rust string literals carry no terminator, so rodata packs the version
+    // flush against its neighbours. These fixtures copy that layout from the
+    // v0.52.2 aarch64 artifact, where the version appeared as
+    // `confirmed0.52.2RestartDaemon` and the build id as
+    // `semver0.52.2-g1db3548dot-agent-deck-desktop`.
+    let fixture = |name: &str, version: &str, build_id_suffix: &str| {
+        let path = dir.path().join(name);
+        let body = format!(
+            "\x7fELF\x00confirmed{version}RestartDaemon\x00semver{version}-{build_id_suffix}dot-agent-deck-desktop\x00"
+        );
+        fs::write(&path, body).expect("fixture");
+        path
+    };
+    let with = fixture("with", "0.0.0-crossbuild-check.42", "g1db3548");
+    let with_unknown = fixture("with-unknown", "0.0.0-crossbuild-check.42", "unknown");
+    let with_dirty = fixture("with-dirty", "0.0.0-crossbuild-check.42", "g1db3548-dirty");
+    let without = fixture("without", "0.52.2", "g1db3548");
+    // Issue #2826: a release whose DAD_VERSION did not reach the container
+    // falls back to `git describe`. A previous tag that merely extends the
+    // expected version used to pass a substring match.
+    let prerelease_fallback = fixture("prerelease-fallback", "0.52.2-rc.1", "g1db3548");
+    let longer_patch = fixture("longer-patch", "0.52.20", "g1db3548");
     let script = repo_root().join(VERIFY_BAKED_VERSION);
     let run = |bin: &Path, version: &str| {
         Command::new("bash")
@@ -3717,15 +3732,31 @@ fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
     };
     let version = "0.0.0-crossbuild-check.42";
 
-    let ok = run(&with, version);
-    assert!(
-        ok.status.success(),
-        "a binary carrying the version must pass: {}",
-        String::from_utf8_lossy(&ok.stdout)
-    );
+    for (label, bin) in [
+        ("a `-g<sha>` build id", &with),
+        ("an `-unknown` build id", &with_unknown),
+        ("a `-dirty` build id", &with_dirty),
+    ] {
+        let ok = run(bin, version);
+        assert!(
+            ok.status.success(),
+            "a binary carrying the version in {label} must pass: {}",
+            String::from_utf8_lossy(&ok.stdout)
+        );
+    }
     let absent = dir.path().join("absent");
     for (label, bin, v) in [
         ("binary without the version", without.as_path(), version),
+        (
+            "binary built as a prerelease of the version",
+            prerelease_fallback.as_path(),
+            "0.52.2",
+        ),
+        (
+            "binary whose version extends the expected one",
+            longer_patch.as_path(),
+            "0.52.2",
+        ),
         ("missing binary", absent.as_path(), version),
         ("empty version", with.as_path(), ""),
     ] {
