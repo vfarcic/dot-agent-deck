@@ -21708,48 +21708,6 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a restart of a running agent, which starts on the host its predecessor ran on (`substrate/placement/002`).
 - **Platform coverage:** mac+linux.
 
-##### substrate/placement/014 — A mode that runs only here says so in place of Run in on a Substrate-default deck.
-- **Layer:** L1 (`src/ui.rs`, the New agent form's key and click handlers and its render).
-- **Agent:** none.
-- **Asserts:** on a deck whose default is Substrate, choosing `schedule` with the arrow keys or `dispatcher` with a click replaces Run in with the daemon crate's `MODE_RUNS_LOCALLY` line, and the start (Enter, or the built request) names Local; on No mode Run in is back and the start names Substrate. The desktop's counterparts are in `desktop/src/components/NewAgentDialog.placement.test.tsx` (click, arrow keys, voice).
-- **Does not assert:** the wire (`form_local_placement` in `src/daemon_client.rs`), or a real daemon.
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/015 — A mode that runs only here says so after the guide's Finish, and on the schedule form.
-- **Layer:** L1 (`src/ui.rs`).
-- **Agent:** none.
-- **Asserts:** after Finish chose Substrate and the read that followed failed, choosing `schedule` shows the `MODE_RUNS_LOCALLY` line instead of Run in and the start names Local; the schedule form from the Schedules manager shows the same line on a deck that offers Substrate, and names Local.
-- **Does not assert:** a real guide or daemon.
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/016 — A read without Substrate after the guide's Finish does not start the agent here.
-- **Layer:** L1 (`src/ui.rs`, the New agent form's key handler).
-- **Agent:** none.
-- **Asserts:** after Finish asked for Substrate and the next read answers without it, Run in keeps Substrate asked for and says the deck does not offer it, Enter starts nothing, and `◀` then Enter starts the agent naming Local.
-- **Does not assert:** a real guide or daemon; the desktop's counterpart is `NewAgentDialog.placement.test.tsx`.
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/017 — A failed read after leaving the guide starts nothing until the deck answers.
-- **Layer:** L1 (`src/ui.rs`).
-- **Agent:** none.
-- **Asserts:** a read after the guide closes without Finish that fails leaves Enter refused with the unread-placement line; once the next read answers with a Substrate default, Enter starts the agent naming Substrate.
-- **Does not assert:** a real guide or daemon.
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/018 — Only the newest read settles a Finish.
-- **Layer:** L1 (`src/ui.rs`).
-- **Agent:** none.
-- **Asserts:** with an older read, Finish's read and a later read out together, only the latest answer changes the form; until it comes Run in shows Substrate asked for and nothing starts, and once it confirms Substrate the start names Substrate rather than the deck's Local default.
-- **Does not assert:** answers applied from another thread (`a_read_superseded_while_its_answer_publishes_leaves_the_newer_read_out` covers that interleaving).
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/019 — A mode on a deck not read yet says it runs here.
-- **Layer:** L1 (`src/ui.rs`, the New agent form's render, its Enter key and its Submit button).
-- **Agent:** none.
-- **Asserts:** the schedule form opened from the Schedules manager, and the New agent form with `schedule` chosen, while the deck's first options read is still out, and after that read failed, shows the `MODE_RUNS_LOCALLY` line in place of Run in, and both Enter and Submit start the authoring agent naming Local. Both clients' placement tables are compared row for row by `decide_placement_agrees_with_the_desktop_table` and `newAgentPlacement.test.ts`.
-- **Does not assert:** a real daemon, or the desktop's mode chips before its first read (they come from that read).
-- **Platform coverage:** mac+linux.
-
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
@@ -21934,7 +21892,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/pane/001 — The TUI chooses Substrate, shows the running pane and its placement/status, and closes its agent.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
 - **Agent:** shell stand-in emitting the real agent-event CLI hook.
-- **Asserts:** Ctrl+n and Space open a new-agent form with Run in: Local / Substrate; Tab reaches Command then Run in, Right selects Substrate and Enter starts through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
+- **Asserts:** on a deck whose agents run in Substrate, Ctrl+n and Space open the new-agent form, and Enter after typing the command starts the agent through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
 - **Team variant:** `pane_001_every_role_is_marked_on_its_card_and_pane_after_clear` in `tests/e2e_control_plane.rs` attaches the PTY/vt100 TUI to a team on a cluster deck and checks Substrate on each role's own card and focused pane. After clear, the replacement's own ready sentinel is visible in the pane and both checks still hold.
 - **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark after clear` in `AgentOverviewStop.test.tsx` covers a mixed team's table, the local unmarked orchestrator and a replaced worker, using supplied desktop agent snapshots.
 - **Desktop Table/Cards parity:** `substrate/pane/001: %s shows a mixed team's worker placement after clear` in `OverviewCards.test.tsx` supplies identical mixed-team agent/card snapshots to both selectable views and requires Substrate on the worker's own surface before and after a replacement, with the local orchestrator as the unmarked control in both views.
@@ -22169,7 +22127,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.
 - **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the KinD cluster (`DAD_SUBSTRATE_KIND_KUBECONFIG`) or its agent image, as in CI.
 - **Agent:** shell, in an actor from the deck's agent image on the KinD cluster `scripts/substrate-kind.sh up` creates.
-- **Asserts:** the daemon of a deck installed in the cluster offers Substrate; a start with Run in: Substrate creates the template and actor, the agent's first line and a typed line come back through the router, a status hook the agent sends with the image's `dot-agent-deck hook` passes the hook client's peer check against the host's socket inside the gVisor sandbox and is relayed into the daemon, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
+- **Asserts:** on a deck installed in the cluster a start creates the template and actor, the agent's first line and a typed line come back through the router, a status hook the agent sends with the image's `dot-agent-deck hook` passes the hook client's peer check against the host's socket inside the gVisor sandbox and is relayed into the daemon, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
 - **Does not assert:** a real agent or the Anthropic key's route (`substrate/live/001`), either client's form (`substrate/pane/001`), reconnecting across a cut (`substrate/host/003`), or a cluster other than KinD.
 - **Platform coverage:** linux (Docker Engine; the script refuses Docker Desktop).
 
@@ -22378,7 +22336,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/015 — A value the token check misses is still never repeated when its setting refuses it.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs`, `src/substrate/placement.rs` and `src/substrate/discovery.rs`).
 - **Agent:** none.
-- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; a setting that accepts one (`context`) keeps and shows it as stored; `image`, the sizes, `network.defaults` and `default_runs_in` are among the settings that refuse them; as a context the kubeconfig saved with it does not offer, each is refused by `context_offered_by` and by `cluster_pair_in_effect` (the daemon's `SetSubstrateCluster`) without being repeated (MD1 fix rounds 3 and 4, audit A3-1, review R4-1).
+- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; a setting that accepts one (`context`) keeps and shows it as stored; `image`, the sizes and `network.defaults` are among the settings that refuse them; as a context the kubeconfig saved with it does not offer, each is refused by `context_offered_by` and by `cluster_pair_in_effect` (the daemon's `SetSubstrateCluster`) without being repeated (MD1 fix rounds 3 and 4, audit A3-1, review R4-1).
 - **Does not assert:** that a provider would accept any of the probes as a credential.
 - **Platform coverage:** mac+linux+windows.
 
@@ -22522,7 +22480,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/work/004 — The New agent form says what an agent in Substrate does not get of its project.
 - **Layer:** fast unit (`src/substrate/work.rs`), L1 TUI render (`src/ui.rs`), Vitest (`desktop/src/components/NewAgentDialog.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
 - **Agent:** none; a shell and a local git repository.
-- **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; the form shows it only while Substrate is chosen, uncut; an agent started from the form has the committed file and not the uncommitted one.
+- **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; both clients' forms show it uncut for a plain agent on a deck installed in a cluster, and not with a mode chosen; an agent started from the form has the committed file and not the uncommitted one.
 - **Does not assert:** a repository whose files take longer than the limit to count.
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
@@ -22540,35 +22498,12 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a successor daemon starting (`daemon/upgrade`), or a save that takes the whole 8 seconds.
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
-#### substrate/setup
-
-##### substrate/setup/003 — The Substrate offer carries this deck's default placement.
-- **Layer:** fast integration (`tests/substrate_default_placement.rs`); setting round-trip, default and validation extend `substrate/settings/001–003`.
-- **Agent:** none.
-- **Asserts:** complete settings offer Local by default and Substrate after a person saves it; older New agent options without an offer remain readable.
-- **Does not assert:** an agent start.
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/016 — New agent says a daemon from before Substrate is too old for it.
-- **Layer:** L1 TestBackend + insta (`src/ui.rs`).
-- **Agent:** none.
-- **Asserts:** on a deck whose daemon predates Substrate, New agent says the daemon is too old for Substrate and should be upgraded, wrapped within the form with its buttons shown; with a mode chosen, or on a current deck, it says nothing. The desktop's notices, including the orchestration one, are Vitest cases in `desktop/src/components/NewAgentDialog.test.tsx`.
-- **Does not assert:** the daemon's capability exchange (`predates_substrate` reads the same `Hello` as every gated request).
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/017 — Run in offers setup, and preselects the deck's default.
-- **Layer:** L1 TestBackend (`src/ui.rs`).
-- **Agent:** none.
-- **Asserts:** on a deck not set up, Run in reads [Local] [Set up Substrate…] with Local chosen and a click on the second chip stands for setting up; on a deck whose default is Substrate, Substrate is chosen, noted as this deck's default, and sent on a start untouched; the chips stay clickable past the note.
-- **Does not assert:** opening the guide (`substrate/setup/001`).
-- **Platform coverage:** mac+linux+windows.
-
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_substrate_live.rs`); needs the KinD cluster, its agent image and `ANTHROPIC_API_KEY`.
 - **Agent:** Claude Code (Haiku), interactive, in an actor; the key reaches the model through Substrate's egress gateway from a Kubernetes Secret, and the actor holds only a placeholder.
-- **Asserts:** the TUI's New agent form starts Claude Code with Run in: Substrate; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
+- **Asserts:** the TUI's New agent form starts Claude Code; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
 - **Does not assert:** the desktop app, delegation or mail between agents, suspend, or an agent other than Claude Code.
 - **Platform coverage:** linux (Docker Engine).
 
@@ -22589,6 +22524,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/live/004 — A real Haiku works on a project in Substrate and its commit comes back to the repository.
 - **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_work_live.rs`), with the direct host.
 - **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME.
-- **Asserts:** the New agent form, opened on a git repository with an uncommitted file, says with Substrate chosen that the uncommitted changes stay on this machine; Claude starts in the checkout; asked to write and commit a uniquely named sentinel, its card shows Working, then Idle, then Work saved; the sentinel is in `refs/dot-agent-deck/substrate/<pane>/main` of the person's repository, whose branch and files are unchanged; `dot-agent-deck pane work` prints that ref.
+- **Asserts:** the New agent form, opened on a git repository with an uncommitted file, says that the uncommitted changes stay on this machine; Claude starts in the checkout; asked to write and commit a uniquely named sentinel, its card shows Working, then Idle, then Work saved; the sentinel is in `refs/dot-agent-deck/substrate/<pane>/main` of the person's repository, whose branch and files are unchanged; `dot-agent-deck pane work` prints that ref.
 - **Does not assert:** a cluster, a clone through Substrate's gateway (`substrate/kind/004`), or an agent other than Claude Code.
 - **Platform coverage:** linux with an authenticated Claude Code.

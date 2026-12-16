@@ -371,7 +371,7 @@ fn work_003_the_tui_asks_before_a_close_that_loses_work() {
     assert_eq!(kept(&project, "work-003"), saved);
 }
 
-/// Scenario: In the TUI, open the New agent form on a git repository with an uncommitted file. Nothing is said while Run in is Local; choosing Substrate shows that the uncommitted changes stay on this machine. Start a shell there: its checkout has the committed file and not the uncommitted one.
+/// Scenario: In the TUI, on a deck whose agents run in Substrate, open the New agent form on a git repository with an uncommitted file. The form says that the uncommitted changes stay on this machine. Start a shell there: its checkout has the committed file and not the uncommitted one.
 #[spec("substrate/work/004")]
 #[test]
 fn work_004_the_new_agent_form_says_what_stays_behind() {
@@ -391,13 +391,9 @@ fn work_004_the_new_agent_form_says_what_stays_behind() {
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_string("Run in:");
+    deck.wait_for_string("Uncommitted changes stay on this machine");
     deck.send_keys(b"\t\t");
     deck.send_keys(b"sh");
-    deck.send_keys(b"\t");
-    assert!(!deck.snapshot_grid().contains("Uncommitted"));
-    deck.send_keys(b"\x1b[C");
-    deck.wait_for_string("Uncommitted changes stay on this machine");
     deck.send_keys(b"\r");
     deck.wait_for_string("Substrate");
     let agents = || common::agent_records_on(deck.attach_socket_path());

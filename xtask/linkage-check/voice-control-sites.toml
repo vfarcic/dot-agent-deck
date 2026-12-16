@@ -635,18 +635,6 @@ reason = "New agent: picks the mode; voice picks it with `choose_mode`."
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
-handler = "onClick"
-code = "() => chooseRunIn(choice.id)"
-reason = "New agent: picks where the agent runs (PRD #2662); voice picks it with `run_new_agent_in_substrate` and `run_new_agent_locally`."
-
-[[site]]
-file = "desktop/src/components/NewAgentDialog.tsx"
-handler = "onClick"
-code = "() => chooseRunIn(choice.id)"
-reason = "New agent: the Run in row while Substrate, asked for, is not confirmed (PRD #2662); Substrate checks again and Local starts on this machine, and voice picks them with `run_new_agent_in_substrate` and `run_new_agent_locally`."
-
-[[site]]
-file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onChange"
 code = "(event) => { nameTouched.current = true; setName(event.target.value); }"
 reason = "New agent: typing the name; voice names the agent with `name_new_agent`."

@@ -29,7 +29,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Scenario: In the TUI, open the New agent form on a git repository with one uncommitted file, choose Run in: Substrate (the direct host stand-in), read that the uncommitted change stays here, and start interactive Claude Haiku. Ask it to write a uniquely named sentinel file and commit it. Its card shows it working and then Idle and says Work saved, and the commit with the sentinel is in the person's repository under the agent's own refs, while the person's branch and files are as they were.
+/// Scenario: In the TUI, on a deck whose agents run in Substrate (the direct host stand-in), open the New agent form on a git repository with one uncommitted file, read that the uncommitted change stays here, and start interactive Claude Haiku. Ask it to write a uniquely named sentinel file and commit it. Its card shows it working and then Idle and says Work saved, and the commit with the sentinel is in the person's repository under the agent's own refs, while the person's branch and files are as they were.
 #[spec("substrate/live/004")]
 #[test]
 fn live_004_haiku_commits_in_its_checkout_and_the_work_comes_back() {
@@ -66,7 +66,7 @@ fn live_004_haiku_commits_in_its_checkout_and_the_work_comes_back() {
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_string("Run in:");
+    deck.wait_for_string("Uncommitted changes stay on this machine");
     deck.send_keys(b"\t\t");
     // A stand-in named claude, so the deck takes the command for Claude's. It
     // waits until its private home in the host is seeded and becomes the real
@@ -76,8 +76,6 @@ fn live_004_haiku_commits_in_its_checkout_and_the_work_comes_back() {
         gate.display()
     );
     deck.send_keys(command.as_bytes());
-    deck.send_keys(b"\t\x1b[C");
-    deck.wait_for_string("Uncommitted changes stay on this machine");
     deck.send_keys(b"\r");
     assert!(
         common::wait_until(LIMIT, || deck.stream_text().contains("WORK-SEED-GATE")),

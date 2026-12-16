@@ -120,21 +120,6 @@ pub enum ClientError {
     StartMayHaveSpawned(String),
 }
 
-/// PRD #2662 (e2efix round 3): the `runs_in` a New agent form start that
-/// runs on the deck's machine sends a daemon whose capabilities are
-/// `capabilities`. A daemon that advertises
-/// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] reads the field, so the
-/// form's decision is sent as `"local"` and is visible on the wire; an older
-/// daemon predates the field and is sent none, as before. Either way the agent
-/// runs on the deck's machine: an omitted `runs_in` means the same there.
-fn form_local_placement(
-    capabilities: &DaemonCapabilities,
-) -> Option<crate::daemon_protocol::RunsIn> {
-    capabilities
-        .supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
-        .then_some(crate::daemon_protocol::RunsIn::Local)
-}
-
 /// The `start-agent` request for `opts`, `kind` and `remember_command`.
 fn start_agent_request(
     opts: StartAgentOptions,
@@ -2790,10 +2775,6 @@ impl DaemonClient {
     /// ([`crate::authoring_seeds::AuthoringKind::known_to_every_daemon`]); a
     /// later kind fails an older daemon's decode of the whole frame, so callers
     /// pass only those (the TUI's form offers no other).
-    ///
-    /// PRD #2662 (e2efix round 3): the agent runs on the deck's machine, and
-    /// the start says so with `runs_in = "local"` to a daemon that reads it
-    /// ([`form_local_placement`]).
     pub async fn start_client_seeded_form_agent(
         &self,
         opts: StartAgentOptions,
@@ -2808,7 +2789,7 @@ impl DaemonClient {
                     authoring_kind: None,
                     client_seeded_kind: kind,
                     from_snapshot: false,
-                    runs_in: form_local_placement(&capabilities),
+                    runs_in: None,
                 },
                 keeper == LastCommandKeeper::Daemon,
             )
@@ -2818,88 +2799,6 @@ impl DaemonClient {
             last_command: keeper,
             incarnation,
         })
-    }
-
-    /// PRD #2662 M2 — [`Self::start_form_agent`] for a New agent form start
-    /// that names where the agent runs. [`RunsIn::Local`] is
-    /// [`Self::start_form_agent`] exactly: `runs_in = "local"` to a daemon
-    /// that runs agents in Substrate, nothing to one that does not
-    /// ([`form_local_placement`]).
-    /// [`RunsIn::Substrate`] is sent only on a connection whose own `Hello`
-    /// advertised [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] and
-    /// [`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`], as that `Hello`'s
-    /// follow-on request: the daemon that answered the check is the one that
-    /// gets the start, even if another took the endpoint since an earlier
-    /// handshake. Any other daemon is sent nothing and this answers
-    /// [`GatedQuery::Unsupported`], because an older daemon drops the field
-    /// and would start the agent **locally**. Whether the daemon keeps the
-    /// last command is read from the same `Hello`.
-    ///
-    /// [`RunsIn::Local`]: crate::daemon_protocol::RunsIn::Local
-    /// [`RunsIn::Substrate`]: crate::daemon_protocol::RunsIn::Substrate
-    pub async fn start_placed_form_agent(
-        &self,
-        opts: StartAgentOptions,
-        runs_in: crate::daemon_protocol::RunsIn,
-    ) -> Result<GatedQuery<FormStart>, ClientError> {
-        if runs_in == crate::daemon_protocol::RunsIn::Local {
-            return self.start_form_agent(opts).await.map(GatedQuery::Answered);
-        }
-        let Some((mut rd, mut wr, capabilities, incarnation)) = self
-            .follow_on_connection_learning(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
-            .await?
-        else {
-            return Ok(GatedQuery::Unsupported);
-        };
-        let keeper = LastCommandKeeper::from_capabilities(&capabilities);
-        let req = start_agent_request(
-            opts,
-            StartKind {
-                runs_in: Some(runs_in),
-                ..StartKind::default()
-            },
-            keeper == LastCommandKeeper::Daemon,
-        );
-        if let Some(sent) = &self.start_sent {
-            sent.store(true, Ordering::SeqCst);
-        }
-        let agent_id = started_agent_id(issue_command(&mut rd, &mut wr, &req).await?)?;
-        Ok(GatedQuery::Answered(FormStart {
-            agent_id,
-            last_command: keeper,
-            incarnation,
-        }))
-    }
-
-    /// PRD #2662 M2: whether a New agent form offers "Run in: Substrate" for
-    /// a deck whose options answer is `options` — the daemon advertises
-    /// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] on a fresh handshake
-    /// and the answer carries an offer. Both clients ask this, so they show
-    /// the row for the same decks.
-    pub async fn offers_substrate(
-        &self,
-        options: &crate::new_agent_options::NewAgentOptions,
-    ) -> Result<bool, ClientError> {
-        if options.substrate.is_none() {
-            return Ok(false);
-        }
-        Ok(self
-            .fresh_capabilities()
-            .await?
-            .supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS))
-    }
-
-    /// PRD #2662 M5c: whether this deck's daemon predates Substrate: it does
-    /// not advertise [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`], which
-    /// every daemon that knows Substrate does, on every platform. Both clients
-    /// then say so ([`crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD`]) instead
-    /// of offering Substrate; a current daemon that cannot run Substrate agents
-    /// (one on Windows) is not told to upgrade.
-    pub async fn predates_substrate(&self) -> Result<bool, ClientError> {
-        Ok(!self
-            .fresh_capabilities()
-            .await?
-            .supports(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS))
     }
 
     /// Issue #1540 — [`Self::start_authoring_agent`] for a New agent form
@@ -2921,10 +2820,7 @@ impl DaemonClient {
         let (agent_id, incarnation) = self
             .send_start_agent_learning(
                 opts,
-                StartKind {
-                    runs_in: form_local_placement(&capabilities),
-                    ..StartKind::daemon_seeded(kind)
-                },
+                StartKind::daemon_seeded(kind),
                 keeper == LastCommandKeeper::Daemon,
             )
             .await?;
@@ -10926,133 +10822,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["visible"]
         );
-    }
-
-    /// PRD #2662 M2 (audit A2) — a Substrate start goes out on the very
-    /// connection whose `Hello` advertised `substrate-agents`, as that
-    /// `Hello`'s follow-on: a daemon at this build gets one connection
-    /// carrying the handshake then the start, with `runs_in: substrate`; a
-    /// daemon that does not advertise it (an older one, which would start the
-    /// agent locally) is sent no start, whatever an earlier handshake cached.
-    /// Both the ungated client and the protocol-gated one the TUI and the
-    /// desktop use are checked: they reach the start by different branches.
-    #[cfg(unix)]
-    #[test]
-    fn a_substrate_start_rides_the_connection_that_advertised_it() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build runtime");
-        runtime.block_on(async {
-            let current: Vec<String> = crate::daemon_protocol::DAEMON_CAPABILITIES
-                .iter()
-                .map(|c| c.to_string())
-                .collect();
-            assert!(
-                current
-                    .iter()
-                    .any(|c| c == crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
-            );
-            let older: Vec<String> = current
-                .iter()
-                .filter(|c| *c != crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
-                .cloned()
-                .collect();
-
-            for gated in [false, true] {
-                let conns = substrate_start_against(current.clone(), gated).await;
-                let starts: Vec<&Vec<serde_json::Value>> = conns
-                    .iter()
-                    .filter(|ops| ops.iter().any(|r| r["op"] == "start-agent"))
-                    .collect();
-                assert_eq!(starts.len(), 1, "gated {gated}: one start: {conns:?}");
-                let ops = starts[0];
-                assert_eq!(ops.len(), 2, "gated {gated}: {ops:?}");
-                assert_eq!(ops[0]["op"], "hello", "gated {gated}");
-                assert_eq!(ops[0]["follow_on"], true, "gated {gated}: {ops:?}");
-                assert_eq!(ops[1]["runs_in"], "substrate", "gated {gated}: {ops:?}");
-
-                let conns = substrate_start_against(older.clone(), gated).await;
-                assert!(
-                    !conns.iter().flatten().any(|r| r["op"] == "start-agent"),
-                    "gated {gated}: an older daemon is sent no start: {conns:?}"
-                );
-            }
-        });
-    }
-
-    /// Run one Substrate form start against a daemon advertising `caps`, from
-    /// a protocol-gated client when `gated` (as the TUI and the desktop build
-    /// theirs), and return each connection's requests.
-    #[cfg(unix)]
-    async fn substrate_start_against(
-        caps: Vec<String>,
-        gated: bool,
-    ) -> Vec<Vec<serde_json::Value>> {
-        let (dir, path, listener) = {
-            let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("substrate-daemon.sock");
-            let listener = bind_attach_listener(&path).expect("bind daemon");
-            (dir, path, listener)
-        };
-        let seen = Arc::new(Mutex::new(Vec::<Vec<serde_json::Value>>::new()));
-        let server_seen = Arc::clone(&seen);
-        let server = tokio::spawn(async move {
-            while let Ok(Ok(mut stream)) =
-                tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept()).await
-            {
-                let mut ops = Vec::new();
-                while let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await {
-                    let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-                    let response = if request["op"] == "hello" {
-                        AttachResponse {
-                            capabilities: Some(caps.clone()),
-                            ..AttachResponse::hello(PROTOCOL_VERSION)
-                        }
-                    } else {
-                        AttachResponse::with_id("7".into())
-                    };
-                    ops.push(request);
-                    if crate::daemon_protocol::write_resp(&mut stream, &response)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                server_seen.lock().unwrap().push(ops);
-            }
-        });
-        let client = if gated {
-            DaemonClient::new(path).with_protocol_gate()
-        } else {
-            DaemonClient::new(path)
-        };
-        // Cached from a daemon at this build, as if since replaced.
-        client.store_capabilities_from_hello(
-            &AttachResponse::hello(PROTOCOL_VERSION).with_capabilities(),
-        );
-        let _ = client
-            .start_placed_form_agent(
-                StartAgentOptions {
-                    command: Some("claude".into()),
-                    cwd: Some("/tmp".into()),
-                    env: vec![(
-                        crate::agent_pty::DOT_AGENT_DECK_PANE_ID.into(),
-                        "substrate-pane".into(),
-                    )],
-                    ..StartAgentOptions::default()
-                },
-                crate::daemon_protocol::RunsIn::Substrate,
-            )
-            .await
-            .expect("no error");
-        drop(client);
-        server.await.unwrap();
-        drop(dir);
-        Arc::try_unwrap(seen).unwrap().into_inner().unwrap()
     }
 
     /// PRD #2662 M3: run one role start placed `runs_in` against a daemon

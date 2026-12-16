@@ -1569,11 +1569,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         // without them starts no orchestration: the dialog says why.
         ...(runtime.projectTrustState ? { projectTrustState: runtime.projectTrustState } : {}),
         ...(runtime.approveProjectTrust ? { approveProjectTrust: runtime.approveProjectTrust } : {}),
-        // PRD #2662 M5c — optional: a runtime without it offers no Set up Substrate… in Run in.
-        ...(runtime.substrate ? { substrate: runtime.substrate } : {}),
       }
       : undefined
-  ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectNote, runtime.projectTrustState, runtime.runAction, runtime.substrate]);
+  ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectNote, runtime.projectTrustState, runtime.runAction]);
   /** The open flow and the deck it preselects; `undefined` while it is closed. */
   const [newAgent, setNewAgent] = useState<{ deckId?: string }>();
   /** The open dialog's own close — every route it has, blocked while a start is in flight — published by the dialog (PRD #1223 U5). */
@@ -2046,8 +2044,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       chooseNewAgentType: (target: VoiceDispatchTarget) => fill((slot) => slot.chooseNewAgentType(target)),
       nameNewAgent: (target: VoiceDispatchTarget) => fill((slot) => slot.nameNewAgent(target)),
       setNewAgentCommand: (target: VoiceDispatchTarget) => fill((slot) => slot.setNewAgentCommand(target)),
-      runNewAgentInSubstrate: (target: VoiceDispatchTarget) => fill((slot) => slot.runNewAgentInSubstrate(target)),
-      runNewAgentLocally: (target: VoiceDispatchTarget) => fill((slot) => slot.runNewAgentLocally(target)),
       /* #1263 and #1247 — callable whenever the dialog is open, so a slot that
          has gone during the round trip means the dialog closed, not that the
          form has no deck. The slot is tested, not the call's answer: a

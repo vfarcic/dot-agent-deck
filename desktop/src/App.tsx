@@ -78,7 +78,6 @@ import { questionAgentName } from "./lib/voiceQuestion";
 import { PAGE_UP, PANE_AGENT_GONE, PANE_COVERED, PANE_SCROLLING_DOWN, PANE_SCROLLING_UP, PANE_TERMINAL_HIDDEN, paneScrollFailed, scrollAgentPane } from "./lib/paneScroll";
 import { getTerminal } from "./lib/terminalRegistry";
 import { SIGN_IN_KEY, type ClaudeSignIn } from "./lib/claudeSignIn";
-import type { Placement } from "./lib/newAgentPlacement";
 
 /** PRD #2662 M5c — a Substrate request with no deck selected. */
 const NO_DECK_FOR_SUBSTRATE = "No deck is selected, so there is no deck to change Substrate's settings on. Choose one in the Daemon selector first.";
@@ -539,19 +538,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   }, [overviewSettingsOpen, setOverlay]);
   const selectedDeckId = runtime.snapshot.connection.deckId;
   const substrateApi = runtime.substrate;
-  /* PRD #2662 M5c — `set_default_placement`, which saves the selected deck's
-     `default_runs_in`. */
-  const setDefaultPlacement = useCallback((place: Placement): string | undefined => {
-    if (!substrateApi) return SUBSTRATE_UNREACHABLE;
-    if (!selectedDeckId) return NO_DECK_FOR_SUBSTRATE;
-    void substrateApi.set(selectedDeckId, "default_runs_in", place).then(
-      (reply) => {
-        if (reply.state !== "answered") panelVoiceContext.current?.reportRefused?.(reply.message);
-      },
-      (cause: unknown) => panelVoiceContext.current?.reportRefused?.(cause instanceof Error ? cause.message : String(cause)),
-    );
-    return undefined;
-  }, [selectedDeckId, substrateApi]);
   /* PRD #2662 MD1 — `set_claude_sign_in`: how Claude Code agents in Substrate
      sign in, saved as the selected deck's `claude_sign_in`. */
   const setClaudeSignIn = useCallback((method: ClaudeSignIn): string | undefined => {
@@ -1657,9 +1643,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       openAddDaemon,
       /* Add a deck with the agent the user named (issue #2663). */
       openAddDeckWithAgent,
-      /* PRD #2662 M5c — the Set up Substrate guide on the selected deck, its
-         placement choice, and the deck's default placement. */
-      setDefaultPlacement,
       setClaudeSignIn,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
@@ -1696,7 +1679,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, setDefaultPlacement, setClaudeSignIn, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, setClaudeSignIn, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */

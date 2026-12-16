@@ -16,7 +16,6 @@
 //! context = "kind-dad-substrate-2662"
 //! atespace = "dot-agent-deck-abcdefgh"
 //! image = "registry.example.com/deck-agent@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-//! default_runs_in = "substrate"
 //!
 //! [size]
 //! cpu = "2"
@@ -34,8 +33,6 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-
-use crate::daemon_protocol::RunsIn;
 
 /// The file's name, beside the daemon's `config.toml`.
 pub const SETTINGS_FILE: &str = "substrate.toml";
@@ -79,7 +76,6 @@ pub const KEYS: &[&str] = &[
     "checkout.max_bundle",
     "checkout.import_memory",
     "sleep_after",
-    "default_runs_in",
 ];
 
 /// The keys a connection needs before the check can pass. `image` is among
@@ -144,9 +140,6 @@ pub fn describe(key: &str) -> &'static str {
         "checkout.max_bundle" => {
             "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
         }
-        "default_runs_in" => {
-            "Where this deck's New agent starts an agent unless you choose otherwise: local (this machine) or substrate. Orchestration roles keep their own runs_in. Default: local."
-        }
         "checkout.import_memory" => {
             "The memory at which the deck stops the git processes that read an agent's work back into your repository, counted together on the deck's machine (2Gi), or 0 for no limit; the save is then refused. It is a stop threshold, not a ceiling: git can use more before the deck sees it, more so on a busy machine."
         }
@@ -210,11 +203,6 @@ pub struct SubstrateSettings {
     /// PRD #2662 M5b: the `[checkout]` table.
     #[serde(default, skip_serializing_if = "CheckoutSettings::is_empty")]
     pub checkout: CheckoutSettings,
-    /// PRD #2662 M5c: the place New agent's **Run in** starts on, `local` or
-    /// `substrate` ([`default_runs_in`]). A start that names no place still
-    /// runs on the deck's machine.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_runs_in: Option<String>,
 }
 
 /// PRD #2662 M5b: the `[checkout]` table.
@@ -292,7 +280,6 @@ impl SubstrateSettings {
             "sleep_after" => self.sleep_after.as_deref(),
             "checkout.max_bundle" => self.checkout.max_bundle.as_deref(),
             "checkout.import_memory" => self.checkout.import_memory.as_deref(),
-            "default_runs_in" => self.default_runs_in.as_deref(),
             _ => None,
         }
     }
@@ -320,7 +307,6 @@ impl SubstrateSettings {
             "sleep_after" => &mut self.sleep_after,
             "checkout.max_bundle" => &mut self.checkout.max_bundle,
             "checkout.import_memory" => &mut self.checkout.import_memory,
-            "default_runs_in" => &mut self.default_runs_in,
             _ => return None,
         })
     }
@@ -492,33 +478,6 @@ pub fn looks_like_credential(value: &str) -> bool {
 /// not name a Secret. Never the value.
 const LOOKS_LIKE_A_CREDENTIAL: &str = "it looks like a credential (a token or a key), which no Substrate setting holds: put the credential in a Kubernetes Secret and give the Secret's name in the setting for it";
 
-/// PRD #2662 M5c: `value` as a place, or why it is refused.
-pub fn parse_runs_in(value: &str) -> Result<RunsIn, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "local" => Ok(RunsIn::Local),
-        "substrate" => Ok(RunsIn::Substrate),
-        _ => Err("it is not local or substrate".into()),
-    }
-}
-
-/// The word `default_runs_in` stores for `place`.
-pub fn runs_in_word(place: RunsIn) -> &'static str {
-    match place {
-        RunsIn::Local => "local",
-        RunsIn::Substrate => "substrate",
-    }
-}
-
-/// PRD #2662 M5c: the place New agent's **Run in** starts on, by
-/// `default_runs_in`: [`RunsIn::Local`] when it is unset or not valid.
-pub fn default_runs_in(settings: &SubstrateSettings) -> RunsIn {
-    settings
-        .default_runs_in
-        .as_deref()
-        .and_then(|v| parse_runs_in(v).ok())
-        .unwrap_or_default()
-}
-
 /// PRD #2662 MD1: how Claude Code agents in Substrate sign in to Anthropic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClaudeSignIn {
@@ -662,7 +621,6 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "checkout.import_memory" if value == "0" => Ok(value.to_string()),
         "checkout.import_memory" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
-        "default_runs_in" => parse_runs_in(value).map(|place| runs_in_word(place).to_string()),
         _ => Err(unknown_key(key)),
     }
 }
@@ -1044,7 +1002,6 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "checkout.import_memory" => Some(DEFAULT_IMPORT_MEMORY.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
-        "default_runs_in" => Some(runs_in_word(RunsIn::Local).into()),
         "claude_sign_in" => Some(claude_sign_in_word(ClaudeSignIn::ApiKey).into()),
         _ => None,
     }
@@ -1068,7 +1025,6 @@ fn has_default(key: &str) -> bool {
             | "checkout.import_memory"
             | "git_hosts"
             | "network.defaults"
-            | "default_runs_in"
             | "claude_sign_in"
     )
 }
@@ -1797,7 +1753,6 @@ mod credential_settings_tests {
             ("checkout.import_memory", "lots"),
             ("network.defaults", "maybe"),
             ("sleep_after", "soonish"),
-            ("default_runs_in", "elsewhere"),
             ("image", "registry.example/agent:latest"),
             ("control_api", "control.example:http"),
             ("atespace", "Not_An_Atespace"),
@@ -2113,13 +2068,7 @@ mod credential_settings_tests {
                 }
             }
         }
-        for key in [
-            "image",
-            "size.cpu",
-            "size.memory",
-            "network.defaults",
-            "default_runs_in",
-        ] {
+        for key in ["image", "size.cpu", "size.memory", "network.defaults"] {
             assert!(refused_keys.contains(&key), "{key} refuses the probes");
         }
     }
@@ -2160,7 +2109,7 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Point the deck at a kubeconfig with a context `dev`, a context named like a GitHub token, the same name with a line break, and a `current-context` named like a GitLab token that no context has, then list its contexts, offer them in the guide, save a context it does not offer and run the connection check. Only `dev` is listed and offered, the guide says three contexts are not shown, and no reply, refusal or check output repeats either token.
+    /// Scenario: Point the deck at a kubeconfig with a context `dev`, a context named like a GitHub token, the same name with a line break, and a `current-context` named like a GitLab token that no context has, then run the connection check through its `current-context`, first one that no context has, then the one named like the token. The kubeconfig check fails on `current-context` and repeats neither token.
     #[spec("substrate/creds/017")]
     #[test]
     fn creds_017_a_kubeconfig_context_named_like_a_token_is_never_shown_or_used() {

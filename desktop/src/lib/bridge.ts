@@ -2061,7 +2061,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; runsIn?: "local" | "substrate" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   /* PRD #2662 M5b: with `work: "discard"`, `discard` names the agents whose loss the person was shown; the stop of any other agent in Substrate on a project still saves its work first. */
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] }
@@ -4374,9 +4374,8 @@ class FixtureDeckBridge implements DeckBridge {
         authoringKind: action.authoringKind,
       }),
     ];
-    // PRD #2662 M2: an agent started in Substrate wears the crate's badge.
-    const badge = action.runsIn === "substrate" ? fixtureSubstrateBadge() : undefined;
-    if (action.runsIn === "substrate" && badge === undefined) throw new Error("This deck's daemon cannot run agents in Substrate: restart it on this version (dot-agent-deck daemon restart), then start the agent again. Nothing was started.");
+    // PRD #2662: on a deck installed in a cluster every agent wears the badge.
+    const badge = fixtureSubstrateBadge();
     if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, placement: badge } : agent));
     // PRD #1223 M4: the live crate's rule — recorded once the deck accepted the
     // start, and a blank command (the default shell) never overwrites one. An
@@ -5079,26 +5078,8 @@ class FixtureDeckBridge implements DeckBridge {
       agents: fixtureAgentRegistry(),
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
-      ...(fixtureSubstrateBadge() === undefined ? {} : { substrate: true }),
-      ...this.substratePlacement(),
       ...remembered,
     };
-  }
-
-  /**
-   * PRD #2662 M5c — the New agent options' Substrate fields from the
-   * preview's URL: `substrate-daemon=old` plays a deck whose daemon predates Substrate, with
-   * the daemon crate's two sentences.
-   */
-  private substratePlacement(): Partial<Extract<NewAgentOptions, { kind: "deck" }>> {
-    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-    if (params.get("substrate-daemon") === "old") {
-      return {
-        substrateNotice: "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate.",
-        substrateRolesNotice: "This deck's daemon is too old for Substrate, so roles set to run in Substrate will run on the deck's own machine. Upgrade the daemon to run them in Substrate.",
-      };
-    }
-    return {};
   }
 
   /**

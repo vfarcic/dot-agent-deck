@@ -2070,53 +2070,21 @@ desktopScenario("substrate-check-router-fail", async (page) => {
   await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
 });
 
-// PRD #2662 M2 — the New agent dialog of a deck that offers Substrate
-// (`substrate=1`), with Run in: Substrate chosen and nothing started yet.
-desktopScenario("substrate-run-in", async (page) => {
-  await projectInNewAgent(page, "&substrate=1");
-  const substrate = page.getByTestId("new-agent-run-in-substrate");
-  await substrate.click();
-  await expect(substrate).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "false");
-  await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
-});
-
-// PRD #2662 M5b — the same form on a project with uncommitted changes
-// (`project-note`, what the deck says of the directory): the line under Run in.
+// PRD #2662 M5b — the New agent form of a deck installed in a cluster
+// (`substrate=1`), on a project with uncommitted changes (`project-note`, what
+// the deck says of the directory).
 desktopScenario("substrate-project-note", async (page) => {
   const note = "Uncommitted changes stay on this machine (2 files)";
   await projectInNewAgent(page, `&substrate=1&project-note=${encodeURIComponent(note)}`);
-  await expect(page.getByTestId("new-agent-project-note")).toHaveCount(0);
-  await page.getByTestId("new-agent-run-in-substrate").click();
   await expect(page.getByTestId("new-agent-project-note")).toHaveText(note);
   await page.getByTestId("new-agent-project-note").scrollIntoViewIfNeeded();
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
 });
 
-const blurNewAgentName = (page: Page) => page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
-
-// PRD #2662 — `substrate-daemon=old` plays a deck whose daemon predates Substrate, with
-// the daemon crate's two sentences.
-desktopScenario("substrate-old-daemon", async (page) => {
-  await projectInNewAgent(page, "&substrate-daemon=old");
-  await expect(page.getByTestId("new-agent-substrate-notice")).toHaveText("This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate.");
-  await blurNewAgentName(page);
-});
-
-desktopScenario("substrate-old-daemon-roles", async (page) => {
-  await projectInNewAgent(page, "&substrate-daemon=old");
-  await page.getByTestId("new-agent-mode-orch:demo-loop").click();
-  const notice = page.getByTestId("new-agent-substrate-roles-notice");
-  await expect(notice).toContainText("roles set to run in Substrate will run on the deck's own machine");
-  await notice.scrollIntoViewIfNeeded();
-  await blurNewAgentName(page);
-});
-
-// Start the dialog's agent with Run in: Substrate on a deck whose fixture
+// Start the dialog's agent on a deck in a cluster, whose fixture
 // reports its link as `state` (`1` for connected), and wait for its pane.
 async function startInSubstrate(page: Page, state: string): Promise<void> {
   await projectInNewAgent(page, `&substrate=${state}`);
-  await page.getByTestId("new-agent-run-in-substrate").click();
   await page.getByTestId("new-agent-start").click();
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible();

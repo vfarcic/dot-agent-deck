@@ -13002,60 +13002,6 @@ mod tests {
         );
     }
 
-    // -- Where New agent starts a deck's agents by default (PRD #2662 M5c) --
-
-    /// Scenario: on the Dashboard the user says "run new agents in Substrate by
-    /// default" and "start agents on this machine by default". Each dispatches
-    /// `set_default_placement` with the place in the user's own words, which
-    /// the webview reads as Substrate or this machine; a place the model
-    /// supplies that the user did not say dispatches nothing.
-    #[tokio::test]
-    async fn voice_outcome_set_default_placement_takes_the_place_the_user_said() {
-        for (said, model_value, expected) in [
-            (
-                "run new agents in Substrate by default",
-                "Substrate",
-                "Substrate",
-            ),
-            (
-                "start agents on this machine by default",
-                "this machine",
-                "this machine",
-            ),
-        ] {
-            let resolver = StubResolver::new().answering(
-                said,
-                IntentAnswer::new("set_default_placement").with_param("placement", model_value),
-            );
-            let outcome = run_form(&resolver, Screen::Overview, None, said).await;
-            let VoiceOutcome::Dispatch {
-                action,
-                invoke,
-                params,
-                ..
-            } = outcome
-            else {
-                panic!("{said}: a dispatch, got {outcome:?}");
-            };
-            assert_eq!(action, "set_default_placement");
-            assert_eq!(invoke, "setDefaultPlacement");
-            assert_eq!(params.len(), 1, "{params:?}");
-            assert_eq!(params[0].name, "placement");
-            assert_eq!(params[0].kind.as_str(), "command_text");
-            assert_eq!(params[0].value, expected, "{said}");
-        }
-        let said = "run new agents locally by default";
-        let resolver = StubResolver::new().answering(
-            said,
-            IntentAnswer::new("set_default_placement").with_param("placement", "Substrate"),
-        );
-        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
-        assert!(
-            !matches!(&outcome, VoiceOutcome::Dispatch { .. }),
-            "{outcome:?}"
-        );
-    }
-
     /// Scenario: on the Dashboard the user says "sign Claude Code in with my
     /// subscription" and "use the API key for Claude Code". Each dispatches
     /// `set_claude_sign_in` with the method in the user's own words, which the

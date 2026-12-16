@@ -52,7 +52,7 @@ fn preflight() -> Result<(KindCluster, String), String> {
     Ok((cluster, image))
 }
 
-/// Scenario: with the developer's key in a KinD Secret, point a TUI deck at the cluster, open the New agent form, choose Run in: Substrate and start Claude Code on Haiku. The pane shows Claude's interface live from the actor with the Substrate badge; a typed directive makes Claude write a uniquely named sentinel file, the card shows its real status through to Idle, and Claude Code's own shell (`!`) reads the file back from the actor. Closing the agent deletes the actor and the Secret is removed.
+/// Scenario: with the developer's key in a KinD Secret, point a TUI deck at the cluster, open the New agent form and start Claude Code on Haiku. The pane shows Claude's interface live from the actor with the Substrate badge; a typed directive makes Claude write a uniquely named sentinel file, the card shows its real status through to Idle, and Claude Code's own shell (`!`) reads the file back from the actor. Closing the agent deletes the actor and the Secret is removed.
 #[spec("substrate/live/001")]
 #[test]
 fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
@@ -123,26 +123,15 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
         );
     }
 
-    // The New agent form, as a user opens it: the directory, then Command,
-    // then Run in: Substrate.
+    // The New agent form, as a user opens it: the directory, then Command.
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("Tab: switch");
-    assert!(
-        deck.wait_for_grid_predicate_within(remaining(Duration::from_secs(20)), |grid| {
-            grid.lines().any(|line| {
-                line.contains("Run in:") && line.contains("Local") && line.contains("Substrate")
-            })
-        }),
-        "the form offers Run in: Substrate:\n{}",
-        deck.snapshot_grid()
-    );
     deck.send_keys(b"\t\t");
     deck.send_keys(
         format!("claude --model {PINNED_MODEL} --allowedTools Write Read Bash").as_bytes(),
     );
-    deck.send_keys(b"\t\x1b[C");
     deck.send_keys(b"\r");
     deck.wait_for_string("Substrate");
 

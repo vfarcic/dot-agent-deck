@@ -1621,11 +1621,6 @@ pub enum DesktopAction {
         /// exists to prevent, one hop earlier.
         #[serde(default)]
         authoring_kind: Option<AuthoringKind>,
-        /// PRD #2662 M2: where the agent runs. Absent is `local`, byte for
-        /// byte what this action sent before; `substrate` is sent to the deck
-        /// only when it advertises Substrate agents.
-        #[serde(default)]
-        runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,
     },
     /// Start one of a project's orchestrations on the deck `deck_id` names,
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the
@@ -2409,26 +2404,6 @@ pub enum DesktopNewAgentOptions {
         /// the Dashboard's **Add a deck** picks from. Empty from a deck that
         /// detected none or predates the field.
         installed_agents: Vec<String>,
-        /// PRD #2662 M2: the form offers "Run in: Substrate" — the deck
-        /// advertises Substrate agents and its settings can start one. The
-        /// TUI's form decides it with the same question
-        /// (`DaemonClient::offers_substrate`).
-        substrate: bool,
-        /// PRD #2662 M5c: where New agent starts this deck's agents unless the
-        /// person chooses otherwise (`default_runs_in`), from the deck's offer; absent
-        /// when the deck offers no Substrate or predates the setting.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        default_runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,
-        /// PRD #2662 M5c: the sentence the form shows instead of Run in on a
-        /// deck whose daemon predates Substrate
-        /// ([`dot_agent_deck::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD`]).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        substrate_notice: Option<String>,
-        /// PRD #2662 M5c: the sentence the form shows when an orchestration is
-        /// chosen on such a deck
-        /// ([`dot_agent_deck::daemon_protocol::SUBSTRATE_ROLES_RUN_LOCALLY`]).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        substrate_roles_notice: Option<String>,
     },
     /// The deck does not advertise `new-agent-options` — a deck older than PRD
     /// #1223 — so nothing here comes from it.
@@ -2438,26 +2413,7 @@ pub enum DesktopNewAgentOptions {
         desktop_agents: Vec<DesktopAgentOption>,
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
-        /// PRD #2662 M5c: such a deck predates Substrate too, so the form says
-        /// so, as on a [`Self::Deck`] whose daemon does.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        substrate_notice: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        substrate_roles_notice: Option<String>,
     },
-}
-
-/// PRD #2662 M5c: the two sentences a deck whose daemon predates Substrate
-/// shows in the New agent form, or neither for any other deck.
-pub(crate) fn substrate_notices(predates_substrate: bool) -> (Option<String>, Option<String>) {
-    if predates_substrate {
-        (
-            Some(dot_agent_deck::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD.to_string()),
-            Some(dot_agent_deck::daemon_protocol::SUBSTRATE_ROLES_RUN_LOCALLY.to_string()),
-        )
-    } else {
-        (None, None)
-    }
 }
 
 /// One entry of an agent registry, for the New agent form.
@@ -4800,48 +4756,6 @@ pub(crate) fn mint_desktop_pane_id() -> String {
 
 #[cfg(test)]
 mod tests {
-
-    /// PRD #2662 M5c: only a daemon that predates Substrate carries the New
-    /// agent form's two sentences, in the daemon crate's words.
-    #[test]
-    fn the_new_agent_form_s_substrate_fields_follow_the_tui_s_questions() {
-        use dot_agent_deck::daemon_protocol::{
-            RunsIn, SUBSTRATE_DAEMON_TOO_OLD, SUBSTRATE_ROLES_RUN_LOCALLY,
-        };
-        assert_eq!(super::substrate_notices(false), (None, None));
-        assert_eq!(
-            super::substrate_notices(true),
-            (
-                Some(SUBSTRATE_DAEMON_TOO_OLD.to_string()),
-                Some(SUBSTRATE_ROLES_RUN_LOCALLY.to_string())
-            )
-        );
-        // The webview reads them in camelCase.
-        let shown = serde_json::to_value(super::DesktopNewAgentOptions::Deck {
-            default_command: None,
-            default_dir: None,
-            agents: Vec::new(),
-            authoring_kinds: Vec::new(),
-            last_command: None,
-            installed_agents: Vec::new(),
-            substrate: false,
-            default_runs_in: Some(RunsIn::Local),
-            substrate_notice: None,
-            substrate_roles_notice: None,
-        })
-        .expect("serializable");
-        assert_eq!(shown["defaultRunsIn"], "local");
-        assert!(shown.get("substrateNotice").is_none());
-        let older = serde_json::to_value(super::DesktopNewAgentOptions::Unsupported {
-            desktop_agents: Vec::new(),
-            last_command: None,
-            substrate_notice: Some(SUBSTRATE_DAEMON_TOO_OLD.into()),
-            substrate_roles_notice: Some(SUBSTRATE_ROLES_RUN_LOCALLY.into()),
-        })
-        .expect("serializable");
-        assert_eq!(older["substrateNotice"], SUBSTRATE_DAEMON_TOO_OLD);
-        assert_eq!(older["substrateRolesNotice"], SUBSTRATE_ROLES_RUN_LOCALLY);
-    }
 
     /// PRD #2662 M3: an ended Substrate role reaches the webview with the badge
     /// its ended card, row and pane show, in the daemon crate's words: `link

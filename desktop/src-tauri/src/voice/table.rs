@@ -1440,11 +1440,6 @@ mod tests {
                     vec!["overview"]
                 ),
                 ("set_agent_sleep", "setAgentSleep", vec!["overview"]),
-                (
-                    "set_default_placement",
-                    "setDefaultPlacement",
-                    vec!["overview"]
-                ),
                 ("set_claude_sign_in", "setClaudeSignIn", vec!["overview"]),
                 ("add_daemon", "addDaemon", vec!["overview"]),
                 ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
@@ -1594,17 +1589,6 @@ mod tests {
                 ("start_new_agent", "startNewAgent", vec!["overview"]),
                 // The dialog's Discard (#1247): the one close that keeps no draft.
                 ("discard_new_agent", "discardNewAgent", vec!["overview"]),
-                // PRD #2662 M2: the Run in row, shown while Substrate is offered.
-                (
-                    "run_new_agent_in_substrate",
-                    "runNewAgentInSubstrate",
-                    vec!["overview"],
-                ),
-                (
-                    "run_new_agent_locally",
-                    "runNewAgentLocally",
-                    vec!["overview"]
-                ),
                 (
                     "approve_project_commands",
                     "approveProjectCommands",
@@ -2753,7 +2737,6 @@ mod tests {
                 "open_substrate_settings",
                 "test_substrate_connection",
                 "set_agent_sleep",
-                "set_default_placement",
                 "set_claude_sign_in",
                 "add_daemon",
                 "add_deck_with_agent",
@@ -3788,14 +3771,11 @@ mod tests {
         // Issue #2663: `add_deck_with_agent` takes the user's words for an
         // agent's NAME, which the dialog resolves against the installed agents
         // and never runs; it sets no Command field.
-        // PRD #2662 M5c: the default placement row takes the user's
-        // words for a place, which the webview reads as this machine or
-        // Substrate and nothing else. PRD #2662 MD1: `set_claude_sign_in`
-        // takes them for a sign-in, read as an API key or a subscription.
+        // PRD #2662 MD1: `set_claude_sign_in` takes them for a sign-in, read
+        // as an API key or a subscription.
         assert_eq!(
             takes_command_text,
             vec![
-                "set_default_placement",
                 "set_claude_sign_in",
                 "add_deck_with_agent",
                 "set_new_agent_command"
@@ -3826,8 +3806,6 @@ mod tests {
                 "choose_agent_type",
                 "name_new_agent",
                 "set_new_agent_command",
-                "run_new_agent_in_substrate",
-                "run_new_agent_locally",
             ],
             "a new form row is a decision about the Command field too — see commands.toml"
         );

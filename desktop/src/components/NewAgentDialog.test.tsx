@@ -4,11 +4,10 @@ import { approvedProjectTrust } from "../test/projectTrust";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import type { AgentSession, ConnectionView, DeckAction, DeckActionResult, DeckDirectoryListing, DeckListingOptions, DeckSnapshot, NewAgentOptions, NewAgentOrchestrations } from "../types";
 import { LaunchCleanupError } from "../lib/actionError";
-import { fixtureSubstrateApi } from "../lib/substrate";
 import { APPROVE_AND_START, approveShownReview, shownReviewToken, CHANGED_SINCE_APPROVAL, NO_REVIEW_OPEN, NOT_APPROVED_BEFORE, REVIEW_FIRST, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import { VOICE_ACTIONS, type NewAgentVoiceChannel } from "../lib/voiceActions";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
-import { NewAgentDialog, RUN_IN_NOT_OFFERED, START_OPTIONS_PENDING, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
+import { NewAgentDialog, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
 
 const LOCAL = "deck-000000000000aaaa";
 const REMOTE = "deck-000000000000bbbb";
@@ -1013,7 +1012,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
 
     fireEvent.click(screen.getByTestId("new-agent-start"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf", runsIn: "local" });
+    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf" });
   });
 
   /**
@@ -1039,7 +1038,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
     fireEvent.change(screen.getByTestId("new-agent-name"), { target: { value: "   " } });
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(blank.runAction).toHaveBeenCalledTimes(1));
-    expect(blank.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", runsIn: "local" });
+    expect(blank.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf" });
   });
 
   it("sends no command for a blank Command", async () => {
@@ -1051,7 +1050,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
     fireEvent.change(screen.getByTestId("new-agent-command"), { target: { value: "   " } });
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", displayName: "leaf", runsIn: "local" });
+    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", displayName: "leaf" });
   });
 
   /**
@@ -1445,7 +1444,7 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     fireEvent.click(screen.getByTestId("new-agent-start"));
 
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf", authoringKind: "schedule", runsIn: "local" });
+    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf", authoringKind: "schedule" });
     expect(screen.getByTestId("new-agent-command")).toHaveValue("");
   });
 
@@ -2660,137 +2659,26 @@ describe("approve_project_commands — the voice row (PRD #1885)", () => {
   });
 });
 
-describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
-  const substrate = () => vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), substrate: true }));
-
-  /// Scenario: Open New agent after this deck has chosen Substrate as its default. Substrate is already pressed and identified as this deck's default; starting without touching Run in starts there.
-  it("substrate/setup/002: preselects the deck default and starts there", async () => {
-    const options = { ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" as const };
-    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async () => options) });
-    renderDialog(runtime);
-    await reachForm();
-    expect(await screen.findByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("new-agent-run-in")).toHaveTextContent("(this deck's default)");
-    fireEvent.submit(screen.getByTestId("new-agent-form"));
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", runsIn: "substrate" })));
-  });
-
-  /* PRD #2662 M5c — the daemon crate's two sentences (`SUBSTRATE_DAEMON_TOO_OLD`, `SUBSTRATE_ROLES_RUN_LOCALLY`), as the desktop's options carry them. */
-  const TOO_OLD = "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate.";
-  const ROLES_LOCAL = "This deck's daemon is too old for Substrate, so roles set to run in Substrate will run on the deck's own machine. Upgrade the daemon to run them in Substrate.";
-  const loopProject = () => vi.fn(async (): Promise<NewAgentOrchestrations> => ({ kind: "project", path: "/home/dev/Alpha-project", displayPath: "/home/dev/Alpha-project", displayName: "Alpha-project", orchestrations: [{ name: "loop", displayName: "loop", default: true, roles: [{ name: "planner", displayName: "planner", start: true }] }] }));
-  const intoProject = async () => {
-    await currentPath("/home/dev");
-    fireEvent.keyDown(directoryList(), { key: "Enter" });
-    await currentPath("/home/dev/Alpha-project");
-    fireEvent.keyDown(directoryList(), { key: "Enter" });
-  };
-
-  /** Scenario: Open New agent on a deck whose daemon predates Substrate and keep No mode. The form says the daemon is too old for Substrate where Run in would be, offers no Run in row, and the start carries no placement. */
-  it("substrate/setup/002: says a plain agent cannot run in Substrate on an old daemon", async () => {
-    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateNotice: TOO_OLD, substrateRolesNotice: ROLES_LOCAL })), newAgentOrchestrations: loopProject() });
-    renderDialog(runtime);
-    await intoProject();
-    expect(await screen.findByTestId("new-agent-substrate-notice")).toHaveTextContent(TOO_OLD);
-    expect(screen.queryByTestId("new-agent-substrate-roles-notice")).toBeNull();
-    expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
-    fireEvent.submit(screen.getByTestId("new-agent-form"));
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" })));
-  });
-
-  /** Scenario: On the same old deck choose an orchestration in Mode. The form swaps to the sentence that roles set to run in Substrate will run on the deck's own machine; choosing No mode again brings the plain sentence back. */
-  it("substrate/setup/002: says an orchestration's Substrate roles run locally on an old daemon", async () => {
-    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateNotice: TOO_OLD, substrateRolesNotice: ROLES_LOCAL })), newAgentOrchestrations: loopProject() });
-    renderDialog(runtime);
-    await intoProject();
-    fireEvent.click(await screen.findByTestId("new-agent-mode-orch:loop"));
-    expect(await screen.findByTestId("new-agent-substrate-roles-notice")).toHaveTextContent(ROLES_LOCAL);
-    expect(screen.queryByTestId("new-agent-substrate-notice")).toBeNull();
-    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
-    expect(await screen.findByTestId("new-agent-substrate-notice")).toHaveTextContent(TOO_OLD);
-  });
-
-  /** Scenario: On a current deck (its options carry neither sentence), with No mode and then an orchestration chosen, neither old-daemon sentence is shown. */
-  it("substrate/setup/002: says nothing about an old daemon on a current deck", async () => {
-    const runtime = fakeRuntime({ newAgentOptions: substrate(), newAgentOrchestrations: loopProject() });
-    renderDialog(runtime);
-    await intoProject();
-    expect(await screen.findByTestId("new-agent-run-in")).toBeVisible();
-    expect(screen.queryByTestId("new-agent-substrate-notice")).toBeNull();
-    fireEvent.click(await screen.findByTestId("new-agent-mode-orch:loop"));
-    expect(screen.queryByTestId("new-agent-substrate-roles-notice")).toBeNull();
-  });
-
-  /** Scenario: a deck that does not offer Substrate shows no Run in row, and the start carries no placement. */
-  it("shows no Run in row for a deck that does not offer Substrate", async () => {
-    const runtime = fakeRuntime();
-    renderDialog(runtime);
-    await reachForm();
-    await waitFor(() => expect(runtime.newAgentOptions).toHaveBeenCalled());
-    expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
-    fireEvent.submit(screen.getByTestId("new-agent-form"));
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" }));
-  });
-
-  /** Scenario: on a deck that offers Substrate, the row reads Local then Substrate with Local chosen; choosing Substrate starts the agent there. */
-  it("starts the agent in Substrate when the row says so", async () => {
-    const runtime = fakeRuntime({ newAgentOptions: substrate() });
-    renderDialog(runtime);
-    await reachForm();
-    const row = await screen.findByTestId("new-agent-run-in");
-    expect(within(row).getAllByRole("button").map((b) => b.textContent)).toEqual(["Local", "Substrate"]);
-    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
-
-    fireEvent.click(screen.getByTestId("new-agent-run-in-substrate"));
-    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
-    fireEvent.submit(screen.getByTestId("new-agent-form"));
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: LOCAL, runsIn: "substrate" }));
-  });
-
-  /** Scenario: on a project with uncommitted changes, the form says nothing about them while Local is chosen; choosing Substrate asks the deck about that directory and shows that they stay on its machine, and going back to Local hides it. */
+describe("the project note (PRD #2662 M5b)", () => {
+  /** Scenario: on a deck installed in a cluster, open New agent on a project with uncommitted changes. The form asks the deck about that directory once and says that they stay on its machine; with the schedule mode chosen, whose agent such a deck refuses, it does not. */
   it("substrate/work/004: says what an agent in Substrate does not get of the project", async () => {
     const note = "Uncommitted changes stay on this machine (2 files)";
     const projectNote = vi.fn(async (_deckId: string, _path: string): Promise<string | undefined> => note);
-    renderDialog({ ...fakeRuntime({ newAgentOptions: substrate() }), projectNote });
+    const newAgentOptions = vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), authoringKinds: ["schedule"] }));
+    renderDialog({ ...fakeRuntime({ newAgentOptions }), projectNote });
     await reachForm();
-    await screen.findByTestId("new-agent-run-in");
-    expect(projectNote).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("new-agent-run-in-substrate"));
     expect(await screen.findByTestId("new-agent-project-note")).toHaveTextContent(note);
     expect(projectNote).toHaveBeenCalledExactlyOnceWith(LOCAL, expect.stringMatching(/^\//));
-    fireEvent.click(screen.getByTestId("new-agent-run-in-local"));
+    fireEvent.click(await screen.findByTestId("new-agent-mode-schedule"));
     expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
   });
 
-  /** Scenario: "run in substrate" and "run locally" choose the chips by voice; with no Substrate offered, the voice command says so and changes nothing. */
-  it("chooses Run in by voice, and refuses when the row is not offered", async () => {
-    const runtime = fakeRuntime({ newAgentOptions: substrate() });
-    const voice: NewAgentVoiceChannel = { current: undefined };
-    render(<NewAgentDialog runtime={runtime} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
+  /** Scenario: on any other deck, which has nothing to say about the directory, the form shows no note. */
+  it("shows nothing for a deck whose agents run on its own machine", async () => {
+    const projectNote = vi.fn(async (): Promise<string | undefined> => undefined);
+    renderDialog({ ...fakeRuntime(), projectNote });
     await reachForm();
-    await screen.findByTestId("new-agent-run-in");
-    const target = { deckId: "", agentId: "", from: "overview" as const, declaredForm: { deckId: LOCAL, path: "/home/dev/beta/leaf" } };
-
-    act(() => { expect(voice.current?.runNewAgentInSubstrate(target)).toBeUndefined(); });
-    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
-    act(() => { expect(voice.current?.runNewAgentLocally(target)).toBeUndefined(); });
-    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
-
-    cleanup();
-    const plain = fakeRuntime();
-    render(<NewAgentDialog runtime={plain} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
-    await reachForm();
-    await waitFor(() => expect(plain.newAgentOptions).toHaveBeenCalled());
-    let answer: string | undefined;
-    act(() => { answer = voice.current?.runNewAgentInSubstrate(target); });
-    expect(answer).toBe(RUN_IN_NOT_OFFERED);
-  });
-
-  /** Scenario: the two voice actions are registry entries reachable by voice. */
-  it("registers both voice actions", () => {
-    expect(VOICE_ACTIONS.runNewAgentInSubstrate.voice).toBe(true);
-    expect(VOICE_ACTIONS.runNewAgentLocally.voice).toBe(true);
+    await waitFor(() => expect(projectNote).toHaveBeenCalled());
+    expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
   });
 });

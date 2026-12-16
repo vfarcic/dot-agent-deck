@@ -4163,7 +4163,6 @@ describe("PRD #802 D5 — a spoken stop opens a confirmation; a spoken start sta
       cwd: "/home/dev/billing",
       command: "claude --model haiku",
       displayName: "billing-worker",
-      runsIn: "local",
     });
   });
 

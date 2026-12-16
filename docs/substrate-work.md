@@ -1,6 +1,6 @@
 # Work on a Project in Agent Substrate
 
-An agent that DOT Deck (`dot-agent-deck`) runs in [Agent Substrate](substrate.md) works on your project in its own checkout, inside its sandbox, and its work comes back into your repository after each of its turns. To start one, choose the project's directory in the **New agent** form and **Run in: Substrate**. Then read its work with `dot-agent-deck pane work <pane>`, or merge it with `git` like any other branch.
+An agent that DOT Deck (`dot-agent-deck`) runs in [Agent Substrate](substrate.md) works on your project in its own checkout, inside its sandbox, and its work comes back into your repository after each of its turns. To start one, choose the project's directory in the **New agent** form. Then read its work with `dot-agent-deck pane work <pane>`, or merge it with `git` like any other branch.
 
 This works the same for every agent.
 
@@ -9,7 +9,7 @@ This works the same for every agent.
 The agent starts in `/deck/work/<project>` in its sandbox: a checkout of the commit your directory is on, on the same branch. When you choose a subdirectory of the repository, the agent starts in that subdirectory. An orchestration role with `runs_in = "substrate"` gets a checkout of the orchestration's project in the same way, and keeps it when the role restarts.
 
 - **Commits you have not pushed** are sent along.
-- **Uncommitted changes are not.** They stay on the deck's machine, and the form says so under **Run in**: `Uncommitted changes stay on this machine (3 files)`. Commit what the agent needs before you start it.
+- **Uncommitted changes are not.** They stay on the deck's machine, and the form says so: `Uncommitted changes stay on this machine (3 files)`. Commit what the agent needs before you start it.
 - **A directory with no git commit** starts the agent in an empty folder, `/deck/work`, and the form says that too.
 - **Submodules and Git LFS files** are not fetched.
 

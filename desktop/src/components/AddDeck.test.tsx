@@ -8,7 +8,6 @@ import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckFleet, DeckRuntimeState, NewAgentOptions } from "../types";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_STARTING, AddDeckDialog } from "./AddDeck";
-import { fixtureSubstrateApi } from "../lib/substrate";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
 
@@ -20,7 +19,6 @@ vi.mock("./VoiceControlPanel", () => ({
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "codex", label: "codex", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using claude", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "claude", label: "claude", value: "claude" }], sentence: "Adding a deck using Claude." })}>Speak add a deck using Claude</button>
-      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "run new agents in Substrate by default", action: "set_default_placement", invoke: "setDefaultPlacement", params: [{ name: "placement", kind: "command_text", spoken: "Substrate", label: "Substrate", value: "substrate" }], sentence: "New agents will run in Substrate." })}>Speak default placement</button>
     </>
   ),
 }));
@@ -96,20 +94,6 @@ beforeEach(() => {
 });
 
 describe("Add a deck from the Dashboard", () => {
-  /// Scenario: Voice chooses Substrate for new agents by default. The shared action saves default_runs_in on the selected deck rather than changing a desktop-only preference.
-  it("substrate/setup/002: voice saves the selected deck's default placement", async () => {
-    const current = runtime({}, 1);
-    const api = fixtureSubstrateApi();
-    const set = vi.spyOn(api, "set");
-    current.substrate = api;
-    await mount(current);
-    fireEvent.click(screen.getByRole("button", { name: "Speak default placement" }));
-    await waitFor(() => expect(set).toHaveBeenCalledWith(FIXTURE_DAEMON_ID, "default_runs_in", "substrate"));
-    const saved = await api.settings(FIXTURE_DAEMON_ID);
-    expect(saved.state).toBe("answered");
-    if (saved.state === "answered") expect(saved.answer.entries.find((e) => e.key === "default_runs_in")?.value).toBe("substrate");
-  });
-
   /// Scenario: Open the Dashboard with one daemon, then with three configured daemons, with experimental features off. Add a deck is visible without opening a selector or Settings.
   it.each([1, 3])("shows Add a deck with %i daemons", async (count) => {
     await mount(runtime({}, count));

@@ -6543,7 +6543,6 @@ mod tests {
     #[cfg(unix)]
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
-            runs_in: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: Some(name.into()),
@@ -7541,20 +7540,7 @@ mod tests {
     async fn new_agent_queries_on_an_older_deck_answer_unsupported_and_send_nothing() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
         let local = RealDeck::start("m4-old-local");
-        // A deck from before PRD #1223 predates Substrate too (PRD #2662 M5c).
-        let older = {
-            use dot_agent_deck::daemon_protocol::{
-                CAP_LIST_DIRECTORIES, CAP_NEW_AGENT_OPTIONS, CAP_SUBSTRATE_SETTINGS,
-            };
-            OlderDeck::withholding(
-                "m4-old-remote",
-                &[
-                    CAP_LIST_DIRECTORIES,
-                    CAP_NEW_AGENT_OPTIONS,
-                    CAP_SUBSTRATE_SETTINGS,
-                ],
-            )
-        };
+        let older = OlderDeck::start("m4-old-remote");
         let tree = listing_tree(&local.dir);
         let (settings, remote_endpoint) = all_decks_with_one_remote_row("old-box.example.com");
         let _local_deck = apply_all_decks_over(&local, &settings);
@@ -7600,19 +7586,7 @@ mod tests {
             crate::dto::DesktopNewAgentOptions::Unsupported {
                 desktop_agents,
                 last_command,
-                substrate_notice,
-                substrate_roles_notice,
             } => {
-                // PRD #2662 M5c: a deck this old predates Substrate, so the
-                // form says so instead of offering it.
-                assert_eq!(
-                    substrate_notice.as_deref(),
-                    Some(dot_agent_deck::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD)
-                );
-                assert_eq!(
-                    substrate_roles_notice.as_deref(),
-                    Some(dot_agent_deck::daemon_protocol::SUBSTRATE_ROLES_RUN_LOCALLY)
-                );
                 assert_eq!(
                     desktop_agents
                         .iter()
@@ -7640,16 +7614,8 @@ mod tests {
             "the current deck lists: {local_listing:?}"
         );
         match local_options.expect("the local deck answers") {
-            crate::dto::DesktopNewAgentOptions::Deck {
-                last_command,
-                substrate_notice,
-                substrate_roles_notice,
-                ..
-            } => {
+            crate::dto::DesktopNewAgentOptions::Deck { last_command, .. } => {
                 assert_eq!(last_command.as_deref(), Some("cat"));
-                // PRD #2662 M5c: a current deck knows Substrate.
-                assert_eq!(substrate_notice, None);
-                assert_eq!(substrate_roles_notice, None);
             }
             other => panic!("the local deck supports the query, got {other:?}"),
         }
@@ -7870,7 +7836,6 @@ mod tests {
                                         authoring_kinds: vec!["schedule".into()],
                                         last_command: None,
                                         installed_agents: Vec::new(),
-                                        substrate: None,
                                     });
                                     reply
                                 }

@@ -4428,9 +4428,9 @@ const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
                                   \"$DOT_AGENT_DECK_EXE\" agent-event --type running\n\
                                   done\n";
 
-/// The New agent form of a deck that offers Substrate, through the direct
-/// test host, with the stand-in typed as its command and Run in: Substrate
-/// chosen; nothing started yet.
+/// The New agent form of a deck whose agents run in Substrate, through the
+/// direct test host, with the stand-in typed as its command; nothing started
+/// yet.
 fn substrate_form() -> TuiDeck {
     substrate_form_with(SUBSTRATE_STAND_IN, |_| {})
 }
@@ -4450,44 +4450,11 @@ fn substrate_form_with(stand_in: &str, prepare: impl FnOnce(&std::path::Path)) -
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_string("Run in:");
-    // Mode, Name, Command, Run in: Right picks Substrate.
+    deck.wait_for_string("Tab: switch");
+    // Mode, Name, Command.
     deck.send_keys(b"\t\t");
     deck.send_keys(b"sh agent.sh");
-    deck.send_keys(b"\t\x1b[C");
-    // The flip changes no text: the chosen value is drawn reversed.
-    assert!(
-        common::wait_until(Duration::from_secs(20), || {
-            deck.visible_text_cell_styles("[Substrate]")
-                .is_some_and(|cells| cells.iter().all(|cell| cell.inverse))
-        }),
-        "Run in did not flip to Substrate:\n{}",
-        deck.snapshot_grid()
-    );
     deck
-}
-
-/// Whether the form shows its Run in row. The chosen value is drawn
-/// reversed, which the grid's text does not carry; [`substrate_form`] waits
-/// for Substrate's cells to be reversed before a capture.
-fn run_in_substrate_chosen(grid: &str) -> bool {
-    grid.lines()
-        .any(|line| line.contains("Run in:") && line.contains("[Substrate]"))
-}
-
-/// Scenario: Open the New agent form on a deck that offers Substrate, type a
-/// command and choose Run in: Substrate with Right. Capture the form before
-/// it starts anything.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_run_in() {
-    html_dir();
-    let deck = substrate_form();
-    capture(&deck, "substrate-run-in", |grid| {
-        grid.contains("┌ New Agent")
-            && grid.contains("sh agent.sh")
-            && run_in_substrate_chosen(grid)
-    });
 }
 
 /// The saved-work scenes' agent: for each line typed to it, it works, commits
@@ -4522,8 +4489,8 @@ fn substrate_commit_project(project: &std::path::Path) {
 }
 
 /// Scenario: Open the New agent form on a committed project in which two
-/// files changed since, and choose Run in: Substrate. Capture the form saying
-/// under Run in that the uncommitted changes stay on this machine.
+/// files changed since. Capture the form saying that the uncommitted changes
+/// stay on this machine.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_project_note() {
@@ -4535,7 +4502,7 @@ fn docs_screenshot_substrate_project_note() {
         }
     });
     capture(&deck, "substrate-project-note", |grid| {
-        run_in_substrate_chosen(grid)
+        grid.contains("sh agent.sh")
             && grid.contains("Uncommitted changes stay on this machine (2 files)")
     });
 }
@@ -4827,7 +4794,7 @@ fn substrate_working(deck: &TuiDeck) {
     deck.wait_for_string("Running cargo test checkout");
 }
 
-/// Scenario: Start the stand-in with Run in: Substrate and type it a task.
+/// Scenario: Start the stand-in in Substrate and type it a task.
 /// Capture the deck with the agent's pane open and its card wearing the
 /// Substrate badge while it works.
 #[test]
@@ -4845,7 +4812,7 @@ fn docs_screenshot_substrate_pane() {
     });
 }
 
-/// Scenario: Start the stand-in with Run in: Substrate, type it a task, then
+/// Scenario: Start the stand-in in Substrate, type it a task, then
 /// cut the link to its host and hold it down. Capture the card and the pane's
 /// border reading `Substrate · reconnecting`.
 #[test]
@@ -5918,31 +5885,6 @@ fn docs_screenshot_agent_permission_allowed() {
         grid.contains("Agents may now stop the deck.")
             && !grid.contains("Let agents stop the deck?")
             && grid.contains(AGENT_PERMISSION_PANE)
-    });
-}
-
-/// Every Substrate capability, which the old-daemon scene's daemon withholds
-/// so it stands in for one from before Substrate.
-const SUBSTRATE_CAPABILITIES: &str =
-    "substrate-settings,substrate-agents,substrate-role-placement,substrate-network,substrate-work";
-
-/// Scenario: Open New agent on a deck whose daemon withholds every Substrate capability, standing in for a daemon from before Substrate. Capture the notice where Run in would be.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_old_daemon() {
-    html_dir();
-    let deck = launch_fixture_with("docs-screenshots", |builder| {
-        builder.with_launch_subdir(DOCS_PROJECT_DIR).with_env(
-            "DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES",
-            SUBSTRATE_CAPABILITIES,
-        )
-    });
-    deck.wait_for_string("No active agents");
-    deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    capture(&deck, "substrate-old-daemon", |grid| {
-        grid.contains("┌ New Agent") && grid.contains("too old for Substrate")
     });
 }
 

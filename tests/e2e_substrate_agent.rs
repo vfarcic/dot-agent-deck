@@ -294,7 +294,7 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     );
 }
 
-/// Scenario: Open the new-agent form, choose Run in: Substrate, start a shell stand-in and type into its attached pane. The TUI must display its Substrate placement and hook status, and closing the selected agent must end the host's agent.
+/// Scenario: On a deck whose agents run in Substrate, open the new-agent form, start a shell stand-in and type into its attached pane. The TUI must display its Substrate placement and hook status, and closing the selected agent must end the host's agent.
 #[spec("substrate/pane/001")]
 #[test]
 fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
@@ -309,17 +309,7 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("Tab: switch");
-    let offered = deck.wait_for_grid_predicate_within(LIMIT, |grid| {
-        grid.lines().any(|line| {
-            line.contains("Run in:") && line.contains("Local") && line.contains("Substrate")
-        })
-    });
-    let grid = deck.snapshot_grid();
-    assert!(
-        offered,
-        "the new-agent form must offer Run in: Local / Substrate:\n{grid}"
-    );
-    // Field order: Mode, Name, Command, Run in. Right cycles Local → Substrate.
+    // Field order: Mode, Name, Command.
     deck.send_keys(b"\t\t");
     deck.send_keys(
         format!(
@@ -328,7 +318,6 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
         )
         .as_bytes(),
     );
-    deck.send_keys(b"\t\x1b[C");
     deck.send_keys(b"\r");
     deck.wait_for_string("SUBSTRATE_READY");
     deck.wait_for_string("Substrate");
@@ -336,7 +325,7 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     assert_eq!(records.len(), 1);
     let pane = records[0].pane_id_env.as_deref().expect("pane id");
     let host = host_dir(deck.home_dir(), pane);
-    wait_status(&host, "the form must choose the direct host", |s| {
+    wait_status(&host, "the agent runs on the direct host", |s| {
         s["state"] == "running"
     });
     deck.send_keys(b"tui-sentinel\r");

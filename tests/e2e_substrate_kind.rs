@@ -55,7 +55,7 @@ fn skip_kind(why: &str) {
     eprintln!("SKIP: [e2e] {why}");
 }
 
-/// Scenario: run a daemon as a deck installed in the KinD cluster, set to the deck's agent image, then start a shell agent with Run in: Substrate. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
+/// Scenario: run a daemon as a deck installed in the KinD cluster, set to the deck's agent image, then start a shell agent. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
 #[spec("substrate/kind/001")]
 #[test]
 fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
@@ -91,18 +91,8 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
 
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let client = DaemonClient::new(daemon.attach_socket.clone());
-    let GatedQuery::Answered(options) = rt
-        .block_on(client.new_agent_options())
-        .expect("the new-agent options")
-    else {
-        panic!("the daemon answers the new-agent options");
-    };
-    assert!(
-        options.substrate.is_some(),
-        "a daemon with complete settings offers Substrate: {options:?}"
-    );
     let started = rt
-        .block_on(client.start_placed_form_agent(
+        .block_on(client.start_form_agent(
             StartAgentOptions {
                 // The hook runs as the agent's uid against the host's socket:
                 // its peer check must see the agent's uid on the listener.
@@ -116,13 +106,8 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
                 rows: 24,
                 cols: 100,
                 ..Default::default()
-            },
-            RunsIn::Substrate,
-        ))
+            }))
         .expect("the start is answered");
-    let GatedQuery::Answered(started) = started else {
-        panic!("the daemon advertises Substrate agents");
-    };
     let id = started.agent_id;
 
     let mut attached = rt.block_on(client.attach(&id)).expect("attach");
@@ -262,23 +247,17 @@ done"#;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let client = DaemonClient::new(daemon.attach_socket.clone())
         .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
-    let GatedQuery::Answered(started) = rt
-        .block_on(client.start_placed_form_agent(
-            StartAgentOptions {
-                command: Some(format!("exec sh -c {}", shlex::try_quote(script).unwrap())),
-                cwd: Some(daemon.home.to_string_lossy().into()),
-                agent_type: Some(AgentType::Pi),
-                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "kind-003".into())],
-                rows: 24,
-                cols: 120,
-                ..Default::default()
-            },
-            RunsIn::Substrate,
-        ))
-        .unwrap()
-    else {
-        panic!("the daemon supports Substrate")
-    };
+    let started = rt
+        .block_on(client.start_form_agent(StartAgentOptions {
+            command: Some(format!("exec sh -c {}", shlex::try_quote(script).unwrap())),
+            cwd: Some(daemon.home.to_string_lossy().into()),
+            agent_type: Some(AgentType::Pi),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "kind-003".into())],
+            rows: 24,
+            cols: 120,
+            ..Default::default()
+        }))
+        .unwrap();
     let id = started.agent_id;
     let mut hidden = rt
         .block_on(client.attach_as_viewer_shown(&id, (24, 120), false))
@@ -738,25 +717,19 @@ while IFS= read -r line; do sh -c "$line"; done
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let client = DaemonClient::new(daemon.attach_socket.clone());
     let started = rt
-        .block_on(client.start_placed_form_agent(
-            StartAgentOptions {
-                command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
-                cwd: Some(project.to_string_lossy().into()),
-                agent_type: Some(dot_agent_deck::event::AgentType::OpenCode),
-                env: vec![
-                    ("DOT_AGENT_DECK_PANE_ID".into(), "kind-004".into()),
-                    ("KIND4_STRANGER".into(), "reached-the-sandbox".into()),
-                ],
-                rows: 24,
-                cols: 160,
-                ..Default::default()
-            },
-            RunsIn::Substrate,
-        ))
+        .block_on(client.start_form_agent(StartAgentOptions {
+            command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
+            cwd: Some(project.to_string_lossy().into()),
+            agent_type: Some(dot_agent_deck::event::AgentType::OpenCode),
+            env: vec![
+                ("DOT_AGENT_DECK_PANE_ID".into(), "kind-004".into()),
+                ("KIND4_STRANGER".into(), "reached-the-sandbox".into()),
+            ],
+            rows: 24,
+            cols: 160,
+            ..Default::default()
+        }))
         .expect("the start is answered");
-    let GatedQuery::Answered(started) = started else {
-        panic!("the daemon advertises Substrate agents");
-    };
     let id = started.agent_id;
     let _cleanup = StopOnPanic {
         socket: daemon.attach_socket.clone(),
@@ -989,22 +962,16 @@ fn kind_005_start(
     limit: Duration,
 ) -> Kind005Agent {
     let started = rt
-        .block_on(client.start_placed_form_agent(
-            StartAgentOptions {
-                command: Some(format!("sh -c {}", shlex::try_quote(script).unwrap())),
-                cwd: Some(cwd.to_string_lossy().into()),
-                agent_type: Some(kind),
-                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
-                rows: 24,
-                cols: 160,
-                ..Default::default()
-            },
-            RunsIn::Substrate,
-        ))
+        .block_on(client.start_form_agent(StartAgentOptions {
+            command: Some(format!("sh -c {}", shlex::try_quote(script).unwrap())),
+            cwd: Some(cwd.to_string_lossy().into()),
+            agent_type: Some(kind),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
+            rows: 24,
+            cols: 160,
+            ..Default::default()
+        }))
         .expect("the start is answered");
-    let GatedQuery::Answered(started) = started else {
-        panic!("the daemon advertises Substrate agents");
-    };
     let id = started.agent_id;
     let cleanup = StopOnPanic {
         socket: socket.to_path_buf(),

@@ -649,20 +649,8 @@ export type NewAgentOptions =
      * deck detected none or predates the field.
      */
     installedAgents?: string[];
-    /**
-     * PRD #2662 M2: the deck can run a new agent in Substrate — its daemon
-     * advertises it and its Substrate settings are complete. The form shows
-     * its Run in row only then.
-     */
-    substrate?: boolean;
-    /** PRD #2662 M5c: where New agent starts this deck's agents unless the person chooses (`default_runs_in`); Run in preselects it. */
-    defaultRunsIn?: "local" | "substrate";
-    /** PRD #2662 M5c: on a deck whose daemon predates Substrate, the sentence shown where Run in would be. */
-    substrateNotice?: string;
-    /** PRD #2662 M5c: on such a deck, the sentence shown while an orchestration is chosen. */
-    substrateRolesNotice?: string;
   }
-  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string; substrateNotice?: string; substrateRolesNotice?: string };
+  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
 
 /**
  * Which of the app's experimental surfaces to show (issue #1198) — the Tauri
@@ -1955,7 +1943,7 @@ export type DeckAction =
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; runsIn?: "local" | "substrate" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)

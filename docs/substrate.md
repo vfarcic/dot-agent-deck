@@ -1,6 +1,6 @@
 # Run Agents in Agent Substrate
 
-DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that runs AI coding agents in their own sandboxes. Connect a deck once, then choose **Run in: Substrate** in the **New agent** form to run that agent in the cluster instead of on the deck's machine, while you work with it from its pane as usual. To connect, open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate set`.
+DOT Deck (`dot-agent-deck`) runs agents in an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that gives each AI coding agent a sandbox of its own. A deck installed in the cluster runs every agent you start there in Substrate, while you work with it from its pane as usual; a deck on your own machine runs its agents on that machine. To connect, open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate set`.
 
 ## What you bring
 
@@ -24,7 +24,7 @@ A deck's settings belong to its daemon and are stored on the deck's machine, in 
 
 A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: it is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
 
-By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)), "sign Claude Code in with my subscription", "use the API key for Claude Code", or "run new agents in Substrate by default". Values are typed, not spoken: an address, a path or an image reference is too easy to mishear.
+By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)), "sign Claude Code in with my subscription" or "use the API key for Claude Code". Values are typed, not spoken: an address, a path or an image reference is too easy to mishear.
 
 ## Connect a deck from the TUI
 
@@ -55,7 +55,7 @@ dot-agent-deck substrate test                     # the connection check
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 
-The Substrate settings are for a person: run from an agent's pane, a shell started with **Run in: Substrate** included, `substrate show`, `set` and `test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**).
+The Substrate settings are for a person: run from an agent's pane, `substrate show`, `set` and `test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes. Use them from the TUI, the desktop app, a terminal outside the deck.
 
 ## The settings
 
@@ -76,7 +76,6 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
-| `default_runs_in` | no | `local` | Where this deck's **New agent** starts an agent unless you choose otherwise: `local` (the deck's machine) or `substrate`. Orchestration roles keep their own `runs_in`. |
 | `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
 `kubeconfig`, `context` and `token_file` show "decided when connecting" when unset.
@@ -113,12 +112,9 @@ A failing piece names its own fix in the check's output, and that line is the on
 
 ## Run an agent in Substrate
 
-Once a deck's Substrate settings are complete (run the connection check to make sure they work), its **New agent** form offers **Run in**, with **Local** (the deck's own machine) and **Substrate**, the deck's `default_runs_in` chosen and marked "(this deck's default)". Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.cpu` and `size.memory` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
+Start an agent on a deck installed in the cluster as you would on any deck, from **New agent** in either client. Once the deck's Substrate settings are complete (run the connection check to make sure they work), the deck creates a sandbox for the agent in its atespace, from the `image` setting and at the `size.cpu` and `size.memory` settings, and you type to it, read it and stop it from its pane. If the settings are not complete, the agent does not start and you see which ones are missing.
 
-- **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
-- **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
-
-The **Run in** row shows only when the deck's daemon is current and runs on Linux or macOS and its Substrate settings are complete, and only with **Mode** at **No mode**: an authoring mode always runs on the deck's machine, and an orchestration's roles run where its configuration says (next section). When you choose an authoring mode such as `schedule` or `dispatcher` on a deck that offers Substrate, or before the form has read what the deck offers, the form says "Runs on this machine: this kind of agent does not run in Substrate." where **Run in** was, in both clients; a scheduled agent's form says the same. Choose **No mode** again to get **Run in** back with your choice kept.
+A mode such as `schedule` or `dispatcher` works on files of the deck's own machine, so a deck in a cluster refuses to start one and says so. Choose **No mode** instead.
 
 ## Run an orchestration role in Substrate
 
@@ -203,5 +199,3 @@ To reach agents through Substrate's router, the deck obtains a router identity f
 A deck whose daemon predates these settings cannot store them. The desktop app and the TUI say "This deck's daemon is too old for Substrate", and the CLI exits with code 2. Restart the daemon on the current version (`dot-agent-deck daemon restart`, or **Upgrade** on a remote deck in the desktop app; see [Upgrading](upgrading.md)), then open the form again.
 
 On a daemon too old to run roles in Substrate, the TUI refuses to open an orchestration with a role with `runs_in = "substrate"`, saying "this deck's daemon is too old to run roles in Substrate; upgrade it", and starts none of its roles. The desktop app shows the same words and starts nothing for any orchestration on a daemon that can run agents in Substrate but not roles.
-
-On a daemon from before Substrate, **New agent** offers no **Run in** and says "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate." In the desktop app, choosing an orchestration there says that roles set to run in Substrate will run on the deck's own machine, which is what happens if you open it: upgrade the daemon first.

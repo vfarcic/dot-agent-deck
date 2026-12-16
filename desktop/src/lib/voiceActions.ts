@@ -6,7 +6,6 @@ import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
 import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
 import { SIGN_IN_NOT_HEARD, signInOf, type ClaudeSignIn } from "./claudeSignIn";
-import { PLACEMENT_NOT_HEARD, placementOf, type Placement } from "./newAgentPlacement";
 import type { DeckMove } from "./deckOrder";
 
 /**
@@ -343,12 +342,6 @@ export type VoiceActionContext = {
    */
   openAddDeckWithAgent: (agent: string) => string | undefined;
   /**
-   * PRD #2662 M5c — save where New agent starts the selected deck's agents
-   * unless the person chooses (`default_runs_in`). Answers `undefined` when
-   * it went ahead, or why not.
-   */
-  setDefaultPlacement: (place: Placement) => string | undefined;
-  /**
    * PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic
    * (`claude_sign_in`), saved as the selected deck's setting. Answers
    * `undefined` when it went ahead, or why not.
@@ -550,14 +543,6 @@ export type VoiceActionContext = {
   chooseNewAgentType: (target: VoiceDispatchTarget) => string | undefined;
   nameNewAgent: (target: VoiceDispatchTarget) => string | undefined;
   setNewAgentCommand: (target: VoiceDispatchTarget) => string | undefined;
-  /**
-   * PRD #2662 M2 — the New agent form's Run in row, by voice: choose
-   * Substrate or Local through the function the chip's click calls. Answers
-   * the dialog's sentence when the row is not shown (the deck offers no
-   * Substrate, or a Mode is chosen). Starts nothing.
-   */
-  runNewAgentInSubstrate: (target: VoiceDispatchTarget) => string | undefined;
-  runNewAgentLocally: (target: VoiceDispatchTarget) => string | undefined;
   /**
    * Issue #1263 — the New agent dialog's deck field, by voice: choose the deck
    * a `deck_ref` resolved to (`target.preselectDeckId`) through the function a
@@ -1550,22 +1535,6 @@ export const VOICE_ACTIONS = {
          be opened: from the dashboard, with Settings closed, nothing else
          mounts it (Qodo finding 1). */
       context.openOverlay("settings");
-    },
-  },
-
-  /* PRD #2662 M5c — the `set_default_placement` row: where New agent starts
-     the selected deck's agents unless the person chooses, saved as the deck's
-     `default_runs_in` setting so the TUI and every window read the same
-     default. The place is the user's words (`command_text`), read as one of two places; anything
-     else changes nothing. */
-  setDefaultPlacement: {
-    label: "Choose where New agent starts a deck's agents by default",
-    voice: true,
-    needs: ["setDefaultPlacement"],
-    run: (context: Pick<VoiceActionContext, "setDefaultPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
-      const place = placementOf(target.commandText);
-      const refused = place === undefined ? PLACEMENT_NOT_HEARD : context.setDefaultPlacement(place);
-      if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
@@ -2734,28 +2703,6 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* PRD #2662 M2 — the Run in row. It starts nothing, so it is outside PRD
-     #802 D5's set; the chips' click calls the same `setRunIn`. */
-  runNewAgentInSubstrate: {
-    label: "Run the new agent in Substrate",
-    voice: true,
-    needs: ["runNewAgentInSubstrate", "reportRefused"],
-    run: (context: Pick<VoiceActionContext, "runNewAgentInSubstrate" | "reportRefused">, target: VoiceDispatchTarget) => {
-      const refused = context.runNewAgentInSubstrate(target);
-      if (refused !== undefined) context.reportRefused(refused);
-    },
-  },
-
-  runNewAgentLocally: {
-    label: "Run the new agent locally",
-    voice: true,
-    needs: ["runNewAgentLocally", "reportRefused"],
-    run: (context: Pick<VoiceActionContext, "runNewAgentLocally" | "reportRefused">, target: VoiceDispatchTarget) => {
-      const refused = context.runNewAgentLocally(target);
-      if (refused !== undefined) context.reportRefused(refused);
-    },
-  },
-
   /* Issue #1263 — the deck field. It starts nothing, so it is outside PRD
      #802 D5's set; the manual path (a click, or Enter on a highlighted row)
      calls the same `chooseDeck`. */
@@ -3318,7 +3265,7 @@ export type VoicePanelChannel = { current: Partial<VoicePanelContext> | undefine
  * Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "setDefaultPlacement" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the
@@ -3346,7 +3293,7 @@ export interface CardActionsWhich {
 export type CardActionsEditorMember = "openCardActionsEditor" | "closeCardActionsEditor" | "refreshCardActions" | "addCardAction" | "editCardAction" | "removeCardAction" | "confirmRemoveCardAction" | "hideCardAction" | "restoreCardAction" | "saveCardAction" | "cancelCardActionForm" | "chooseCardActionIcon" | "setCardActionFlag" | "setCardActionPlacement";
 
 /** The New agent form's members, served — like the browser's — from the dialog's slot. */
-type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "runNewAgentInSubstrate" | "runNewAgentLocally" | "startNewAgent" | "discardNewAgent";
+type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "startNewAgent" | "discardNewAgent";
 
 /**
  * What the New agent dialog publishes about its directory browser (PRD #1223),

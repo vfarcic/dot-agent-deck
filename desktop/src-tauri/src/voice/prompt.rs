@@ -757,7 +757,6 @@ pub(crate) mod tests {
                 "open_substrate_settings".to_string(),
                 "test_substrate_connection".to_string(),
                 "set_agent_sleep".to_string(),
-                "set_default_placement".to_string(),
                 "set_claude_sign_in".to_string(),
                 "add_daemon".to_string(),
                 "add_deck_with_agent".to_string(),
@@ -812,8 +811,6 @@ pub(crate) mod tests {
                 "choose_deck".to_string(),
                 "start_new_agent".to_string(),
                 "discard_new_agent".to_string(),
-                "run_new_agent_in_substrate".to_string(),
-                "run_new_agent_locally".to_string(),
                 "approve_project_commands".to_string(),
                 "keep_deck_stop_to_me".to_string(),
                 "let_agents_stop_deck".to_string(),
@@ -901,8 +898,6 @@ pub(crate) mod tests {
                 // PRD #2662 M4: `set_agent_sleep`'s `delay`, below the
                 // Substrate settings rows.
                 "delay".to_string(),
-                // PRD #2662 M5c: the default placement rows' `placement`.
-                "placement".to_string(),
                 // PRD #2662 MD1: `set_claude_sign_in`'s `method`, below them.
                 "method".to_string(),
                 "deck".to_string(),

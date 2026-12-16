@@ -26,7 +26,7 @@ fn edit(text: &str, key: &str, value: &str) -> Result<String, String> {
 
 /// Scenario: set every key of an empty settings file one after another, read
 /// the file back, then clear one key and a `[size]` key; the text keeps a
-/// comment and a key this build does not know, and the parsed settings hold exactly what was set, including the default placement for new agents.
+/// comment and a key this build does not know, and the parsed settings hold exactly what was set.
 #[spec("substrate/settings/001")]
 #[test]
 fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
@@ -67,7 +67,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         // PRD #2662 M5b: the `[checkout]` table.
         ("checkout.max_bundle", "1Gi"),
         ("checkout.import_memory", "4Gi"),
-        ("default_runs_in", "substrate"),
     ] {
         text = edit(&text, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
     }
@@ -76,7 +75,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
     assert_eq!(parsed.router.as_deref(), Some("[fd00::2]:30844"));
     assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
     assert_eq!(parsed.sleep_after.as_deref(), Some("10m"));
-    assert_eq!(parsed.get("default_runs_in"), Some("substrate"));
     assert_eq!(parsed.get("claude_sign_in"), Some("subscription"));
     assert_eq!(
         parsed.get("claude_token_secret"),
@@ -108,7 +106,7 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
 /// Scenario: show the settings of a deck with an empty file: the atespace is
 /// the deck's own (named from its id), the size has the deck's defaults, the
 /// kubeconfig is decided when connecting, and the required control API,
-/// router and image are reported missing, and new agents default to this machine.
+/// router and image are reported missing.
 #[spec("substrate/settings/002")]
 #[test]
 fn settings_002_defaults_name_the_atespace_from_the_deck() {
@@ -123,13 +121,6 @@ fn settings_002_defaults_name_the_atespace_from_the_deck() {
         Vec::new(),
     );
     assert_eq!(shown.file, "/cfg/substrate.toml");
-    assert_eq!(
-        shown
-            .entry("default_runs_in")
-            .and_then(|e| e.value.as_deref()),
-        Some("local"),
-        "new agents default to this machine until a person chooses otherwise"
-    );
     let sign_in = shown.entry("claude_sign_in").unwrap();
     assert_eq!(
         (sign_in.value.as_deref(), sign_in.source),
@@ -204,7 +195,7 @@ fn settings_002_defaults_name_the_atespace_from_the_deck() {
 /// zero or overflowing CPU, a size with no unit it knows, an unknown key) and
 /// see each refused with a reason and nothing changed; the accepted forms,
 /// an image pinned by digest among them, parse to Substrate's units, and a
-/// settings file that is not valid is named as the thing to fix, including an unknown default placement.
+/// settings file that is not valid is named as the thing to fix.
 #[spec("substrate/settings/003")]
 #[test]
 fn settings_003_validation_refuses_with_a_reason() {
@@ -265,7 +256,6 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("size.disk", "0Gi", "usable"),
         ("checkout.max_bundle", "big", "size"),
         ("colour", "blue", "unknown Substrate setting"),
-        ("default_runs_in", "moon", "local"),
         ("claude_sign_in", "oauth", "takes api_key or subscription"),
         // MD1 fix round 3: a token the token check takes is refused as a
         // key; a short made-up one is not a reference either.

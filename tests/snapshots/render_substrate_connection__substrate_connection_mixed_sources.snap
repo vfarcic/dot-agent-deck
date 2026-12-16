@@ -32,7 +32,6 @@ expression: mixed
     │   checkout.max_bundle     256Mi                                                             default          │    
     │   checkout.import_memory  2Gi                                                               default          │    
     │   sleep_after             5m                                                                default          │    
-    │   default_runs_in         local                                                             default          │    
     │                                                                                                              │    
     │  The address (host:port) of Substrate's control API, as this deck's daemon reaches it.                       │    
     │                                                                                                              │    

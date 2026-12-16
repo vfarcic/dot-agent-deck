@@ -437,23 +437,8 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-run-in",
-        description: "The New agent form of a deck that offers Substrate, with Run in: Substrate chosen before starting.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-old-daemon",
-        description: "New agent on a deck whose daemon predates Substrate: the notice that it is too old, where Run in would be.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-old-daemon-roles",
-        description: "The desktop New agent with an orchestration chosen on a deck whose daemon predates Substrate: roles set to run in Substrate will run on the deck's own machine.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
         name: "substrate-pane",
-        description: "An agent started with Run in: Substrate at work, its card and pane wearing the Substrate badge.",
+        description: "An agent in Substrate at work, its card and pane wearing the Substrate badge.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -493,7 +478,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "substrate-project-note",
-        description: "The New agent form with Run in: Substrate on a project with uncommitted changes: the line saying they stay on this machine.",
+        description: "The New agent form of a deck in a cluster on a project with uncommitted changes: the line saying they stay on this machine.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

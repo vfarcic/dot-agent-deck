@@ -1134,9 +1134,6 @@ pub enum FormField {
     Mode,
     Name,
     Command,
-    /// PRD #2662 M2: where the agent runs — Local or Substrate. Shown only
-    /// while the deck offers Substrate ([`NewPaneFormState::run_in_visible`]).
-    RunIn,
 }
 
 /// PRD #170 (unify): why the directory picker is open — which form to build
@@ -1232,34 +1229,9 @@ struct NewPaneFormState {
     /// [`Self::name_touched`] is `false`, so it can never overwrite a human
     /// edit.
     name_prefill: String,
-    /// PRD #2662 M2/M5b/M5c (e2efix round 3, A2): what the deck's options
-    /// query and project preview have said, with the generation of the newest
-    /// query, behind one lock. The query's task checks the generation and
-    /// writes its answer in one step, so an answer to an older query never
-    /// lands after a newer one began. Asked by [`transition_after_dir_pick`]
-    /// when the form opens.
-    options: Arc<std::sync::Mutex<FormOptions>>,
-    /// PRD #2662 M2: the "Run in" choice. Sent only while the row shows.
-    /// Until [`Self::runs_in_touched`], the deck's default is shown instead.
-    runs_in: crate::daemon_protocol::RunsIn,
-    /// PRD #2662 M5c: the person chose a "Run in" chip on this form.
-    runs_in_touched: bool,
-    /// PRD #2662 M5c: **Set up Substrate…** is the chosen chip (a deck not
-    /// set up); Enter on it opens the guide rather than starting an agent.
-    setup_chosen: bool,
-    /// When the form opened: its first frame waits for the two answers above
-    /// for at most [`FORM_LAYOUT_WAIT`] after this.
-    opened_at: std::time::Instant,
-    /// The form has been drawn; from then on nothing withholds it.
-    drawn: Arc<std::sync::atomic::AtomicBool>,
-    /// A start was refused for [`Self::placement_unsettled`]; the form says
-    /// why until the placement is known.
-    placement_refused: bool,
-    /// Set the first time the project note's row is drawn, to whether the
-    /// note was known then. The row then stays while Substrate is chosen,
-    /// blank if no note comes, and a note that arrives after its row was drawn
-    /// is shortened to the form's width rather than widening it.
-    note_row: Arc<std::sync::OnceLock<bool>>,
+    /// PRD #2662 M5b: what an agent on a cluster deck does not get of the
+    /// form's directory, once the daemon has said.
+    project_note: Arc<std::sync::OnceLock<String>>,
 }
 
 impl NewPaneFormState {
@@ -1306,217 +1278,8 @@ impl NewPaneFormState {
             // pre-fill below is not one.
             name_touched: false,
             name_prefill,
-            options: Arc::default(),
-            runs_in: crate::daemon_protocol::RunsIn::Local,
-            runs_in_touched: false,
-            setup_chosen: false,
-            opened_at: std::time::Instant::now(),
-            drawn: Arc::default(),
-            note_row: Arc::default(),
-            placement_refused: false,
+            project_note: Arc::default(),
         }
-    }
-
-    /// PRD #2662 (e2efix round 3, A2): what the deck's newest options query
-    /// has said, read in one piece. Everything a decision reads comes from one
-    /// such snapshot, so it never mixes two answers.
-    fn options(&self) -> FormOptions {
-        lock_form_options(&self.options).clone()
-    }
-
-    /// PRD #2662 (e2efix round 3): what this form starts — a plain agent, a
-    /// mode's agent (the schedule-locked form included), or an orchestration.
-    fn form_kind(&self) -> FormKind {
-        if self.schedule_locked || self.selected_builtin().is_some() {
-            FormKind::Mode
-        } else if self.selection_index == 0 {
-            FormKind::Plain
-        } else {
-            FormKind::Orchestration
-        }
-    }
-
-    /// PRD #2662 (e2efix round 3): where the person asked this agent to run,
-    /// kept apart from what the deck offers: the deck's default until they
-    /// choose a chip (or the guide's Finish chooses Substrate).
-    fn requested(&self) -> Requested {
-        match (self.runs_in_touched, self.runs_in) {
-            (false, _) => Requested::Default,
-            (true, crate::daemon_protocol::RunsIn::Local) => Requested::Local,
-            (true, crate::daemon_protocol::RunsIn::Substrate) => Requested::Substrate,
-        }
-    }
-
-    /// PRD #2662 (e2efix round 3): the form's placement, decided by
-    /// [`decide_placement`] from one snapshot of the deck's options.
-    fn placement_in(&self, o: &FormOptions) -> PlacementView {
-        decide_placement(self.form_kind(), self.requested(), o)
-    }
-
-    fn placement(&self) -> PlacementView {
-        self.placement_in(&self.options())
-    }
-
-    /// PRD #2662 M2: whether the "Run in" row shows.
-    fn run_in_visible(&self) -> bool {
-        self.placement().row != RunInRow::Hidden
-    }
-
-    /// PRD #2662 M2: the deck offers "Run in: Substrate" now.
-    #[cfg(test)]
-    fn substrate_offered(&self) -> bool {
-        self.options().offered
-    }
-
-    /// PRD #2662 M5c: the Run in row offers **Set up Substrate…**.
-    fn setup_offered(&self) -> bool {
-        self.placement().row == RunInRow::Setup
-    }
-
-    /// PRD #2662 M5c: what the form says where "Run in" would be when the
-    /// deck's daemon predates Substrate: for a plain agent, on a form that is
-    /// not a schedule's. An orchestration's Substrate role is refused at its
-    /// start on such a daemon instead, with
-    /// [`crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD`].
-    fn substrate_notice(&self) -> Option<&'static str> {
-        (self.form_kind() == FormKind::Plain && self.options().too_old)
-            .then_some(crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD)
-    }
-
-    /// PRD #2662 (e2efix round 3, A1): what the form says where "Run in"
-    /// would be when a mode whose agent runs only here is chosen on a deck
-    /// where Substrate is in play ([`PlacementView::mode_runs_locally`]).
-    fn local_only_notice(&self) -> Option<&'static str> {
-        self.placement()
-            .mode_runs_locally
-            .then_some(crate::daemon_protocol::MODE_RUNS_LOCALLY)
-    }
-
-    /// PRD #2662 M5c: the default the deck's offer named, if it named one
-    /// (a daemon predating `default_runs_in` names none).
-    fn announced_default(&self) -> Option<crate::daemon_protocol::RunsIn> {
-        self.options().default
-    }
-
-    /// PRD #2662 M5c: the chip "Run in" shows chosen.
-    fn chosen_runs_in(&self) -> crate::daemon_protocol::RunsIn {
-        self.placement().shown
-    }
-
-    /// PRD #2662 M5c: **Set up Substrate…** is chosen on a deck that offers it.
-    fn setup_chip_chosen(&self) -> bool {
-        self.setup_chosen && self.setup_offered()
-    }
-
-    /// PRD #2662 M2: where the agent the row shows would run: Substrate only
-    /// while the row offers it and shows it chosen.
-    #[cfg(test)]
-    fn effective_runs_in(&self) -> crate::daemon_protocol::RunsIn {
-        self.placement().effective()
-    }
-
-    /// PRD #2662 M5b: the line under "Run in" while Substrate is chosen.
-    fn project_note(&self) -> Option<String> {
-        let o = self.options();
-        (self.placement_in(&o).effective() == crate::daemon_protocol::RunsIn::Substrate)
-            .then_some(o.note)
-            .flatten()
-    }
-
-    /// PRD #2662 (e2efix review 1, finding 5): whether the project note's row
-    /// is drawn: while Substrate is chosen, when the note is known, still
-    /// coming, or its row was drawn before. Reserving it while the preview is
-    /// out keeps the note's arrival from moving the form under a click.
-    fn note_row_shown(&self) -> bool {
-        let o = self.options();
-        self.placement_in(&o).effective() == crate::daemon_protocol::RunsIn::Substrate
-            && (o.note.is_some() || !o.note_answered || self.note_row.get().is_some())
-    }
-
-    /// PRD #2662 (e2efix audit F4; round 3): why this form may not start its
-    /// agent now, from [`decide_placement`]; `None` when it may.
-    fn placement_unsettled(&self) -> Option<&'static str> {
-        match self.placement().start {
-            StartPlacement::Refused(why) => Some(why),
-            StartPlacement::Go(_) => None,
-        }
-    }
-
-    /// PRD #2662 (e2efix audit F4, round 3 A2): the snapshot a start is built
-    /// from, or `None` when [`decide_placement`] refuses it (after a failed
-    /// read, asking again). The caller builds the request from the returned
-    /// snapshot, so the placement it checked is the one it sends
-    /// ([`build_new_pane_request_with`]).
-    fn placement_for_start(
-        &mut self,
-        link: Option<&crate::embedded_pane::DaemonLink>,
-    ) -> Option<FormOptions> {
-        let o = self.options();
-        let StartPlacement::Refused(why) = self.placement_in(&o).start else {
-            return Some(o);
-        };
-        self.placement_refused = true;
-        if why == PLACEMENT_UNREAD || why == SUBSTRATE_UNCONFIRMED {
-            ask_new_agent_options(link, self);
-        }
-        None
-    }
-
-    /// PRD #2662 (e2efix review 1, finding 5): the form has not been drawn
-    /// yet, an answer that changes its rows or width is still out, and
-    /// [`FORM_LAYOUT_WAIT`] has not passed since it opened. Its first frame
-    /// waits, so on a daemon that answers within the wait the form appears
-    /// with its **Run in** row and project note already in place.
-    fn first_frame_waits(&self) -> bool {
-        use std::sync::atomic::Ordering::Acquire;
-        let o = self.options();
-        !self.drawn.load(Acquire)
-            && !(o.options_answered && o.note_answered)
-            && self.opened_at.elapsed() < FORM_LAYOUT_WAIT
-    }
-
-    /// PRD #2662 M2: flip the "Run in" choice (`◀`/`▶` on the row). On a row
-    /// that shows Substrate asked for but not confirmed, the only other
-    /// choice is Local.
-    fn toggle_runs_in(&mut self) {
-        let view = self.placement();
-        match view.row {
-            RunInRow::Setup => {
-                // PRD #2662 M5c: Local and Set up Substrate….
-                self.setup_chosen = !self.setup_chosen;
-            }
-            RunInRow::Asked => self.choose_runs_in(crate::daemon_protocol::RunsIn::Local),
-            RunInRow::Choice | RunInRow::Hidden => self.choose_runs_in(match view.shown {
-                crate::daemon_protocol::RunsIn::Local => crate::daemon_protocol::RunsIn::Substrate,
-                crate::daemon_protocol::RunsIn::Substrate => crate::daemon_protocol::RunsIn::Local,
-            }),
-        }
-    }
-
-    /// Tests: change what the deck's options are taken to say.
-    #[cfg(test)]
-    fn set_options(&self, change: impl FnOnce(&mut FormOptions)) {
-        change(&mut lock_form_options(&self.options));
-    }
-
-    /// PRD #2662 M5c: how the Run in row's chips are laid out — whether the
-    /// second is **Set up Substrate…**, and which chip carries the deck's
-    /// default note (only on a row that offers Substrate). The renderer and
-    /// the click hit-test read the same.
-    fn run_in_chip_layout(&self) -> (bool, Option<crate::daemon_protocol::RunsIn>) {
-        let view = self.placement();
-        (
-            view.row == RunInRow::Setup,
-            (view.row == RunInRow::Choice)
-                .then(|| self.announced_default())
-                .flatten(),
-        )
-    }
-
-    /// PRD #2662 (e2efix round 3): the person chose `place` on the Run in row.
-    fn choose_runs_in(&mut self, place: crate::daemon_protocol::RunsIn) {
-        self.runs_in = place;
-        self.runs_in_touched = true;
     }
 
     /// PRD #140 M4.0: attach the daemon's live-orchestration directories to the
@@ -1693,15 +1456,7 @@ impl NewPaneFormState {
             // No cycler and no orchestration on this form, so nothing ever
             // reverts to it.
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
-            // PRD #2662 M2: a schedule's agent runs here; no "Run in" row.
-            options: Arc::default(),
-            runs_in: crate::daemon_protocol::RunsIn::Local,
-            runs_in_touched: false,
-            setup_chosen: false,
-            opened_at: std::time::Instant::now(),
-            drawn: Arc::default(),
-            note_row: Arc::default(),
-            placement_refused: false,
+            project_note: Arc::default(),
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -1840,8 +1595,7 @@ impl NewPaneFormState {
                     FormField::Name
                 }
             }
-            FormField::Command if self.run_in_visible() => FormField::RunIn,
-            FormField::Command | FormField::RunIn => {
+            FormField::Command => {
                 if self.has_mode_field {
                     FormField::Mode
                 } else {
@@ -1860,9 +1614,7 @@ impl NewPaneFormState {
         let cmd_visible = self.command_visible();
         match self.focused {
             FormField::Mode => {
-                if self.run_in_visible() {
-                    FormField::RunIn
-                } else if cmd_visible {
+                if cmd_visible {
                     FormField::Command
                 } else {
                     FormField::Name
@@ -1871,8 +1623,6 @@ impl NewPaneFormState {
             FormField::Name => {
                 if self.has_mode_field {
                     FormField::Mode
-                } else if self.run_in_visible() {
-                    FormField::RunIn
                 } else if cmd_visible {
                     FormField::Command
                 } else {
@@ -1880,7 +1630,6 @@ impl NewPaneFormState {
                 }
             }
             FormField::Command => FormField::Name,
-            FormField::RunIn => FormField::Command,
         }
     }
 }
@@ -7149,9 +6898,6 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
-    /// PRD #2662 M2: where a plain card's agent runs, as the form's "Run in"
-    /// row chose. `None` (or `Local`) runs it on the daemon's machine.
-    runs_in: Option<crate::daemon_protocol::RunsIn>,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -7326,9 +7072,6 @@ pub enum Action {
     /// the option list (0 = "No mode", 1.. = modes/orchestrations), == the
     /// Left/Right/h/l cycler landing on it.
     FormSelectMode(usize),
-    /// PRD #2662 M2: click a "Run in" choice — select it (== ◀/▶ on the
-    /// focused row landing on it).
-    FormSelectRunIn(crate::daemon_protocol::RunsIn),
     /// PRD #80 M8: form `[Submit]` — spawn the pane from the form values
     /// (== Enter on the final field).
     FormSubmit,
@@ -12670,26 +12413,19 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             let form = NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
                 .with_live_orchestration_names(live_orch_names);
-            ask_whether_substrate_is_offered(ui, &form);
+            ask_project_note(ui, &form);
             form
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
         // blank `default_command` shows the `claude` fallback rather than blank.
-        // PRD #2662 (e2efix round 3, A1): asked what the deck offers too, so
-        // on a deck where Substrate is in play the form says that this agent
-        // runs on this machine.
         DirPickerIntent::ScheduleAdd => {
             let command = resolve_authoring_command(&ui.config.default_command);
-            let form = NewPaneFormState::new_schedule_locked(dir, command, None);
-            ask_whether_substrate_is_offered(ui, &form);
-            form
+            NewPaneFormState::new_schedule_locked(dir, command, None)
         }
         DirPickerIntent::ScheduleEdit(existing) => {
             let command = resolve_authoring_command(&ui.config.default_command);
-            let form = NewPaneFormState::new_schedule_locked(dir, command, Some(*existing));
-            ask_whether_substrate_is_offered(ui, &form);
-            form
+            NewPaneFormState::new_schedule_locked(dir, command, Some(*existing))
         }
     };
 
@@ -12697,421 +12433,30 @@ fn transition_after_dir_pick(ui: &mut UiState) {
     ui.mode = UiMode::NewPaneForm;
 }
 
-/// PRD #2662 M2: ask the attached daemon, off the TUI thread, whether the
-/// form may offer "Run in: Substrate" — the same question the desktop's form
-/// asks ([`crate::daemon_client::DaemonClient::offers_substrate`]). The row
-/// appears once the answer is yes; until then, and on any failure, the form is
-/// the one it always was.
-fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
-    ask_new_agent_options(ui.substrate.link.as_ref(), form);
-}
-
-/// [`ask_whether_substrate_is_offered`] on the daemon `link` reaches, so a
-/// caller holding the form mutably can ask again.
-///
-/// PRD #2662 (e2efix audit F4): each ask is a generation of its own, and only
-/// the newest one changes the form, so an earlier answer cannot overwrite a
-/// later one. An ask that fails or times out changes nothing the form offers
-/// (Finish's Substrate choice stays) and marks the placement unread, which
-/// [`NewPaneFormState::placement_unsettled`] refuses a plain agent on this
-/// machine without; a start naming Substrate, and a mode's agent, which runs
-/// here whatever the deck says, are not held by it.
-fn ask_new_agent_options(link: Option<&crate::embedded_pane::DaemonLink>, form: &NewPaneFormState) {
-    let Some(link) = link else {
+/// PRD #2662 M5b: ask the attached daemon, off the TUI thread, what an agent
+/// in Substrate would not get of the form's directory. Only a cluster deck
+/// answers; the form works without the note, so a failure shows nothing.
+fn ask_project_note(ui: &UiState, form: &NewPaneFormState) {
+    let (Some(link), Some(dir)) = (ui.substrate.link.as_ref(), form.dir.to_str()) else {
         return;
     };
-    let client = link.client.clone();
-    let dir = form.dir.to_str().map(str::to_string);
-    let slots = OptionsSlots::of(form);
-    let generation = slots.begin();
+    let (client, dir, note) = (
+        link.client.clone(),
+        dir.to_string(),
+        Arc::clone(&form.project_note),
+    );
     link.runtime.spawn(async move {
-        // PRD #2662 M5c: whether Substrate is offered now, whether setting it
-        // up is (a capable deck not set up), and the deck's default.
-        // PRD #2662 M5c: and whether the daemon predates Substrate, which a
-        // daemon too old for New agent options does too. `None`: the daemon
-        // did not answer, which says nothing about where an agent would run.
-        let outcome = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
-            match client.new_agent_options().await {
-                Ok(crate::daemon_client::GatedQuery::Answered(options)) => Some((
-                    client.offers_substrate(&options).await.ok()?,
-                    false,
-                    options.substrate.as_ref().and_then(|o| o.default_runs_in),
-                    client.predates_substrate().await.ok()?,
-                )),
-                Ok(crate::daemon_client::GatedQuery::Unsupported) => {
-                    Some((false, false, None, true))
-                }
-                Err(_) => None,
-            }
-        })
-        .await
-        .ok()
-        .flatten();
-        if !slots.answer(generation, outcome) {
-            return;
-        }
-        // PRD #2662 M5b: git may take a while in a big repository, so the row
-        // does not wait for it.
-        let Some(dir) = dir else {
-            slots.noted(generation, None);
-            return;
-        };
         let preview = tokio::time::timeout(PROJECT_NOTE_TIMEOUT, client.project_preview(&dir));
-        let text = match preview.await {
-            Ok(Ok(crate::daemon_client::GatedQuery::Answered(Some(preview)))) => preview.note(),
-            _ => None,
-        };
-        slots.noted(generation, text);
+        if let Ok(Ok(crate::daemon_client::GatedQuery::Answered(Some(preview)))) = preview.await
+            && let Some(text) = preview.note()
+        {
+            let _ = note.set(text);
+        }
     });
 }
 
-/// What a New agent form's options query answers, as [`OptionsSlots::answer`]
-/// takes it: offered, setup offered, the deck's default, predates Substrate.
-/// `None` when the daemon did not answer.
-type OptionsOutcome = Option<(bool, bool, Option<crate::daemon_protocol::RunsIn>, bool)>;
-
-/// PRD #2662 (e2efix round 3, A2): what a New agent form's options query and
-/// project preview have said, and the generation of the newest query. Held
-/// behind one lock ([`NewPaneFormState::options`]), so checking an answer's
-/// generation and publishing it are one step: a newer query cannot begin
-/// between the two.
-#[derive(Debug, Clone)]
-struct FormOptions {
-    /// The newest query; an answer to an older one changes nothing.
-    generation: u64,
-    /// PRD #2662 M2: the deck offers "Run in: Substrate" — its daemon
-    /// advertises Substrate agents and its settings can start one. `false`
-    /// until the daemon has answered, and for a deck that does not offer it.
-    offered: bool,
-    /// PRD #2662 M5c: the deck can run agents in Substrate but is not set up
-    /// yet, so "Run in" offers **Local** and **Set up Substrate…**. Never
-    /// shown together with [`Self::offered`].
-    setup: bool,
-    /// PRD #2662 M5c: the deck's `default_runs_in`, as its offer says.
-    /// Preselects that chip until the person chooses, and marks it "(this
-    /// deck's default)".
-    default: Option<crate::daemon_protocol::RunsIn>,
-    /// PRD #2662 M5c: the deck's daemon predates Substrate, so the form says
-    /// so where "Run in" would be ([`crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD`]).
-    too_old: bool,
-    /// PRD #2662 M5b: what an agent in Substrate does not get of the form's
-    /// directory, once the daemon has said
-    /// ([`crate::substrate::work::ProjectPreview::note`]). The first note
-    /// kept stays.
-    note: Option<String>,
-    /// PRD #2662 (e2efix review 1, finding 5): the daemon has answered the
-    /// newest options query. True when nothing was asked.
-    options_answered: bool,
-    /// The project preview behind [`Self::note`] has answered, failed or will
-    /// not be asked. True when nothing was asked.
-    note_answered: bool,
-    /// PRD #2662 (e2efix audit F4): the newest options query failed or timed
-    /// out, so where an agent from this form would run is not known.
-    failed: bool,
-    /// PRD #2662 (e2efix round 4, R3-1): some options query for this form
-    /// has answered, so [`Self::offered`], [`Self::setup`] and
-    /// [`Self::default`] say what the deck offers. False from the form's first
-    /// query until an answer arrives (a failure is not one), so the first read
-    /// still out, or failed, is never taken for a deck offering no Substrate.
-    /// True when nothing was asked. The desktop's `hasOptions`.
-    known: bool,
-}
-
-impl Default for FormOptions {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            offered: false,
-            setup: false,
-            default: None,
-            too_old: false,
-            note: None,
-            options_answered: true,
-            note_answered: true,
-            failed: false,
-            known: true,
-        }
-    }
-}
-
-impl FormOptions {
-    /// PRD #2662 M5c: the deck offers **Set up Substrate…** rather than
-    /// Substrate itself.
-    fn setup_offered(&self) -> bool {
-        !self.offered && self.setup
-    }
-}
-
-/// PRD #2662 (e2efix round 3): what a New agent form starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FormKind {
-    /// No mode: a plain agent, placed by the Run in row.
-    Plain,
-    /// A mode's agent (`schedule`, `dispatcher`, the schedule form): it runs
-    /// on the deck's machine.
-    Mode,
-    /// An orchestration: its roles are placed by their configuration.
-    Orchestration,
-}
-
-/// PRD #2662 (e2efix round 3): where the person asked the agent to run, kept
-/// apart from what the deck offers ([`FormOptions`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Requested {
-    /// Nobody chose: the deck's default.
-    Default,
-    /// Local, chosen on the row.
-    Local,
-    /// Substrate, chosen on the row or by the setup guide's Finish.
-    Substrate,
-}
-
-/// PRD #2662 (e2efix round 3): what the form's Run in row shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RunInRow {
-    Hidden,
-    /// `[Local] [Substrate]`, the deck offering Substrate.
-    Choice,
-    /// `[Local] [Set up Substrate…]`, a deck not set up.
-    Setup,
-    /// `[Local] [Substrate]` with Substrate asked for and not confirmed by
-    /// the deck's newest answer; the line under it says why nothing starts.
-    Asked,
-}
-
-/// PRD #2662 (e2efix round 3): whether the form may start its agent now, and
-/// with which `runs_in`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StartPlacement {
-    /// Start, naming this placement (`None`: an orchestration, whose roles are
-    /// placed by their configuration).
-    Go(Option<crate::daemon_protocol::RunsIn>),
-    /// Start nothing, for this reason.
-    Refused(&'static str),
-}
-
-/// PRD #2662 (e2efix round 3): the form's placement as [`decide_placement`]
-/// decides it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PlacementView {
-    row: RunInRow,
-    /// The chip the row shows chosen (Local when the row is hidden).
-    shown: crate::daemon_protocol::RunsIn,
-    /// A mode's agent runs here on a deck where Substrate is in play: the
-    /// form says so in place of Run in.
-    mode_runs_locally: bool,
-    start: StartPlacement,
-}
-
-impl PlacementView {
-    /// Where the agent the row shows would run: Substrate only while the row
-    /// offers it and shows it chosen.
-    fn effective(&self) -> crate::daemon_protocol::RunsIn {
-        if self.row == RunInRow::Choice {
-            self.shown
-        } else {
-            crate::daemon_protocol::RunsIn::Local
-        }
-    }
-}
-
-/// PRD #2662 (e2efix round 3): the one place a New agent form's placement is
-/// decided — what Run in shows, and whether and where a start goes — from
-/// what the form starts, what the person asked for and what the deck's newest
-/// options read says (`o`). Both doors (Enter and Submit) and the renderer
-/// read it, so the form never sends Local, or no placement, unless it shows
-/// Local, or the deck offers no Substrate and none was asked for. The desktop
-/// app's `decidePlacement` (`desktop/src/lib/newAgentPlacement.ts`) is the
-/// same table.
-fn decide_placement(kind: FormKind, requested: Requested, o: &FormOptions) -> PlacementView {
-    use crate::daemon_protocol::RunsIn;
-    let offered = o.offered;
-    let setup = o.setup_offered();
-    let confirmed = o.options_answered && !o.failed && offered;
-    match kind {
-        // A mode's agent runs on this machine whatever the deck offers. While
-        // nothing is known about the deck the form says so too: Substrate may
-        // be in play there (e2efix round 4, R3-1).
-        FormKind::Mode => PlacementView {
-            row: RunInRow::Hidden,
-            shown: RunsIn::Local,
-            mode_runs_locally: !o.known || offered || setup || requested == Requested::Substrate,
-            start: StartPlacement::Go(Some(RunsIn::Local)),
-        },
-        // Nothing is known about the deck yet: neither a plain agent nor an
-        // orchestration starts.
-        _ if !o.known => PlacementView {
-            row: RunInRow::Hidden,
-            shown: RunsIn::Local,
-            mode_runs_locally: false,
-            start: StartPlacement::Refused(if o.failed {
-                PLACEMENT_UNREAD
-            } else {
-                PLACEMENT_READING
-            }),
-        },
-        FormKind::Orchestration => PlacementView {
-            row: RunInRow::Hidden,
-            shown: RunsIn::Local,
-            mode_runs_locally: false,
-            start: StartPlacement::Go(None),
-        },
-        FormKind::Plain => {
-            let row = if requested == Requested::Substrate && !confirmed {
-                RunInRow::Asked
-            } else if offered {
-                RunInRow::Choice
-            } else if setup {
-                RunInRow::Setup
-            } else {
-                RunInRow::Hidden
-            };
-            let shown = match (row, requested) {
-                (RunInRow::Asked, _) => RunsIn::Substrate,
-                (RunInRow::Choice, Requested::Local) => RunsIn::Local,
-                (RunInRow::Choice, Requested::Substrate) => RunsIn::Substrate,
-                (RunInRow::Choice, Requested::Default) => o.default.unwrap_or(RunsIn::Local),
-                _ => RunsIn::Local,
-            };
-            let start = match requested {
-                Requested::Local => StartPlacement::Go(Some(RunsIn::Local)),
-                Requested::Substrate if confirmed => StartPlacement::Go(Some(RunsIn::Substrate)),
-                Requested::Substrate if o.failed => StartPlacement::Refused(SUBSTRATE_UNCONFIRMED),
-                Requested::Substrate if !o.options_answered => {
-                    StartPlacement::Refused(SUBSTRATE_CHECKING)
-                }
-                Requested::Substrate => StartPlacement::Refused(SUBSTRATE_NOT_OFFERED),
-                Requested::Default if o.failed => StartPlacement::Refused(PLACEMENT_UNREAD),
-                Requested::Default if !o.options_answered => {
-                    StartPlacement::Refused(PLACEMENT_READING)
-                }
-                Requested::Default => StartPlacement::Go(Some(shown)),
-            };
-            PlacementView {
-                row,
-                shown,
-                mode_runs_locally: false,
-                start,
-            }
-        }
-    }
-}
-
-/// The lock on a form's [`FormOptions`]. A writer that panicked left whole
-/// values behind (every write is a plain store), so a poisoned lock is read
-/// as it is.
-fn lock_form_options(
-    options: &std::sync::Mutex<FormOptions>,
-) -> std::sync::MutexGuard<'_, FormOptions> {
-    options
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// PRD #2662 (e2efix audit F4): the part of a [`NewPaneFormState`] its
-/// options query writes, held by the query's task.
-struct OptionsSlots {
-    options: Arc<std::sync::Mutex<FormOptions>>,
-}
-
-impl OptionsSlots {
-    fn of(form: &NewPaneFormState) -> Self {
-        Self {
-            options: Arc::clone(&form.options),
-        }
-    }
-
-    /// A new query: its generation, with both answers marked out.
-    fn begin(&self) -> u64 {
-        let mut o = lock_form_options(&self.options);
-        if o.generation == 0 {
-            // The form's first query: nothing is known about the deck yet.
-            o.known = false;
-        }
-        o.generation += 1;
-        o.options_answered = false;
-        o.note_answered = false;
-        o.failed = false;
-        o.generation
-    }
-
-    /// Apply query `generation`'s `outcome` unless a newer query started.
-    /// A failure changes nothing the form offers and marks the placement
-    /// unread. True when the project preview should be asked for next.
-    fn answer(&self, generation: u64, outcome: OptionsOutcome) -> bool {
-        self.answer_with(generation, outcome, || {})
-    }
-
-    /// [`Self::answer`], running `between` after the generation check and
-    /// before the answer is published. The two are under one lock, so a
-    /// [`Self::begin`] that `between` starts on another thread waits until
-    /// the answer is in, and then supersedes it (e2efix round 3, A2's
-    /// regression test drives exactly that).
-    fn answer_with(
-        &self,
-        generation: u64,
-        outcome: OptionsOutcome,
-        between: impl FnOnce(),
-    ) -> bool {
-        let mut o = lock_form_options(&self.options);
-        if o.generation != generation {
-            return false;
-        }
-        between();
-        let Some((answer, setup_answer, announced, predates)) = outcome else {
-            o.failed = true;
-            o.options_answered = true;
-            o.note_answered = true;
-            return false;
-        };
-        o.too_old = predates;
-        o.default = announced;
-        o.setup = setup_answer && !answer;
-        o.offered = answer;
-        o.options_answered = true;
-        o.known = true;
-        if !answer {
-            o.note_answered = true;
-        }
-        answer
-    }
-
-    /// The project preview of query `generation` answered with `text`.
-    fn noted(&self, generation: u64, text: Option<String>) {
-        let mut o = lock_form_options(&self.options);
-        if o.generation != generation {
-            return;
-        }
-        if o.note.is_none() {
-            o.note = text;
-        }
-        o.note_answered = true;
-    }
-}
-
-/// How long the form's note about the directory may take to arrive; the form
-/// works without it.
+/// How long the note may take to arrive: git may be slow in a big repository.
 const PROJECT_NOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// PRD #2662 (e2efix audit F4): what the New Agent form says when it refuses
-/// a start whose placement it does not know yet.
-const PLACEMENT_READING: &str = "Reading where this deck starts agents; try again in a moment.";
-const PLACEMENT_UNREAD: &str = "Could not read where this deck starts agents. Enter asks again.";
-/// PRD #2662 (e2efix round 3): what the form says under a Run in row that
-/// shows Substrate asked for (the guide's Finish, or the chip) while the
-/// deck's newest read has not confirmed it.
-const SUBSTRATE_CHECKING: &str =
-    "Checking that this deck runs agents in Substrate; try again in a moment.";
-const SUBSTRATE_UNCONFIRMED: &str =
-    "Could not confirm that this deck runs agents in Substrate. Enter asks again; ◀ chooses Local.";
-const SUBSTRATE_NOT_OFFERED: &str =
-    "This deck does not offer Substrate now. ◀ chooses Local to start this agent on this machine.";
-
-/// PRD #2662 (e2efix review 1, finding 5): how long the New Agent form's first
-/// frame waits for the daemon's options and project preview, so the form does
-/// not appear and then move under a click. A daemon that answers later adds
-/// its **Run in** row to a form already drawn.
-const FORM_LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(750);
 
 /// Issue #1540: the `Ctrl+n` form's Command pre-fill, read from the attached
 /// daemon when it keeps the deck's last command. Skips the daemon entirely when
@@ -13227,25 +12572,7 @@ fn record_candidate(command: &str) -> Option<String> {
 /// dashboard CARD, carrying its seed on `seed_prompt`; only the seed differs.
 /// (PRD #127 chose a card over a tab for the schedule options, and PRD #220 for
 /// the dispatcher: a single agent has nothing to put beside it.)
-#[cfg(test)]
 fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> NewPaneRequest {
-    build_new_pane_request_with(form, &form.options(), default_command)
-}
-
-/// [`build_new_pane_request`] with the placement decided from `options`, the
-/// snapshot the submit door checked ([`NewPaneFormState::placement_for_start`]),
-/// so the request carries the placement that was checked even when an answer
-/// lands in between (PRD #2662 e2efix round 3, A2).
-///
-/// PRD #2662 (e2efix round 3): every agent the form itself places names its
-/// placement, Local included — a plain agent where Run in says, an authoring
-/// agent on this machine. An orchestration names none: its roles are placed
-/// by their configuration.
-fn build_new_pane_request_with(
-    form: &NewPaneFormState,
-    options: &FormOptions,
-    default_command: &str,
-) -> NewPaneRequest {
     if let Some(builtin) = form.selected_builtin() {
         // PRD #170 M2.1: the seeded agent must be a real conversational agent
         // (it has to act on the seed prompt and call the `schedule add` /
@@ -13264,11 +12591,6 @@ fn build_new_pane_request_with(
             resolve_authoring_command(default_command)
         } else {
             form.command.clone()
-        };
-        let runs_in = match form.placement_in(options).start {
-            StartPlacement::Go(runs_in) => runs_in,
-            // Never sent by the doors; built with the placement the form shows.
-            StartPlacement::Refused(_) => Some(crate::daemon_protocol::RunsIn::Local),
         };
         let seed = match builtin {
             // PRD #220: a seeded single agent that knows the
@@ -13290,28 +12612,15 @@ fn build_new_pane_request_with(
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
-            // PRD #2662 (e2efix round 3, A1; round 4): where
-            // [`decide_placement`] puts a mode's agent — on this machine, as
-            // the form says where Run in would be.
-            runs_in,
         };
     }
-    let orchestration_config = form.selected_orchestration().cloned();
-    // The start [`decide_placement`] allows; a refused one is never sent by
-    // the doors, and is built here with the chip the form shows.
-    let view = form.placement_in(options);
-    let runs_in = match view.start {
-        StartPlacement::Go(runs_in) => runs_in,
-        StartPlacement::Refused(_) => orchestration_config.is_none().then_some(view.shown),
-    };
     NewPaneRequest {
         dir: form.dir.clone(),
         name: form.name.clone(),
         command: form.command.clone(),
-        orchestration_config,
+        orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
-        runs_in,
     }
 }
 
@@ -13395,12 +12704,6 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::Right | KeyCode::Char('l') if form.focused == FormField::Mode => {
             form.select_next_mode();
         }
-        // PRD #2662 M2: ◀/▶ flip "Run in" between Local and Substrate.
-        KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l')
-            if form.focused == FormField::RunIn =>
-        {
-            form.toggle_runs_in();
-        }
         KeyCode::Enter => match form.focused {
             FormField::Mode => {
                 form.focused = FormField::Name;
@@ -13411,7 +12714,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
             // PRD #106: when the Command field is hidden (orchestration
             // selected), pressing Enter on Name submits — there's no later
             // field to advance to.
-            FormField::Name | FormField::Command | FormField::RunIn => {
+            FormField::Name | FormField::Command => {
                 // A name a live orchestration already holds is REFUSED at
                 // submit — no SpawnPane, form stays open. Checked before
                 // building the request so a stale/resubmitted taken name
@@ -13420,17 +12723,10 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                 if form.name_collision() {
                     return Action::Continue;
                 }
-                // PRD #2662 (e2efix audit F4): no start that would run here
-                // while the deck's placement is unread.
-                // The request is built from the snapshot this check read
-                // (e2efix round 3, A2).
-                let Some(placement) = form.placement_for_start(ui.substrate.link.as_ref()) else {
-                    return Action::Continue;
-                };
                 // The blank-command -> `default_command` authoring default now
                 // lives in `build_new_pane_request`, so both this Enter door and
                 // the [Submit] button door apply it identically.
-                let req = build_new_pane_request_with(form, &placement, &default_command);
+                let req = build_new_pane_request(form, &default_command);
                 // PRD #196: capture the last-command candidate BEFORE dropping the
                 // form. Any non-empty form-submitted command records (authoring
                 // included); committed into `last_command` only on a successful spawn.
@@ -13453,7 +12749,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode | FormField::RunIn => unreachable!(),
+                FormField::Mode => unreachable!(),
             };
             field.pop();
         }
@@ -13465,7 +12761,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode | FormField::RunIn => unreachable!(),
+                FormField::Mode => unreachable!(),
             };
             field.push(c);
         }
@@ -13577,8 +12873,7 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::UpgradeAll
         || mode == UiMode::TrustPrompt
         || mode == UiMode::AntigravityNotice
-        // PRD #2662 (e2efix audit F4): and so does the Substrate form and its
-        // guide, which a New agent form waits under for its placement.
+        // PRD #2662: and so does the Substrate form.
         || mode == UiMode::SubstrateConnection
     {
         return None;
@@ -15535,8 +14830,7 @@ fn dispatch_action(
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
                             from_snapshot: false,
-                            // PRD #2662 M2: the form's "Run in" choice.
-                            runs_in: req.runs_in,
+                            runs_in: None,
                         },
                     ) {
                         Ok((new_id, resolved_name)) => {
@@ -15557,19 +14851,6 @@ fn dispatch_action(
                                 st.register_pane(new_id.clone());
                                 let learned_from =
                                     attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
-                                // PRD #2662 M2: the badge reads
-                                // `starting` until the daemon's first
-                                // placement notice says otherwise, unless
-                                // that notice already arrived.
-                                let in_substrate =
-                                    req.runs_in == Some(crate::daemon_protocol::RunsIn::Substrate);
-                                if in_substrate && let Some(agent_id) = new_agent_id.as_deref() {
-                                    st.seed_pane_placement(
-                                        &new_id,
-                                        agent_id,
-                                        crate::agent_pty::PlacementView::starting_in_substrate(),
-                                    );
-                                }
                                 st.insert_placeholder_session_learned(
                                     new_id.clone(),
                                     Some(dir_str.clone()),
@@ -15581,25 +14862,20 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            // PRD #2662 M2: a Substrate agent is not part of
-                            // the saved workspace, so a restart of this TUI
-                            // never starts it again on this machine.
-                            if req.runs_in != Some(crate::daemon_protocol::RunsIn::Substrate) {
-                                adopt_opened_plain_pane(
-                                    ui,
-                                    &new_id,
-                                    config::SavedPane {
-                                        dir: dir_str.clone(),
-                                        name: req.name.clone(),
-                                        command: req.command,
-                                        mode: None,
-                                        // PRD #89 M2b.2: capture is a later step
-                                        // (M2b.3); the schema field exists now so
-                                        // older/newer snapshots round-trip.
-                                        orchestration: None,
-                                    },
-                                );
-                            }
+                            adopt_opened_plain_pane(
+                                ui,
+                                &new_id,
+                                config::SavedPane {
+                                    dir: dir_str.clone(),
+                                    name: req.name.clone(),
+                                    command: req.command,
+                                    mode: None,
+                                    // PRD #89 M2b.2: capture is a later step
+                                    // (M2b.3); the schema field exists now so
+                                    // older/newer snapshots round-trip.
+                                    orchestration: None,
+                                },
+                            );
                             // PRD #196: this is a successful INTERACTIVE spawn
                             // (the orchestration path has its own branch above);
                             // the plain card was genuinely created, so commit the
@@ -15824,21 +15100,6 @@ fn dispatch_action(
                 form.resuggest_name_for_selection();
             }
         }
-        Action::FormSelectRunIn(choice) => {
-            if let Some(form) = ui.new_pane_form.as_mut()
-                && form.run_in_visible()
-            {
-                form.focused = FormField::RunIn;
-                let row = form.placement().row;
-                if row == RunInRow::Asked && choice == crate::daemon_protocol::RunsIn::Substrate {
-                    // PRD #2662 (e2efix round 3): Substrate asked for and not
-                    // confirmed: choosing it again asks the deck again.
-                    ask_new_agent_options(ui.substrate.link.as_ref(), form);
-                } else {
-                    form.choose_runs_in(choice);
-                }
-            }
-        }
         // [Submit] → spawn the pane from the form values (== Enter on the final
         // field). Reuses the SpawnPane arm so click and key spawn identically.
         Action::FormSubmit => {
@@ -15853,19 +15114,9 @@ fn dispatch_action(
             if collision {
                 return Flow::Continue;
             }
-            // PRD #2662 (e2efix audit F4): the Enter door's placement refusal,
-            // and the snapshot the request is built from (round 3, A2).
-            let placement = match ui.new_pane_form.as_mut() {
-                Some(form) => match form.placement_for_start(ui.substrate.link.as_ref()) {
-                    Some(placement) => Some(placement),
-                    None => return Flow::Continue,
-                },
-                None => None,
-            };
-            if let (Some(form), Some(placement)) = (ui.new_pane_form.take(), placement) {
+            if let Some(form) = ui.new_pane_form.take() {
                 ui.mode = UiMode::Normal;
-                let req =
-                    build_new_pane_request_with(&form, &placement, &ui.config.default_command);
+                let req = build_new_pane_request(&form, &ui.config.default_command);
                 // PRD #196: capture the last-command candidate (None only for an
                 // empty command); committed on a successful spawn below.
                 ui.pending_last_command = record_candidate(&req.command);
@@ -23411,21 +22662,12 @@ pub fn run_tui(
                             form_action = Some(Action::FormSelectMode(idx));
                         }
                         if form_action.is_none()
-                            && let Some(&(field, rect)) = ui
+                            && let Some(&(field, _)) = ui
                                 .form_field_rects
                                 .iter()
                                 .find(|(_, r)| point_in_rect(r, col, row))
                         {
-                            // PRD #2662 M2: a click on a "Run in" choice
-                            // selects it, as a Mode chip's does.
-                            let chip = ui.new_pane_form.as_ref().and_then(|form| {
-                                let (setup, announced) = form.run_in_chip_layout();
-                                run_in_choice_at(col.saturating_sub(rect.x), setup, announced)
-                            });
-                            form_action = Some(match (field, chip) {
-                                (FormField::RunIn, Some(choice)) => Action::FormSelectRunIn(choice),
-                                _ => Action::FormFocusField(field),
-                            });
+                            form_action = Some(Action::FormFocusField(field));
                         }
                         if let Some(action) = form_action
                             && is_down
@@ -31326,10 +30568,6 @@ fn render_dir_picker(
 /// Only the `has_mode_field` arm consults it: a collision requires a selected
 /// orchestration, and the arms below are reachable only from the mode-locked
 /// schedule form, which offers none.
-/// PRD #2662 M2: the New agent form's footer while "Run in" is focused.
-const RUN_IN_FOOTER_HINT: &str =
-    "  Tab: switch  \u{25c0}\u{25b6}: run in  Enter: submit  Esc: cancel";
-
 fn new_pane_form_footer_hint(
     has_mode_field: bool,
     name_submits: bool,
@@ -31761,77 +30999,11 @@ type FormClickTargets = (
     Vec<(Action, Rect)>,
 );
 
-/// PRD #2662 M2: the "Run in" row's label and choices, in the order the
-/// form draws them.
-const RUN_IN_LABEL: &str = "  Run in:  ";
-const RUN_IN_CHOICES: [crate::daemon_protocol::RunsIn; 2] = [
-    crate::daemon_protocol::RunsIn::Local,
-    crate::daemon_protocol::RunsIn::Substrate,
-];
-
-/// PRD #2662 M5c: the second chip on a deck that can run agents in
-/// Substrate but is not set up; Enter on it (or a click) opens the guide.
-const RUN_IN_SETUP_CHIP: &str = "Set up Substrate…";
-
-/// PRD #2662 M5c: the words beside the chip the deck's offer names as its
-/// default, as the desktop app shows them.
-const RUN_IN_DEFAULT_NOTE: &str = "(this deck's default)";
-
-/// PRD #2662 M2/M5c: the "Run in" row's chips in the order the form draws
-/// them, each with the choice it stands for and whether the deck's default
-/// note follows it. On a deck not set up the second chip is
-/// [`RUN_IN_SETUP_CHIP`], standing for [`crate::daemon_protocol::RunsIn::Substrate`]
-/// (the choice that opens the guide).
-fn run_in_chips(
-    setup: bool,
-    announced: Option<crate::daemon_protocol::RunsIn>,
-) -> Vec<(String, crate::daemon_protocol::RunsIn, bool)> {
-    RUN_IN_CHOICES
-        .into_iter()
-        .map(|choice| {
-            let label = if setup && choice == crate::daemon_protocol::RunsIn::Substrate {
-                RUN_IN_SETUP_CHIP.to_string()
-            } else {
-                choice.label().to_string()
-            };
-            (label, choice, !setup && announced == Some(choice))
-        })
-        .collect()
-}
-
-/// PRD #2662 M2: the "Run in" choice drawn `offset` columns into its row,
-/// if any, as [`render_new_pane_form`] lays [`run_in_chips`] out.
-fn run_in_choice_at(
-    offset: u16,
-    setup: bool,
-    announced: Option<crate::daemon_protocol::RunsIn>,
-) -> Option<crate::daemon_protocol::RunsIn> {
-    let mut x = RUN_IN_LABEL.len();
-    for (label, choice, noted) in run_in_chips(setup, announced) {
-        let width = label.chars().count() + 2;
-        if (x..x + width).contains(&usize::from(offset)) {
-            return Some(choice);
-        }
-        x += width + 1;
-        if noted {
-            x += RUN_IN_DEFAULT_NOTE.chars().count() + 1;
-        }
-    }
-    None
-}
-
 fn render_new_pane_form(
     frame: &mut Frame,
     area: Rect,
     form: &NewPaneFormState,
 ) -> FormClickTargets {
-    // PRD #2662 (e2efix review 1, finding 5): nothing is drawn, and nothing
-    // can be clicked, until the answers that change the form's rows are in or
-    // the wait is over.
-    if form.first_frame_waits() {
-        return FormClickTargets::default();
-    }
-    form.drawn.store(true, std::sync::atomic::Ordering::Release);
     // PRD #170 (unify): the Scheduled-Tasks manager's Add/Edit reuse this form
     // MODE-LOCKED to schedule authoring — hide the Mode cycler + the Name field
     // and retitle the modal. The unlocked `Ctrl+n` form (the common case) is
@@ -31868,33 +31040,6 @@ fn render_new_pane_form(
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
     let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
-    // PRD #2662 M2: the "Run in" row and its spacing row, while the deck offers
-    // Substrate for a plain agent.
-    let run_in_visible = form.run_in_visible();
-    let project_note = form.project_note();
-    let project_note = project_note.as_deref();
-    // PRD #2662 (e2efix review 1, finding 5): the note's row, reserved while
-    // the preview is out, and whether the note counts toward the width (only
-    // when it was known as the row was first drawn).
-    let note_row = form.note_row_shown();
-    if note_row {
-        let _ = form.note_row.set(project_note.is_some());
-    }
-    let note_widens = form.note_row.get() != Some(&false);
-    // PRD #2662 (e2efix round 3): a row showing Substrate asked for and not
-    // confirmed says why nothing starts, on a line of its own.
-    let view = form.placement();
-    let asked_line = match (view.row, view.start) {
-        (RunInRow::Asked, StartPlacement::Refused(why)) => Some(why),
-        _ => None,
-    };
-    let run_in_rows: u16 =
-        if run_in_visible { 2 } else { 0 } + u16::from(note_row) + u16::from(asked_line.is_some());
-    // PRD #2662 M5c: the old-daemon notice, wrapped to the form's width once
-    // that is known, with its spacing row.
-    // PRD #2662 (e2efix round 3, A1): or, for a mode that runs only here on a
-    // deck where Substrate is in play, that the agent runs on this machine.
-    let substrate_notice = form.substrate_notice().or_else(|| form.local_only_notice());
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -31938,22 +31083,17 @@ fn render_new_pane_form(
     // PRD #140 M4.0: the warning block widens the modal when its copy is wider
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
-    let note_w = project_note
-        .filter(|_| note_widens)
-        .map_or(0, |note| note.chars().count() as u16 + 2);
-    // PRD #2662 (e2efix audit F4): why a start was refused, with its spacing
-    // row, while it still holds.
-    let placement_line = form
-        .placement_unsettled()
-        .filter(|_| form.placement_refused && asked_line.is_none());
-    let placement_rows: u16 = if placement_line.is_some() { 2 } else { 0 };
-    let placement_w = placement_line
-        .or(asked_line)
-        .map_or(0, |line| line.chars().count() as u16 + 2);
+    // PRD #2662 M5b: what an agent on a cluster deck does not get of the
+    // directory, for a form that starts one there (a mode's agent is refused).
+    let project_note = form
+        .project_note
+        .get()
+        .filter(|_| form.selected_builtin().is_none());
+    let note_w = project_note.map_or(0, |note| note.chars().count() as u16 + 2);
+    let note_rows: u16 = if project_note.is_some() { 2 } else { 0 };
     let desired_w = chip_row_w
         .max(warning_w)
         .max(note_w)
-        .max(placement_w)
         .saturating_add(4)
         .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
@@ -31988,23 +31128,8 @@ fn render_new_pane_form(
     } else {
         mode_lines + 1
     };
-    let notice_lines: Vec<String> = substrate_notice
-        .map(|text| substrate_view::wrapped("  ", "  ", text, popup_width.saturating_sub(4).into()))
-        .unwrap_or_default();
-    let notice_rows: u16 = if notice_lines.is_empty() {
-        0
-    } else {
-        notice_lines.len() as u16 + 1
-    };
-    let desired_h = 9
-        + name_rows
-        + mode_extra
-        + cmd_rows
-        + run_in_rows
-        + notice_rows
-        + placement_rows
-        + schedule_rows
-        + warning_rows;
+    let desired_h =
+        9 + name_rows + mode_extra + cmd_rows + schedule_rows + note_rows + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
 
     frame.render_widget(Clear, popup_area);
@@ -32116,79 +31241,10 @@ fn render_new_pane_form(
             ),
         ]));
     }
-    // PRD #2662 M2: "Run in: [Local] [Substrate]", the choice reversed like the
-    // selected Mode chip. ◀/▶ on the focused row flip it.
-    let mut run_in_line_idx: Option<usize> = None;
-    if run_in_visible {
-        lines.push(Line::from(""));
-        run_in_line_idx = Some(lines.len());
-        let label_style = if form.focused == FormField::RunIn {
-            focused_label
-        } else {
-            unfocused_label
-        };
-        let mut spans = vec![Span::styled(RUN_IN_LABEL, label_style)];
-        // PRD #2662 M5c: on a deck not set up, the chosen chip is Local or
-        // Set up Substrate…; otherwise the person's choice, else the deck's
-        // default, which carries its note.
-        let (setup, announced) = form.run_in_chip_layout();
-        let chosen = if setup {
-            if form.setup_chip_chosen() {
-                crate::daemon_protocol::RunsIn::Substrate
-            } else {
-                crate::daemon_protocol::RunsIn::Local
-            }
-        } else {
-            form.chosen_runs_in()
-        };
-        for (i, (label, choice, noted)) in run_in_chips(setup, announced).into_iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::raw(" "));
-            }
-            let style = if choice == chosen {
-                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            } else {
-                text_primary()
-            };
-            spans.push(Span::styled(format!("[{label}]"), style));
-            if noted {
-                spans.push(Span::styled(format!(" {RUN_IN_DEFAULT_NOTE}"), text_dim()));
-            }
-        }
-        lines.push(Line::from(spans));
-        // PRD #2662 (e2efix round 3): Substrate asked for and not confirmed:
-        // why nothing starts, under the row.
-        if let Some(line) = asked_line {
-            lines.push(Line::styled(
-                format!("  {line}"),
-                Style::default().fg(Color::Yellow),
-            ));
-        }
-        // PRD #2662 M5b: what the agent does not get of this directory.
-        if let Some(note) = project_note {
-            let mut text = format!("  {note}");
-            if !note_widens && text.chars().count() > inner_width {
-                text = text.chars().take(inner_width.saturating_sub(1)).collect();
-                text.push('…');
-            }
-            lines.push(Line::styled(text, Style::default().fg(Color::Yellow)));
-        } else if note_row {
-            lines.push(Line::from(""));
-        }
-    }
-    // PRD #2662 M5c: on a deck whose daemon predates Substrate, the form says
-    // so where "Run in" would be.
-    if !notice_lines.is_empty() {
-        lines.push(Line::from(""));
-        for line in notice_lines {
-            lines.push(Line::styled(line, text_dim()));
-        }
-    }
-    // PRD #2662 (e2efix audit F4): why the start was refused.
-    if let Some(line) = placement_line {
+    if let Some(note) = project_note {
         lines.push(Line::from(""));
         lines.push(Line::styled(
-            format!("  {line}"),
+            format!("  {note}"),
             Style::default().fg(Color::Yellow),
         ));
     }
@@ -32222,18 +31278,12 @@ fn render_new_pane_form(
     // Issue #589: reuse the SAME `name_collision` that dropped `[Submit]` from
     // the action row above, so the footer and the button row can never disagree
     // about whether Enter is available.
-    let footer = if form.focused == FormField::RunIn && run_in_visible {
-        // PRD #2662 M2: on the "Run in" row ◀▶ choose where the agent runs and
-        // Enter submits (it is the last field).
-        RUN_IN_FOOTER_HINT
-    } else {
-        new_pane_form_footer_hint(
-            show_mode,
-            name_submits,
-            name_collision,
-            form.schedule_locked,
-        )
-    };
+    let footer = new_pane_form_footer_hint(
+        show_mode,
+        name_submits,
+        name_collision,
+        form.schedule_locked,
+    );
     lines.push(Line::styled(footer, text_primary()));
 
     // PRD #170: the locked schedule form retitles the modal by action; otherwise
@@ -32282,19 +31332,6 @@ fn render_new_pane_form(
             Rect {
                 x: row_x,
                 y: line_y(ni),
-                width: row_width,
-                height: 1,
-            },
-        ));
-    }
-    if let Some(ri) = run_in_line_idx
-        && line_y(ri) < inner_bottom
-    {
-        field_rects.push((
-            FormField::RunIn,
-            Rect {
-                x: row_x,
-                y: line_y(ri),
                 width: row_width,
                 height: 1,
             },
@@ -39848,7 +38885,6 @@ mod tests {
             // PRD #1885: approved, so the tab opens without the trust prompt.
             crate::project_trust::approve_orchestration_for_test(tmp.path(), &cfg(name));
             let req = NewPaneRequest {
-                runs_in: None,
                 dir: tmp.path().to_path_buf(),
                 name: name.to_string(),
                 command: String::new(),
@@ -52059,56 +51095,7 @@ mod tests {
         assert_eq!(f.focused, FormField::Command);
     }
 
-    /// PRD #2662 M2: while the deck offers Substrate, "Run in" is the last
-    /// field — Mode, Name, Command, Run in — and ◀/▶ on it flip the choice; a
-    /// mode hides it and sends the agent nowhere but here.
-    #[test]
-    fn run_in_row_follows_command_while_substrate_is_offered() {
-        let mut f = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        assert!(!f.run_in_visible(), "hidden until the daemon offers it");
-        f.focused = FormField::Command;
-        assert_eq!(f.next_field(), FormField::Mode);
-
-        f.set_options(|o| o.offered = true);
-        assert!(f.run_in_visible());
-        assert_eq!(f.next_field(), FormField::RunIn);
-        f.focused = FormField::RunIn;
-        assert_eq!(f.next_field(), FormField::Mode);
-        assert_eq!(f.prev_field(), FormField::Command);
-        f.focused = FormField::Mode;
-        assert_eq!(f.prev_field(), FormField::RunIn);
-
-        assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
-        f.toggle_runs_in();
-        assert_eq!(
-            f.effective_runs_in(),
-            crate::daemon_protocol::RunsIn::Substrate
-        );
-        let req = build_new_pane_request(&f, "");
-        assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Substrate));
-
-        // A mode (here `schedule`) runs its agent here: the row gives way to
-        // a line saying so (e2efix round 3, A1), and the start names Local.
-        assert_eq!(f.local_only_notice(), None);
-        f.select_next_mode();
-        assert!(!f.run_in_visible());
-        assert_eq!(
-            f.local_only_notice(),
-            Some(crate::daemon_protocol::MODE_RUNS_LOCALLY)
-        );
-        assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
-        assert_eq!(
-            build_new_pane_request(&f, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Local)
-        );
-    }
-
-    /// Scenario: The New agent form is open on a project with uncommitted changes, on a deck that offers Substrate. With Run in: Local chosen it says nothing about them; with Substrate chosen a line under Run in says that they stay on this machine, and it is not cut off; choosing a mode, which runs here, hides it.
+    /// Scenario: The New agent form is open on a project with uncommitted changes, on a deck installed in a cluster, which has answered that they stay on its machine. The form says so above its buttons, for a plain agent; with a mode chosen, whose agent such a deck refuses, it does not.
     #[spec::spec("substrate/work/004")]
     #[test]
     fn work_004_the_form_notes_what_an_agent_in_substrate_does_not_get() {
@@ -52119,8 +51106,6 @@ mod tests {
             "sh".into(),
             vec![],
         );
-        form.set_options(|o| o.offered = true);
-        form.set_options(|o| o.note = Some(note.to_string()));
         let render = |form: &NewPaneFormState| {
             buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
                 let area = frame.area();
@@ -52128,1226 +51113,25 @@ mod tests {
             }))
         };
         assert!(!render(&form).contains("Uncommitted"));
-        form.toggle_runs_in();
+        form.project_note.set(note.to_string()).unwrap();
         let text = render(&form);
-        let lines: Vec<&str> = text.lines().collect();
-        let at = lines.iter().position(|l| l.contains("Run in:")).unwrap();
-        assert!(lines[at + 1].contains(note), "{text}");
+        assert!(text.contains(note), "{text}");
         assert!(text.contains("Submit"), "the buttons still fit: {text}");
         form.select_next_mode();
         assert!(!render(&form).contains("Uncommitted"));
     }
 
-    /// The New agent form's text, and where its fields, chips and buttons can
-    /// be clicked.
-    type DrawnForm = (
-        String,
-        Vec<(FormField, Rect)>,
-        Vec<(usize, Rect)>,
-        Vec<Rect>,
-    );
-
-    /// The New agent form drawn at 80x24.
-    fn new_agent_form_at_80x24(form: &NewPaneFormState) -> DrawnForm {
-        let mut targets = None;
-        let text = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
-            let area = frame.area();
-            targets = Some(render_new_pane_form(frame, area, form));
-        }));
-        let (fields, chips, buttons) = targets.expect("rendered");
-        let buttons = buttons.into_iter().map(|(_, rect)| rect).collect();
-        (text, fields, chips, buttons)
-    }
-
-    /// PRD #2662 (e2efix review 1, finding 5): the form's first frame waits
-    /// for the daemon's options and project preview, so it does not appear
-    /// and then move under a click; the wait is bounded, and once the form is
-    /// drawn a later question does not hide it again.
+    /// PRD #2662: the Substrate form owns the keyboard: no global shortcut
+    /// opens another form, switches tabs or spawns behind it.
     #[test]
-    fn the_new_agent_forms_first_frame_waits_for_its_layout() {
-        let form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let asked = slots.begin();
-        let (text, fields, chips, buttons) = new_agent_form_at_80x24(&form);
-        assert!(!text.contains("New Agent"), "drawn while waiting:\n{text}");
-        assert!(fields.is_empty() && chips.is_empty() && buttons.is_empty());
-
-        assert!(slots.answer(asked, Some((true, false, None, false))));
-        let (text, ..) = new_agent_form_at_80x24(&form);
-        assert!(
-            !text.contains("New Agent"),
-            "the preview is still out:\n{text}"
-        );
-        slots.noted(asked, None);
-        let (text, _, _, buttons) = new_agent_form_at_80x24(&form);
-        assert!(
-            text.contains("New Agent") && text.contains("Run in:"),
-            "{text}"
-        );
-        assert!(!buttons.is_empty());
-
-        // Drawn once, it stays drawn while a later question is out.
-        slots.begin();
-        assert!(new_agent_form_at_80x24(&form).0.contains("New Agent"));
-
-        // A daemon that does not answer holds the form only for the wait.
-        let mut slow = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        OptionsSlots::of(&slow).begin();
-        slow.opened_at = std::time::Instant::now() - FORM_LAYOUT_WAIT;
-        assert!(new_agent_form_at_80x24(&slow).0.contains("New Agent"));
-    }
-
-    /// Scenario: On a deck set up for Substrate whose default is Substrate, the New agent form is drawn before the daemon's note about the project arrives. The note's row is already there, so when the note comes, longer than the form is wide, the form keeps its size and every field, chip and button stays where it was; a project with no note keeps the blank row.
-    #[test]
-    fn a_late_project_note_does_not_move_the_new_agent_form() {
-        let long = "No git commit in this directory: the agent starts in an empty folder";
-        for note in [Some(long), None] {
-            let form = NewPaneFormState::new(
-                PathBuf::from("/tmp/project"),
-                "name".into(),
-                "sh".into(),
-                vec![],
-            );
-            let slots = OptionsSlots::of(&form);
-            let asked = slots.begin();
-            assert!(slots.answer(
-                asked,
-                Some((
-                    true,
-                    false,
-                    Some(crate::daemon_protocol::RunsIn::Substrate),
-                    false
-                ))
-            ));
-            assert_eq!(
-                form.effective_runs_in(),
-                crate::daemon_protocol::RunsIn::Substrate
-            );
-            // Past the first-frame wait, as on a slow repository.
-            let mut form = form;
-            form.opened_at = std::time::Instant::now() - FORM_LAYOUT_WAIT;
-            let before = new_agent_form_at_80x24(&form);
-            assert!(before.0.contains("Run in:"), "{}", before.0);
-
-            slots.noted(asked, note.map(str::to_string));
-            let after = new_agent_form_at_80x24(&form);
-            assert_eq!(before.1, after.1, "fields moved:\n{}", after.0);
-            assert_eq!(before.2, after.2, "chips moved:\n{}", after.0);
-            assert_eq!(before.3, after.3, "buttons moved:\n{}", after.0);
-            assert_eq!(
-                before.0.lines().filter(|l| l.contains('│')).count(),
-                after.0.lines().filter(|l| l.contains('│')).count(),
-                "the form changed height:\n{}",
-                after.0
-            );
-            if note.is_some() {
-                assert!(after.0.contains("No git commit in this"), "{}", after.0);
-                assert!(
-                    after.0.contains('…'),
-                    "the late note is shortened:\n{}",
-                    after.0
-                );
-            }
-        }
-    }
-
-    /// PRD #2662 (e2efix audit F4, round 3): after the guide's Finish, the
-    /// form has Substrate asked for and asks the deck again. While that read
-    /// is out, and after it fails, Run in shows Substrate asked for and
-    /// nothing starts; ◀ is the explicit choice of Local, which starts here.
-    #[test]
-    fn a_failed_read_after_finish_keeps_substrate_chosen() {
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let first = slots.begin();
-        slots.answer(first, Some((false, true, None, false)));
-        assert!(form.setup_offered(), "a deck not set up offers the guide");
-
-        // What `leave_guide(.., true)` does: Substrate asked for, read again.
-        form.choose_runs_in(crate::daemon_protocol::RunsIn::Substrate);
-        let refresh = slots.begin();
-        assert_eq!(form.placement().row, RunInRow::Asked);
-        assert_eq!(form.placement_unsettled(), Some(SUBSTRATE_CHECKING));
-
-        assert!(!slots.answer(refresh, None));
-        assert_eq!(form.placement().row, RunInRow::Asked);
-        assert_eq!(form.placement_unsettled(), Some(SUBSTRATE_UNCONFIRMED));
-        assert_eq!(
-            build_new_pane_request(&form, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Substrate),
-            "the failed read switched the start to Local"
-        );
-        let shown = new_agent_form_at_80x24(&form).0;
-        assert!(
-            shown.contains("Could not confirm that this deck"),
-            "{shown}"
-        );
-        form.toggle_runs_in();
-        assert_eq!(form.requested(), Requested::Local);
-        assert_eq!(form.placement_unsettled(), None);
-        assert_eq!(
-            build_new_pane_request(&form, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Local)
-        );
-    }
-
-    /// PRD #2662 (e2efix audit F4): of two reads in flight, only the newer
-    /// one changes the form, whichever answers first.
-    #[test]
-    fn only_the_newest_options_read_changes_the_form() {
-        let substrate = Some((
-            true,
-            false,
-            Some(crate::daemon_protocol::RunsIn::Substrate),
-            false,
-        ));
-        let not_set_up = Some((false, true, None, false));
-        for older_answers_last in [true, false] {
-            let form = NewPaneFormState::new(
-                PathBuf::from("/tmp/project"),
-                "name".into(),
-                "sh".into(),
-                vec![],
-            );
-            let slots = OptionsSlots::of(&form);
-            let older = slots.begin();
-            let newer = slots.begin();
-            if older_answers_last {
-                assert!(slots.answer(newer, substrate));
-                assert!(!slots.answer(older, not_set_up));
-            } else {
-                assert!(!slots.answer(older, not_set_up));
-                assert_eq!(
-                    form.placement_unsettled(),
-                    Some(PLACEMENT_READING),
-                    "the older answer released the newer read"
-                );
-                assert!(slots.answer(newer, substrate));
-            }
-            assert!(form.substrate_offered() && !form.setup_offered());
-            slots.noted(older, Some("from the older read".into()));
-            assert!(form.options().note.is_none());
-            slots.noted(newer, None);
-            assert_eq!(
-                form.effective_runs_in(),
-                crate::daemon_protocol::RunsIn::Substrate
-            );
-        }
-    }
-
-    /// Scenario: A New agent form whose deck has not yet said where it starts agents, or whose read failed, refuses Enter on a plain agent that would run on this machine and says why under the form; once the deck answers, Enter starts the agent.
-    #[test]
-    fn a_start_naming_no_placement_waits_for_the_deck() {
-        use std::sync::atomic::Ordering::Release;
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        for fails in [false, true] {
-            let mut ui = default_ui();
-            ui.mode = UiMode::NewPaneForm;
-            let form = NewPaneFormState::new(
-                PathBuf::from("/tmp/project"),
-                "name".into(),
-                "sh".into(),
-                vec![],
-            );
-            let slots = OptionsSlots::of(&form);
-            let asked = slots.begin();
-            if fails {
-                slots.answer(asked, None);
-            }
-            form.drawn.store(true, Release);
-            ui.new_pane_form = Some(form);
-            ui.new_pane_form.as_mut().unwrap().focused = FormField::Command;
-            assert!(matches!(
-                handle_new_pane_form_key(enter, &mut ui),
-                Action::Continue
-            ));
-            let form = ui.new_pane_form.as_ref().expect("the form stays open");
-            let why = if fails {
-                PLACEMENT_UNREAD
-            } else {
-                PLACEMENT_READING
-            };
-            assert!(new_agent_form_at_80x24(form).0.contains(why));
-
-            // The deck answers: nothing offered, so this machine it is.
-            let asked = if fails { slots.begin() } else { asked };
-            slots.answer(asked, Some((false, false, None, false)));
-            assert!(
-                !new_agent_form_at_80x24(ui.new_pane_form.as_ref().unwrap())
-                    .0
-                    .contains("where this deck starts agents")
-            );
-            match handle_new_pane_form_key(enter, &mut ui) {
-                Action::SpawnPane(req) => {
-                    assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Local))
-                }
-                other => panic!("expected SpawnPane, got {other:?}"),
-            }
-        }
-    }
-
-    /// Scenario: On a deck whose default is Substrate, the New agent form shows Run in with Substrate chosen. Moving the Mode row to schedule with the arrow keys, or clicking the dispatcher chip, replaces Run in with "Runs on this machine: this kind of agent does not run in Substrate.", and Enter starts the authoring agent with Local named; back on No mode, Run in returns with Substrate still chosen.
-    #[spec("substrate/placement/014")]
-    #[test]
-    fn placement_014_a_mode_that_runs_here_says_so_on_a_substrate_deck() {
-        let substrate = Some((
-            true,
-            false,
-            Some(crate::daemon_protocol::RunsIn::Substrate),
-            false,
-        ));
-        let mut ui = default_ui();
-        ui.mode = UiMode::NewPaneForm;
-        let form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let asked = slots.begin();
-        assert!(slots.answer(asked, substrate));
-        slots.noted(asked, None);
-        form.drawn.store(true, std::sync::atomic::Ordering::Release);
-        ui.new_pane_form = Some(form);
-        let text = |ui: &UiState| new_agent_form_at_80x24(ui.new_pane_form.as_ref().unwrap()).0;
-        let before = text(&ui);
-        assert!(before.contains("Run in:"), "{before}");
-        assert!(!before.contains("Runs on this machine"), "{before}");
-
-        // Keyboard: ▶ on the Mode row reaches schedule.
-        ui.new_pane_form.as_mut().unwrap().focused = FormField::Mode;
-        let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
-        handle_new_pane_form_key(right, &mut ui);
-        let form = ui.new_pane_form.as_ref().unwrap();
-        assert_eq!(form.selected_builtin(), Some(BuiltinOption::Schedule));
-        let shown = text(&ui);
-        assert!(!shown.contains("Run in:"), "{shown}");
-        assert!(
-            shown.contains("Runs on this machine: this kind of agent does"),
-            "{shown}"
-        );
-        let req = build_new_pane_request(form, "claude");
-        assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Local));
-
-        // Click: the dispatcher chip.
-        let dispatcher = ui.new_pane_form.as_ref().unwrap().dispatcher_index();
-        let pc = Arc::new(CapturingPaneController::new());
-        let mut tm = TabManager::new(pc.clone());
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let _ = dispatch_action(
-            Action::FormSelectMode(dispatcher),
-            &mut ui,
-            pc.as_ref(),
-            &state,
-            &mut tm,
-            &AppState::default(),
-            &[],
-            None,
-            Rect::new(0, 0, 200, 50),
-        );
-        let form = ui.new_pane_form.as_ref().unwrap();
-        assert_eq!(form.selected_builtin(), Some(BuiltinOption::Dispatcher));
-        assert!(text(&ui).contains("Runs on this machine"));
-
-        // Back on No mode (◀ twice), Run in returns with Substrate chosen.
-        let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
-        handle_new_pane_form_key(left, &mut ui);
-        handle_new_pane_form_key(left, &mut ui);
-        let form = ui.new_pane_form.as_ref().unwrap();
-        assert_eq!(form.selection_index, 0);
-        let shown = text(&ui);
-        assert!(shown.contains("Run in:"), "{shown}");
-        assert!(!shown.contains("Runs on this machine"), "{shown}");
-        assert_eq!(
-            build_new_pane_request(form, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Substrate)
-        );
-
-        // ▶ twice to dispatcher again, and Enter starts it here.
-        handle_new_pane_form_key(right, &mut ui);
-        handle_new_pane_form_key(right, &mut ui);
-        ui.new_pane_form.as_mut().unwrap().focused = FormField::Command;
-        match handle_new_pane_form_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut ui) {
-            Action::SpawnPane(req) => {
-                assert!(req.authoring_kind.is_some());
-                assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Local));
-            }
-            other => panic!("expected SpawnPane, got {other:?}"),
-        }
-    }
-
-    /// Scenario: After the Set up Substrate guide's Finish the form has Substrate chosen, and the deck's options cannot be read again. Choosing schedule shows "Runs on this machine…" in place of Run in and its start names Local; the schedule form opened from the Schedules manager on a deck that offers Substrate says the same.
-    #[spec("substrate/placement/015")]
-    #[test]
-    fn placement_015_a_mode_that_runs_here_says_so_after_finish() {
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let first = slots.begin();
-        slots.answer(first, Some((false, true, None, false)));
-        // What `leave_guide(.., true)` does, then its read fails.
-        form.choose_runs_in(crate::daemon_protocol::RunsIn::Substrate);
-        let refresh = slots.begin();
-        assert!(!slots.answer(refresh, None));
-        assert_eq!(form.local_only_notice(), None);
-
-        form.select_next_mode();
-        assert_eq!(form.selected_builtin(), Some(BuiltinOption::Schedule));
-        let shown = new_agent_form_at_80x24(&form).0;
-        assert!(shown.contains("Runs on this machine"), "{shown}");
-        assert!(!shown.contains("Run in:"), "{shown}");
-        assert_eq!(
-            build_new_pane_request(&form, "claude").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Local)
-        );
-
-        let locked = NewPaneFormState::new_schedule_locked(
-            PathBuf::from("/tmp/project"),
-            "claude".into(),
-            None,
-        );
-        assert_eq!(locked.local_only_notice(), None);
-        locked.set_options(|o| o.offered = true);
-        let shown = new_agent_form_at_80x24(&locked).0;
-        assert!(shown.contains("Runs on this machine"), "{shown}");
-        assert_eq!(
-            build_new_pane_request(&locked, "claude").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Local)
-        );
-    }
-
-    /// PRD #2662 (e2efix round 3): every combination of what the form starts,
-    /// what the person asked for and what the deck's newest read says. The
-    /// form never starts with Local, or with no placement, unless it shows
-    /// Local or no Substrate is in play; it starts in Substrate only while the
-    /// row offers Substrate and shows it chosen; and a plain agent's Substrate
-    /// request is never turned into Local.
-    #[test]
-    fn decide_placement_never_sends_local_unless_the_form_shows_it() {
-        use crate::daemon_protocol::RunsIn;
-        let offers: [(bool, bool, Option<RunsIn>); 5] = [
-            (true, false, None),
-            (true, false, Some(RunsIn::Local)),
-            (true, false, Some(RunsIn::Substrate)),
-            (false, true, None),
-            (false, false, None),
-        ];
-        // (answered, failed): read answered, read out, read failed.
-        let reads = [(true, false), (false, false), (true, true)];
-        let mut cases = 0;
-        for kind in [FormKind::Plain, FormKind::Mode, FormKind::Orchestration] {
-            for requested in [Requested::Default, Requested::Local, Requested::Substrate] {
-                for (offered, setup, default) in offers {
-                    for (answered, failed) in reads {
-                        for known in [true, false] {
-                            cases += 1;
-                            let o = FormOptions {
-                                offered,
-                                setup,
-                                default,
-                                options_answered: answered,
-                                failed,
-                                known,
-                                ..FormOptions::default()
-                            };
-                            let view = decide_placement(kind, requested, &o);
-                            let case = format!("{kind:?} {requested:?} {o:?} -> {view:?}");
-                            let in_play = offered || setup || requested == Requested::Substrate;
-                            if !known {
-                                // Nothing is known about the deck (e2efix round 4,
-                                // R3-1): a mode's agent starts here and the form
-                                // says so; nothing else starts.
-                                if kind == FormKind::Mode {
-                                    assert_eq!(
-                                        view.start,
-                                        StartPlacement::Go(Some(RunsIn::Local)),
-                                        "{case}"
-                                    );
-                                    assert!(view.mode_runs_locally, "{case}");
-                                } else {
-                                    assert!(
-                                        matches!(view.start, StartPlacement::Refused(_)),
-                                        "{case}"
-                                    );
-                                }
-                                continue;
-                            }
-                            match view.start {
-                                StartPlacement::Go(None) => {
-                                    assert_eq!(kind, FormKind::Orchestration, "{case}")
-                                }
-                                StartPlacement::Go(Some(RunsIn::Local)) => {
-                                    // A mode's agent runs here whatever was asked,
-                                    // and says so; a plain agent's request is kept.
-                                    if kind == FormKind::Plain {
-                                        assert_ne!(requested, Requested::Substrate, "{case}");
-                                    }
-                                    let shows_local = match kind {
-                                        FormKind::Plain => {
-                                            (matches!(view.row, RunInRow::Choice | RunInRow::Setup)
-                                                && view.shown == RunsIn::Local)
-                                                || (view.row == RunInRow::Hidden && !in_play)
-                                        }
-                                        FormKind::Mode => view.mode_runs_locally || !in_play,
-                                        FormKind::Orchestration => false,
-                                    };
-                                    assert!(shows_local, "{case}");
-                                }
-                                StartPlacement::Go(Some(RunsIn::Substrate)) => {
-                                    assert_eq!(kind, FormKind::Plain, "{case}");
-                                    assert_eq!(view.row, RunInRow::Choice, "{case}");
-                                    assert_eq!(view.shown, RunsIn::Substrate, "{case}");
-                                    assert!(answered && !failed && offered, "{case}");
-                                }
-                                StartPlacement::Refused(_) => {
-                                    assert_eq!(kind, FormKind::Plain, "{case}");
-                                    assert_ne!(requested, Requested::Local, "{case}");
-                                    assert!(
-                                        !answered
-                                            || failed
-                                            || (requested == Requested::Substrate && !offered),
-                                        "{case}"
-                                    );
-                                }
-                            }
-                            if kind == FormKind::Plain && requested == Requested::Substrate {
-                                assert!(
-                                    matches!(view.row, RunInRow::Choice | RunInRow::Asked)
-                                        && view.shown == RunsIn::Substrate,
-                                    "a Substrate request is always shown: {case}"
-                                );
-                            }
-                            if kind == FormKind::Plain
-                                && requested == Requested::Default
-                                && !answered
-                            {
-                                assert_eq!(
-                                    view.start,
-                                    StartPlacement::Refused(PLACEMENT_READING),
-                                    "{case}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(cases, 3 * 3 * 5 * 3 * 2);
-    }
-
-    /// PRD #2662 (e2efix round 4), CLAUDE.md rule 22: the TUI's
-    /// [`decide_placement`] and the desktop app's `decidePlacement` are one
-    /// table. `desktop/src/lib/newAgentPlacement.table.json` holds every input
-    /// the desktop's table test enumerates (which checks it against
-    /// `decidePlacement`) and the decision for it; here every row goes through
-    /// `decide_placement` and must come out the same: row, chip shown, the
-    /// "Runs on this machine" line, and the start or the refusal.
-    #[test]
-    fn decide_placement_agrees_with_the_desktop_table() {
-        use crate::daemon_protocol::RunsIn;
-        let table: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/desktop/src/lib/newAgentPlacement.table.json"
-        )))
-        .expect("the shared placement table parses");
-        let run_in = |v: &serde_json::Value| match v.as_str() {
-            Some("local") => Some(RunsIn::Local),
-            Some("substrate") => Some(RunsIn::Substrate),
-            None => None,
-            other => panic!("not a placement: {other:?}"),
-        };
-        let mut inputs = std::collections::BTreeSet::new();
-        for row in &table {
-            let field = |name: &str| {
-                row[name]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{name}: {row}"))
-            };
-            let kind = match field("kind") {
-                "plain" => FormKind::Plain,
-                "mode" => FormKind::Mode,
-                "orchestration" => FormKind::Orchestration,
-                other => panic!("{other}"),
-            };
-            let requested = match field("requested") {
-                "default" => Requested::Default,
-                "local" => Requested::Local,
-                "substrate" => Requested::Substrate,
-                other => panic!("{other}"),
-            };
-            let (options_answered, failed) = match field("read") {
-                "pending" => (false, false),
-                "answered" => (true, false),
-                "failed" => (true, true),
-                other => panic!("{other}"),
-            };
-            let (offered, setup) = match field("offer") {
-                "offered" => (true, false),
-                "setup" => (false, true),
-                "none" => (false, false),
-                other => panic!("{other}"),
-            };
-            let known = row["hasOptions"].as_bool().expect("hasOptions");
-            let o = FormOptions {
-                offered,
-                setup,
-                default: run_in(&row["defaultRunsIn"]),
-                options_answered,
-                failed,
-                known,
-                ..FormOptions::default()
-            };
-            let view = decide_placement(kind, requested, &o);
-            let row_name = match view.row {
-                RunInRow::Hidden => "hidden",
-                RunInRow::Choice => "choice",
-                RunInRow::Setup => "setup",
-                RunInRow::Asked => "asked",
-            };
-            let start = match view.start {
-                StartPlacement::Go(None) => "none".to_string(),
-                StartPlacement::Go(Some(RunsIn::Local)) => "local".to_string(),
-                StartPlacement::Go(Some(RunsIn::Substrate)) => "substrate".to_string(),
-                StartPlacement::Refused(why) => format!(
-                    "refused:{}",
-                    match why {
-                        PLACEMENT_READING => "options-pending",
-                        PLACEMENT_UNREAD => "options-unread",
-                        SUBSTRATE_CHECKING => "substrate-pending",
-                        SUBSTRATE_UNCONFIRMED => "substrate-unverified",
-                        SUBSTRATE_NOT_OFFERED => "substrate-not-offered",
-                        other => panic!("an unknown refusal: {other}"),
-                    }
-                ),
-            };
-            let tui = serde_json::json!({
-                "row": row_name,
-                "shown": match view.shown { RunsIn::Local => "local", RunsIn::Substrate => "substrate" },
-                "modeRunsLocally": view.mode_runs_locally,
-                "start": start,
-            });
-            let desktop = serde_json::json!({
-                "row": row["row"],
-                "shown": row["shown"],
-                "modeRunsLocally": row["modeRunsLocally"],
-                "start": row["start"],
-            });
-            assert_eq!(tui, desktop, "the clients disagree on {row}");
-            inputs.insert(format!(
-                "{kind:?} {requested:?} {options_answered} {failed} {offered} {setup} {:?} {known}",
-                o.default
-            ));
-        }
-        // Every input the TUI's own table test enumerates, each once.
-        assert_eq!(table.len(), 3 * 3 * 3 * 2 * 5);
-        assert_eq!(inputs.len(), table.len());
-    }
-
-    /// Scenario: Open the schedule form from the Schedules manager, and the New agent form with schedule chosen, while the deck's first read of its options is still out, and again after that read failed. Each time the form says "Runs on this machine…" where Run in would be, and both Enter and the Submit button start the authoring agent naming Local.
-    #[spec("substrate/placement/019")]
-    #[test]
-    fn placement_019_a_mode_on_an_unread_deck_says_it_runs_here() {
-        let schedule_form = |locked: bool| {
-            if locked {
-                NewPaneFormState::new_schedule_locked(
-                    PathBuf::from("/tmp/project"),
-                    "claude".into(),
-                    None,
-                )
-            } else {
-                // The ordinary form with `schedule` chosen on its Mode row.
-                let mut form = NewPaneFormState::new(
-                    PathBuf::from("/tmp/project"),
-                    "name".into(),
-                    "claude".into(),
-                    vec![],
-                );
-                form.select_next_mode();
-                assert_eq!(form.selected_builtin(), Some(BuiltinOption::Schedule));
-                form
-            }
-        };
-        for (locked, fails) in [(true, false), (true, true), (false, false), (false, true)] {
-            let fails = (locked, fails);
-            let form = schedule_form(fails.0);
-            let slots = OptionsSlots::of(&form);
-            let first = slots.begin();
-            if fails.1 {
-                assert!(!slots.answer(first, None));
-            }
-            form.drawn.store(true, std::sync::atomic::Ordering::Release);
-            let shown = new_agent_form_at_80x24(&form).0;
-            assert!(
-                shown.contains("Runs on this machine: this kind of agent does"),
-                "(locked, failed)={fails:?}: {shown}"
-            );
-            assert!(
-                !shown.contains("Run in:"),
-                "(locked, failed)={fails:?}: {shown}"
-            );
-
-            // Enter on the last field.
-            let mut ui = default_ui();
-            ui.mode = UiMode::NewPaneForm;
-            let mut enter_form = schedule_form(fails.0);
-            enter_form.options = Arc::clone(&form.options);
-            enter_form
-                .drawn
-                .store(true, std::sync::atomic::Ordering::Release);
-            enter_form.focused = FormField::Command;
-            ui.new_pane_form = Some(enter_form);
-            match handle_new_pane_form_key(
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                &mut ui,
-            ) {
-                Action::SpawnPane(req) => {
-                    assert!(req.authoring_kind.is_some(), "(locked, failed)={fails:?}");
-                    assert_eq!(
-                        req.runs_in,
-                        Some(crate::daemon_protocol::RunsIn::Local),
-                        "(locked, failed)={fails:?}"
-                    );
-                }
-                other => panic!("(locked, failed)={fails:?}: expected SpawnPane, got {other:?}"),
-            }
-
-            // The [Submit] button.
-            let mut ui = default_ui();
-            ui.mode = UiMode::NewPaneForm;
-            ui.new_pane_form = Some(form);
-            let pc = Arc::new(CapturingPaneController::new());
-            let mut tm = TabManager::new(pc.clone());
-            let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-            let _ = dispatch_action(
-                Action::FormSubmit,
-                &mut ui,
-                pc.as_ref(),
-                &state,
-                &mut tm,
-                &AppState::default(),
-                &[],
-                None,
-                Rect::new(0, 0, 200, 50),
-            );
-            assert!(
-                ui.new_pane_form.is_none(),
-                "(locked, failed)={fails:?}: the form started"
-            );
-            assert_eq!(
-                *pc.spawn_runs_in.lock().unwrap(),
-                vec![Some(crate::daemon_protocol::RunsIn::Local)],
-                "(locked, failed)={fails:?}"
-            );
-        }
-    }
-
-    /// Scenario: Finish the Set up Substrate guide; the deck's next read answers, but no longer offers Substrate. Run in keeps Substrate asked for and says the deck does not offer it; Enter starts nothing; ◀ chooses Local, and Enter then starts the agent here, naming Local. (Review round 2, R2-4.)
-    #[spec("substrate/placement/016")]
-    #[test]
-    fn placement_016_a_refresh_without_substrate_after_finish_does_not_start_here() {
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        let mut ui = default_ui();
-        ui.mode = UiMode::NewPaneForm;
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let first = slots.begin();
-        slots.answer(first, Some((false, true, None, false)));
-        form.choose_runs_in(crate::daemon_protocol::RunsIn::Substrate);
-        let refresh = slots.begin();
-        assert!(!slots.answer(refresh, Some((false, true, None, false))));
-        form.drawn.store(true, std::sync::atomic::Ordering::Release);
-        form.focused = FormField::RunIn;
-        ui.new_pane_form = Some(form);
-
-        assert!(matches!(
-            handle_new_pane_form_key(enter, &mut ui),
-            Action::Continue
-        ));
-        let form = ui.new_pane_form.as_ref().expect("the form stays open");
-        assert_eq!(form.placement().row, RunInRow::Asked);
-        let shown = new_agent_form_at_80x24(form).0;
-        assert!(
-            shown.contains("This deck does not offer Substrate now"),
-            "{shown}"
-        );
-
-        handle_new_pane_form_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &mut ui);
-        match handle_new_pane_form_key(enter, &mut ui) {
-            Action::SpawnPane(req) => {
-                assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Local))
-            }
-            other => panic!("expected SpawnPane, got {other:?}"),
-        }
-    }
-
-    /// Scenario: On a deck whose options were read, open the Set up Substrate guide and leave it without Finish; the read that follows fails. Enter on the form starts nothing and says the deck's placement could not be read, and asks again; once the deck answers, Enter starts the agent where Run in shows. (Review round 2, R2-1.)
-    #[spec("substrate/placement/017")]
-    #[test]
-    fn placement_017_a_failed_read_after_leaving_the_guide_starts_nothing() {
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        let mut ui = default_ui();
-        ui.mode = UiMode::NewPaneForm;
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let first = slots.begin();
-        slots.answer(first, Some((false, true, None, false)));
-        assert_eq!(
-            form.placement().start,
-            StartPlacement::Go(Some(crate::daemon_protocol::RunsIn::Local))
-        );
-        // Leave: the deck is asked again (a Substrate default may have been
-        // saved), and that read fails.
-        let refresh = slots.begin();
-        assert!(!slots.answer(refresh, None));
-        form.drawn.store(true, std::sync::atomic::Ordering::Release);
-        form.focused = FormField::Command;
-        ui.new_pane_form = Some(form);
-        assert!(matches!(
-            handle_new_pane_form_key(enter, &mut ui),
-            Action::Continue
-        ));
-        let form = ui.new_pane_form.as_ref().unwrap();
-        assert!(new_agent_form_at_80x24(form).0.contains(PLACEMENT_UNREAD));
-
-        // The saved default was Substrate, and the next read says so.
-        let again = slots.begin();
-        assert!(slots.answer(
-            again,
-            Some((
-                true,
-                false,
-                Some(crate::daemon_protocol::RunsIn::Substrate),
-                false
-            ))
-        ));
-        match handle_new_pane_form_key(enter, &mut ui) {
-            Action::SpawnPane(req) => {
-                assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Substrate))
-            }
-            other => panic!("expected SpawnPane, got {other:?}"),
-        }
-    }
-
-    /// Scenario: Finish the guide (read B goes out) while an earlier read A is still out, then open the guide again and leave it (read C). A answers last with no Substrate and B with Substrate; only C's answer counts, and until it comes Run in shows Substrate asked for and nothing starts. C confirms Substrate and the start names Substrate. (Review round 2, R2-2 and R2-3.)
-    #[spec("substrate/placement/018")]
-    #[test]
-    fn placement_018_only_the_newest_read_settles_a_finish() {
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let not_set_up = Some((false, true, None, false));
-        let substrate = Some((
-            true,
-            false,
-            Some(crate::daemon_protocol::RunsIn::Local),
-            false,
-        ));
-        // The form's first read: the deck offers Set up Substrate…, which
-        // is how the guide is reached (e2efix round 4: before any answer the
-        // deck is unread, not a deck to set up).
-        let first = slots.begin();
-        assert!(!slots.answer(first, not_set_up));
-        let a = slots.begin();
-        // Finish: Substrate asked for, read B.
-        form.choose_runs_in(crate::daemon_protocol::RunsIn::Substrate);
-        let b = slots.begin();
-        // The guide again, left: read C; the request is the form's, so it stays.
-        let c = slots.begin();
-        assert!(!slots.answer(b, substrate));
-        assert!(!slots.answer(a, not_set_up));
-        assert_eq!(form.requested(), Requested::Substrate);
-        assert_eq!(form.placement().row, RunInRow::Asked);
-        assert_eq!(form.placement_unsettled(), Some(SUBSTRATE_CHECKING));
-        assert!(slots.answer(c, substrate));
-        assert_eq!(form.placement().row, RunInRow::Choice);
-        assert_eq!(
-            form.placement().start,
-            StartPlacement::Go(Some(crate::daemon_protocol::RunsIn::Substrate))
-        );
-        assert_eq!(
-            build_new_pane_request(&form, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Substrate)
-        );
-        // Not the deck's default (Local): the person asked for Substrate.
-    }
-
-    /// PRD #2662 (e2efix round 3, A2): an answer whose generation check has
-    /// passed when a newer query begins on another thread does not publish
-    /// over it. The newer `begin` waits for the answer to land and then
-    /// supersedes it, so the form is left reading, not answered with the
-    /// older placement. Before the lock, `begin` ran between the check and the
-    /// stores and the older answer marked the newer query answered.
-    #[test]
-    fn a_read_superseded_while_its_answer_publishes_leaves_the_newer_read_out() {
-        let form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let slots = OptionsSlots::of(&form);
-        let older = slots.begin();
-        let newer_slots = OptionsSlots::of(&form);
-        let (began_tx, began_rx) = std::sync::mpsc::channel();
-        let (beginning_tx, beginning_rx) = std::sync::mpsc::channel();
-        let mut superseding = None;
-        let published = slots.answer_with(older, Some((false, false, None, false)), || {
-            // A newer read begins on the UI thread while this answer is
-            // between its check and its publication.
-            superseding = Some(std::thread::spawn(move || {
-                beginning_tx.send(()).unwrap();
-                let generation = newer_slots.begin();
-                began_tx.send(generation).unwrap();
-            }));
-            // The other thread is running and about to call `begin` (e2efix
-            // audit 3): the window below is its chance to get in, rather
-            // than time it may spend unscheduled.
-            beginning_rx.recv().unwrap();
-            assert!(
-                began_rx
-                    .recv_timeout(std::time::Duration::from_millis(200))
-                    .is_err(),
-                "the newer read began inside the older answer's publication"
-            );
-        });
-        assert!(!published, "nothing offered, so no preview is asked");
-        superseding.unwrap().join().unwrap();
-        let newer = began_rx.recv().unwrap();
-        assert_eq!(newer, older + 1);
-        let o = form.options();
-        assert_eq!(o.generation, newer);
-        assert!(
-            !o.options_answered,
-            "the older answer released the newer read"
-        );
-        assert_eq!(form.placement_unsettled(), Some(PLACEMENT_READING));
-        assert!(!slots.answer(older, Some((false, false, None, false))));
-    }
-
-    /// PRD #2662 (e2efix round 3, A1), CLAUDE.md rule 22: the desktop app's
-    /// New agent says the TUI's words for a mode that runs only here.
-    #[test]
-    fn the_desktop_says_the_same_words_for_a_mode_that_runs_here() {
-        let dialog = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/desktop/src/components/NewAgentDialog.tsx"
-        ));
-        assert!(
-            dialog.contains(&format!(
-                "export const MODE_RUNS_LOCALLY = \"{}\";",
-                crate::daemon_protocol::MODE_RUNS_LOCALLY
-            )),
-            "NewAgentDialog.tsx's MODE_RUNS_LOCALLY differs from the daemon crate's"
-        );
-    }
-
-    /// PRD #2662 (e2efix audit F4): the Substrate form and its guide, which a
-    /// New agent form waits under, own the keyboard: no global shortcut opens
-    /// another form, switches tabs or spawns behind them.
-    #[test]
-    fn the_substrate_guide_keeps_global_shortcuts_out() {
+    fn the_substrate_form_keeps_global_shortcuts_out() {
         let kb = KeybindingConfig::default();
-        for key in [
-            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
-        ] {
+        for key in ['n', 'd', 't'] {
+            let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
             assert!(
                 global_action_for_mode(&kb, UiMode::SubstrateConnection, &key).is_none(),
                 "{key:?}"
             );
-        }
-    }
-
-    /// PRD #2662 M2: the form draws "Run in: [Local] [Substrate]" under
-    /// Command only while the deck offers it, and the row is clickable.
-    #[test]
-    fn run_in_row_renders_only_when_offered() {
-        let form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let render = |form: &NewPaneFormState| {
-            let mut targets = None;
-            let text = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
-                let area = frame.area();
-                targets = Some(render_new_pane_form(frame, area, form));
-            }));
-            (text, targets.expect("rendered").0)
-        };
-        let (text, fields) = render(&form);
-        assert!(!text.contains("Run in:"), "got:\n{text}");
-        assert!(!fields.iter().any(|(f, _)| *f == FormField::RunIn));
-
-        form.set_options(|o| o.offered = true);
-        let (text, fields) = render(&form);
-        let line = text
-            .lines()
-            .find(|l| l.contains("Run in:"))
-            .unwrap_or_else(|| panic!("no Run in row:\n{text}"));
-        assert!(line.contains("[Local] [Substrate]"), "got: {line}");
-        let command_y = fields
-            .iter()
-            .find(|(f, _)| *f == FormField::Command)
-            .unwrap()
-            .1
-            .y;
-        let run_in_y = fields
-            .iter()
-            .find(|(f, _)| *f == FormField::RunIn)
-            .unwrap()
-            .1
-            .y;
-        assert!(run_in_y > command_y, "Run in sits under Command");
-
-        // Each chip's columns, as drawn, select it; the label only focuses.
-        let rect = fields
-            .iter()
-            .find(|(f, _)| *f == FormField::RunIn)
-            .unwrap()
-            .1;
-        let row: Vec<char> = text
-            .lines()
-            .nth(usize::from(rect.y))
-            .unwrap()
-            .chars()
-            .collect();
-        let at = |needle: &str| {
-            let needle: Vec<char> = needle.chars().collect();
-            row.windows(needle.len())
-                .position(|w| w == needle.as_slice())
-                .unwrap() as u16
-        };
-        for (chip, choice) in [
-            ("[Local]", crate::daemon_protocol::RunsIn::Local),
-            ("[Substrate]", crate::daemon_protocol::RunsIn::Substrate),
-        ] {
-            let start = at(chip) - rect.x;
-            let end = start + chip.len() as u16 - 1;
-            assert_eq!(run_in_choice_at(start, false, None), Some(choice), "{chip}");
-            assert_eq!(run_in_choice_at(end, false, None), Some(choice), "{chip}");
-        }
-        assert_eq!(run_in_choice_at(at("Run in") - rect.x, false, None), None);
-    }
-
-    /// Scenario: Draw New agent on a deck whose daemon predates Substrate, at 80 columns. Where Run in would be, the form says the daemon is too old for Substrate and should be upgraded, wrapped within the form with its buttons still shown; with a mode or an orchestration chosen, or on a current deck, it says nothing.
-    #[spec("substrate/setup/016")]
-    #[test]
-    fn setup_016_new_agent_says_an_old_daemon_does_not_support_substrate() {
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let render = |form: &NewPaneFormState| {
-            buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
-                let area = frame.area();
-                render_new_pane_form(frame, area, form);
-            }))
-        };
-        let current = render(&form);
-        assert!(!current.contains("too old"), "{current}");
-        form.set_options(|o| o.too_old = true);
-        let old = render(&form);
-        insta::assert_snapshot!("new_agent_old_daemon_notice", old);
-        let joined: String = old
-            .lines()
-            .map(|line| line.trim_matches(|c: char| c == '│' || c == ' '))
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            joined.contains(crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD),
-            "{old}"
-        );
-        assert!(!old.contains("Run in:"), "{old}");
-        assert!(old.contains("Submit"), "the buttons still fit: {old}");
-        form.select_next_mode();
-        assert!(!render(&form).contains("too old"));
-    }
-
-    /// Scenario: Draw New agent on a deck that can run agents in Substrate but is not set up, then on one whose default is Substrate. The first offers [Local] [Set up Substrate…] with Local chosen, and a click on the second chip stands for setting up; the second preselects Substrate, notes it as this deck's default, sends it on a start without a touch, and its chips stay clickable past the note.
-    #[spec("substrate/setup/017")]
-    #[test]
-    fn setup_017_run_in_offers_setup_and_preselects_the_decks_default() {
-        let render = |form: &NewPaneFormState| {
-            let mut targets = None;
-            let text = buffer_to_string(&render_overlay_to_buffer(100, 24, |frame| {
-                let area = frame.area();
-                targets = Some(render_new_pane_form(frame, area, form));
-            }));
-            (text, targets.expect("rendered").0)
-        };
-        let chip_offsets = |text: &str, fields: &[(FormField, Rect)], chips: &[&str]| {
-            let rect = fields
-                .iter()
-                .find(|(f, _)| *f == FormField::RunIn)
-                .unwrap()
-                .1;
-            let row: Vec<char> = text
-                .lines()
-                .nth(usize::from(rect.y))
-                .unwrap()
-                .chars()
-                .collect();
-            chips
-                .iter()
-                .map(|chip| {
-                    let needle: Vec<char> = chip.chars().collect();
-                    let at = row
-                        .windows(needle.len())
-                        .position(|w| w == needle.as_slice())
-                        .unwrap_or_else(|| panic!("{chip} in {row:?}"))
-                        as u16;
-                    (at - rect.x, at - rect.x + needle.len() as u16 - 1)
-                })
-                .collect::<Vec<_>>()
-        };
-        let setup = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        setup.set_options(|o| o.setup = true);
-        let (text, fields) = render(&setup);
-        let line = text.lines().find(|l| l.contains("Run in:")).unwrap();
-        assert!(line.contains("[Local] [Set up Substrate…]"), "{line}");
-        assert!(!line.contains("default"), "{line}");
-        let offsets = chip_offsets(&text, &fields, &["[Set up Substrate…]"]);
-        assert_eq!(
-            run_in_choice_at(offsets[0].1, true, None),
-            Some(crate::daemon_protocol::RunsIn::Substrate)
-        );
-        assert_eq!(
-            setup.effective_runs_in(),
-            crate::daemon_protocol::RunsIn::Local
-        );
-        assert_eq!(
-            build_new_pane_request(&setup, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Local)
-        );
-
-        let defaulted = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        defaulted.set_options(|o| o.offered = true);
-        defaulted.set_options(|o| o.default = Some(crate::daemon_protocol::RunsIn::Substrate));
-        let (text, fields) = render(&defaulted);
-        let line = text.lines().find(|l| l.contains("Run in:")).unwrap();
-        assert!(
-            line.contains("[Local] [Substrate] (this deck's default)"),
-            "{line}"
-        );
-        assert_eq!(
-            defaulted.effective_runs_in(),
-            crate::daemon_protocol::RunsIn::Substrate
-        );
-        assert_eq!(
-            build_new_pane_request(&defaulted, "").runs_in,
-            Some(crate::daemon_protocol::RunsIn::Substrate)
-        );
-        let local_default = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        local_default.set_options(|o| o.offered = true);
-        local_default.set_options(|o| o.default = Some(crate::daemon_protocol::RunsIn::Local));
-        let (text, fields_local) = render(&local_default);
-        let line = text.lines().find(|l| l.contains("Run in:")).unwrap();
-        assert!(
-            line.contains("[Local] (this deck's default) [Substrate]"),
-            "{line}"
-        );
-        let offsets = chip_offsets(&text, &fields_local, &["[Substrate]"]);
-        for at in [offsets[0].0, offsets[0].1] {
-            assert_eq!(
-                run_in_choice_at(at, false, Some(crate::daemon_protocol::RunsIn::Local)),
-                Some(crate::daemon_protocol::RunsIn::Substrate)
-            );
-        }
-        let _ = fields;
-    }
-
-    /// PRD #2662 M2: clicking `[Substrate]` selects it, as clicking a Mode
-    /// chip selects that mode; clicking `[Local]` selects it back.
-    #[test]
-    fn clicking_a_run_in_chip_selects_it() {
-        let form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        form.set_options(|o| o.offered = true);
-        let mut ui = UiState {
-            mode: UiMode::NewPaneForm,
-            new_pane_form: Some(form),
-            ..Default::default()
-        };
-        let pc = Arc::new(CapturingPaneController::new());
-        let mut tm = TabManager::new(pc.clone());
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-        for choice in [
-            crate::daemon_protocol::RunsIn::Substrate,
-            crate::daemon_protocol::RunsIn::Local,
-        ] {
-            let _ = dispatch_action(
-                Action::FormSelectRunIn(choice),
-                &mut ui,
-                pc.as_ref(),
-                &state,
-                &mut tm,
-                &snapshot,
-                &[],
-                None,
-                Rect::new(0, 0, 200, 50),
-            );
-            let form = ui.new_pane_form.as_ref().unwrap();
-            assert_eq!(form.effective_runs_in(), choice);
-            assert_eq!(form.focused, FormField::RunIn);
         }
     }
 
@@ -55076,9 +52860,6 @@ mod tests {
         // the PTY dims a role pane was actually spawned/restored at, not just
         // that a pane was created.
         spawn_dims: std::sync::Mutex<Vec<(u16, u16)>>,
-        // PRD #2662 (e2efix round 4): the `runs_in` of every spawn, in call
-        // order.
-        spawn_runs_in: std::sync::Mutex<Vec<Option<crate::daemon_protocol::RunsIn>>>,
     }
 
     impl CapturingPaneController {
@@ -55088,7 +52869,6 @@ mod tests {
                 memberships: std::sync::Mutex::new(Vec::new()),
                 agent_generation: std::sync::Mutex::new("original".to_string()),
                 spawn_dims: std::sync::Mutex::new(Vec::new()),
-                spawn_runs_in: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -55124,7 +52904,6 @@ mod tests {
                 .unwrap()
                 .push(opts.tab_membership.clone());
             self.spawn_dims.lock().unwrap().push((opts.rows, opts.cols));
-            self.spawn_runs_in.lock().unwrap().push(opts.runs_in);
             let mut n = self.next.lock().unwrap();
             let id = format!("pane-{n}");
             *n += 1;
@@ -55236,7 +53015,6 @@ mod tests {
         // basename (transition_after_dir_pick), so req.name = FORM_TITLE while
         // orchestration_config still carries the canonical CONFIG_NAME.
         let req = NewPaneRequest {
-            runs_in: None,
             dir: cwd.clone(),
             name: FORM_TITLE.to_string(),
             command: String::new(),
@@ -56697,7 +54475,6 @@ mod tests {
 
     fn open_request(dir: &std::path::Path, config: &OrchestrationConfig) -> Action {
         Action::SpawnPane(Box::new(NewPaneRequest {
-            runs_in: None,
             dir: dir.to_path_buf(),
             name: config.name.clone(),
             command: String::new(),
@@ -58544,7 +56321,6 @@ mod tests {
     /// produces for the "regular dashboard pane" branch under test (PRD #154).
     fn plain_card_request(dir: &str) -> NewPaneRequest {
         NewPaneRequest {
-            runs_in: None,
             dir: std::path::PathBuf::from(dir),
             name: "card".to_string(),
             command: "echo hi".to_string(),

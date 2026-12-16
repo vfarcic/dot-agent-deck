@@ -573,11 +573,10 @@ export const FIXTURE_DEFAULT_COMMANDS: Readonly<Record<string, string>> = {
  * others (`installed=claude,codex,opencode`), or none (`installed=`).
  */
 /**
- * PRD #2662 M2 — the preview's Substrate: `?substrate=1` makes every fixture
- * deck offer "Run in: Substrate", and an agent started there wears the badge
- * the crate sends (`Substrate`); `?substrate=reconnecting` (or `starting`)
- * shows that link state instead, for the docs' screenshots. Absent, no deck
- * offers it, as a deck with no Substrate settings does not.
+ * PRD #2662 M2 — the preview's Substrate: with `?substrate=1` every fixture
+ * deck is one installed in a cluster, so an agent started there wears the
+ * badge the crate sends (`Substrate`); `?substrate=reconnecting` (or
+ * `starting`) shows that link state instead, for the docs' screenshots.
  */
 export function fixtureSubstrateBadge(): string | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");

@@ -52,7 +52,7 @@ pub struct ProjectPreview {
 }
 
 impl ProjectPreview {
-    /// The form's line under **Run in: Substrate**, in both clients; `None`
+    /// The New agent form's line on a cluster deck, in both clients; `None`
     /// when the agent gets everything there is.
     pub fn note(&self) -> Option<String> {
         if !self.checkout {

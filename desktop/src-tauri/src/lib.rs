@@ -3810,31 +3810,6 @@ async fn new_agent_options_on(
         (GatedQuery::Answered(options), LastCommandKeeper::Daemon) => options.last_command.clone(),
         _ => state.last_command(&scope.identity()),
     };
-    // PRD #2662 M2: the same question the TUI's form asks.
-    let substrate = match &answer {
-        GatedQuery::Answered(options) => daemon
-            .client
-            .offers_substrate(options)
-            .await
-            .map_err(|error| safe_message(error.to_string()))?,
-        GatedQuery::Unsupported => false,
-    };
-    // PRD #2662 M5c: the deck's default, while it offers Substrate, and the
-    // notice for a daemon that predates Substrate.
-    let default_runs_in = match &answer {
-        GatedQuery::Answered(options) if substrate => options
-            .substrate
-            .as_ref()
-            .and_then(|offer| offer.default_runs_in),
-        _ => None,
-    };
-    let (substrate_notice, substrate_roles_notice) = crate::dto::substrate_notices(
-        daemon
-            .client
-            .predates_substrate()
-            .await
-            .map_err(|error| safe_message(error.to_string()))?,
-    );
     Ok(match answer {
         GatedQuery::Answered(options) => DesktopNewAgentOptions::Deck {
             default_command: options.default_command,
@@ -3849,16 +3824,10 @@ async fn new_agent_options_on(
             authoring_kinds: options.authoring_kinds,
             last_command,
             installed_agents: options.installed_agents,
-            substrate,
-            default_runs_in,
-            substrate_notice,
-            substrate_roles_notice,
         },
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
             last_command,
-            substrate_notice,
-            substrate_roles_notice,
         },
     })
 }
@@ -7372,8 +7341,6 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
-    /// PRD #2662 M2: where the agent runs; `None` is local.
-    runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,
 }
 
 /// What an authoring start aimed at a deck without the `authoring-kind`
@@ -7470,9 +7437,7 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
-        runs_in,
     } = request;
-    let runs_in = runs_in.unwrap_or_default();
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
         cwd.as_deref(),
@@ -7523,14 +7488,7 @@ async fn start_agent_action(
     // dialog — which cannot be closed while a start is in flight (audit F5) —
     // always gets an answer.
     let started = match authoring_kind {
-        None => match bounded_plain_start(daemon.client.start_placed_form_agent(options, runs_in))
-            .await?
-        {
-            GatedQuery::Answered(started) => started,
-            GatedQuery::Unsupported => {
-                return Err(dot_agent_deck::substrate::placement::DAEMON_CANNOT.to_string());
-            }
-        },
+        None => bounded_plain_start(daemon.client.start_form_agent(options)).await?,
         Some(kind) => {
             match bounded_plain_start(daemon.client.start_form_authoring_agent(options, kind))
                 .await?
@@ -8553,7 +8511,6 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
-            runs_in,
         } => {
             let started = start_agent_action(
                 &state,
@@ -8565,7 +8522,6 @@ async fn desktop_run_action(
                     rows,
                     cols,
                     authoring_kind,
-                    runs_in,
                 },
             )
             .await?;

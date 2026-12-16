@@ -204,10 +204,9 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
   ["checkout.import_memory", false, "2Gi", "The memory at which the deck stops the git processes that read an agent's work back into your repository, counted together on the deck's machine (2Gi), or 0 for no limit; the save is then refused. It is a stop threshold, not a ceiling: git can use more before the deck sees it, more so on a busy machine."],
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
-  ["default_runs_in", false, "local", "Where this deck's New agent starts an agent unless you choose otherwise: local (this machine) or substrate. Orchestration roles keep their own runs_in. Default: local."],
 ];
 
-const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "default_runs_in", "claude_sign_in"]);
+const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "claude_sign_in"]);
 
 /** The keys that name a Secret as namespace/secret/key. */
 const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
@@ -237,7 +236,6 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)";
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);
-  if (key === "default_runs_in" && !/^(local|substrate)$/i.test(value)) return "it is not local or substrate";
   if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return "it takes api_key or subscription";
   if (SECRET_REFS.has(key) && FIXTURE_TOKEN.test(value)) return "give the Secret that holds the key (namespace/secret/key), never the key itself";
   return undefined;
@@ -508,8 +506,8 @@ export function fixtureSubstrateApi(
       if (trimmed) {
         const refusal = fixtureRefusal(key, trimmed);
         if (refusal) throw new Error(refusal);
-        // The daemon stores a placement in lower case (`runs_in_word`).
-        of(deckId).set(key, key === "default_runs_in" || key === "claude_sign_in" ? trimmed.toLowerCase() : trimmed);
+        // The daemon stores a sign-in word in lower case.
+        of(deckId).set(key, key === "claude_sign_in" ? trimmed.toLowerCase() : trimmed);
       } else {
         of(deckId).delete(key);
       }

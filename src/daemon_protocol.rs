@@ -1562,30 +1562,6 @@ pub const ROLE_PLACEMENT_DAEMON_TOO_OLD: &str = "this deck's daemon is too old t
      Substrate; upgrade it (dot-agent-deck daemon restart on this version), then start the \
      orchestration again. Nothing was started.";
 
-/// PRD #2662 M5c: what both clients' New agent says on a deck whose daemon
-/// predates Substrate ([`crate::daemon_client::DaemonClient::predates_substrate`]),
-/// where it offers no **Run in**.
-pub const SUBSTRATE_DAEMON_TOO_OLD: &str =
-    "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate.";
-
-/// PRD #2662 M5c: what the desktop app's New agent says when an orchestration
-/// is chosen on a deck whose daemon predates Substrate. That daemon reports no
-/// role's placement, and the app reads no project config itself, so it cannot
-/// tell which roles are affected; the TUI, which reads the config, refuses
-/// such a role's start instead ([`ROLE_PLACEMENT_DAEMON_TOO_OLD`]).
-pub const SUBSTRATE_ROLES_RUN_LOCALLY: &str = "This deck's daemon is too old for Substrate, so \
-     roles set to run in Substrate will run on the deck's own machine. Upgrade the daemon to run \
-     them in Substrate.";
-
-/// PRD #2662 (e2efix round 3, A1): what both clients' New agent says where
-/// **Run in** would be when a mode whose agent runs only on the deck's machine
-/// (`schedule`, `dispatcher`, `add a deck`, the TUI's schedule form) is chosen
-/// on a deck where Substrate is offered, offered once set up, or chosen by
-/// the setup guide's Finish. The desktop app's `MODE_RUNS_LOCALLY` is this
-/// sentence; a test reads both.
-pub const MODE_RUNS_LOCALLY: &str =
-    "Runs on this machine: this kind of agent does not run in Substrate.";
-
 /// PRD #2662 M2: where an agent runs, as `StartAgent.runs_in` names it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -7750,7 +7726,7 @@ async fn allow_substrate_host_pausing(
     #[cfg(not(unix))]
     {
         let _ = (registry, id, host, scope, pause);
-        AttachResponse::err(crate::substrate::placement::NOT_ON_THIS_PLATFORM)
+        AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER)
     }
 }
 
@@ -8645,7 +8621,7 @@ async fn fetch_agent_work(registry: &AgentPtyRegistry, id: &str, fetch: bool) ->
     #[cfg(not(unix))]
     {
         let _ = (registry, id, fetch);
-        AttachResponse::err(crate::substrate::placement::NOT_ON_THIS_PLATFORM)
+        AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER)
     }
 }
 
@@ -11971,10 +11947,9 @@ async fn handle_connection(
         // read is blocking file I/O, so it runs in the same bounded pool as the
         // listing (audit A4), with the same `busy` refusal when that is full.
         AttachRequest::NewAgentOptions {} => {
-            let deck = registry.deck_kind().clone();
-            let resp = match crate::new_agent_options::run_new_agent_query(move || {
-                crate::new_agent_options::for_this_daemon(&deck)
-            })
+            let resp = match crate::new_agent_options::run_new_agent_query(
+                crate::new_agent_options::for_this_daemon,
+            )
             .await
             {
                 Ok(mut options) => {
