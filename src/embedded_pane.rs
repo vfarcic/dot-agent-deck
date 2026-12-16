@@ -937,6 +937,18 @@ pub struct DaemonLink {
     pub runtime: tokio::runtime::Handle,
 }
 
+impl DaemonLink {
+    /// Whether the daemon advertises `capability`, blocking the calling (TUI)
+    /// thread for at most `timeout`; `false` when it does not answer in time.
+    pub fn advertises(&self, capability: &str, timeout: Duration) -> bool {
+        self.runtime.block_on(async {
+            tokio::time::timeout(timeout, self.client.daemon_advertises(capability))
+                .await
+                .is_ok_and(|answer| answer.unwrap_or(false))
+        })
+    }
+}
+
 pub type HostMetricsAnswer = Result<crate::daemon_client::HostMetricsReport, String>;
 
 /// PRD #1258 M3 — fetches the attached daemon's host sample for the TUI's host

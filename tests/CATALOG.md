@@ -22393,6 +22393,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a repository whose files take longer than the limit to count.
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
+##### substrate/work/007 — The New agent form does not move when its project note arrives.
+- **Layer:** L1 TUI render (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** on a deck in a cluster, the form's box and each of its controls are in the same place before and after the note arrives, at the widths tried; on a deck on a machine, which has no note, the form keeps no room for one.
+- **Does not assert:** the daemon's answer, or the form of a deck that did not say in time what kind it is, which shows no note.
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

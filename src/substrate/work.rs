@@ -49,14 +49,18 @@ pub struct ProjectPreview {
     pub uncommitted: Option<u32>,
 }
 
+/// The most characters of a [`ProjectPreview::note`] the TUI's form keeps
+/// room for before the note arrives: its longest sentence.
+pub const NOTE_WIDTH: usize = NO_COMMIT.len();
+
+const NO_COMMIT: &str = "No git commit in this directory: the agent starts in an empty folder";
+
 impl ProjectPreview {
     /// The New agent form's line on a cluster deck, in both clients; `None`
     /// when the agent gets everything there is.
     pub fn note(&self) -> Option<String> {
         if !self.checkout {
-            return Some(
-                "No git commit in this directory: the agent starts in an empty folder".into(),
-            );
+            return Some(NO_COMMIT.into());
         }
         match self.uncommitted {
             Some(0) => None,
