@@ -1940,12 +1940,15 @@ mod tests {
         assert!(is_schtasks(schtasks(&["/?".to_string()]).unwrap()));
     }
 
-    /// Scenario: On the Windows CI runner, create a second ordinary account and have it register a task under a name this user's `daemon install` would use, with permissions that let everyone change it. The check `daemon install` and `daemon uninstall` make before touching a task must refuse it and name that account. Then replace the task with `schtasks /Create /F` as `daemon install` does, and record who can change it afterwards.
+    /// Scenario: On the Windows CI runner, create two ordinary accounts and have one register a task under a name, with permissions that let everyone change it. The check `daemon install` and `daemon uninstall` make before touching a task must refuse it and name that account. Then have the other account replace the task as `schtasks /Create /F` does, and print whether the first one can still change what it runs.
     #[cfg(windows)]
     #[spec("daemon/service/009")]
     #[test]
     fn service_009_a_task_another_account_registered_is_refused_second_account() {
-        use crate::platform::task_scheduler;
+        use crate::platform::second_account::SecondAccount;
+        use crate::platform::task_scheduler::{
+            register_here, security_descriptor, security_descriptor_here,
+        };
 
         struct Delete(String);
         impl Drop for Delete {
@@ -1953,46 +1956,46 @@ mod tests {
                 let _ = schtasks(&schtasks_delete(&self.0));
             }
         }
-        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+        let Some(other) = SecondAccount::create() else {
             return;
         };
-        let dir = crate::test_temp::tempdir().unwrap();
-        let name = format!("dot-agent-deck-test-other-{}", std::process::id());
+        let user = SecondAccount::create().expect("a second one");
         let spec = ServiceSpec {
             binary: r"C:\Windows\System32\hostname.exe".into(),
             env: Vec::new(),
         };
-        let _cleanup = Delete(name.clone());
-        let account = format!(r".\{}", other.name());
-        let theirs = render_task_xml(&spec, &account, Path::new(r"C:\")).unwrap();
-        let registered =
-            other.run(|| task_scheduler::register_here(&name, &theirs, "D:(A;;FA;;;WD)"));
-        registered.expect("an ordinary account can register a task of any name");
-        eprintln!(
-            "registered by the other account: {:?}",
-            task_scheduler::security_descriptor(&name)
-        );
-        let refusal = refuse_foreign_task(&name).unwrap_err();
-        assert!(
-            refusal.contains(other.name()) && refusal.contains("schtasks /Delete"),
-            "{refusal}"
-        );
+        let task_for = |account: &SecondAccount| {
+            let computer = std::env::var("COMPUTERNAME").unwrap();
+            let account = format!(r"{computer}\{}", account.name());
+            render_task_xml(&spec, &account, Path::new(r"C:\")).unwrap()
+        };
+        for (case, sddl) in [("default", None), ("open", Some("D:(A;;FA;;;WD)"))] {
+            let name = format!("dot-agent-deck-test-{case}-{}", std::process::id());
+            let _cleanup = Delete(name.clone());
+            other
+                .run(|| register_here(&name, &task_for(&other), sddl))
+                .expect("an ordinary account can register a task of any name");
+            eprintln!("{case}: registered as {:?}", security_descriptor(&name));
+            let refusal = refuse_foreign_task(&name).unwrap_err();
+            assert!(
+                refusal.contains(other.name()) && refusal.contains("schtasks /Delete"),
+                "{refusal}"
+            );
 
-        let ours = windows_user().unwrap();
-        let file = dir.path().join(TASK_XML_FILE);
-        let xml = render_task_xml(&spec, &ours, dir.path()).unwrap();
-        std::fs::write(&file, utf16le_with_bom(&xml)).unwrap();
-        let replaced = schtasks(&schtasks_create(&file, &name)).unwrap();
-        eprintln!("replacing it: {replaced:?}");
-        eprintln!(
-            "after `schtasks /Create /F`: {:?}; foreign: {:?}",
-            task_scheduler::security_descriptor(&name),
-            foreign_task(&name)
-        );
-        eprintln!(
-            "as the other account: {:?}",
-            other.run(|| task_scheduler::security_descriptor_here(&name))
-        );
+            eprintln!(
+                "{case}: the user reads {:?}",
+                user.run(|| security_descriptor_here(&name))
+            );
+            eprintln!(
+                "{case}: the user replaces it: {:?}",
+                user.run(|| register_here(&name, &task_for(&user), None))
+            );
+            eprintln!("{case}: it is then {:?}", security_descriptor(&name));
+            eprintln!(
+                "{case}: the other account changes it again: {:?}",
+                other.run(|| register_here(&name, &task_for(&user), None))
+            );
+        }
     }
 
     #[test]

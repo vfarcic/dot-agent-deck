@@ -4962,9 +4962,9 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Platform coverage:** windows only: the exit code is what carries the difference, and a Unix `SIGKILL` leaves none.
 
 ##### daemon/service/009 — `daemon install` and `daemon uninstall` leave alone a Task Scheduler task another account registered under their name.
-- **Layer:** L1 unit (src/daemon_service.rs) against the REAL Task Scheduler and a REAL second local account, which the test creates, impersonates and deletes (`src/platform/second_account.rs`).
+- **Layer:** L1 unit (src/daemon_service.rs) against the REAL Task Scheduler and two REAL ordinary local accounts, which the test creates, impersonates and deletes (`src/platform/second_account.rs`).
 - **Agent:** none.
-- **Asserts:** an ordinary account can register a task of a name of its choosing in the shared root folder; `refuse_foreign_task`, which both commands call before they touch a task, refuses it, naming that account and the command that deletes it. The test also prints the task's owner and permissions before and after a `schtasks /Create /F` by this user.
+- **Asserts:** an ordinary account can register a task of a name of its choosing in the shared root folder; `refuse_foreign_task`, which both commands call before they touch a task, refuses it, naming that account and the command that deletes it. The test also prints the task's owner and permissions before and after another account replaces it as `schtasks /Create /F` does, and whether the first account can then still change it.
 - **Does not assert:** the two commands end to end; which permissions are refused, which `platform::fsperm::foreign_writer`'s tests pin on every host.
 - **Platform coverage:** windows only, and only in the `build-windows` CI job: anywhere but a GitHub-hosted runner that sets `DAD_CI_SECOND_ACCOUNT_TESTS` it creates nothing and prints `SKIP`.
 

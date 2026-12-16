@@ -80,12 +80,17 @@ fn with_root_folder<T>(f: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>)
     f(&root).map_err(io::Error::from)
 }
 
-/// Register `xml` as the task `name` with the security descriptor `sddl`, on
-/// this thread and as the account it is impersonating.
+/// Register `xml` as the task `name`, replacing one of that name, on this
+/// thread and as the account it is impersonating: what `schtasks /Create /XML
+/// /F` does. `sddl` is the security descriptor asked for; `None` leaves it to
+/// Task Scheduler, as `schtasks` does.
 #[cfg(test)]
-pub(crate) fn register_here(name: &str, xml: &str, sddl: &str) -> io::Result<()> {
-    use windows::Win32::System::TaskScheduler::{TASK_CREATE, TASK_LOGON_INTERACTIVE_TOKEN};
+pub(crate) fn register_here(name: &str, xml: &str, sddl: Option<&str>) -> io::Result<()> {
+    use windows::Win32::System::TaskScheduler::{
+        TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+    };
 
+    let sddl = sddl.map_or_else(VARIANT::default, |sddl| VARIANT::from(BSTR::from(sddl)));
     with_root_folder(|root| {
         // SAFETY: `root` is a live interface pointer and every argument
         // outlives the call.
@@ -93,11 +98,11 @@ pub(crate) fn register_here(name: &str, xml: &str, sddl: &str) -> io::Result<()>
             root.RegisterTask(
                 &BSTR::from(format!("\\{name}")),
                 &BSTR::from(xml),
-                TASK_CREATE.0,
+                TASK_CREATE_OR_UPDATE.0,
                 &VARIANT::default(),
                 &VARIANT::default(),
                 TASK_LOGON_INTERACTIVE_TOKEN,
-                &VARIANT::from(BSTR::from(sddl)),
+                &sddl,
             )
         }
         .map(drop)
