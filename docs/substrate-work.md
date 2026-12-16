@@ -1,6 +1,6 @@
 # Work on a Project in Agent Substrate
 
-An agent that DOT Deck (`dot-agent-deck`) runs in [Agent Substrate](substrate.md) works on your project in its own checkout, inside its sandbox. To start one, choose the project's directory in the **New agent** form. **Closing the agent deletes its sandbox and everything in it**, so have it push what you want to keep first.
+An agent that DOT Deck (`dot-agent-deck`) runs in [Agent Substrate](substrate.md) works on your project in its own checkout, inside its sandbox. To start one, choose the project's directory in the **New agent** form. **Closing the agent asks the cluster to delete its sandbox and everything in it**, so have it push what you want to keep first. [The deletion can fail](#keep-the-agents-work), and the deck does not tell you.
 
 ## What the agent starts with
 
@@ -34,7 +34,7 @@ dot-agent-deck substrate set checkout.max_bundle 512Mi
 
 The agent's commits and files are in its sandbox and nowhere else until it pushes them. Give the deck a `git_token_secret` ([Credentials and Network for Agents in Substrate](substrate-credentials.md)), and the agent can push its branch and open a pull request from its sandbox as it would on your machine. Ask it to, for example "commit everything, push the branch and open a pull request", and check the branch on your git host before you close the agent.
 
-These delete an agent's sandbox, with everything in it that was not pushed:
+After any of these, expect the agent's sandbox to be gone, with everything in it that was not pushed:
 
 - **Closing the agent**, its pane or its whole orchestration, from either client or with `dot-agent-deck close`, and closing an on-demand instance. The TUI and the desktop app ask first and say so: `The agent's sandbox and everything in it will be deleted.` The deck does not check for work that was not pushed.
 - **Stopping or restarting the deck's daemon**, upgrades included.

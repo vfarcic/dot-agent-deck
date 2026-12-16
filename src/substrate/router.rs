@@ -70,7 +70,7 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouterProbe {
     /// The router accepted the identity: it answered the probe's `CONNECT`
-    /// with [`ACCEPTED_STATUS`]. `message` is its reason phrase or body.
+    /// with [`ACCEPTED_STATUS`]. `message` is that status's standard name.
     Accepted { status: u16, message: String },
     /// The router refused the identity, at the TLS handshake or with a 401
     /// or 403.
@@ -250,17 +250,18 @@ pub async fn connect_actor(
         .and_then(|s| s.parse::<u16>().ok());
     match status {
         Some(200) => Ok(tls),
-        Some(401 | 403) => Err(Error::new(
+        Some(status @ (401 | 403)) => Err(Error::new(
             ErrorKind::PermissionDenied,
             format!(
-                "the router refused this identity: {}",
-                super::kube::clean(&text, 200)
+                "the router refused this identity: it answered {}",
+                named(status)
             ),
         )),
-        _ => Err(Error::other(format!(
+        Some(status) => Err(Error::other(format!(
             "the router answered CONNECT with {}",
-            super::kube::clean(&text, 200)
+            named(status)
         ))),
+        None => Err(Error::other("the router's answer to CONNECT was not HTTP")),
     }
 }
 
@@ -283,39 +284,36 @@ fn response_complete(buf: &[u8]) -> bool {
     }
 }
 
-/// Classify the router's answer to the probe. Pure.
+/// `status` with its standard name ([`super::kube::named_status`]).
+fn named(status: u16) -> String {
+    reqwest::StatusCode::from_u16(status)
+        .map_or_else(|_| status.to_string(), super::kube::named_status)
+}
+
+/// Classify the router's answer to the probe. Pure. Only the status is
+/// reported: the reason phrase and the body are whatever answered at that
+/// address, in its own words.
 pub fn classify_response(text: &str) -> RouterProbe {
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text, ""));
-    let status_line = head.lines().next().unwrap_or("");
+    let status_line = text.lines().next().unwrap_or("");
     let mut parts = status_line.splitn(3, ' ');
     let (Some(proto), Some(code)) = (parts.next(), parts.next()) else {
         return RouterProbe::Unexpected("the router's answer was not HTTP".into());
     };
     let Ok(status) = code.parse::<u16>() else {
-        return RouterProbe::Unexpected(format!("the router answered {status_line:?}"));
+        return RouterProbe::Unexpected("the router's answer was not HTTP".into());
     };
     if !proto.starts_with("HTTP/") {
         return RouterProbe::Unexpected("the router's answer was not HTTP".into());
     }
-    let reason = parts.next().unwrap_or("").trim();
-    let message: String = body
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(200)
-        .collect();
-    let message = if message.is_empty() {
-        reason.to_string()
-    } else {
-        message
-    };
     match status {
-        ACCEPTED_STATUS => RouterProbe::Accepted { status, message },
-        401 | 403 => {
-            RouterProbe::IdentityRefused(format!("the router answered {status}: {message}"))
-        }
+        ACCEPTED_STATUS => RouterProbe::Accepted {
+            status,
+            message: "OK".into(),
+        },
+        401 | 403 => RouterProbe::IdentityRefused(format!("the router answered {}", named(status))),
         _ => RouterProbe::Unexpected(format!(
-            "it answered {status} ({message}), where Substrate's router answers {ACCEPTED_STATUS} once it accepts the identity"
+            "it answered {}, where Substrate's router answers {ACCEPTED_STATUS} once it accepts the identity",
+            named(status)
         )),
     }
 }
@@ -363,5 +361,28 @@ pub fn classify_tls_error(text: &str) -> RouterProbe {
         ))
     } else {
         RouterProbe::Tls(format!("TLS to the router failed: {short}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scenario: the router answers the probe with a sentinel in its reason phrase and its body, for a status that accepts, refuses and does not confirm the identity, and with a line that is not HTTP. The status is reported by its standard name, and no sentinel is.
+    #[test]
+    fn an_answer_is_reported_by_its_status_and_never_in_the_router_s_words() {
+        for (head, says) in [
+            ("HTTP/1.1 200", "OK"),
+            ("HTTP/1.1 403", "403 (Forbidden)"),
+            ("HTTP/1.1 502", "502 (Bad Gateway)"),
+            ("HTTP/1.1 799", "799"),
+            ("HTTP/1.1 SENTINEL", "not HTTP"),
+            ("SENTINEL 200", "not HTTP"),
+        ] {
+            let answer = format!("{head} SENTINEL-REASON\r\nX: SENTINEL\r\n\r\nSENTINEL-BODY");
+            let reported = format!("{:?}", classify_response(&answer));
+            assert!(!reported.contains("SENTINEL"), "{reported}");
+            assert!(reported.contains(says), "{reported}");
+        }
     }
 }

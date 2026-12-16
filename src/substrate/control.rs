@@ -62,41 +62,45 @@ impl std::fmt::Display for ControlError {
     }
 }
 
-/// Classify a gRPC status. Pure.
-pub fn classify_status(code: tonic::Code, message: &str) -> ControlError {
-    let message: String = message
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(300)
-        .collect();
+/// Classify a gRPC status. Pure. `connection` is what broke the connection, as
+/// the deck's own side saw it, and is quoted for a code that can mean that; it
+/// is empty when the server answered. What the server wrote beside the code is
+/// never passed here: it can repeat the request, its token included.
+pub fn classify_status(code: tonic::Code, connection: &str) -> ControlError {
+    let named = match code {
+        // What the deck's own time limit on a call reads as, too.
+        tonic::Code::Cancelled => "Cancelled: the call was cancelled or ran out of time".into(),
+        _ => format!("{code:?}: {}", code.description()),
+    };
     match code {
-        tonic::Code::Unauthenticated => ControlError::Unauthenticated(message),
-        tonic::Code::PermissionDenied => ControlError::PermissionDenied(message),
-        tonic::Code::NotFound => ControlError::NotFound(message),
+        tonic::Code::Unauthenticated => ControlError::Unauthenticated(named),
+        tonic::Code::PermissionDenied => ControlError::PermissionDenied(named),
+        tonic::Code::NotFound => ControlError::NotFound(named),
         tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => {
-            let lower = message.to_ascii_lowercase();
+            let connection = super::kube::clean(connection, 300);
+            let lower = connection.to_ascii_lowercase();
             if lower.contains("certificate") || lower.contains("tls") || lower.contains("handshake")
             {
-                ControlError::Tls(message)
+                ControlError::Tls(connection)
+            } else if connection.is_empty() {
+                ControlError::Unreachable(named)
             } else {
-                ControlError::Unreachable(message)
+                ControlError::Unreachable(connection)
             }
         }
-        _ => ControlError::Other(format!("{code:?}: {message}")),
+        _ => ControlError::Other(format!(
+            "{named}; the log of Substrate's control API (namespace {SYSTEM_NAMESPACE}) may say why"
+        )),
     }
 }
 
 fn status_error(status: &tonic::Status) -> ControlError {
-    // A transport failure arrives as a status whose source chain says what
-    // happened; fold it into the message so TLS failures are told apart.
-    let mut message = status.message().to_string();
-    let mut source = std::error::Error::source(status);
-    while let Some(s) = source {
-        message.push_str(": ");
-        message.push_str(&s.to_string());
-        source = s.source();
-    }
-    classify_status(status.code(), &message)
+    // A connection that broke arrives as a status with the failure as its
+    // source; one the server answered has none.
+    let connection = std::error::Error::source(status)
+        .map(super::kube::connection_cause)
+        .unwrap_or_default();
+    classify_status(status.code(), &connection)
 }
 
 type Authed = tonic::service::interceptor::InterceptedService<Channel, BearerToken>;
@@ -596,6 +600,41 @@ async fn write_policy(
     tokio::time::timeout(SETTLE_LIMIT, settle)
         .await
         .unwrap_or_else(|_| Err(PolicyWriteError::Unconfirmed(status_error(&lost))))
+}
+
+#[cfg(test)]
+mod error_text_tests {
+    use super::*;
+
+    /// Scenario: the control API answers each gRPC code with a sentinel in its message. The error names the code and never the message, and an `Unavailable` whose message speaks of a certificate is not taken for a TLS failure of the deck's. A status whose source is a refused connection says so, and one whose source can quote the server says only that the connection broke.
+    #[test]
+    fn an_error_names_the_code_and_never_the_server_s_message() {
+        for n in 1..=16 {
+            let code = tonic::Code::from_i32(n);
+            let error = status_error(&tonic::Status::new(code, "SENTINEL certificate"));
+            let text = error.to_string();
+            assert!(!text.contains("SENTINEL"), "{text}");
+            assert!(text.contains(&format!("{code:?}")), "{code:?}: {text}");
+            assert!(!matches!(error, ControlError::Tls(_)), "{error:?}");
+        }
+        let broken = |source: std::io::Error| {
+            let mut status = tonic::Status::new(tonic::Code::Unavailable, "SENTINEL");
+            status.set_source(std::sync::Arc::new(source));
+            status_error(&status)
+        };
+        let os = std::io::Error::from_raw_os_error(if cfg!(windows) { 10061 } else { 111 });
+        let expected = os.to_string();
+        assert_eq!(broken(os), ControlError::Unreachable(expected));
+        assert_eq!(
+            broken(std::io::Error::other("SENTINEL")),
+            ControlError::Unreachable("the connection broke before it answered".into())
+        );
+        let untrusted = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        assert!(matches!(
+            broken(std::io::Error::other(untrusted)),
+            ControlError::Tls(text) if text.contains("UnknownIssuer")
+        ));
+    }
 }
 
 #[cfg(test)]

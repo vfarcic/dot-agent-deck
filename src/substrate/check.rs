@@ -222,8 +222,8 @@ impl SubstrateTestReport {
     /// PRD #2662 M5c fix round 2 (A2): the report as a person is shown it,
     /// with the control and bidi characters in its text escaped
     /// ([`crate::untrusted_text::escape_control_and_bidi`]). Its sentences
-    /// quote a server's own words, which could otherwise drive the terminal
-    /// that shows them. The CLI's rendering, the TUI's report view
+    /// can hold text from outside the deck (a token's subject, a certificate's
+    /// names), which could otherwise drive the terminal that shows them. The CLI's rendering, the TUI's report view
     /// and the desktop's report all go through this; `--json` keeps the
     /// report as the daemon sent it.
     pub fn for_display(&self) -> Self {
@@ -305,7 +305,7 @@ pub fn control_failure(error: &ControlError, address: &str) -> CheckPiece {
                 format!(
                     "The control API at {address} answered with an error, so the token is not confirmed: {m}"
                 ),
-                "Check that the address the deck was installed with is Substrate's control API; if it is, test again: the message above is the server's own.",
+                "Check that the address the deck was installed with is Substrate's control API; if it is, test again.",
             )
         }
     }
@@ -406,7 +406,7 @@ pub fn atespace_piece(atespace: &str, principal: &str, finding: &AtespaceFinding
         AtespaceFinding::Failed(other) => CheckPiece::fail(
             id,
             format!("Checking atespace {atespace} failed: {other}"),
-            "Test again; if it keeps failing, the message above is Substrate's own.",
+            "Test again.",
         ),
     }
 }

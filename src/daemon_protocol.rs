@@ -7259,15 +7259,82 @@ fn serves_tokenless_orchestration_for_test() -> bool {
 }
 
 /// PRD #2662: whether `request` is about Substrate alone, so only a deck
-/// installed in a cluster serves it.
+/// installed in a cluster serves it. Exhaustive with no wildcard arm, as
+/// [`crate::control_plane::agent_access`] is: a new [`AttachRequest`] variant
+/// does not compile until someone decides it here.
 fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
-    matches!(
-        request,
+    match request {
         AttachRequest::GetSubstrateSettings
-            | AttachRequest::SetSubstrateSetting { .. }
-            | AttachRequest::AllowSubstrateHost { .. }
-            | AttachRequest::TestSubstrateConnection
-    )
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection => true,
+        AttachRequest::ListAgents
+        | AttachRequest::StartAgent { .. }
+        | AttachRequest::StopAgent { .. }
+        | AttachRequest::ListOutcomes
+        | AttachRequest::ListInterruptedWork { .. }
+        | AttachRequest::ShowInterrupted { .. }
+        | AttachRequest::ReclaimInterrupted { .. }
+        | AttachRequest::DismissInterrupted { .. }
+        | AttachRequest::RestoreInterrupted { .. }
+        | AttachRequest::StartOverInterrupted { .. }
+        | AttachRequest::SendSavedTask { .. }
+        | AttachRequest::CloseAgents { .. }
+        | AttachRequest::AddressedMessage { .. }
+        | AttachRequest::AttachStream { .. }
+        | AttachRequest::SetViewerShown { .. }
+        | AttachRequest::Snapshot { .. }
+        | AttachRequest::Resize { .. }
+        | AttachRequest::SetAgentLabel { .. }
+        | AttachRequest::SubscribeEvents { .. }
+        | AttachRequest::SubscribeEventsWithSnapshot { .. }
+        | AttachRequest::SubscribeTurnReplies { .. }
+        | AttachRequest::Hello { .. }
+        | AttachRequest::ReloadSchedules
+        | AttachRequest::RunNow { .. }
+        | AttachRequest::DispatchWorktreeClosePreview { .. }
+        | AttachRequest::ListProjects { .. }
+        | AttachRequest::ResolveProject { .. }
+        | AttachRequest::PrepareOrchestration { .. }
+        | AttachRequest::PrepareWorkflow { .. }
+        | AttachRequest::StartPreparedAgent { .. }
+        | AttachRequest::FocusGained { .. }
+        | AttachRequest::AnswerQuestion { .. }
+        | AttachRequest::RecordOrchestratorContext { .. }
+        | AttachRequest::StopDaemon { .. }
+        | AttachRequest::ListDirectories { .. }
+        | AttachRequest::NewAgentOptions { .. }
+        | AttachRequest::SeedLastCommand { .. }
+        | AttachRequest::ProjectTrustState { .. }
+        | AttachRequest::ApproveProjectTrust { .. }
+        | AttachRequest::SetProjectRoleCommands { .. }
+        | AttachRequest::DenyTrustRequest { .. }
+        | AttachRequest::PostMessage { .. }
+        | AttachRequest::GenerateConfig { .. }
+        | AttachRequest::InboxRetry { .. }
+        | AttachRequest::InboxCancel { .. }
+        | AttachRequest::ListInbox { .. }
+        | AttachRequest::RestartDaemon { .. }
+        | AttachRequest::HostMetrics
+        | AttachRequest::ListAgentCards
+        | AttachRequest::AgentCardCatalog
+        | AttachRequest::InvokeCardAction { .. }
+        | AttachRequest::InvokeCardActionBatch { .. }
+        | AttachRequest::CardCatalogEdit { .. }
+        | AttachRequest::AgentOpened { .. }
+        | AttachRequest::ListFleetViews
+        | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::SendFleetViewMessage { .. }
+        | AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. }
+        | AttachRequest::TypedPressStatus { .. }
+        | AttachRequest::FleetControl { .. }
+        | AttachRequest::AnswerAgentPermission { .. }
+        | AttachRequest::WatchAgentPermissions => false,
+        #[cfg(feature = "e2e")]
+        AttachRequest::E2eComposerControl { .. } => false,
+    }
 }
 
 /// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.

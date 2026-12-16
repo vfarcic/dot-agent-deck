@@ -111,9 +111,16 @@ pub fn server_url(url: &str) -> Result<reqwest::Url, String> {
 }
 
 /// A client for the Kubernetes API the deck runs in.
+///
+/// Its errors name the server's scheme, host and port alone, the status it
+/// answered with, and what went wrong on the deck's own side of the
+/// connection. They never repeat the URL's path or what the server wrote,
+/// either of which may hold a credential.
 pub struct KubeClient {
     http: reqwest::Client,
     server: String,
+    /// `server` as an error names it.
+    origin: String,
     token: String,
 }
 
@@ -141,9 +148,13 @@ impl KubeClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("the Kubernetes API's TLS settings could not be used: {e}"))?;
+        let origin = reqwest::Url::parse(&server)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_else(|_| "the Kubernetes API".to_string());
         Ok(Self {
             http,
             server,
+            origin,
             token,
         })
     }
@@ -157,40 +168,77 @@ impl KubeClient {
             .bearer_auth(&self.token)
             .send()
             .await
-            .map_err(|e| KubeError::Other(unanswered(&e, &self.server)))?;
+            .map_err(|e| KubeError::Other(unanswered(&e, &self.origin)))?;
         let status = resp.status();
-        let body = resp.json::<serde_json::Value>().await;
         if status.is_success() {
             // A 200 that is not JSON is not the Kubernetes API: a proxy, a
             // login page or another service on that address.
-            return body.map_err(|_| {
+            return resp.json().await.map_err(|_| {
                 KubeError::Other(format!(
                     "{what}: {} answered, but not as the Kubernetes API (its answer is not JSON)",
-                    self.server
+                    self.origin
                 ))
             });
         }
-        let message = body
-            .ok()
-            .and_then(|body| body["message"].as_str().map(|m| clean(m, 300)))
-            .unwrap_or_else(|| status.to_string());
+        let answer = format!("{what}: {} answered {}", self.origin, named_status(status));
         Err(match status.as_u16() {
-            404 => KubeError::NotFound(format!("{what}: {message}")),
-            _ => KubeError::Other(format!("{what}: {message}")),
+            404 => KubeError::NotFound(answer),
+            _ => KubeError::Other(answer),
         })
     }
 }
 
-/// Why `server` did not answer: the last of the failure's causes, which names
-/// what went wrong rather than the request.
-fn unanswered(error: &reqwest::Error, server: &str) -> String {
-    let mut cause: &dyn std::error::Error = error;
-    while let Some(next) = cause.source() {
-        cause = next;
+/// `status` with its standard name, e.g. `502 (Bad Gateway)`: never the reason
+/// a server wrote beside it.
+pub(crate) fn named_status(status: reqwest::StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(reason) => format!("{} ({reason})", status.as_u16()),
+        None => status.as_u16().to_string(),
     }
-    format!(
-        "{server} did not answer: {}",
+}
+
+/// Why the server at `origin` did not answer. A failure to connect comes
+/// before anything is sent, so its last cause is the deck's own and is quoted;
+/// a later one is quoted only as [`connection_cause`] allows.
+fn unanswered(error: &reqwest::Error, origin: &str) -> String {
+    let cause = if error.is_connect() {
+        let mut cause: &dyn std::error::Error = error;
+        while let Some(next) = cause.source() {
+            cause = next;
+        }
         clean(&cause.to_string(), 200)
+    } else if error.is_timeout() {
+        format!("no answer within {}s", REQUEST_TIMEOUT.as_secs())
+    } else {
+        connection_cause(error)
+    };
+    format!("{origin} did not answer: {cause}")
+}
+
+/// What broke a connection, from `error` and its causes: what TLS or the
+/// operating system said on the deck's side, and otherwise only that it broke,
+/// since another cause can quote the server (an HTTP/2 `GOAWAY` carries text).
+pub(crate) fn connection_cause(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut found = None;
+    let mut next = Some(error);
+    while let Some(cause) = next {
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            found = Some(tls.to_string());
+        } else if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            let tls = io
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+            if let Some(tls) = tls {
+                found = Some(tls.to_string());
+            } else if io.raw_os_error().is_some() {
+                found = Some(io.to_string());
+            }
+        }
+        next = cause.source();
+    }
+    found.map_or_else(
+        || "the connection broke before it answered".to_string(),
+        |text| clean(&text, 200),
     )
 }
 
@@ -310,6 +358,63 @@ mod tests {
             0,
             "the redirect was followed"
         );
+    }
+
+    /// Scenario: the Kubernetes API's URL has a path holding a sentinel, and the server answers 403 and 404 with a sentinel in its JSON `message` and its reason phrase, then 200 with one in a body that is not JSON, then closes without answering, then is gone. Each error names the host, and the status where there was one; none repeats a sentinel or the token. (Audit finding 1 of the removal's second audit.)
+    #[tokio::test]
+    async fn an_error_repeats_neither_the_path_nor_the_server_s_words() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let body = r#"{"message":"SENTINEL-BODY"}"#;
+        let refusal = |status: &str| {
+            format!(
+                "HTTP/1.1 {status} SENTINEL-REASON\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        for (reply, says) in [
+            (Some(refusal("403")), "403 (Forbidden)"),
+            (Some(refusal("404")), "404 (Not Found)"),
+            (
+                Some("HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nSENTINEL-BODY".to_string()),
+                "its answer is not JSON",
+            ),
+            (Some(String::new()), "did not answer"),
+            (None, "Connection refused"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let gone = reply.is_none();
+            let served = tokio::spawn(async move {
+                let Some(reply) = reply else { return };
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = conn.read(&mut buf).await;
+                let _ = conn.write_all(reply.as_bytes()).await;
+                let _ = conn.shutdown().await;
+            });
+            if gone {
+                served.await.unwrap();
+            }
+            let kube = KubeClient::with(
+                reqwest::Client::builder().no_proxy(),
+                format!("http://{addr}/SENTINEL-PATH"),
+                "SENTINEL-TOKEN".into(),
+            )
+            .unwrap();
+            let error = kube.get("/version", "reading").await.unwrap_err();
+            assert_eq!(
+                matches!(error, KubeError::NotFound(_)),
+                says.starts_with("404"),
+                "{error:?}"
+            );
+            let error = error.to_string();
+            assert!(!error.contains("SENTINEL"), "{error}");
+            assert!(error.contains(&format!("http://{addr} ")), "{error}");
+            // Windows words a refused connection its own way.
+            if !(gone && cfg!(windows)) {
+                assert!(error.contains(says), "{error}");
+            }
+        }
     }
 
     #[test]
