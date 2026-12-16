@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.52.3] - 2026-12-16
+
+### Added
+
+- **On-demand workers: start a worker only when it has a task, and run several of one role**
+  An orchestration can now start its workers only when the orchestrator gives them work. Set `on_demand = true` on the orchestration in `.dot-agent-deck.toml`, and opening it starts only the orchestrator. Each task the orchestrator sends to a role starts a new instance of that role, named like `reviewer-1` and `reviewer-2`, so two reviews of different parts of a change run side by side. The mode is off by default.
+  The orchestrator sends a follow-up into an instance's running conversation with `dot-agent-deck delegate --to reviewer-2`, lists the open instances and whether each is busy or idle with `dot-agent-deck instance list` (`--json` for a script), and closes one with `dot-agent-deck instance close reviewer-2`. Each report names the instance and says it stays open until it is closed; within the orchestration only the orchestrator closes instances, and the deck never closes one on its own. The deck tells the orchestrator how the mode works, including giving instances that would edit the same files their own git worktrees, and after a compaction or `/clear` it sends the orchestrator the instances that are still open. After the deck's daemon restarts, an instance that was open comes back under its name on the same terms as any other agent: with its conversation when its agent can be restored that way, started over when it cannot, and otherwise listed in Interrupted work for you to restore. The number of a closed instance is not given to a new one. If the file that records those numbers is damaged, the deck starts no new instance and its answer names the file; delete it to start instances again.
+  The desktop app's orchestration group and the TUI tab show the orchestrator and one row or card per open instance, with its status, and no card for a role that has no instance. You can close one instance yourself: the stop control on its row in the desktop app or "stop reviewer two" by voice, `Ctrl+w` on its card in the TUI (the confirmation reads `Close this instance only?`), or `dot-agent-deck close --pane <PANE_ID>`, which no longer refuses an instance as `strands-orchestration`.
+  An on-demand orchestration needs a daemon from this release. On an older daemon, the TUI and `dot-agent-deck dispatch` refuse to open one that sets `on_demand = true`, and `instance list` and `instance close` exit with status 2, each saying to upgrade. The desktop app refuses to open any orchestration on an older daemon, with or without the flag, until you press **Upgrade** or **Replace daemon**; single agents open as before.
+  **On-demand workers will become the default in a later release.** To keep today's behaviour, where every role starts when the orchestration opens, set `on_demand = false` on the orchestration.
+  See [On-demand workers](https://deck.devopstoolkit.ai/docs/orchestration-on-demand.md).
+
+### Fixed
+
+- **A closed orchestration no longer comes back when its project path goes through a symlink**
+  On macOS, an orchestration you closed could come back the next time the deck started, when its project folder was reached through a symlinked path such as `/var/…`, which macOS links to `/private/var/…`. The deck now recognises both spellings as the same folder, so a closed orchestration stays closed. The same applies to any project reached through a symlink.
+- **Voice no longer types part of a mixed sentence into an agent**
+  In the desktop app, a sentence that asks for something and then says something else, such as "capture my speech as text from now on; the meeting begins at noon" over an agent's pane, could have its second half typed into the agent's prompt and sent after the countdown. It is now refused and nothing is typed. When a request to type is a complete sentence followed by another one, nothing is typed. Say what to type straight after the request ("tell it to run the tests"), or start with "type".
+  See [Typing and Answering Agents by Voice](https://deck.devopstoolkit.ai/docs/desktop/voice-typing.md#typing-into-an-agent).
+- **Claude Code questions list the options Claude draws**
+  When Claude Code asks you a multiple-choice question or a form, the deck now lists the free-text option the way current Claude Code shows it, **Type something else**, and no longer lists **Chat about this**, which Claude Code stopped drawing in 2.1.339. Previously the deck showed **Type something.** and a keyboard-only **Chat about this** that you could not find in Claude's own menu.
+  Choosing **Type something else** and giving your own answer works as before. On Claude Code 2.1.337 or older, which still labels it **Type something.**, the deck shows the newer label for the same option.
+  See [Voice typing → Which questions each agent can answer by voice](https://deck.devopstoolkit.ai/docs/desktop/voice-typing.md#which-questions-each-agent-can-answer-by-voice).
+- **A dispatcher started before v0.52.2 is a dispatcher again after a restart**
+  A dispatcher started on a release before v0.52.2 came back as a plain agent after every restart, even after upgrading, so the desktop app's Fleet view showed no view for it and listed the agents of its units under **Agents with no dispatcher**, although the units still reported to it. Now, once such a dispatcher dispatches a unit, the deck treats it as a dispatcher again: the Fleet view shows its view and lists its units' agents as its own, the Dashboard's **Dispatchers** filter includes it, and later restarts bring it back as a dispatcher.
+  Nothing needs configuring. A dispatcher whose units were all closed before the restart is recognised when it next dispatches. An agent the deck starts over without its conversation still comes back as a plain agent.
+  See [Fleet view](https://deck.devopstoolkit.ai/docs/fleet-view.md).
+- **Dispatched orchestrations without a name use their roles' settings**
+  An orchestration with no `name` in `.dot-agent-deck.toml`, started with `dot-agent-deck dispatch`, now delegates with each role's `prompt_template` and `clear` setting, as the same orchestration does when you open it yourself. Before, it ran under the name of the checkout it was dispatched from, which the dispatched worktree's config does not know, so those settings were silently skipped (and an on-demand one started no workers). Its tab is now labelled with the worktree's directory name.
+  `dispatch` now refuses to start an orchestration when your uncommitted `.dot-agent-deck.toml` changes it (its `on_demand` setting or its roles) from the committed copy the dispatched worktree runs from, or adds an on-demand orchestration the committed copy does not have, and removes the worktree it made. An orchestration that is not on-demand and exists only in your uncommitted edits still starts, without its roles' `prompt_template` and `clear` settings, as before. Before, the team could start from your working copy while the deck routed its tasks by the committed one, so an on-demand team could open without workers. Commit the change and dispatch again.
+
+### Miscellaneous
+
+- **The desktop app is no longer an alpha**
+  The desktop app is now released and supported like the CLI. The `alpha` label is gone from the docs, the home page and the release notes, and the release notes' desktop section is now called **Desktop app**.
+  Its downloads drop `alpha` from their names: `dot-agent-deck-desktop-macos-arm64.dmg` and `dot-agent-deck-desktop-linux-amd64.deb`, listed in `checksums-desktop.txt`. Check a download's build provenance before you install it, as the installation guide shows.
+  A desktop app you installed earlier still upgrades itself as before: until mid-2027 each release also carries byte-identical copies of the packages under their old `dot-agent-deck-desktop-alpha-*` names, with a `checksums-desktop-alpha.txt` that lists them under those names. Once that app has upgraded, it uses the new names. If you download by hand, take the files without `alpha`.
+  What stays the same: the Linux `.deb` is unsigned, the macOS `.dmg` is signed and notarized unless the release notes say otherwise, and there is no desktop app for Windows yet.
+  See [Installation → Desktop app](https://deck.devopstoolkit.ai/docs/installation.md#desktop-app).
+
+
+
 ## [0.52.2] - 2026-12-14
 
 ### Added
