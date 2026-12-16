@@ -4947,6 +4947,20 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** that the task starts at a real logon or that `schtasks /Run` starts `daemon supervise` (the CI runner has no interactive logon; the PRD's VM checklist covers it); the `daemon install` CLI end to end; the render and plan details pinned by `daemon_service::tests` on every host.
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
 
+##### daemon/service/007 — `daemon supervise` starts the daemon again after a kill and after an upgrade restart, and ends for good on `daemon stop`.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/daemon_supervise.rs`: the REAL `daemon supervise`, which starts the REAL `daemon serve`, on endpoints and a state directory passed the way the Windows task passes them; no PTY, no LLM, no `e2e` feature gate).
+- **Agent:** none.
+- **Asserts:** the daemon answers at the endpoint given with `--env` and reports itself supervised; after a kill from outside (`SIGKILL`, or `taskkill /F` on Windows) and after an accepted `restart-daemon` onto the installed build, a daemon with a new pid answers there; after the real `daemon stop` the supervisor exits 0 and no daemon answers for longer than `RESTART_DELAY`.
+- **Does not assert:** a stop that has to terminate the daemon (`daemon/service/008`); that Task Scheduler starts the command at logon.
+- **Platform coverage:** mac+linux+windows. Only Windows registers this command with a service manager.
+
+##### daemon/service/008 — A forced stop that has to terminate the daemon keeps it stopped under `daemon supervise`.
+- **Layer:** as `/007`, with every thread of the daemon suspended so that it cannot answer, and the stop made by the `terminate_daemon_graceful` call `daemon stop --force` makes, with a shorter grace window.
+- **Agent:** none.
+- **Asserts:** the stop reports that it terminated the daemon; the supervisor exits 0 and no daemon answers for longer than `RESTART_DELAY`.
+- **Does not assert:** the checks `daemon stop --force` makes before this call (a frozen daemon fails its first one, by design); a kill from outside, which `/007` shows is answered with a restart.
+- **Platform coverage:** windows only: the exit code is what carries the difference, and a Unix `SIGKILL` leaves none.
+
 #### daemon/endpoint
 
 ##### daemon/endpoint/001 — `dot-agent-deck daemon endpoint` refuses a stale inode no daemon is listening on, and leaves it alone.

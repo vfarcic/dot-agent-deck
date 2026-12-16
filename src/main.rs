@@ -762,7 +762,7 @@ enum DaemonCmd {
     Uninstall,
     /// Plumbing (PRD #164): what the Windows logon task `install` registers
     /// runs. Starts `daemon serve` with each `--env NAME=VALUE` set, and
-    /// starts it again after any exit but a clean one.
+    /// starts it again after any exit but a requested stop.
     #[command(hide = true)]
     Supervise {
         /// A variable to set on the daemon, `NAME=VALUE`; repeatable.

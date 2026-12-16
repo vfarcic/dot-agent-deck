@@ -101,7 +101,7 @@ pub enum Supervisor {
     Launchd,
     /// `dot-agent-deck daemon supervise`, which the Windows Task Scheduler
     /// logon task `daemon install` registers runs (PRD #164 D5-a): it starts
-    /// `daemon serve` again after any exit but a clean one, as
+    /// `daemon serve` again after any exit but a requested stop, as
     /// `Restart=on-failure` does.
     Supervise,
 }

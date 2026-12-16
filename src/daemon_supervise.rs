@@ -14,10 +14,12 @@
 //!   error, so a crash and the upgrade hand-off
 //!   ([`crate::daemon_restart::SUPERVISED_RESTART_EXIT`]) would leave the
 //!   daemon down. This command starts `daemon serve` again after any exit but
-//!   a clean one, [`RESTART_DELAY`] later: `Restart=on-failure` and
+//!   a requested stop, [`RESTART_DELAY`] later: `Restart=on-failure` and
 //!   `RestartSec=2`. A clean exit (`daemon stop`, the TUI's **Stop**) ends it,
-//!   and the daemon stays stopped until the next logon or a manual run of the
-//!   task.
+//!   and so does the exit code `daemon stop --force` leaves when it had to
+//!   terminate the daemon ([`crate::platform::proc::REQUESTED_STOP_EXIT`]);
+//!   the daemon then stays stopped until the next logon or a manual run of
+//!   the task.
 //!
 //! The daemon it starts names it in
 //! [`crate::daemon_restart::SUPERVISOR_PID_ENV`], which is how that daemon
@@ -52,12 +54,14 @@ pub enum AfterExit {
     Restart(Duration),
 }
 
-/// What follows an exit with `code` (`None`: no code, as for a process
-/// terminated from outside). Only a clean exit stops; everything else,
+/// What follows an exit with `code` (`None`: no code, as for a process a Unix
+/// signal ended). A stop somebody asked for ends supervision: a clean exit, or
+/// [`crate::platform::proc::REQUESTED_STOP_EXIT`] from a forced stop that had
+/// to terminate the daemon. Everything else,
 /// [`crate::daemon_restart::SUPERVISED_RESTART_EXIT`] included, restarts.
 pub fn after_exit(code: Option<i32>) -> AfterExit {
     match code {
-        Some(0) => AfterExit::Stop(0),
+        Some(0 | crate::platform::proc::REQUESTED_STOP_EXIT) => AfterExit::Stop(0),
         _ => AfterExit::Restart(RESTART_DELAY),
     }
 }
@@ -216,8 +220,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_clean_exit_ends_supervision() {
+    fn only_a_requested_stop_ends_supervision() {
         assert_eq!(after_exit(Some(0)), AfterExit::Stop(0));
+        assert_eq!(
+            after_exit(Some(crate::platform::proc::REQUESTED_STOP_EXIT)),
+            AfterExit::Stop(0),
+            "`daemon stop --force` that had to terminate the daemon is still a stop"
+        );
         let restart = AfterExit::Restart(Duration::from_secs(2));
         assert_eq!(after_exit(Some(1)), restart);
         assert_eq!(

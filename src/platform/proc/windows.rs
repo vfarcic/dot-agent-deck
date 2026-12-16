@@ -90,9 +90,9 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{TerminateSignal, checked_target_pid};
 
-/// Exit code stamped on a process/tree we tore down ourselves. Matches the PRD's
-/// `TerminateProcess(OpenProcess(pid), 1)` and reads as "killed, did not exit on
-/// its own" — the closest thing to the Unix `SIGKILL` wait-status.
+/// Exit code stamped on an agent tree we tore down ourselves. It reads as
+/// "killed, did not exit on its own" — the closest thing to the Unix `SIGKILL`
+/// wait-status.
 const TEARDOWN_EXIT_CODE: u32 = 1;
 
 /// `GetExitCodeProcess`'s "still running" sentinel (`STILL_ACTIVE` = 259 =
@@ -618,6 +618,10 @@ pub fn terminate_pid(pid: u32) -> std::io::Result<TerminateSignal> {
 /// Daemon-stop force escalation by PID: `TerminateProcess`, the Windows
 /// `SIGKILL`. Same pid guard as [`terminate_pid`].
 ///
+/// The target ends with [`super::REQUESTED_STOP_EXIT`], not
+/// [`TEARDOWN_EXIT_CODE`]: this is the escalation of a stop somebody asked
+/// for, and `daemon supervise` must not start the daemon again after it.
+///
 /// Mirrors the Unix contract exactly, including its rough edge: a target that
 /// vanished between the grace window and this call surfaces as an error
 /// (`ERROR_INVALID_PARAMETER`, the `ESRCH` analogue) rather than a silent
@@ -632,7 +636,7 @@ pub fn force_kill_pid(pid: u32) -> std::io::Result<()> {
     };
     // SAFETY: `handle.0` is a live process handle opened with PROCESS_TERMINATE;
     // the call takes no pointers and cannot affect any other process.
-    if unsafe { TerminateProcess(handle.0, TEARDOWN_EXIT_CODE) } == 0 {
+    if unsafe { TerminateProcess(handle.0, super::REQUESTED_STOP_EXIT as u32) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
@@ -864,7 +868,12 @@ mod tests {
 
         // Take it down through the very call `daemon stop --force` escalates to.
         force_kill_pid(pid).expect("TerminateProcess on a live child");
-        child.wait().expect("wait for the terminated helper");
+        let status = child.wait().expect("wait for the terminated helper");
+        assert_eq!(
+            status.code(),
+            Some(super::super::REQUESTED_STOP_EXIT),
+            "`daemon supervise` reads this code as a stop somebody asked for"
+        );
 
         assert_eq!(terminate_pid(pid).unwrap(), TerminateSignal::AlreadyGone);
     }

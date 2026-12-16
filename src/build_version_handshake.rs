@@ -923,8 +923,12 @@ pub(crate) async fn poll_daemon_gone(attach_path: &Path, budget: Duration) -> bo
         {
             return true;
         }
-        if IpcStream::connect(attach_path).await.is_err() {
-            return true;
+        // A busy pipe is a live daemon's: one that wedged with its only
+        // pending instance taken answers nothing else, and reading that as
+        // "gone" would report it stopped and skip the escalation.
+        match IpcStream::connect(attach_path).await {
+            Err(e) if !crate::platform::ipc::is_endpoint_busy(&e) => return true,
+            _ => {}
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
