@@ -19206,6 +19206,11 @@ impl AgentPtyRegistry {
                     "the deck's network could not be read ({why}); the agent was not restarted"
                 ))
             })?;
+            if let Some(why) = settings.access_refusal() {
+                return Err(AgentPtyError::Spawn(format!(
+                    "{why}; the agent was not restarted"
+                )));
+            }
             let revision = self.deck_network().observe(revision, &settings.network);
             // Qodo 4896924938: what the next generation signs in with, as a
             // fresh start of its kind under these settings would: the policy
@@ -44084,6 +44089,62 @@ mod deck_network_tests {
         );
         let note = launch.network_note().unwrap();
         assert!(note.contains("could not be put back"), "{note}");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent in Substrate runs, and the deck's settings file is then edited by hand so one setting that decides what agents may reach or sign in with is not valid: the sites, the curated sites' switch, the git hosts, a Secret or Claude's sign-in. Each time, a restart is refused naming the setting, nothing is written to the agent's network, and the agent keeps what it was started with; starting another agent is refused too, and neither makes the deck's broader default the newest network. With the file corrected, the restart goes ahead. (Audit 3 of the removal.)
+    #[spec("substrate/net/015")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn net_015_a_restart_is_refused_while_a_security_setting_is_not_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(
+            &["old-deck.example.com"],
+            &["old.example.com"],
+            None,
+        ));
+        let path = dir.path().join("substrate.toml");
+        let registry = cluster_registry_for_test(dir.path());
+        registry.deck_network().use_settings_path(path.clone());
+        let pane = "net-015";
+        let id = spawn_remote(&registry, pane, None, launch(&recorder));
+        for (key, text) in [
+            ("network.defaults", "[network]\ndefaults = \"of\"\n"),
+            ("network.allow", "[network]\nallow = \"https://x\"\n"),
+            ("git_hosts", "git_hosts = \"https://git\"\n"),
+            ("anthropic_key_secret", "anthropic_key_secret = \"x\"\n"),
+            ("claude_token_secret", "claude_token_secret = \"x\"\n"),
+            ("openai_key_secret", "openai_key_secret = \"x\"\n"),
+            ("git_token_secret", "git_token_secret = \"x\"\n"),
+            ("claude_sign_in", "claude_sign_in = \"both\"\n"),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let refused = registry
+                .respawn_agent_for_pane_declared(pane, "/bin/cat", None)
+                .await
+                .expect_err(key)
+                .to_string();
+            assert!(
+                refused.contains(key) && refused.contains("not restarted"),
+                "{key}: {refused}"
+            );
+            registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    ..SpawnOptions::default()
+                })
+                .expect_err("another agent does not start either");
+            assert!(registry.deck_network().latest().is_none(), "{key}");
+        }
+        assert!(recorder.writes.lock().unwrap().is_empty());
+        assert_eq!(recorder.in_force(), started_with(&recorder));
+        assert!(registry.remote_launch_of(&id).is_some(), "it still runs");
+
+        std::fs::write(&path, "git_hosts = \"new.example.com\"\n").unwrap();
+        registry
+            .respawn_agent_for_pane_declared(pane, "/bin/cat", None)
+            .await
+            .expect("the corrected settings restart it");
+        assert_eq!(recorder.in_force().sign_in, ["new.example.com"]);
         registry.shutdown_all();
     }
 

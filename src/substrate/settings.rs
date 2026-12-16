@@ -282,15 +282,36 @@ impl SubstrateSettings {
     /// value, for any setting (MD1 fix round 3): a value that is not valid may
     /// be a credential typed into the wrong place.
     pub fn problems(&self) -> Vec<String> {
-        let withheld = self
-            .withheld
+        self.problems_with(|_| true)
+    }
+
+    /// [`Self::problems`] of the keys `which` picks.
+    fn problems_with(&self, which: impl Fn(&str) -> bool) -> Vec<String> {
+        let stored = KEYS
             .iter()
-            .map(|(key, why)| format!("{key}: {why}"));
-        let stored = KEYS.iter().filter_map(|key| {
-            let why = validate_value(key, self.get(key)?).err()?;
-            Some(format!("{key}: {why}"))
-        });
-        withheld.chain(stored).collect()
+            .filter_map(|key| Some((*key, validate_value(key, self.get(key)?).err()?)));
+        self.withheld
+            .iter()
+            .map(|(key, why)| (key.as_str(), why.clone()))
+            .chain(stored)
+            .filter(|(key, _)| which(key))
+            .map(|(key, why)| format!("{key}: {why}"))
+            .collect()
+    }
+
+    /// Why no running agent's network or sign-in may be written from these
+    /// settings, or `None` when they may: a saved value that decides either
+    /// is not valid. It reads as unset, whose default may be wider than what
+    /// the person meant (`network.defaults` off misspelled is on), so the
+    /// agents keep what they have until it is corrected.
+    pub fn access_refusal(&self) -> Option<String> {
+        let problems = self.problems_with(decides_access);
+        (!problems.is_empty()).then(|| {
+            format!(
+                "the Substrate settings need fixing first: {}",
+                problems.join("; ")
+            )
+        })
     }
 
     /// Why this deck cannot start an agent with the settings as they stand,
@@ -313,6 +334,14 @@ impl SubstrateSettings {
         }
         None
     }
+}
+
+/// Whether the setting `key` decides what agents may reach or what they sign
+/// in with.
+fn decides_access(key: &str) -> bool {
+    key.starts_with("network.")
+        || key.ends_with("_secret")
+        || matches!(key, "git_hosts" | "claude_sign_in")
 }
 
 fn unknown_key(key: &str) -> String {
@@ -1022,7 +1051,8 @@ pub fn edit_at_checked(
 ///
 /// Audit A10-3: `check` is handed the settings as they would be saved, still
 /// under the lock, and its refusal saves nothing: the deck-wide allow asks
-/// there whether every running agent's policy would still fit.
+/// there whether every running agent's policy would still fit. Nothing is
+/// saved either while [`SubstrateSettings::access_refusal`] has a reason.
 pub fn allow_at(
     path: &Path,
     host: &str,
@@ -1038,6 +1068,9 @@ pub fn allow_at(
                     path.display()
                 )
             })?;
+            if let Some(why) = current.access_refusal() {
+                return Err(format!("{host} was not allowed: {why}"));
+            }
             let mut hosts =
                 super::egress::parse_patterns(current.network.allow.as_deref().unwrap_or(""))?;
             if !hosts.contains(&host) {

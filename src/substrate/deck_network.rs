@@ -125,8 +125,12 @@ impl DeckNetwork {
     /// deck's network is numbered and handed to `publish` under the save's
     /// lock, as a deck allow's is ([`Self::save_allow`]). One that allows a
     /// host the settings did not is asked of `check` first, and its refusal
-    /// saves nothing (audit A18-3); one that only takes hosts out is always
-    /// saved.
+    /// saves nothing (audit A18-3); one that only takes hosts out is saved.
+    ///
+    /// While a saved value that decides what agents may reach or sign in with
+    /// is not valid ([`SubstrateSettings::access_refusal`]), a change to the
+    /// deck's network is refused, unless it corrects one: that is saved, and
+    /// the network is published once none is left.
     pub fn edit(
         &self,
         edit: &super::settings::SubstrateSettingEdit,
@@ -137,7 +141,17 @@ impl DeckNetwork {
         let _saving = Saving(self);
         let network = edit.key.starts_with("network.");
         let path = self.settings_path();
+        let mut corrects = false;
         let settings = super::settings::edit_at_checked(&path, edit, |before, after| {
+            let (was, left) = (before.access_refusal(), after.access_refusal());
+            corrects = was != left;
+            match left {
+                Some(why) if network && !corrects => {
+                    return Err(format!("{} was not saved: {why}", edit.key));
+                }
+                Some(_) => return Ok(()),
+                None => {}
+            }
             let had = super::egress::deck_list(before);
             let adds = super::egress::deck_list(after)
                 .iter()
@@ -148,7 +162,7 @@ impl DeckNetwork {
             *self.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = Some(after.network.clone());
             check(&after.network)
         })?;
-        if network {
+        if (network || corrects) && settings.access_refusal().is_none() {
             let revision = {
                 let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
                 self.number(&mut latest, &settings.network)

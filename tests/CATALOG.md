@@ -22356,6 +22356,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** Substrate applying the policies (`substrate/kind/004`), or a write already under way when the site is taken out, which is finished as it was made and followed by one without the site.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/net/015 — No running agent's network changes while a setting that decides access is not valid.
+- **Layer:** fast unit (`src/agent_pty.rs`, `src/daemon_protocol.rs`).
+- **Agent:** none; a policy writer that keeps every policy it was written in memory.
+- **Asserts:** with `network.defaults` or `git_hosts` saved as a value that is not valid, a restart is refused naming the setting, writes no policy and numbers no network; an allow for the deck, an allow for one agent and a change to `network.allow` are each refused naming both settings, and the settings file does not change; correcting one setting is saved but publishes nothing while the other is still not valid, and correcting the last one publishes the deck's network.
+- **Does not assert:** Substrate applying a policy (`substrate/kind/004`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/work
 
 ##### substrate/work/001 — An agent placed in Substrate starts in a checkout of its project.

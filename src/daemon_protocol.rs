@@ -7378,6 +7378,18 @@ async fn allow_substrate_host_pausing(
                 let Some(launch) = launch else {
                     return AttachResponse::err(format!("agent {id} does not run in Substrate"));
                 };
+                let path = registry.deck_network().settings_path();
+                let settings = tokio::task::spawn_blocking(move || {
+                    crate::substrate::settings::load_from(&path)
+                })
+                .await
+                .unwrap_or_else(|_| Err("reading the Substrate settings did not finish".into()));
+                if let Some(why) = match settings {
+                    Ok(settings) => settings.access_refusal(),
+                    Err(why) => Some(why),
+                } {
+                    return AttachResponse::err(format!("{host} was not allowed: {why}"));
+                }
                 // Review R13-1, R14-1: queued for the agent's writer, and
                 // its outcome waited on for a bounded time, so an agent that
                 // is starting, or whose writer is busy, holds up this answer
@@ -14504,6 +14516,56 @@ mod tests {
         })
         .await;
         assert_eq!(recorder.in_force().sign_in, ["r1.example.com"]);
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent runs in Substrate and the deck's settings file is then edited by hand so the curated sites' switch and the git hosts are not valid. A deck allow, an allow for the agent alone and a settings change that adds a site are each refused naming the setting, the file stays as it was and nothing is written to the agent's network. A person then corrects the two settings one at a time: each is saved, and the agent gets the deck's network once the second is right. (Audit 3 of the removal.)
+    #[spec("substrate/net/015")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_015_no_policy_changes_while_a_security_setting_is_not_valid() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-015-allow", launch(&recorder))]);
+        let path = dir.path().join("substrate.toml");
+        let broken = "git_hosts = \"https://git\"\n\n[network]\nallow = \"kept.example.com\"\ndefaults = \"of\"\n";
+        std::fs::write(&path, broken).unwrap();
+        let edit = |key: &str, value: &str| {
+            edit_substrate_setting(
+                &registry,
+                &crate::substrate::settings::SubstrateSettingEdit {
+                    key: key.into(),
+                    value: value.into(),
+                },
+            )
+        };
+        let host = || "x.example.com".to_string();
+        let deck = allow_substrate_host(&registry, None, host(), AllowScope::Deck).await;
+        let agent =
+            allow_substrate_host(&registry, Some(ids[0].clone()), host(), AllowScope::Agent).await;
+        let changed = edit("network.allow", "kept.example.com,x.example.com");
+        for refused in [
+            deck.error.expect("the deck allow is refused"),
+            agent.error.expect("the agent's allow is refused"),
+            changed.expect_err("the settings change is refused"),
+        ] {
+            assert!(
+                refused.contains("network.defaults") && refused.contains("git_hosts"),
+                "{refused}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+        edit("network.defaults", "off").expect("one is corrected while the other is not valid");
+        assert!(registry.deck_network().latest().is_none());
+        assert!(recorder.writes.lock().unwrap().is_empty());
+        edit("git_hosts", "git.example.com").expect("the other is corrected");
+        eventually("the agent gets the corrected network", || {
+            recorder.in_force().deck == ["kept.example.com"]
+        })
+        .await;
         registry.shutdown_all();
     }
 

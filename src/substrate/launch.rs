@@ -48,12 +48,14 @@ pub(crate) fn build(
         super::settings::load_from(&registry.deck_network().settings_path()).map_err(|reason| {
             format!("the Substrate settings could not be read: {reason}. Nothing was started.")
         })?;
-    let deck_revision = registry
-        .deck_network()
-        .observe(deck_revision, &settings.network);
+    // Before the network is numbered: a value that is not valid reads as
+    // unset, and its default must not become the running agents' newest.
     if let Some(why) = settings.refusal() {
         return Err(why);
     }
+    let deck_revision = registry
+        .deck_network()
+        .observe(deck_revision, &settings.network);
     // PRD #2662 M5a: each credential the agent reads reaches it only through
     // the gateway; the agent holds placeholders the gateway replaces
     // ([`credentials`]).

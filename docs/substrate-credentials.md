@@ -109,6 +109,8 @@ When a site cannot be allowed for an agent, it stays blocked and that agent's li
 
 A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
 
+While a saved setting that decides what agents reach or sign in with (`network.*`, `git_hosts`, `claude_sign_in` or one of the Secret settings) is not valid, for example after `settings.toml` was edited by hand, the deck refuses to allow a site, to change its network or to restart an agent, and names the setting. Running agents keep what they can reach. Correct it with `dot-agent-deck substrate set`.
+
 Sites allowed for an agent stay allowed when its orchestration role restarts, a `clear = true` worker started over included. When a site allowed on the deck no longer fits in its list, the role restarts without it and its card says `Network not updated`.
 
 ## What a sleeping agent's snapshot holds, and who can read it
