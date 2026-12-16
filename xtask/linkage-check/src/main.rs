@@ -107,7 +107,7 @@ mod apt_debs_cache;
 /// with stand-ins for `sudo`, `timeout` and `apt-get`. Tests only, and Linux
 /// only: the script runs on Ubuntu jobs and edits the mirror list with GNU
 /// `sed -i`, which macOS's BSD `sed` reads differently (Greptile and Qodo on
-/// #2386), and `build-macos-tests` runs this crate's tests.
+/// #2386), and `build-macos` runs this crate's tests.
 #[cfg(all(test, target_os = "linux"))]
 mod apt_prefetch;
 #[cfg(all(test, unix))]
