@@ -974,7 +974,12 @@ pub(crate) fn overlay_value<'a>(env: &'a [(String, String)], key: &str) -> Optio
 pub(crate) type HostLaunch = Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>>;
 /// PRD #2662 M2: off Unix no agent runs on an agent host.
 #[cfg(not(unix))]
-pub(crate) type HostLaunch = Option<std::convert::Infallible>;
+pub(crate) type HostLaunch = Option<NoAgentHost>;
+/// No value of it exists. Not `Infallible`, which is `Copy`: the code both
+/// platforms share clones the host, as an `Arc` needs.
+#[cfg(not(unix))]
+#[derive(Clone)]
+pub(crate) enum NoAgentHost {}
 
 /// How to spawn an agent.
 pub struct SpawnOptions<'a> {
