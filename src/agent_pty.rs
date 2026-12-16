@@ -2193,14 +2193,8 @@ fn linux_fd_cwd(
 ///   batch file, which `cmd.exe` runs whoever starts it
 ///   ([`crate::platform::shell::cmd_exe_line`]).
 ///
-/// Either way the agent starts with the working directory taken out of
-/// Windows' program search
-/// ([`crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH`]): it is a project
-/// somebody else may have written, and `cmd.exe` would run an `agent.exe` in it
-/// before the one on `PATH`. Looking the first word up here would not be
-/// enough, since the program can come later in the line (`set X=1&& agent`) and
-/// npm's `claude.cmd` itself runs a bare `node`. The agent inherits the variable,
-/// because `cmd.exe` reads it from the environment it hands on.
+/// The caller has already taken the working directory out of the program search
+/// ([`crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH`]).
 #[cfg(windows)]
 fn start_windows_command(
     cmd: &mut CommandBuilder,
@@ -2208,9 +2202,8 @@ fn start_windows_command(
     shell: &str,
 ) -> Result<(), AgentPtyError> {
     use crate::platform::exe_lookup::{LookupStyle, is_batch_file, windows_command_program};
-    use crate::platform::shell::{NO_WORKING_DIRECTORY_SEARCH, cmd_exe_line, cmd_exe_path};
+    use crate::platform::shell::{cmd_exe_line, cmd_exe_path};
 
-    cmd.env(NO_WORKING_DIRECTORY_SEARCH, "1");
     let line = if command_needs_shell_wrap(command) || command.contains('"') {
         cmd_exe_line(command)
     } else {
@@ -2519,6 +2512,20 @@ fn spawn_with_dir(
             continue;
         }
         cmd.env(k, v);
+    }
+
+    // PRD #164: an agent's working directory is a project somebody else may
+    // have written, and `cmd.exe` would run an `agent.exe` in it before the one
+    // on `PATH`. So every agent started with a command, whether as a line or as
+    // an argv, starts with that folder taken out of the search. Looking the
+    // first word up instead would not be enough, since the program can come
+    // later in the line (`set X=1&& agent`) and npm's `claude.cmd` itself runs a
+    // bare `node`. The agent inherits the variable, because `cmd.exe` reads it
+    // from the environment it hands on. After `opts.env`, so a caller's value
+    // does not replace it.
+    #[cfg(windows)]
+    if opts.command.is_some() {
+        cmd.env(crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH, "1");
     }
 
     // Issue #861: mint this pane's lifetime tag and export it, so a descendant
