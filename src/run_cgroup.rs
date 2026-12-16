@@ -116,10 +116,9 @@ pub fn unit_cgroup(path: &str) -> Option<UnitCgroup> {
     })
 }
 
-/// Whether `systemctl show -p Delegate --value`'s output says the unit is
-/// delegated.
+/// Whether `systemctl show -p Delegate`'s output says the unit is delegated.
 pub fn delegated(show_output: &str) -> bool {
-    show_output.trim() == "yes"
+    show_output.trim() == "Delegate=yes"
 }
 
 /// The `cgroup.subtree_control` line enabling those of `memory` and `pids`
@@ -200,6 +199,8 @@ pub fn belongs_to(pid: u32, child: u32, stat_of: impl Fn(u32) -> Option<(u32, u3
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use linux::systemctl_show;
+#[cfg(target_os = "linux")]
 pub use linux::{init, place};
 
 /// No cgroups here: every agent starts as it always did.
@@ -275,7 +276,7 @@ mod linux {
         let unit = unit_cgroup(path).ok_or_else(|| {
             format!("the daemon's cgroup {path} is not a systemd service or scope")
         })?;
-        let show = systemctl_show_delegate(&unit)?;
+        let show = systemctl_show(unit.manager, &unit.unit, &["Delegate"])?;
         if !delegated(&show) {
             return Err(format!(
                 "systemd has not delegated {} (Delegate=no)",
@@ -348,14 +349,22 @@ mod linux {
         })
     }
 
-    /// `systemctl [--user] show -p Delegate --value <unit>`, bounded by
-    /// [`SHOW_TIMEOUT`].
-    fn systemctl_show_delegate(unit: &UnitCgroup) -> Result<String, String> {
+    /// `systemctl [--user] show -p <property>… <unit>`, one `name=value` line
+    /// per property, bounded by [`SHOW_TIMEOUT`].
+    pub(crate) fn systemctl_show(
+        manager: Manager,
+        unit: &str,
+        properties: &[&str],
+    ) -> Result<String, String> {
         let mut cmd = Command::new("systemctl");
-        if unit.manager == Manager::User {
+        if manager == Manager::User {
             cmd.arg("--user");
         }
-        cmd.args(["show", "-p", "Delegate", "--value", "--", &unit.unit])
+        cmd.arg("show");
+        for property in properties {
+            cmd.args(["-p", property]);
+        }
+        cmd.args(["--", unit])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -625,10 +634,10 @@ mod tests {
 
     #[test]
     fn run_cgroups_004_delegation_is_systemds_yes_alone() {
-        assert!(delegated("yes\n"));
-        assert!(!delegated("no\n"));
+        assert!(delegated("Delegate=yes\n"));
+        assert!(!delegated("Delegate=no\n"));
         assert!(!delegated(""));
-        assert!(!delegated("yes no\n"));
+        assert!(!delegated("Delegate=yes no\n"));
     }
 
     #[test]

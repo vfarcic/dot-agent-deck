@@ -11,12 +11,16 @@
 //! describes, while the host's own systemd user manager is never touched. The
 //! write-and-enable decisions without a daemon are `tests/daemon_service.rs`;
 //! the unit under a real systemd is the PRD's recorded verification.
+//!
+//! Issue #2861: the same stand-in answers `show` with whatever state the test
+//! puts in `unit-state`, so a slow stop of the service lasts exactly as long
+//! as the test wants and no real waiting is involved.
 
 dot_agent_deck_test_harness::link!();
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use spec::spec;
@@ -29,6 +33,7 @@ printf '%s\n' "$*" >> "$STUB_DIR/systemctl.log"
 case "$*" in
   *is-active*) exit 3 ;;
   *FragmentPath*) printf '%s\n' "$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service" ;;
+  *ActiveState*) cat "$STUB_DIR/unit-state" 2>/dev/null ;;
   *"enable --now"*)
     unit="$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service"
     bin=$(sed -n 's/^ExecStart="\(.*\)" daemon serve$/\1/p' "$unit")
@@ -68,8 +73,16 @@ impl Drop for ServeGuard {
 }
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    std::process::Command::new(root.join("home/.local/bin/dot-agent-deck"))
+    deck(root, &root.join("home/.local/bin/dot-agent-deck"))
         .args(args)
+        .output()
+        .expect("run the real deck binary")
+}
+
+/// `program` in the sandbox: its home, endpoints, state and stand-ins.
+fn deck(root: &Path, program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
         .current_dir(root)
         .env_clear()
         .env("HOME", root.join("home"))
@@ -89,21 +102,12 @@ fn run(root: &Path, args: &[&str]) -> Output {
                 .as_millis()
                 .to_string(),
         )
-        .env("STUB_DIR", root.join("stubs"))
-        .output()
-        .expect("run the real deck binary")
+        .env("STUB_DIR", root.join("stubs"));
+    command
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// Scenario: In an isolated home with the deck installed at `~/.local/bin` and a stand-in `systemctl` that starts the generated unit's `daemon serve` on `enable --now`, run `dot-agent-deck daemon install` with nothing running. It reports the daemon running only once that daemon answers `daemon probe` at the sandbox endpoint; a second `daemon install` then sees the live daemon, enables the service without `--now` and says it was not started, so no second daemon is launched.
-#[spec("daemon/service/004")]
-#[test]
-fn daemon_service_004_install_starts_the_service_and_never_a_second_daemon() {
-    let dir = common::race_safe_tempdir();
-    let root = dir.path();
+/// An isolated home with the built deck at `~/.local/bin` and the stand-ins.
+fn sandbox(root: &Path) -> PathBuf {
     let bin = root.join("home/.local/bin");
     std::fs::create_dir_all(&bin).expect("create ~/.local/bin");
     std::os::unix::fs::symlink(
@@ -121,6 +125,142 @@ fn daemon_service_004_install_starts_the_service_and_never_a_second_daemon() {
         std::fs::set_permissions(stubs.join(name), std::fs::Permissions::from_mode(0o755))
             .expect("chmod stub");
     }
+    stubs
+}
+
+/// What the stand-in `systemctl show` says about the unit from now on: its
+/// state, and the endpoint the service's daemon listens at.
+fn unit_is(root: &Path, active: &str, sub: &str) {
+    let stubs = root.join("stubs");
+    std::fs::write(
+        stubs.join("unit-state.tmp"),
+        format!(
+            "ActiveState={active}\nSubState={sub}\nEnvironment=DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 \
+             DOT_AGENT_DECK_SOCKET={}\n",
+            root.join("hook.sock").display()
+        ),
+    )
+    .expect("write the unit state");
+    std::fs::rename(stubs.join("unit-state.tmp"), stubs.join("unit-state"))
+        .expect("publish the unit state");
+}
+
+/// How often the deck has asked `systemctl` for the unit's state.
+fn state_queries(root: &Path) -> usize {
+    std::fs::read_to_string(root.join("stubs/systemctl.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("ActiveState"))
+        .count()
+}
+
+/// A `daemon serve` this test started, killed by its own pid at the end.
+struct Serve(Child);
+
+impl Serve {
+    /// As a client starts one: nothing supervises it.
+    fn by_a_client(root: &Path) -> Self {
+        Self::start(root, None)
+    }
+
+    /// As systemd starts the unit's `ExecStart`: `INVOCATION_ID`, and a
+    /// `SYSTEMD_EXEC_PID` naming the daemon's own pid.
+    fn by_systemd(root: &Path) -> Self {
+        Self::start(
+            root,
+            Some("SYSTEMD_EXEC_PID=$$; export SYSTEMD_EXEC_PID; exec \"$0\" daemon serve"),
+        )
+    }
+
+    fn start(root: &Path, supervised: Option<&str>) -> Self {
+        let binary = root.join("home/.local/bin/dot-agent-deck");
+        let mut command = match supervised {
+            Some(script) => {
+                let mut command = deck(root, Path::new("/bin/sh"));
+                command
+                    .args(["-c", script])
+                    .arg(&binary)
+                    .env("INVOCATION_ID", "dad-e2e-2861");
+                command
+            }
+            None => {
+                let mut command = deck(root, &binary);
+                command.args(["daemon", "serve"]);
+                command
+            }
+        };
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("serve.log"))
+            .expect("serve log");
+        Self(
+            command
+                .env("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS", "0")
+                .env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "300")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("start daemon serve"),
+        )
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Its exit status, once it has exited within `WAIT`.
+    fn exited(&mut self) -> Option<ExitStatus> {
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let status = self.0.try_wait().expect("poll daemon serve");
+            if status.is_some() || std::time::Instant::now() >= deadline {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(60);
+
+/// The pid of whatever daemon listens at the sandbox's hook socket.
+fn serving_pid(root: &Path) -> Option<u32> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("probe runtime")
+        .block_on(async {
+            let stream = dot_agent_deck::platform::ipc::IpcStream::connect(&root.join("hook.sock"))
+                .await
+                .ok()?;
+            dot_agent_deck::platform::peercred::peer_pid(&stream).ok()
+        })
+}
+
+fn serve_log(root: &Path) -> String {
+    std::fs::read_to_string(root.join("serve.log")).unwrap_or_default()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Scenario: In an isolated home with the deck installed at `~/.local/bin` and a stand-in `systemctl` that starts the generated unit's `daemon serve` on `enable --now`, run `dot-agent-deck daemon install` with nothing running. It reports the daemon running only once that daemon answers `daemon probe` at the sandbox endpoint; a second `daemon install` then sees the live daemon, enables the service without `--now` and says it was not started, so no second daemon is launched.
+#[spec("daemon/service/004")]
+#[test]
+fn daemon_service_004_install_starts_the_service_and_never_a_second_daemon() {
+    let dir = common::race_safe_tempdir();
+    let root = dir.path();
+    let stubs = sandbox(root);
     let _guard = ServeGuard(stubs.join("serve.pid"));
 
     let first = run(root, &["daemon", "install"]);
@@ -164,4 +304,126 @@ fn daemon_service_004_install_starts_the_service_and_never_a_second_daemon() {
         first_pid,
         "a second daemon was started"
     );
+}
+
+/// Scenario: A stand-in systemd is still stopping the deck's service, as it is after an upgrade while a leftover process ignores SIGTERM, and a client runs `daemon serve` the way **Start daemon** does on a remote deck. While the stop lasts nothing takes the sockets; once systemd starts the service again, the service's own daemon is the one serving them, and the client's `daemon serve` exits cleanly instead of running beside it.
+#[spec("daemon/service/006")]
+#[test]
+fn daemon_service_006_a_client_start_waits_for_a_service_that_is_still_stopping() {
+    let dir = common::race_safe_tempdir();
+    let root = dir.path();
+    sandbox(root);
+    unit_is(root, "deactivating", "stop-sigterm");
+
+    let mut client = Serve::by_a_client(root);
+    common::wait_until(WAIT, || {
+        state_queries(root) >= 3 || serving_pid(root).is_some()
+    });
+    assert_eq!(
+        serving_pid(root),
+        None,
+        "an unsupervised daemon (the client started pid {}) took the sockets while systemd was \
+         still stopping the service; log:\n{}",
+        client.pid(),
+        serve_log(root)
+    );
+
+    // Then systemd is about to start it, then its daemon runs but does not
+    // listen yet.
+    for (active, sub) in [("activating", "auto-restart"), ("active", "running")] {
+        unit_is(root, active, sub);
+        let queries = state_queries(root);
+        assert!(
+            common::wait_until(WAIT, || state_queries(root) >= queries + 2),
+            "{active}/{sub}: the client's start stopped waiting for the service; log:\n{}",
+            serve_log(root)
+        );
+    }
+    let service = Serve::by_systemd(root);
+    assert!(
+        common::wait_until(WAIT, || serving_pid(root).is_some()),
+        "no daemon serves the sockets; log:\n{}",
+        serve_log(root)
+    );
+    assert_eq!(
+        serving_pid(root),
+        Some(service.pid()),
+        "the daemon in use is not the service's; log:\n{}",
+        serve_log(root)
+    );
+    assert!(
+        client.exited().is_some_and(|status| status.success()),
+        "the client's start did not stand down for the service; log:\n{}",
+        serve_log(root)
+    );
+}
+
+/// Scenario: The control for 006: with the service stopped for good, as after `daemon stop`, and with the service of a deck at other sockets still stopping, a client's `daemon serve` takes the sockets at once.
+#[spec("daemon/service/006")]
+#[test]
+fn daemon_service_006_control_a_client_start_does_not_wait_for_a_stopped_or_unrelated_service() {
+    for (active, sub, other) in [
+        ("inactive", "dead", false),
+        ("deactivating", "stop-sigterm", true),
+    ] {
+        let dir = common::race_safe_tempdir();
+        let root = dir.path();
+        sandbox(root);
+        unit_is(root, active, sub);
+        if other {
+            let state = root.join("stubs/unit-state");
+            let text = std::fs::read_to_string(&state).expect("read the unit state");
+            std::fs::write(&state, text.replace("hook.sock", "elsewhere.sock"))
+                .expect("point the unit elsewhere");
+        }
+        let client = Serve::by_a_client(root);
+        assert!(
+            common::wait_until(WAIT, || serving_pid(root) == Some(client.pid())),
+            "{active}/{sub}: the client's daemon never served; log:\n{}",
+            serve_log(root)
+        );
+        assert!(
+            state_queries(root) <= 1,
+            "{active}/{sub}: the start waited for the service"
+        );
+    }
+}
+
+/// Scenario: A daemon a client started holds the deck's sockets when systemd starts the service. The service's `daemon serve` must exit with a status `Restart=on-failure` does not answer, so the service stops instead of failing every two seconds without end, and it says which daemon is in the way. The same conflict without a service manager still fails.
+#[spec("daemon/service/007")]
+#[test]
+fn daemon_service_007_a_service_that_finds_another_daemon_stops_instead_of_retrying_forever() {
+    let dir = common::race_safe_tempdir();
+    let root = dir.path();
+    sandbox(root);
+    let holder = Serve::by_a_client(root);
+    assert!(
+        common::wait_until(WAIT, || serving_pid(root) == Some(holder.pid())),
+        "the first daemon never served; log:\n{}",
+        serve_log(root)
+    );
+
+    let by_hand = Serve::by_a_client(root)
+        .exited()
+        .expect("a second daemon beside a live one exits");
+    assert!(
+        !by_hand.success(),
+        "control: an unsupervised conflict fails"
+    );
+
+    let service = Serve::by_systemd(root)
+        .exited()
+        .expect("the service's daemon beside a live one exits");
+    assert!(
+        serve_log(root).contains("daemon already running"),
+        "{}",
+        serve_log(root)
+    );
+    assert!(
+        service.success(),
+        "the service's daemon exited with {service}, which Restart=on-failure retries every two \
+         seconds for as long as the other daemon runs; log:\n{}",
+        serve_log(root)
+    );
+    assert_eq!(serving_pid(root), Some(holder.pid()));
 }
