@@ -21,7 +21,7 @@ the daemon is running as dot-agent-deck.service
 
 The second line appears once the daemon answers. The service runs the deck at the path in the first line, so if you later install the deck elsewhere (for example moving from Homebrew to the install script), run `daemon install` again.
 
-**Check:** `dot-agent-deck daemon status` lists the daemon's agents; `systemctl --user status dot-agent-deck.service` shows `active (running)`; on macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job; on Windows, `schtasks /Query /TN dot-agent-deck-daemon-<your user name>` shows the task as `Running`.
+**Check:** `dot-agent-deck daemon status` lists the daemon's agents; `systemctl --user status dot-agent-deck.service` shows `active (running)`; on macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job; on Windows, `schtasks /Query /TN <task name>`, with the name `daemon install` printed, shows the task as `Running`.
 
 Running `daemon install` again is safe: it rewrites the unit, plist or task and leaves a running service running, and the new settings apply from its next start. To apply them now, run `dot-agent-deck daemon stop` once no agents need the daemon, then `daemon install` again. When changing the socket overrides (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`), run `daemon stop` before you change them in your shell, since it looks for the daemon at the sockets your shell names.
 
@@ -67,7 +67,7 @@ Or point at a file only you can read (`chmod 600`) with `EnvironmentFile=/home/y
 
 **macOS:** add them under `EnvironmentVariables` in `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`. `daemon install` rewrites that file, so add them again after a reinstall.
 
-**Windows:** set them as user environment variables (`setx ANTHROPIC_API_KEY sk-ant-...`, or Settings → System → About → Advanced system settings → Environment Variables). The task picks them up from its next start: your next logon, or after `dot-agent-deck daemon stop` and `schtasks /Run /TN dot-agent-deck-daemon-<your user name>`.
+**Windows:** set them as user environment variables (`setx ANTHROPIC_API_KEY sk-ant-...`, or Settings → System → About → Advanced system settings → Environment Variables). The task picks them up from its next start: your next logon, or after `dot-agent-deck daemon stop` and `schtasks /Run /TN <task name>`, with the name `daemon install` printed.
 
 ## macOS
 
@@ -79,18 +79,21 @@ The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent
 
 ## Windows
 
-The service is a Task Scheduler task named `dot-agent-deck-daemon-<your user name>` (`daemon install` prints the exact name). It runs as you, without administrator rights, and starts when you log in. Install prints something like:
+The service is a Task Scheduler task. It runs as you, without administrator rights, and starts when you log in. Its name is `dot-agent-deck-daemon-` and your account's ID, so it stays the same if your user name changes. Install prints the name, in something like:
 
 ```
-registered task dot-agent-deck-daemon-you from C:\Users\you\AppData\Local\dot-agent-deck\daemon-task.xml (runs C:\Users\you\.local\bin\dot-agent-deck.exe daemon supervise at logon)
-the daemon is running as task dot-agent-deck-daemon-you
+registered task dot-agent-deck-daemon-S-1-5-21-1004336348-1177238915-682003330-1001 from C:\Users\you\AppData\Local\dot-agent-deck\daemon-task.xml (runs C:\Users\you\.local\bin\dot-agent-deck.exe daemon supervise at logon)
+the daemon is running as task dot-agent-deck-daemon-S-1-5-21-1004336348-1177238915-682003330-1001
 ```
 
-The XML file in that line is a copy of the task definition for you to read; Task Scheduler keeps its own. The daemon's output goes to `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. Starting at logon has not been tested on a Windows machine yet; if the service misbehaves, check `schtasks /Query /TN dot-agent-deck-daemon-<your user name> /V /FO LIST` and that log, and please report it.
+Use that name wherever this page says `<task name>`.
+
+The XML file in that line is a copy of the task definition for you to read; Task Scheduler keeps its own. The daemon's output goes to `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. Starting at logon has not been tested on a Windows machine yet; if the service misbehaves, check `schtasks /Query /TN <task name> /V /FO LIST` and that log, and please report it.
 
 - **It starts at logon, not at boot**, and stops when you log off. An unattended machine needs automatic sign-in to come back after a reboot.
 - **A crash or a kill starts it again** about two seconds later, and an upgrade restarts it on the new release, as on Linux. Battery power, idle time and running for days do not stop it.
-- **`daemon stop` stops it until your next logon**, or until you run `schtasks /Run /TN dot-agent-deck-daemon-<your user name>`.
+- **`daemon stop` stops it until your next logon**, also with `--force`, or until you run `schtasks /Run /TN <task name>`.
+- **Keep the deck where only you and administrators can change files**, such as a folder in your user profile or a Scoop install without `--global`. The task runs the deck as you at every logon, so `daemon install` refuses a copy another account on the computer could replace.
 - **A console window can appear for a moment** when the task starts at logon.
 - **Variables from the installing shell** (the socket, state and file locations and the doorbell overrides listed above) are saved in the task. Credentials are not; see [Credentials and other environment](#credentials-and-other-environment).
 
@@ -109,6 +112,8 @@ It removes the unit, plist or task, so the daemon no longer starts at login or b
 - **Every agent stopped at once and the journal says `Failed with result 'oom-kill'`.** Run `dot-agent-deck daemon install` again; it applies at once, without stopping the agents. `systemctl --user show dot-agent-deck.service -p OOMPolicy` then reads `OOMPolicy=continue`; in a unit of your own, add that line under `[Service]`.
 - **`systemctl --user` fails with `Failed to connect to bus`.** No systemd user session runs for this login, as in some `su` and container shells. Log in as the user directly and run `daemon install` there.
 - **The service keeps failing with `daemon already running`.** Another daemon, usually one the TUI started, holds the sockets. Run `dot-agent-deck daemon stop`, then `systemctl --user restart dot-agent-deck.service`.
-- **Windows: `daemon install` says no daemon answered in time.** Run `schtasks /Query /TN dot-agent-deck-daemon-<your user name> /V /FO LIST` and read `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. If the task runs, your shell and the task disagree about the daemon's location: run `daemon install` from a shell without `DOT_AGENT_DECK_SOCKET` or `DOT_AGENT_DECK_ATTACH_SOCKET` set, or with the values the task should use.
+- **Windows: `daemon install` says no daemon answered in time.** Run `schtasks /Query /TN <task name> /V /FO LIST`, with the name `daemon install` printed, and read `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. If the task runs, your shell and the task disagree about the daemon's location: run `daemon install` from a shell without `DOT_AGENT_DECK_SOCKET` or `DOT_AGENT_DECK_ATTACH_SOCKET` set, or with the values the task should use.
 - **Windows: `daemon install` refuses a path containing `%`.** Task Scheduler would read it as an environment variable. Install the deck, or set the locations, under a path without `%`.
+- **Windows: `daemon install` says another account on this computer could replace the deck.** The message names the file or folder and who can change it. Folders made directly under `C:\`, and a Scoop install with `--global` in its usual place under `C:\ProgramData`, let every user add files. Install the deck in your user profile, for example with `scoop install` without `--global`, and run `daemon install` from that copy.
+- **Windows: `daemon install` or `daemon uninstall` says the task is already registered and belongs to, or can be changed by, another account.** Nothing was changed. Ask that account's user or an administrator to run the `schtasks /Delete` command in the message, then run yours again.
 - **WSL.** Inside WSL `daemon install` is the Linux one, and it works when systemd is enabled (`systemd=true` under `[boot]` in `/etc/wsl.conf`).

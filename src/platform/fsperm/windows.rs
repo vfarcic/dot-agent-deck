@@ -41,17 +41,25 @@ use windows_sys::Win32::Foundation::{
     LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE, SetNamedSecurityInfoW,
-    SetSecurityInfo,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+    SE_OBJECT_TYPE, SetNamedSecurityInfoW, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, LookupAccountSidW,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, WRITE_DAC};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
+};
+
+use super::foreign_writer::{
+    ACE_ALLOWED_CALLBACK, AclEntry, Role, Security, foreign_writer, is_trusted,
+};
 
 /// Security-descriptor string for a **named pipe** instance: we are the owner and
 /// the only principal in a protected DACL.
@@ -455,16 +463,34 @@ pub(crate) fn read_dacl(handle: HANDLE) -> io::Result<super::DaclSummary> {
         return Err(io::Error::last_os_error());
     }
     let protected = control & SE_DACL_PROTECTED != 0;
+    // SAFETY: `dacl` is null or points into the descriptor `sd` keeps alive.
+    let entries = unsafe { acl_entries(dacl) }?;
+    Ok(super::DaclSummary {
+        present: entries.is_some(),
+        protected,
+        aces: entries
+            .unwrap_or_default()
+            .into_iter()
+            .map(|ace| super::AceSummary {
+                kind: ace.kind,
+                sid: ace.sid,
+            })
+            .collect(),
+    })
+}
+
+/// The entries of `dacl`, or `None` for a null one.
+///
+/// # Safety
+///
+/// `dacl` must be null or point to a valid ACL that stays alive for the call.
+unsafe fn acl_entries(dacl: *mut ACL) -> io::Result<Option<Vec<AclEntry>>> {
     if dacl.is_null() {
-        return Ok(super::DaclSummary {
-            present: false,
-            protected,
-            aces: Vec::new(),
-        });
+        return Ok(None);
     }
     let mut size = ACL_SIZE_INFORMATION::default();
-    // SAFETY: `dacl` points into the descriptor `sd` keeps alive, and `size`
-    // is a correctly sized out-buffer for `AclSizeInformation`.
+    // SAFETY: `dacl` is valid per this function's contract, and `size` is a
+    // correctly sized out-buffer for `AclSizeInformation`.
     if unsafe {
         GetAclInformation(
             dacl,
@@ -476,7 +502,7 @@ pub(crate) fn read_dacl(handle: HANDLE) -> io::Result<super::DaclSummary> {
     {
         return Err(io::Error::last_os_error());
     }
-    let mut aces = Vec::with_capacity(size.AceCount as usize);
+    let mut entries = Vec::with_capacity(size.AceCount as usize);
     for index in 0..size.AceCount {
         let mut ace: *mut core::ffi::c_void = ptr::null_mut();
         // SAFETY: `index` is below the ACL's ACE count and `ace` is a valid
@@ -485,23 +511,30 @@ pub(crate) fn read_dacl(handle: HANDLE) -> io::Result<super::DaclSummary> {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: every ACE starts with an `ACE_HEADER`.
-        let kind = unsafe { (*(ace as *const ACE_HEADER)).AceType };
-        let sid = if kind == super::ACE_ALLOWED || kind == super::ACE_DENIED {
-            // SAFETY: allow and deny ACEs share `ACCESS_ALLOWED_ACE`'s layout,
-            // whose SID begins at `SidStart` and lies within the ACE.
-            let start =
-                unsafe { std::ptr::addr_of!((*(ace as *const ACCESS_ALLOWED_ACE)).SidStart) };
-            sid_to_string(start as PSID)?
+        let header = unsafe { *(ace as *const ACE_HEADER) };
+        let kind = header.AceType;
+        let (mask, sid) = if matches!(
+            kind,
+            super::ACE_ALLOWED | super::ACE_DENIED | ACE_ALLOWED_CALLBACK
+        ) {
+            // SAFETY: these types share `ACCESS_ALLOWED_ACE`'s layout, whose
+            // SID begins at `SidStart` and lies within the ACE.
+            let (mask, start) = unsafe {
+                let ace = ace as *const ACCESS_ALLOWED_ACE;
+                ((*ace).Mask, std::ptr::addr_of!((*ace).SidStart))
+            };
+            (mask, sid_to_string(start as PSID)?)
         } else {
-            String::new()
+            (0, String::new())
         };
-        aces.push(super::AceSummary { kind, sid });
+        entries.push(AclEntry {
+            kind,
+            flags: header.AceFlags,
+            mask,
+            sid,
+        });
     }
-    Ok(super::DaclSummary {
-        present: true,
-        protected,
-        aces,
-    })
+    Ok(Some(entries))
 }
 
 /// Refuse a directory whose stored DACL is anything but protected and
@@ -511,6 +544,310 @@ pub(crate) fn verify_dacl_owner_only(handle: HANDLE) -> Result<(), String> {
     let ours =
         current_user_sid().map_err(|err| format!("cannot read the current user's SID: {err}"))?;
     super::dacl_is_owner_only(&dacl, &ours)
+}
+
+// ---------------------------------------------------------------------------
+// Who else could change it (PRD #164)
+// ---------------------------------------------------------------------------
+
+/// The owner and the DACL of the file or directory behind `handle`, which
+/// needs `READ_CONTROL`.
+fn file_security(handle: HANDLE) -> io::Result<Security> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is live for the call and the out-pointers are stack
+    // locals; the nulls are the documented "do not report this component"
+    // form. One `LocalAlloc`'d descriptor comes back, freed by the guard
+    // below, and `owner` and `dacl` point into it.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    win32_error_to_result(rc, "GetSecurityInfo (owner and DACL)")?;
+    let _sd = OwnedSecurityDescriptor(sd);
+    Ok(Security {
+        owner: if owner.is_null() {
+            String::new()
+        } else {
+            sid_to_string(owner)?
+        },
+        // SAFETY: `dacl` is null or points into the descriptor `_sd` keeps
+        // alive.
+        dacl: unsafe { acl_entries(dacl) }?,
+    })
+}
+
+/// The owner and the DACL `sddl` spells, which is how Task Scheduler reports a
+/// task's.
+fn sddl_security(sddl: &str) -> io::Result<Security> {
+    let sd = security_descriptor_from_sddl(sddl)?;
+    let mut owner: PSID = ptr::null_mut();
+    let mut defaulted: i32 = 0;
+    let mut present: i32 = 0;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    // SAFETY: `sd.0` is the valid descriptor `sd` owns, and the out-pointers
+    // are stack locals that outlive both calls; what they receive points into
+    // the descriptor.
+    if unsafe { GetSecurityDescriptorOwner(sd.0, &mut owner, &mut defaulted) } == 0
+        || unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Security {
+        owner: if owner.is_null() {
+            String::new()
+        } else {
+            sid_to_string(owner)?
+        },
+        dacl: if present == 0 {
+            None
+        } else {
+            // SAFETY: `dacl` is null or points into the descriptor `sd` keeps
+            // alive.
+            unsafe { acl_entries(dacl) }?
+        },
+    })
+}
+
+/// Who besides the user could edit the Task Scheduler task whose security
+/// descriptor is `sddl`, as a sentence, or `None`.
+pub(crate) fn task_descriptor_untrusted_writer(sddl: &str) -> io::Result<Option<String>> {
+    let ours = current_user_sid()?;
+    Ok(foreign_writer(&sddl_security(sddl)?, Role::Task, &ours)
+        .map(|foreign| foreign.describe("it", account_label)))
+}
+
+/// `sid` as a message names it: `DOMAIN\name (S-1-…)`, or the SID alone when
+/// it resolves to no account.
+fn account_label(sid: &str) -> String {
+    if sid.is_empty() {
+        return "an unknown account".to_string();
+    }
+    match account_name(sid) {
+        Some(name) => format!("{name} ({sid})"),
+        None => format!("the account {sid}"),
+    }
+}
+
+fn account_name(sid: &str) -> Option<String> {
+    let wide: Vec<u16> = sid.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut psid: PSID = ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; on success
+    // `psid` receives a `LocalAlloc`'d SID, freed below.
+    if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut psid) } == 0 {
+        return None;
+    }
+    let mut name = [0u16; 257];
+    let mut domain = [0u16; 257];
+    let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+    let mut kind = 0;
+    // SAFETY: `psid` is the valid SID just converted; each buffer is passed
+    // with its own length, and the out-values are stack locals.
+    let found = unsafe {
+        LookupAccountSidW(
+            ptr::null(),
+            psid,
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    } != 0;
+    // SAFETY: frees exactly the SID allocated above, not used again.
+    unsafe { LocalFree(psid.cast()) };
+    if !found {
+        return None;
+    }
+    let text = |buffer: &[u16], len: u32| String::from_utf16_lossy(&buffer[..len as usize]);
+    let (name, domain) = (text(&name, name_len), text(&domain, domain_len));
+    Some(if domain.is_empty() {
+        name
+    } else {
+        format!("{domain}\\{name}")
+    })
+}
+
+/// Open `path` itself, not what a link there points at, to read its owner,
+/// permissions and attributes, plus `access`.
+fn open_itself(path: &Path, access: u32) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | access)
+        // A directory opens only with backup semantics, which grant nothing
+        // the caller does not have.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// Why someone besides the user, SYSTEM, Administrators and TrustedInstaller
+/// could change what running the program at `path` runs, or `None` when they
+/// could not.
+///
+/// The Windows counterpart of the Unix `platform::paths::untrusted_writer`,
+/// walked the same way: one component at a time from the drive, following
+/// every symbolic link and junction, judging each directory, each link and the
+/// file by its own owner and DACL ([`super::foreign_writer`] has the rights
+/// each is judged on). What cannot be read is refused.
+///
+/// It describes the path at the time of the call: nothing holds it in place
+/// afterwards.
+pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, PathBuf};
+
+    const MAX_LINKS: usize = 40;
+
+    /// `path`'s root (`C:\`, `\\server\share\`; empty for a relative one) and
+    /// the names under it.
+    fn split(path: &Path) -> (PathBuf, Vec<OsString>) {
+        let mut root = PathBuf::new();
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => root.push(component),
+                Component::CurDir => {}
+                Component::ParentDir => names.push("..".into()),
+                Component::Normal(name) => names.push(name.to_os_string()),
+            }
+        }
+        (root, names)
+    }
+
+    let ours = match current_user_sid() {
+        Ok(sid) => sid,
+        Err(e) => return Some(format!("the current user's SID cannot be read ({e})")),
+    };
+    let judge = |entry: &Path, file: &std::fs::File, role: Role| {
+        let what = format!("`{}`", entry.display());
+        match file_security(file.as_raw_handle() as HANDLE) {
+            Ok(security) => foreign_writer(&security, role, &ours)
+                .map(|foreign| foreign.describe(&what, account_label)),
+            Err(e) => Some(format!("the permissions of {what} cannot be read ({e})")),
+        }
+    };
+    let unreadable =
+        |entry: &Path, e: io::Error| Some(format!("`{}` cannot be read ({e})", entry.display()));
+
+    if !path.is_absolute() {
+        return Some(format!("`{}` is not an absolute path", path.display()));
+    }
+    let (mut root, names) = split(path);
+    let mut current = root.clone();
+    let mut pending: VecDeque<OsString> = names.into();
+    let mut links = 0;
+    while let Some(name) = pending.pop_front() {
+        if name == ".." {
+            // `current` holds no link, so its lexical parent is its real one.
+            if current != root {
+                current.pop();
+            }
+            continue;
+        }
+        let role = if pending.is_empty() {
+            Role::Holder
+        } else {
+            Role::Ancestor
+        };
+        match open_itself(&current, 0) {
+            Ok(dir) => {
+                if let Some(reason) = judge(&current, &dir, role) {
+                    return Some(reason);
+                }
+            }
+            Err(e) => return unreadable(&current, e),
+        }
+        let entry = current.join(&name);
+        let opened = open_itself(&entry, 0).and_then(|file| Ok((file.metadata()?, file)));
+        let (meta, file) = match opened {
+            Ok(opened) => opened,
+            Err(e) => return unreadable(&entry, e),
+        };
+        // True for a junction too: any reparse point that names another path.
+        if meta.file_type().is_symlink() {
+            if let Some(reason) = judge(&entry, &file, Role::Link) {
+                return Some(reason);
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Some(format!("`{}` goes through too many links", path.display()));
+            }
+            let target = match std::fs::read_link(&entry) {
+                Ok(target) => target,
+                Err(e) => return unreadable(&entry, e),
+            };
+            let (target_root, names) = split(&target);
+            if target.is_absolute() {
+                root = target_root;
+                current = root.clone();
+            } else if target.has_root() {
+                current = root.clone();
+            }
+            for name in names.into_iter().rev() {
+                pending.push_front(name);
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            current = entry;
+            continue;
+        }
+        if !pending.is_empty() {
+            return Some(format!("`{}` is not a directory", entry.display()));
+        }
+        return judge(&entry, &file, Role::File);
+    }
+    Some(format!("`{}` does not name a file", path.display()))
+}
+
+/// Make the existing directory `path` private to the user, refusing one that
+/// is a link, is not a directory, or belongs to someone else.
+///
+/// A directory's owner can always rewrite its DACL, so making someone else's
+/// private to us would last only until they changed it back. The owner is
+/// accepted when it is us ([`verify_file_owner_is_current_user`]), or SYSTEM
+/// or Administrators: an elevated run of ours leaves a directory the
+/// Administrators group owns, and those two could change ours anyway.
+///
+/// All of it goes through one handle, opened without following a link, so the
+/// directory checked is the one changed.
+pub(crate) fn make_own_dir_private(path: &Path) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+
+    let dir = open_itself(path, WRITE_DAC)
+        .map_err(|e| format!("its permissions cannot be changed: {e}"))?;
+    let meta = dir
+        .metadata()
+        .map_err(|e| format!("it cannot be read: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("it is a link to another folder".to_string());
+    }
+    if !meta.is_dir() {
+        return Err("it is not a directory".to_string());
+    }
+    let handle = dir.as_raw_handle() as HANDLE;
+    if verify_file_owner_is_current_user(handle).is_err() {
+        let owner = object_owner_sid_of(handle, SE_FILE_OBJECT)
+            .map_err(|e| format!("its owner cannot be read: {e}"))?;
+        let ours = current_user_sid()
+            .map_err(|e| format!("the current user's SID cannot be read: {e}"))?;
+        if !is_trusted(&owner, &ours) {
+            return Err(format!("it belongs to {}", account_label(&owner)));
+        }
+    }
+    set_file_owner_only(&dir).map_err(|e| format!("it cannot be made private: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -739,6 +1076,204 @@ mod tests {
 
         // And the file variant's DACL really parses out of the descriptor.
         owner_only_dacl(&file_sddl(&sid)).expect("extract the owner-only file DACL");
+    }
+
+    /// Run a program of Windows' own, requiring success.
+    fn system_run(name: &str, args: &[&str]) {
+        let program = crate::platform::exe_lookup::system_program(name).expect("System32");
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .expect("run a system program");
+        assert!(out.status.success(), "{name} {args:?}: {out:?}");
+    }
+
+    /// `icacls <path> /grant *S-1-5-32-545:<rights>`, `BUILTIN\Users`.
+    fn grant_users(path: &Path, rights: &str) {
+        let path = path.to_str().expect("UTF-8 path");
+        system_run(
+            "icacls.exe",
+            &[path, "/grant", &format!("*S-1-5-32-545:{rights}")],
+        );
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let (link, target) = (link.to_str().unwrap(), target.to_str().unwrap());
+        system_run("cmd.exe", &["/d", "/c", "mklink", "/J", link, target]);
+    }
+
+    /// `<dir>\app\deck.exe`, an empty file.
+    fn program_in(dir: &Path) -> std::path::PathBuf {
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).expect("create the folder");
+        let exe = app.join("deck.exe");
+        std::fs::write(&exe, b"").expect("create the file");
+        exe
+    }
+
+    /// PRD #164, the logon task's program. The temp dir is in the user's
+    /// profile, so this is also "a copy under the profile is accepted".
+    #[test]
+    fn a_program_is_refused_when_users_can_replace_it_or_what_leads_to_it() {
+        let fresh = || {
+            let dir = crate::test_temp::tempdir().expect("tempdir");
+            let exe = program_in(dir.path());
+            assert_eq!(
+                untrusted_path_writer(&exe),
+                None,
+                "a copy of the user's own"
+            );
+            (dir, exe)
+        };
+
+        let (_dir, exe) = fresh();
+        grant_users(&exe, "(M)");
+        let reason = untrusted_path_writer(&exe).expect("a file Users can modify");
+        assert!(
+            reason.contains("deck.exe` can be changed by") && reason.contains("S-1-5-32-545"),
+            "{reason}"
+        );
+
+        let (_dir, exe) = fresh();
+        grant_users(exe.parent().unwrap(), "(WD)");
+        let reason = untrusted_path_writer(&exe).expect("a DLL could be put beside it");
+        assert!(reason.contains("app` can be changed by"), "{reason}");
+
+        let (dir, exe) = fresh();
+        grant_users(dir.path(), "(WD,AD)");
+        assert_eq!(
+            untrusted_path_writer(&exe),
+            None,
+            "adding to a folder further up replaces nothing"
+        );
+        grant_users(dir.path(), "(DC)");
+        assert!(
+            untrusted_path_writer(&exe).is_some(),
+            "renaming `app` away does"
+        );
+
+        let (dir, exe) = fresh();
+        assert!(untrusted_path_writer(&dir.path().join("missing.exe")).is_some());
+        assert!(
+            untrusted_path_writer(exe.parent().unwrap()).is_some(),
+            "no file"
+        );
+    }
+
+    /// Scoop's layout: `apps\<app>\current` is a junction to the version.
+    #[test]
+    fn a_junction_is_judged_and_followed() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let exe = program_in(dir.path());
+        let link = dir.path().join("current");
+        junction(&link, exe.parent().unwrap());
+        let through = link.join("deck.exe");
+        assert_eq!(untrusted_path_writer(&through), None);
+
+        grant_users(exe.parent().unwrap(), "(WD)");
+        let reason = untrusted_path_writer(&through).expect("where the link leads is judged");
+        assert!(reason.contains("app` can be changed by"), "{reason}");
+
+        // The link itself, under a folder that is fine, leading to one that is.
+        let safe = program_in(&dir.path().join("second"));
+        let link = dir.path().join("retargetable");
+        junction(&link, safe.parent().unwrap());
+        system_run(
+            "icacls.exe",
+            &[link.to_str().unwrap(), "/L", "/grant", "*S-1-5-32-545:(WA)"],
+        );
+        let reason = untrusted_path_writer(&link.join("deck.exe")).expect("a link others can set");
+        assert!(reason.contains("retargetable`"), "{reason}");
+    }
+
+    /// The places a program is usually put, with the permissions Windows gives
+    /// them. `ProgramData` is where `scoop install --global` installs.
+    #[test]
+    fn the_usual_install_places_have_the_expected_answer() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let cmd = crate::platform::exe_lookup::system_program("cmd.exe").unwrap();
+        assert_eq!(untrusted_path_writer(&cmd), None, "what Windows ships");
+
+        let drive = std::path::PathBuf::from(std::env::var_os("SystemDrive").unwrap());
+        for parent in [
+            std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap()),
+            drive.join(r"\"),
+        ] {
+            let dir = parent.join(format!("dad-test-{}", std::process::id()));
+            let _remove = Remove(dir.clone());
+            let exe = program_in(&dir);
+            let reason = untrusted_path_writer(&exe);
+            eprintln!("{}: {reason:?}", exe.display());
+            assert!(
+                reason.is_some(),
+                "a folder made under {} lets every user add files",
+                parent.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_staging_folder_must_be_the_users_own_and_no_link() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let own = dir.path().join("own");
+        std::fs::create_dir(&own).unwrap();
+        grant_users(&own, "(M)");
+        make_own_dir_private(&own).expect("the user's own folder");
+        let handle = open_itself(&own, 0).unwrap();
+        use std::os::windows::io::AsRawHandle;
+        verify_dacl_owner_only(handle.as_raw_handle() as HANDLE).expect("now private");
+        make_own_dir_private(&own).expect("and again");
+
+        let link = dir.path().join("link");
+        junction(&link, &own);
+        let why = make_own_dir_private(&link).unwrap_err();
+        assert!(why.contains("link"), "{why}");
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(make_own_dir_private(&file).is_err());
+    }
+
+    /// With a real second account: its folder is refused as a staging folder
+    /// although this user may change that folder's permissions, and so is a
+    /// program in it.
+    #[test]
+    fn another_users_folder_is_refused_second_account() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap())
+            .join(format!("dad-test-other-{}", std::process::id()));
+        let _remove = Remove(dir.clone());
+        other
+            .run(|| std::fs::create_dir(&dir))
+            .expect("the other account creates the folder");
+        assert!(
+            open_itself(&dir, WRITE_DAC).is_ok(),
+            "this user can change its permissions, so doing that proved nothing"
+        );
+        let why = make_own_dir_private(&dir).unwrap_err();
+        assert!(
+            why.contains("belongs to") && why.contains(other.name()),
+            "{why}"
+        );
+        let exe = dir.join("deck.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let reason = untrusted_path_writer(&exe).expect("the other account's folder");
+        assert!(
+            reason.contains("belongs to") && reason.contains(other.name()),
+            "{reason}"
+        );
     }
 
     /// A malformed SDDL string must be an error, never a silent fall back to the

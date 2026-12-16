@@ -119,6 +119,29 @@ pub fn executable_on_path_as(path: &OsStr, name: &str, style: &LookupStyle) -> b
     std::env::split_paths(path).any(|dir| names.iter().any(|file| style.runs(&dir.join(file))))
 }
 
+/// The full path of a program Windows itself ships in `System32`.
+///
+/// `Command::new("name")` looks in the folder of the running program before
+/// `System32`, so a file of that name beside the deck would be started instead.
+#[cfg(windows)]
+pub fn system_program(name: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buffer = [0u16; 1024];
+    // SAFETY: the buffer is passed with its own length in UTF-16 units.
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if len >= buffer.len() {
+        return Err(std::io::Error::other(
+            "the system folder's path is too long",
+        ));
+    }
+    Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])).join(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

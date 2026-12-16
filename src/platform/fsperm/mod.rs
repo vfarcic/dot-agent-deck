@@ -14,6 +14,9 @@
 //! [`tests::every_permission_site_has_a_windows_counterpart_or_a_justification`]
 //! fails the build if any row claims a Windows no-op without saying why.
 
+/// PRD #164: who besides the user could change a Windows object.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod foreign_writer;
 /// PRD #1666 part 3 (Q35-03): the Linux view the export path rule walks.
 /// It changes no permission, so it has no [`SITE_AUDIT`] row.
 #[cfg(target_os = "linux")]
@@ -55,6 +58,14 @@ pub use windows::{
 pub(crate) use windows::read_dacl;
 #[cfg(windows)]
 pub(crate) use windows::{create_dir_owner_only, verify_dacl_owner_only};
+// Windows-only (PRD #164): whether someone else could replace a program or edit
+// a task, and the upgrade staging folder's owner check. Their Unix
+// counterparts are `platform::paths::untrusted_writer` and the staging code's
+// own `metadata.uid()` comparison.
+#[cfg(windows)]
+pub(crate) use windows::{
+    make_own_dir_private, task_descriptor_untrusted_writer, untrusted_path_writer,
+};
 
 /// An access-allowed ACE (`ACCESS_ALLOWED_ACE_TYPE`).
 #[cfg_attr(not(windows), allow(dead_code))]

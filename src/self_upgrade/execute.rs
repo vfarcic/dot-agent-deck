@@ -992,8 +992,8 @@ impl Drop for Staging {
 /// `0700`) when missing, then refuse it unless it is a real directory — not a
 /// symlink — owned by the current user and not writable by group or others.
 /// Anything else lets another user prepare or replace what is staged in it. On
-/// Windows it is made private to the user each time, and refused when it cannot
-/// be.
+/// Windows a folder of another user's is refused too, and the user's own is made
+/// private to them each time.
 pub fn prepare_staging_root(root: &Path) -> Result<(), UpgradeError> {
     let unsafe_root = |why: &str| UpgradeError::StagingUnsafe {
         root: root.display().to_string(),
@@ -1026,12 +1026,12 @@ pub fn prepare_staging_root(root: &Path) -> Result<(), UpgradeError> {
             return Err(unsafe_root("other users can write to it"));
         }
     }
-    // Windows has no owner and mode to read back as simply, so the folder is
-    // given the owner-only permissions instead, which fails for a folder of
-    // another user's.
+    // The same two questions, asked of one handle: the folder must be the
+    // user's, and is then given the owner-only permissions. Setting those alone
+    // would prove nothing, since another user's folder can allow it.
     #[cfg(windows)]
-    if let Err(e) = crate::platform::fsperm::ensure_owner_only_dir(root) {
-        return Err(unsafe_root(&format!("it cannot be made private: {e}")));
+    if let Err(why) = crate::platform::fsperm::make_own_dir_private(root) {
+        return Err(unsafe_root(&why));
     }
     Ok(())
 }

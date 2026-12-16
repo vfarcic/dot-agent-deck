@@ -1762,6 +1762,12 @@ jobs:
       # dependency (`symlinks_named_like_owned_dirs_are_skipped`) is already
       # `#[cfg(unix)]`; the rest are in-memory or tempdir-based.
       - run: cargo nextest run --workspace
+        env:
+          # PRD #164: lets `src/platform/second_account.rs` create (and delete)
+          # an ordinary local account for the tests about what another user of
+          # the machine can do. It also refuses to outside a GitHub-hosted
+          # runner, so setting this on a developer's machine does nothing.
+          DAD_CI_SECOND_ACCOUNT_TESTS: "1"
       # Issue #564: keep this attempt's results after a job-level re-run
       # overwrites the conclusion. Full rationale on the identical step in
       # `build-macos-tests` below — the masking is a property of re-running any job,

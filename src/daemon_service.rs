@@ -354,34 +354,19 @@ pub fn launchd_log_path(home: &Path) -> PathBuf {
 
 /// The Task Scheduler task's name, before the user it belongs to: the task
 /// library's root folder is shared by every account on the machine, so
-/// [`task_name`] appends the user.
+/// [`task_name`] appends the user's SID.
 pub const TASK_NAME_PREFIX: &str = "dot-agent-deck-daemon";
 
 /// The file the rendered task XML is kept in ([`ServiceManager::service_file`]).
 pub const TASK_XML_FILE: &str = "daemon-task.xml";
 
-/// The task's name for `user` (`%USERNAME%`): [`TASK_NAME_PREFIX`], a dash,
-/// and the user name with anything but ASCII letters, digits, `-`, `_` and
-/// `.` replaced by `_`, so the name needs no quoting where a person types it
-/// and holds none of the characters Task Scheduler refuses (`\` is its folder
-/// separator). An empty user leaves the prefix alone.
-pub fn task_name(user: &str) -> String {
-    let user: String = user
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if user.is_empty() {
-        TASK_NAME_PREFIX.to_string()
-    } else {
-        format!("{TASK_NAME_PREFIX}-{user}")
-    }
+/// The task's name for the account with this `sid`: [`TASK_NAME_PREFIX`], a
+/// dash and the SID. The account's name is no substitute: a local and a domain
+/// account may share one, and a rename changes it, which would leave the
+/// installed task behind under the old name. A SID holds only letters, digits
+/// and dashes, so the name needs no quoting where a person types it.
+pub fn task_name(sid: &str) -> String {
+    format!("{TASK_NAME_PREFIX}-{sid}")
 }
 
 /// Refuse a value Task Scheduler would rewrite: it expands `%NAME%` in an
@@ -894,9 +879,10 @@ pub async fn run_install() -> Result<(), String> {
         ServiceManager::Systemd => render_systemd_unit(&spec)?,
         ServiceManager::Launchd => render_launchd_plist(&spec, &home)?,
         ServiceManager::TaskScheduler => {
-            let (name, user_id) = windows_user()?;
-            let xml = render_task_xml(&spec, &user_id, &home)?;
-            return install_task_scheduler(&file, &xml, &name, &spec.binary).await;
+            let sid = windows_user()?;
+            let xml = render_task_xml(&spec, &sid, &home)?;
+            refuse_replaceable_binary(&spec.binary, untrusted_binary_writer)?;
+            return install_task_scheduler(&file, &xml, &task_name(&sid), &spec.binary).await;
         }
     };
     let changed = write_service_file(&file, &content)
@@ -916,18 +902,12 @@ pub async fn run_install() -> Result<(), String> {
     Ok(())
 }
 
-/// The task's name and the user it runs as (a SID). The name comes from
-/// `%USERNAME%`, falling back to the SID when that is unset.
-fn windows_user() -> Result<(String, String), String> {
+/// The SID of the user the task runs as, which also names it ([`task_name`]).
+fn windows_user() -> Result<String, String> {
     #[cfg(windows)]
     {
-        let sid = crate::platform::paths::current_user_sid()
-            .map_err(|e| format!("could not read this user's SID: {e}"))?;
-        let user = std::env::var("USERNAME")
-            .ok()
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| sid.clone());
-        Ok((task_name(&user), sid))
+        crate::platform::paths::current_user_sid()
+            .map_err(|e| format!("could not read this user's SID: {e}"))
     }
     #[cfg(not(windows))]
     {
@@ -935,15 +915,139 @@ fn windows_user() -> Result<(String, String), String> {
     }
 }
 
-/// [`run_tool`] for `schtasks` with an argv from the pure step builders.
+/// [`run_tool`] for Windows' own `schtasks.exe`, with an argv from the pure
+/// step builders.
 fn schtasks(args: &[String]) -> Result<std::process::Output, String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_tool("schtasks", &args)
+    run_tool(&schtasks_program()?, &args)
 }
 
 fn schtasks_ok(args: &[String]) -> Result<std::process::Output, String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_tool_ok("schtasks", &args)
+    run_tool_ok(&schtasks_program()?, &args)
+}
+
+/// `schtasks.exe` by its full path. Started by name, it would be looked for in
+/// the deck's own folder first, where any file of that name would run instead.
+fn schtasks_program() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::exe_lookup::system_program("schtasks.exe")
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(|e| format!("could not find the Windows system folder: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(unsupported())
+    }
+}
+
+/// Why the registered task `name` is not only this user's to change, or `None`
+/// when it is, or when there is no such task.
+fn foreign_task(name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::task_scheduler::security_descriptor(name)
+            .and_then(|sddl| match sddl {
+                Some(sddl) => crate::platform::fsperm::task_descriptor_untrusted_writer(&sddl),
+                None => Ok(None),
+            })
+            .map_err(|e| {
+                format!(
+                    "could not read who owns task {name}: {e}. It may belong to another \
+                     account. {}",
+                    task_removal_advice(name)
+                )
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        Ok(None)
+    }
+}
+
+/// What to do about a task this command will not touch.
+fn task_removal_advice(name: &str) -> String {
+    format!(
+        "Ask that account's user or an administrator to delete it with \
+         `schtasks /Delete /TN {name} /F`, then run this command again"
+    )
+}
+
+/// Refuse to update or delete the task `name` when someone else could edit it.
+/// Replacing a task's definition is not known to take it away from whoever
+/// registered it, and whoever can edit it chooses what runs at this user's
+/// logon.
+fn refuse_foreign_task(name: &str) -> Result<(), String> {
+    match foreign_task(name)? {
+        None => Ok(()),
+        Some(reason) => Err(format!(
+            "task {name} is already registered, and {reason}, so it was left alone. {}",
+            task_removal_advice(name)
+        )),
+    }
+}
+
+/// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
+fn shim_target(shim: &str) -> Option<PathBuf> {
+    shim.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("path")
+                .then(|| PathBuf::from(value.trim().trim_matches('"')))
+        })
+}
+
+/// Refuse to have Windows run `binary` at every logon when another account
+/// could replace it: its file, a folder on the way to it, or, for a Scoop
+/// shim, the file naming the program it starts and that program.
+fn refuse_replaceable_binary(
+    binary: &str,
+    untrusted: impl Fn(&Path) -> Option<String>,
+) -> Result<(), String> {
+    let binary = Path::new(binary);
+    let refuse = |reason: String| {
+        Err(format!(
+            "the logon task would run {}, which another account on this computer could \
+             replace: {reason}. Nothing was installed. Install dot-agent-deck where only you \
+             and administrators can change files, such as a folder in your user profile (a \
+             Scoop install without `--global` is one), and run `daemon install` from that copy",
+            binary.display()
+        ))
+    };
+    if let Some(reason) = untrusted(binary) {
+        return refuse(reason);
+    }
+    let shim = binary.with_extension("shim");
+    let text = match std::fs::read_to_string(&shim) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return refuse(format!("`{}` cannot be read ({e})", shim.display())),
+    };
+    if let Some(reason) = untrusted(&shim) {
+        return refuse(reason);
+    }
+    match shim_target(&text) {
+        Some(target) => untrusted(&target).map_or(Ok(()), refuse),
+        None => refuse(format!("`{}` names no program", shim.display())),
+    }
+}
+
+/// [`refuse_replaceable_binary`]'s judge on this machine. Only the Windows task
+/// asks it here: on Unix `durable_binary_path` has already refused such a path.
+fn untrusted_binary_writer(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::platform::fsperm::untrusted_path_writer(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// Whether the daemon answering at this shell's endpoint says a supervisor
@@ -960,6 +1064,7 @@ async fn install_task_scheduler(
     name: &str,
     binary: &str,
 ) -> Result<(), String> {
+    refuse_foreign_task(name)?;
     let bytes = utf16le_with_bom(xml);
     let changed = std::fs::read(file).map_or(true, |existing| existing != bytes);
     if changed {
@@ -979,6 +1084,12 @@ async fn install_task_scheduler(
     });
     let steps = task_install_steps(plan, file, name);
     schtasks_ok(&steps[0])?;
+    // Again, now that it is registered: someone could have registered one of
+    // this name since the check above.
+    if let Err(refusal) = refuse_foreign_task(name) {
+        let _ = schtasks(&schtasks_delete(name));
+        return Err(refusal);
+    }
     println!(
         "registered task {name} from {} (runs {binary} daemon supervise at logon)",
         file.display()
@@ -1168,7 +1279,8 @@ pub async fn run_uninstall() -> Result<(), String> {
     let file = manager.service_file(&home, crate::platform::paths::xdg_config_home().as_deref());
     let still_running = match manager {
         ServiceManager::TaskScheduler => {
-            let (name, _) = windows_user()?;
+            let name = task_name(&windows_user()?);
+            refuse_foreign_task(&name)?;
             let registered = schtasks(&schtasks_query(&name))?.status.success();
             let steps = task_uninstall_steps(registered, &name);
             for step in &steps {
@@ -1580,13 +1692,60 @@ mod tests {
         assert_eq!(task_arguments(&[]).unwrap(), "daemon supervise");
     }
 
+    /// Two accounts called `alice`, one local and one of a domain, have
+    /// different SIDs, and a renamed account keeps its own.
     #[test]
-    fn the_task_name_is_per_user_and_needs_no_quoting() {
-        assert_eq!(task_name("alice"), "dot-agent-deck-daemon-alice");
-        assert_eq!(task_name("Jane Doe"), "dot-agent-deck-daemon-Jane_Doe");
-        assert_eq!(task_name(r"CORP\bob"), "dot-agent-deck-daemon-CORP_bob");
-        assert_eq!(task_name("zoë"), "dot-agent-deck-daemon-zo_");
-        assert_eq!(task_name("  "), "dot-agent-deck-daemon");
+    fn the_task_name_is_per_account_and_needs_no_quoting() {
+        let (local, domain) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-7-8-9-1001");
+        assert_eq!(
+            task_name(local),
+            "dot-agent-deck-daemon-S-1-5-21-1-2-3-1001"
+        );
+        assert_ne!(task_name(local), task_name(domain));
+        assert!(
+            task_name(local)
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        );
+    }
+
+    #[test]
+    fn a_shim_names_the_program_it_starts() {
+        let target = r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe";
+        for text in [
+            format!("path = \"{target}\""),
+            format!("\u{feff}path = {target}\r\nargs = daemon\r\n"),
+        ] {
+            assert_eq!(shim_target(&text), Some(PathBuf::from(target)));
+        }
+        assert_eq!(shim_target("args = x"), None);
+    }
+
+    #[test]
+    fn a_binary_another_account_could_replace_is_refused_through_its_shim_too() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let exe = dir.path().join("dot-agent-deck.exe");
+        let shim = dir.path().join("dot-agent-deck.shim");
+        let target = dir.path().join("app").join("dot-agent-deck.exe");
+        let refusal = |foreign: Option<&Path>| {
+            refuse_replaceable_binary(&exe.to_string_lossy(), |path| {
+                (Some(path) == foreign).then(|| "because".to_string())
+            })
+        };
+        assert_eq!(refusal(None), Ok(()));
+        let message = refusal(Some(&exe)).unwrap_err();
+        assert!(
+            message.contains("because") && message.contains("in your user profile"),
+            "{message}"
+        );
+        assert_eq!(refusal(Some(&target)), Ok(()), "no shim, no target");
+
+        std::fs::write(&shim, format!("path = \"{}\"", target.display())).unwrap();
+        assert_eq!(refusal(None), Ok(()));
+        assert!(refusal(Some(&shim)).is_err());
+        assert!(refusal(Some(&target)).is_err());
+        std::fs::write(&shim, "nothing").unwrap();
+        assert!(refusal(None).is_err(), "what it starts is unknown");
     }
 
     fn argv(args: &[&str]) -> Vec<String> {
@@ -1686,6 +1845,12 @@ mod tests {
             String::from_utf8_lossy(&created.stderr)
         );
         assert!(schtasks(&schtasks_query(&name)).unwrap().status.success());
+        assert_eq!(
+            foreign_task(&name),
+            Ok(None),
+            "the user's own task must stay theirs to update: {:?}",
+            crate::platform::task_scheduler::security_descriptor(&name)
+        );
 
         let mut query = schtasks_query(&name);
         query.push("/XML".into());
@@ -1741,6 +1906,92 @@ mod tests {
         assert!(
             !schtasks(&schtasks_query(&name)).unwrap().status.success(),
             "the task is still registered after the uninstall step"
+        );
+        assert_eq!(foreign_task(&name), Ok(None), "no task, so nobody's");
+    }
+
+    /// A program called `schtasks.exe` in the deck's own folder is what
+    /// starting `schtasks` by name runs, and must not be what the deck runs.
+    #[cfg(windows)]
+    #[test]
+    fn schtasks_is_windows_own_even_with_one_beside_the_deck() {
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let planted = std::env::current_exe()
+            .unwrap()
+            .with_file_name("schtasks.exe");
+        let other = crate::platform::exe_lookup::system_program("hostname.exe").unwrap();
+        std::fs::copy(other, &planted).expect("plant the program");
+        let _remove = Remove(planted);
+
+        let is_schtasks = |out: std::process::Output| {
+            String::from_utf8_lossy(&out.stdout)
+                .to_uppercase()
+                .contains("SCHTASKS")
+        };
+        assert!(
+            !is_schtasks(run_tool("schtasks", &["/?"]).unwrap()),
+            "started by name it is the planted one, or this test shows nothing"
+        );
+        assert!(is_schtasks(schtasks(&["/?".to_string()]).unwrap()));
+    }
+
+    /// Scenario: On the Windows CI runner, create a second ordinary account and have it register a task under a name this user's `daemon install` would use, with permissions that let everyone change it. The check `daemon install` and `daemon uninstall` make before touching a task must refuse it and name that account. Then replace the task with `schtasks /Create /F` as `daemon install` does, and record who can change it afterwards.
+    #[cfg(windows)]
+    #[spec("daemon/service/009")]
+    #[test]
+    fn service_009_a_task_another_account_registered_is_refused_second_account() {
+        use crate::platform::task_scheduler;
+
+        struct Delete(String);
+        impl Drop for Delete {
+            fn drop(&mut self) {
+                let _ = schtasks(&schtasks_delete(&self.0));
+            }
+        }
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let dir = crate::test_temp::tempdir().unwrap();
+        let name = format!("dot-agent-deck-test-other-{}", std::process::id());
+        let spec = ServiceSpec {
+            binary: r"C:\Windows\System32\hostname.exe".into(),
+            env: Vec::new(),
+        };
+        let _cleanup = Delete(name.clone());
+        let account = format!(r".\{}", other.name());
+        let theirs = render_task_xml(&spec, &account, Path::new(r"C:\")).unwrap();
+        let registered =
+            other.run(|| task_scheduler::register_here(&name, &theirs, "D:(A;;FA;;;WD)"));
+        registered.expect("an ordinary account can register a task of any name");
+        eprintln!(
+            "registered by the other account: {:?}",
+            task_scheduler::security_descriptor(&name)
+        );
+        let refusal = refuse_foreign_task(&name).unwrap_err();
+        assert!(
+            refusal.contains(other.name()) && refusal.contains("schtasks /Delete"),
+            "{refusal}"
+        );
+
+        let ours = windows_user().unwrap();
+        let file = dir.path().join(TASK_XML_FILE);
+        let xml = render_task_xml(&spec, &ours, dir.path()).unwrap();
+        std::fs::write(&file, utf16le_with_bom(&xml)).unwrap();
+        let replaced = schtasks(&schtasks_create(&file, &name)).unwrap();
+        eprintln!("replacing it: {replaced:?}");
+        eprintln!(
+            "after `schtasks /Create /F`: {:?}; foreign: {:?}",
+            task_scheduler::security_descriptor(&name),
+            foreign_task(&name)
+        );
+        eprintln!(
+            "as the other account: {:?}",
+            other.run(|| task_scheduler::security_descriptor_here(&name))
         );
     }
 

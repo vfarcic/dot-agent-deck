@@ -1362,6 +1362,7 @@ dependencies = [
  "unicode-width",
  "vt100",
  "vte",
+ "windows",
  "windows-sys 0.101.0",
  "xtask-docs",
  "xtask-screenshots",
