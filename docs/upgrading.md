@@ -1,6 +1,6 @@
 # Upgrading
 
-Both clients of DOT Deck (`dot-agent-deck`) tell you when a newer release exists, and upgrade each copy on this machine the way it was installed, but only after you confirm. To start, press **Upgrade…** on the desktop app's Dashboard banner, press `u` in the TUI's command mode, or run `dot-agent-deck upgrade` in a terminal. Upgrading does not stop the running daemon or its agents, except for a [Scoop install](#upgrade-a-scoop-install-on-windows); the upgraded desktop app or the next TUI start moves the daemon onto the new release.
+Both clients of DOT Deck (`dot-agent-deck`) tell you when a newer release exists, and upgrade each copy on this machine the way it was installed, but only after you confirm. To start, press **Upgrade…** on the desktop app's Dashboard banner, press `u` in the TUI's command mode, or run `dot-agent-deck upgrade` in a terminal. Upgrading does not stop the running daemon or its agents; the upgraded desktop app or the next TUI start moves the daemon onto the new release.
 
 ## Notice a new release
 
@@ -50,26 +50,12 @@ The desktop app's dialog, the TUI's dialog and `dot-agent-deck upgrade` show the
 | CLI | [Homebrew](installation.md#homebrew-macos--linux) | Runs `brew update`, then `brew upgrade dot-agent-deck` (or `dot-agent-deck-beta`), then checks the new version. |
 | CLI | [A downloaded binary](installation.md#download-binary) in a directory you can write, such as `~/.local/bin` | Downloads, checks and replaces it, with a [resource collector](telemetry-resources.md#install-the-collector) in the same directory on Linux. |
 | CLI | A downloaded binary in a directory you cannot write, such as `/usr/local/bin` | Downloads and checks it, then shows the `sudo` command that installs it; the desktop app on Linux asks for your password instead. |
-| CLI | Scoop, on Windows | Shows the commands to run, because Scoop does not update an app while it is running ([Upgrade a Scoop install on Windows](#upgrade-a-scoop-install-on-windows)). |
-| CLI | A downloaded `.exe`, on Windows | Downloads, checks and replaces it, even while the TUI and the daemon run from it. In a folder you cannot write, such as `C:\Program Files`, it shows the `upgrade` command to run in PowerShell opened with **Run as administrator**. |
 | CLI | [Nix](installation.md#nix) | Says to update your flake input (`nix flake update`) and rebuild, or run `nix profile upgrade`. |
 | CLI | [A source build](installation.md#build-from-source) or another system package | Says to rebuild from the new tag, or to upgrade the package with your package manager. |
 
-Where there is no desktop app for the platform (Linux arm64, macOS Intel, WSL, Windows), only the CLI is upgraded.
+Where there is no desktop app for the platform (Linux arm64, macOS Intel, WSL), only the CLI is upgraded.
 
 **What is checked before anything is replaced.** The download's checksum must match the release's checksum file. When the [GitHub CLI](https://cli.github.com/) is installed and logged in, build provenance is checked too; otherwise the plan says `Build provenance will NOT be checked:` before you confirm. A new CLI must report the release's version before it replaces the old one, and a `sudo` command shown for you to run checks the file's checksum first.
-
-### Upgrade a Scoop install on Windows
-
-The TUI's dialog and `dot-agent-deck upgrade` show these steps for a copy installed with Scoop. Stopping the daemon also stops its agents, so let them finish first ([Interrupted Work → Before you stop, restart or upgrade](interrupted-work.md#before-you-stop-restart-or-upgrade)).
-
-1. Quit the TUI, then run `dot-agent-deck daemon stop`.
-2. Run `scoop update dot-agent-deck`. For a machine-wide install, run `scoop update --global dot-agent-deck` in a terminal opened with **Run as administrator**. The dialog and the command show the form that fits your copy, also when Scoop is set up to install somewhere else. If Scoop says the latest version is already installed, run `scoop update` to refresh its buckets, then try again.
-3. Start the TUI again with `dot-agent-deck`.
-
-### The old `.exe` after an upgrade on Windows
-
-After a downloaded `.exe` is replaced, the previous version can stay beside it as `dot-agent-deck.old-<id>.exe` while a daemon still runs from it. The deck deletes it at a later start or upgrade. If an upgrade was cut off, for example by a power loss, and `dot-agent-deck.exe` is missing, rename that file back to `dot-agent-deck.exe`.
 
 ## Keep the CLI and the desktop app on the same release
 
@@ -82,19 +68,12 @@ Where the other copy cannot be upgraded from the client you are in, the plan sho
 
 ## Beta and stable
 
-A CLI from the `dot-agent-deck-beta` Homebrew formula or Scoop manifest, or any copy on a pre-release version (such as `0.47.0-beta.1`), is offered the newest pre-release, and a stable release once it is newer. Other copies follow stable releases only.
+A CLI from the `dot-agent-deck-beta` formula, or any copy on a pre-release version (such as `0.47.0-beta.1`), is offered the newest pre-release, and a stable release once it is newer. Other copies follow stable releases only.
 
 `brew upgrade dot-agent-deck-beta` cannot install a stable release. When a newer stable release exists, the plan shows the switch:
 
 ```bash
 brew uninstall dot-agent-deck-beta && brew install vfarcic/tap/dot-agent-deck
-```
-
-The same holds for `scoop update dot-agent-deck-beta`. With the TUI and the daemon stopped, the switch is:
-
-```powershell
-scoop uninstall dot-agent-deck-beta
-scoop install dot-agent-deck
 ```
 
 ## When an upgrade fails
@@ -113,7 +92,6 @@ The error replaces the result and says whether anything changed.
 | `` `brew upgrade …` finished, but dot-agent-deck still reports v<old>, not v<new> `` | The Homebrew tap does not carry the release yet, or `brew update` failed (fix what it names). Run the command shown a little later. |
 | `` `…` failed: it did not finish within … and was stopped `` | Try again; if it repeats, run the command shown in a terminal to see where it hangs. |
 | A `… cancelled …` message followed by `Cancelled.` | You pressed `Ctrl+C`. A finished step such as `brew upgrade` may have upgraded the copy; run the upgrade again to see the version. If a command `may still be running`, let it finish first. |
-| `… could not be replaced (…), and its previous version could not be put back (…). …` | On Windows, rename the file the message names back to `dot-agent-deck.exe`, then upgrade again. |
 | `Warning: the release's disk image is still attached …` | Run the `hdiutil detach -force …` command shown, or find the mount with `/usr/bin/hdiutil info`. |
 | `An earlier upgrade of this copy did not finish and may still be running, so it is not started again.` | Wait, check the installed version, then restart the app to upgrade again. |
 | `The upgrade plan this dialog shows is no longer current, so nothing was changed.` | Close the dialog and open it again. |
@@ -143,7 +121,7 @@ An upgrade of the CLI from either client or `dot-agent-deck upgrade` runs `dot-a
 | `… still run an older copy …`, `… could not be updated: <reason>.` or `… agent hooks could not be checked: <reason>.`, with a command | Fix any reason it names, run the command shown, then restart the affected agents. |
 | `Agent hooks were not updated. Once it is installed, update them with:` | Install the CLI with the command above it, then run the `hooks refresh` command. |
 
-If you upgrade the CLI another way (`brew upgrade` or `scoop update` yourself, Nix, a package manager, a manual download, a build), run `dot-agent-deck hooks refresh` from the new copy or start the TUI, then restart agents that were already running.
+If you upgrade the CLI another way (`brew upgrade` yourself, Nix, a package manager, a manual download, a build), run `dot-agent-deck hooks refresh` from the new copy or start the TUI, then restart agents that were already running.
 
 ### The resource collector after an upgrade
 

@@ -11,7 +11,7 @@
 # and `aarch64-crossbuild-check.yml` use, so the presubmit check runs the same
 # assertion the release does rather than a copy that could drift from it. Since
 # PRD #164 also run by `.github/actions/windows-release-build`, which
-# `release.yml`'s Windows legs and `ci.yml`'s `build-windows-release` use.
+# `ci.yml`'s `build-windows-release` uses.
 #
 # It runs on the HOST, against the finished artifact, so it cannot be defeated
 # by the failure it looks for: if the container stops receiving DAD_VERSION,

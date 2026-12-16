@@ -234,6 +234,8 @@ tasks:
         git diff --cached --quiet || git commit -m "Update ${DAD_CHANNEL_NAME} formula to ${DAD_RELEASE_VERSION}"
         git push origin main
 
+  # Neither Scoop task runs in a release yet: no release has the Windows files
+  # the manifest names (PRD #164, docs/develop/windows.md).
   scoop-manifest:
     desc: Generate Scoop manifest from release binaries (VERSION is the v-prefixed release tag; NAME defaults to dot-agent-deck; pass NAME=dot-agent-deck-beta to publish a parallel pre-release manifest)
     requires:

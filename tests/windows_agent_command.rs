@@ -518,7 +518,7 @@ fn cmd_exe_reads_an_agents_command_as_it_reads_a_typed_one() {
 
 /// Scenario: Start a command with a double quote inside a variable expression
 /// (`%NAME:"=%`), and hand the same line to `cmd.exe` untouched. The agent gets
-/// something else, which `docs/windows.md` says; when this test fails, that
+/// something else, which `docs/develop/windows.md` says; when this test fails, that
 /// limit is gone and the page can lose the sentence.
 #[test]
 fn a_quote_inside_a_variable_expression_is_the_documented_limit() {

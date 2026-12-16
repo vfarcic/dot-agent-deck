@@ -363,9 +363,10 @@ fn action_for(installation: &Installation, latest: &str, options: &PlanOptions) 
     };
 
     match &installation.method {
-        InstallMethod::Nix | InstallMethod::Source { .. } | InstallMethod::SystemPackage { .. } => {
-            PlanAction::NotifyOnly
-        }
+        InstallMethod::Nix
+        | InstallMethod::Source { .. }
+        | InstallMethod::NoWindowsBuilds
+        | InstallMethod::SystemPackage { .. } => PlanAction::NotifyOnly,
         // Only a `brew` inside the formula's own prefix upgrades it, and
         // detection put that one in `tools.brew` when it exists
         // ([`super::detect::inspect`]). Any other `brew` — none, or another
@@ -729,8 +730,12 @@ impl UpgradePlan {
             PlanAction::UpToDate
                 if crate::version::is_unknown_version(&self.installation.version) =>
             {
+                let advice = match self.installation.method {
+                    InstallMethod::NoWindowsBuilds => "",
+                    _ => " Install a release to get upgrade notices.",
+                };
                 format!(
-                    "{} does not know which release it is (it reports v{}), so no upgrade is offered. Install a release to get upgrade notices.",
+                    "{} does not know which release it is (it reports v{}), so no upgrade is offered.{advice}",
                     self.label(),
                     self.installation.version
                 )
@@ -776,6 +781,10 @@ impl UpgradePlan {
     /// and what upgrading does or what the user does instead.
     pub fn items(&self) -> Vec<PlanLine> {
         let mut lines = vec![PlanLine::Text(self.headline())];
+        if self.installation.method == InstallMethod::NoWindowsBuilds {
+            lines.push(PlanLine::Text(self.no_windows_builds_line()));
+            return lines;
+        }
         if self.action == PlanAction::UpToDate {
             return lines;
         }
@@ -939,6 +948,20 @@ impl UpgradePlan {
         lines
     }
 
+    /// What a copy on Windows is told, up to date or not, while no release has a
+    /// Windows build ([`InstallMethod::NoWindowsBuilds`]).
+    fn no_windows_builds_line(&self) -> String {
+        let nothing = "No Windows builds of DOT Deck are published, so there is nothing to download or install here.";
+        if self.action == PlanAction::UpToDate {
+            nothing.to_string()
+        } else {
+            format!(
+                "{nothing} To run v{} on Windows, check out its source and build it, or use the Linux build inside WSL.",
+                self.latest
+            )
+        }
+    }
+
     /// The plan as a terminal client shows it: [`Self::items`], and, for a
     /// CLI that is behind, what upgrading it does to the daemon on this
     /// machine ([`Self::daemon_line`]). The TUI's dialog and
@@ -955,13 +978,17 @@ impl UpgradePlan {
     /// terminal client: the CLI is the daemon's binary, but replacing it does
     /// not restart the daemon that is running, and the TUI's next start does,
     /// under its usual question when agents are running. `None` for the
-    /// desktop app, for a copy that is up to date, and for one Scoop installed,
-    /// whose plan already says the daemon is stopped first.
+    /// desktop app, for a copy that is up to date, for one Scoop installed,
+    /// whose plan already says the daemon is stopped first, and for one on
+    /// Windows while no Windows builds are published, which is not upgraded.
     pub fn daemon_line(&self) -> Option<PlanLine> {
         let moves_cli = !matches!(
             self.action,
             PlanAction::UpToDate | PlanAction::UpgradeCollector { .. }
-        ) && !matches!(self.installation.method, InstallMethod::Scoop { .. });
+        ) && !matches!(
+            self.installation.method,
+            InstallMethod::Scoop { .. } | InstallMethod::NoWindowsBuilds
+        );
         (self.installation.copy == CopyKind::Cli && moves_cli).then(|| {
             PlanLine::Text(
                 "Upgrading does not restart the daemon on this machine, so its agents keep running. The next time you start the TUI, it restarts a daemon running another version onto its own, asking first when agents are running on it.".to_string(),
@@ -1089,6 +1116,42 @@ mod tests {
     }
 
     // ── Windows ──
+
+    /// Scenario: a copy on Windows while no release has a Windows build: behind,
+    /// up to date, and one that does not know its version. Each says that no
+    /// Windows builds are published, offers nothing to confirm, and names no
+    /// file, package or download page.
+    #[test]
+    fn plan_037_without_published_windows_builds_the_plan_says_so() {
+        let exe = r"C:\src\dot-agent-deck\target\release\dot-agent-deck.exe";
+        let mut found = windows(exe, InstallMethod::NoWindowsBuilds);
+        for (version, behind) in [
+            ("0.45.0", true),
+            ("0.46.0", false),
+            ("0.1.0+unknown", false),
+        ] {
+            found.version = version.into();
+            let plan = plan(&found, &"0.46.0".into(), &options());
+            assert!(!plan.is_actionable(), "{version}");
+            assert_eq!(plan.confirm_question(), None);
+            let text = render_lines(&plan.terminal_items()).join("\n");
+            assert!(
+                text.contains("No Windows builds of DOT Deck are published"),
+                "{text}"
+            );
+            assert_eq!(text.contains("To run v0.46.0 on Windows"), behind, "{text}");
+            for absent in [
+                "scoop",
+                "Scoop",
+                "windows-amd64",
+                "/releases",
+                "Install a release",
+                "agents keep running",
+            ] {
+                assert!(!text.contains(absent), "{absent}: {text}");
+            }
+        }
+    }
 
     fn windows(exe: &str, method: InstallMethod) -> Installation {
         install(CopyKind::Cli, exe, Platform::WindowsAmd64, method)

@@ -34,7 +34,7 @@ Hooks are how an agent tells the deck what it is doing: prompts, tool use, waiti
 - **The startup install is silent.** Problems go to the log; run [the manual install](#manual-management) to see them.
 - **A daemon already running** has not installed hooks for an agent you installed since: restart it ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)) or install by hand.
 - **A path with a backslash gets no hooks.** On macOS and Linux, a `dot-agent-deck` installed at a path containing `\` gets no Claude Code, Codex, Devin or Antigravity hooks; install it elsewhere and reinstall the hooks.
-- **On native Windows**, some agents show no status and Codex does not start: see [Which agents work on native Windows](windows.md#which-agents-work-on-native-windows).
+- **On Windows**, Codex hooks are installed only when `CODEX_HOME` is set.
 
 ### Checking that hooks are installed
 

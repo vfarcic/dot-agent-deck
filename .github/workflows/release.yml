@@ -71,8 +71,8 @@ jobs:
         # the line, so a crafted `workflow_dispatch` input — or a tag name,
         # which may legally contain quotes, `;` and `$(…)` — would otherwise
         # execute as shell code in a pipeline that holds `contents` write
-        # and, downstream, the Homebrew/Scoop publishing tokens. Bound
-        # through `env:` the value is only ever data.
+        # and, downstream, the Homebrew publishing token. Bound through
+        # `env:` the value is only ever data.
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
@@ -400,12 +400,10 @@ jobs:
     permissions:
       contents: read
     strategy:
-      # Every leg is required: `finalize` needs this whole matrix, so one failed
-      # leg (and `fail-fast`, on by default, then cancels the others) means no
-      # GitHub Release, no Homebrew formula and no Scoop manifest. PRD #164's
-      # Windows legs follow that policy like the Linux and macOS ones, which is
-      # why `ci.yml` runs their build on every push to `main`. The way out of a
-      # failed leg is re-running it.
+      # No Windows legs: no Windows build is published yet (PRD #164), and one
+      # that failed here would stop the Linux and macOS release too, since
+      # `finalize` needs this whole matrix. docs/develop/windows.md says what
+      # turns publishing on.
       #
       # `artifact_suffix` + `binary_ext` name the published asset, and
       # `dot-agent-deck upgrade` asks for exactly those names
@@ -433,20 +431,6 @@ jobs:
             artifact_suffix: darwin-arm64
             use_cross: false
             binary_ext: ""
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            artifact_suffix: windows-amd64
-            use_cross: false
-            binary_ext: ".exe"
-          # A native ARM64 runner rather than a cross-compile from
-          # `windows-latest`: it can run the `.exe` it built, so the version
-          # check executes the published binary, and it needs no cross setup for
-          # aws-lc-sys's C and assembly.
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-            artifact_suffix: windows-arm64
-            use_cross: false
-            binary_ext: ".exe"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -461,10 +445,7 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: ${{ matrix.target }}
-      # Not on Windows: `ci.yml`'s `build-windows-release` proves those legs
-      # without a cache, and a tag run has no saved one to restore.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: runner.os != 'Windows'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # only main's caches are readable by other runs; see ci.yml's cache note
           key: ${{ matrix.target }}
@@ -497,7 +478,7 @@ jobs:
       # no boundary to lose it at. An empty value degrades safely: `build.rs`
       # treats blank as "not injected" and falls back to git.
       - name: Build
-        if: ${{ !matrix.use_cross && runner.os != 'Windows' }}
+        if: ${{ !matrix.use_cross }}
         env:
           DAD_VERSION: ${{ needs.prepare.outputs.version }}
           # `matrix.*` values are static literals in this file, so this is
@@ -522,17 +503,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           version: ${{ needs.prepare.outputs.version }}
-      # PRD #164: the Windows legs build through an action `ci.yml` runs too.
-      # It checks the version in the file's bytes and by running the binary.
-      - name: Build for Windows and verify the released version
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/windows-release-build
-        with:
-          target: ${{ matrix.target }}
-          version: ${{ needs.prepare.outputs.version }}
       - name: Package
-        # The Windows runners' default shell is PowerShell.
-        shell: bash
         env:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
@@ -640,11 +611,10 @@ jobs:
       # after the release step that consumed it -- nothing between `task
       # checksums` above and here writes to `dist/`.
       #
-      # AFTER the release step and BEFORE the four `task` steps below, both
-      # deliberately: those write `dist/<name>.rb` and `dist/<name>.json` into
-      # the same directory, so `path:` names the single file rather than the
-      # directory, and the position keeps that true even if the glob is ever
-      # widened.
+      # AFTER the release step and BEFORE the two `task` steps below, both
+      # deliberately: those write `dist/<name>.rb` into the same directory, so
+      # `path:` names the single file rather than the directory, and the
+      # position keeps that true even if the glob is ever widened.
       #
       # The artifact NAME stays outside `dot-agent-deck-*` for the same reason
       # `desktop-bundle`'s does: that is the pattern this job's own download
@@ -656,9 +626,9 @@ jobs:
       # step sits in front of the part of it most likely to need one: artifacts
       # are scoped to the run rather than the attempt and upload-artifact v4+
       # refuses to replace an existing name, so without this a second attempt
-      # would die here -- before `task homebrew-publish` and
-      # `task scoop-publish`, the two steps that hold cross-repo tokens and that
-      # a retry usually exists to get past (v0.35.6's `GH006`).
+      # would die here -- before `task homebrew-publish`, the step that holds a
+      # cross-repo token and that a retry usually exists to get past (v0.35.6's
+      # `GH006`).
       #
       # This is DELIBERATELY not `ci.yml`'s `-attempt-${{ github.run_attempt }}`
       # convention, and the difference is what the artifact is for. Those are
@@ -676,15 +646,14 @@ jobs:
           path: dist/checksums.txt
           if-no-files-found: error
           overwrite: true
-      # These four steps are the ones that hold the publishing tokens, so they
-      # are the highest-value sink for an injected value: bind both the version
-      # and the channel name through `env:` and pass each `task` variable as a
-      # single quoted argv element.
+      # These two steps lead to the publishing token, so they are the
+      # highest-value sink for an injected value: bind both the version and the
+      # channel name through `env:` and pass each `task` variable as a single
+      # quoted argv element.
       #
-      # Homebrew before Scoop: generating the Scoop manifest fails when
-      # `checksums.txt` lacks either Windows `.exe`, and by then the release and
-      # the formula are out. A failed leg never gets this far (see `build`'s
-      # matrix), so that failure means an asset was lost on the way here.
+      # No Scoop manifest: it would point at a Windows download no release has
+      # (PRD #164), as every one published up to v0.52.3 did. `Taskfile.yml`
+      # keeps the two tasks for when there is one (docs/develop/windows.md).
       - name: Generate Homebrew formula
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -696,17 +665,6 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task homebrew-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
-      - name: Generate Scoop manifest
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
-        run: task scoop-manifest "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
-      - name: Publish Scoop manifest
-        env:
-          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
-        run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 
   # PRD #740: bundle the desktop GUI (`desktop/`) as a release asset. The
   # Linux leg's `.deb` is the release asset; since PRD #757 M4 the macOS leg
@@ -724,11 +682,11 @@ jobs:
   # That is deliberate: `continue-on-error: true` would keep the run green and
   # make a silently missing artifact indistinguishable from a healthy release.
   #
-  # Windows is deliberately absent: the desktop app on Windows is issue #2829.
-  # The CLI matrix above does publish the Windows daemon binary (PRD #164), but
-  # a Windows GUI cannot reach a remote Linux daemon with it, because the IPC
-  # transport is a named pipe on Windows and a Unix socket everywhere else. See
-  # PRD #740 Decision 1, and issue #741.
+  # Windows is deliberately absent. A Tauri bundle carries the daemon as a
+  # sidecar; no Windows daemon binary is published (this matrix has no
+  # `*-pc-windows-*` leg either); and a Windows GUI cannot reach a remote Linux
+  # daemon instead, because the IPC transport is a named pipe on Windows and a
+  # Unix socket everywhere else. See PRD #740 Decision 1, and issue #741.
   desktop-bundle:
     needs: prepare
     # `inputs` is empty on a tag push, so this is true and the default is to
@@ -2271,7 +2229,7 @@ jobs:
     # A reusable workflow invoked via `uses:` receives NO secrets unless the
     # caller forwards them. Exactly the two the callee declares, never
     # `secrets: inherit`, which would also hand it RELEASE_TOKEN and the
-    # cross-repo HOMEBREW_TAP_TOKEN / SCOOP_BUCKET_TOKEN it never reads (#514).
+    # cross-repo HOMEBREW_TAP_TOKEN it never reads (#514).
     secrets:
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}

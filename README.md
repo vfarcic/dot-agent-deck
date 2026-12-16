@@ -23,7 +23,7 @@
 
 **The desktop app** (macOS on Apple Silicon and Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest); [Installation → Desktop app](https://deck.devopstoolkit.ai/docs/installation.md) says how to install it.
 
-**The terminal UI and the CLI** (macOS and Linux; Windows through WSL, or natively as a [preview](https://deck.devopstoolkit.ai/docs/windows.md)):
+**The terminal UI and the CLI** (macOS and Linux; Windows through WSL):
 
 ```bash
 brew tap vfarcic/tap && brew install dot-agent-deck

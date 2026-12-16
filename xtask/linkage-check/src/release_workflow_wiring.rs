@@ -3903,15 +3903,321 @@ fn matrix_legs(text: &str, job: &str) -> Vec<Leg> {
         .collect()
 }
 
-/// Scenario: Reads release.yml's `build` matrix and `Platform::cli_asset` and
-/// checks each target is built exactly once under the asset name
-/// `dot-agent-deck upgrade` downloads, with nothing extra, and that the Scoop
-/// manifest template names both Windows assets.
+/// `WINDOWS_BUILDS_PUBLISHED` in `detect.rs`, read from the source like
+/// [`upgrade_cli_assets`].
+fn windows_builds_published() -> bool {
+    let file = syn::parse_file(&read_repo_file(DETECT_RS)).expect("detect.rs parses");
+    file.items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Const(c) if c.ident == "WINDOWS_BUILDS_PUBLISHED" => match &*c.expr {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Bool(b),
+                    ..
+                }) => Some(b.value),
+                _ => panic!("{DETECT_RS}'s `WINDOWS_BUILDS_PUBLISHED` is not `true` or `false`"),
+            },
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{DETECT_RS} has no `WINDOWS_BUILDS_PUBLISHED`"))
+}
+
+// The text that publishes Windows builds, as it goes back into the two
+// workflows (docs/develop/windows.md). The guards below run on it while nothing
+// is published, so what is added back is what they were written for.
+
+const WINDOWS_AMD64_LEG: &str = r#"          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact_suffix: windows-amd64
+            use_cross: false
+            binary_ext: ".exe"
+"#;
+
+/// A native ARM64 runner rather than a cross-compile, so the version check can
+/// run the binary it built.
+const WINDOWS_ARM64_LEG: &str = r#"          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            artifact_suffix: windows-arm64
+            use_cross: false
+            binary_ext: ".exe"
+"#;
+
+const WINDOWS_BUILD_STEP: &str = r#"      - name: Build for Windows and verify the released version
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-release-build
+        with:
+          target: ${{ matrix.target }}
+          version: ${{ needs.prepare.outputs.version }}
+"#;
+
+/// After the Homebrew steps: generating the manifest fails when `checksums.txt`
+/// lacks either Windows file, and by then the formula is out.
+const SCOOP_STEPS: &str = r#"      - name: Generate Scoop manifest
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
+        run: task scoop-manifest "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
+      - name: Publish Scoop manifest
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
+        run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
+"#;
+
+fn insert_after(text: &str, anchor: &str, added: &str) -> String {
+    replace_once(text, anchor, &format!("{anchor}{added}"))
+}
+
+fn with_windows_legs(release: &str) -> String {
+    let last_leg = "            artifact_suffix: darwin-arm64\n            use_cross: false\n            binary_ext: \"\"\n";
+    insert_after(
+        release,
+        last_leg,
+        &format!("{WINDOWS_AMD64_LEG}{WINDOWS_ARM64_LEG}"),
+    )
+}
+
+fn with_windows_build_step(release: &str) -> String {
+    // The Windows runners' default shell is PowerShell.
+    let text = replace_once(
+        release,
+        "      - name: Package\n",
+        &format!("{WINDOWS_BUILD_STEP}      - name: Package\n        shell: bash\n"),
+    );
+    replace_once(
+        &text,
+        "        if: ${{ !matrix.use_cross }}\n",
+        "        if: ${{ !matrix.use_cross && runner.os != 'Windows' }}\n",
+    )
+}
+
+fn with_scoop_steps(release: &str) -> String {
+    insert_after(
+        release,
+        "        run: task homebrew-publish \"VERSION=v$RELEASE_VERSION\" \"NAME=$CHANNEL_NAME\"\n",
+        SCOOP_STEPS,
+    )
+}
+
+fn with_windows_check_on_main(ci: &str) -> String {
+    let text = replace_once(
+        ci,
+        "    if: github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n",
+        "    if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n",
+    );
+    insert_after(
+        &text,
+        "      - windows-cross-check\n      - build-windows\n",
+        "      - build-windows-release\n",
+    )
+}
+
+fn ci_workflow() -> String {
+    read_repo_file(".github/workflows/ci.yml")
+}
+
+/// release.yml and ci.yml as they are once Windows builds are published: the
+/// files themselves when they are, and otherwise with the text above added.
+fn published_workflows() -> (String, String) {
+    let (release, ci) = (workflow(), ci_workflow());
+    if windows_builds_published() {
+        return (release, ci);
+    }
+    (
+        with_scoop_steps(&with_windows_build_step(&with_windows_legs(&release))),
+        with_windows_check_on_main(&ci),
+    )
+}
+
+/// Each thing that has to change for a release to publish Windows builds, and
+/// whether it is in place in these two workflows.
+fn windows_publishing_pieces(release: &str, ci: &str) -> Vec<(&'static str, bool)> {
+    use yaml_rust2::YamlLoader;
+    let legs = matrix_legs(release, "build");
+    let has_leg = |target: &str| legs.iter().any(|leg| leg["target"] == target);
+    let all = jobs(release);
+    let anywhere = |needle: &str| all.values().any(|block| code(block).contains(needle));
+
+    let ci = YamlLoader::load_from_str(ci).expect("ci.yml is valid YAML");
+    let job = &ci[0]["jobs"]["build-windows-release"];
+    let condition = job["if"]
+        .as_str()
+        .expect("`build-windows-release` has a condition");
+    let dispatch_only = condition
+        .starts_with("github.event_name == 'workflow_dispatch' && inputs.build_windows &&")
+        && !condition.contains("||");
+    let alerts = ci[0]["jobs"]["notify-main-red"]["needs"]
+        .as_vec()
+        .expect("`notify-main-red` lists its needs")
+        .iter()
+        .any(|n| n.as_str() == Some("build-windows-release"));
+    vec![
+        (
+            "release.yml's x86_64 Windows leg",
+            has_leg("x86_64-pc-windows-msvc"),
+        ),
+        (
+            "release.yml's ARM64 Windows leg",
+            has_leg("aarch64-pc-windows-msvc"),
+        ),
+        (
+            "release.yml's Windows build step",
+            anywhere(USES_WINDOWS_BUILD),
+        ),
+        (
+            "release.yml's `task scoop-manifest`",
+            anywhere("scoop-manifest"),
+        ),
+        (
+            "release.yml's `task scoop-publish`",
+            anywhere("scoop-publish"),
+        ),
+        (
+            "ci.yml's `build-windows-release` on pushes to `main`",
+            !dispatch_only,
+        ),
+        (
+            "ci.yml's `notify-main-red` needing `build-windows-release`",
+            alerts,
+        ),
+    ]
+}
+
+fn assert_windows_is_published_everywhere_or_nowhere(release: &str, ci: &str, switch: bool) {
+    let pieces = windows_publishing_pieces(release, ci);
+    assert!(
+        pieces.iter().all(|(_, on)| *on == switch),
+        "{DETECT_RS}'s `WINDOWS_BUILDS_PUBLISHED` is {switch}, and these do not all agree with \
+         it: {pieces:#?}\nPublishing Windows builds is one change to all of them; \
+         docs/develop/windows.md lists it"
+    );
+}
+
+/// Scenario: Reads release.yml, ci.yml and the program's own switch and checks
+/// they agree on whether Windows builds are published: either no Windows leg,
+/// no Scoop step and a program that says there is no Windows download, or all
+/// of them.
 #[test]
-fn the_cli_matrix_publishes_every_asset_an_upgrade_asks_for() {
+fn windows_builds_are_published_everywhere_or_nowhere() {
+    assert_windows_is_published_everywhere_or_nowhere(
+        &workflow(),
+        &ci_workflow(),
+        windows_builds_published(),
+    );
+}
+
+/// Scenario: Turns on each piece of Windows publishing without the others, then
+/// takes each away from the complete set, and checks every mixture is rejected
+/// while nothing and everything are accepted.
+#[test]
+fn a_partly_published_windows_build_is_rejected() {
+    let (release_on, ci_on) = published_workflows();
+    assert_windows_is_published_everywhere_or_nowhere(&release_on, &ci_on, true);
+
+    let without = |text: &str, piece: &str| replace_once(text, piece, "");
+    let release_off = [
+        WINDOWS_AMD64_LEG,
+        WINDOWS_ARM64_LEG,
+        WINDOWS_BUILD_STEP,
+        SCOOP_STEPS,
+    ]
+    .iter()
+    .fold(release_on.clone(), |text, piece| without(&text, piece));
+    let alert = "      - build-windows\n      - build-windows-release\n";
+    let dispatch = "github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n";
+    let on_main = "github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n";
+    // `build-windows-release`'s condition is the one after its header.
+    let header = "  build-windows-release:\n    needs: changes\n    if: ";
+    let ci_no_alert = replace_once(&ci_on, alert, "      - build-windows\n");
+    let ci_off = replace_once(
+        &ci_no_alert,
+        &format!("{header}{on_main}"),
+        &format!("{header}{dispatch}"),
+    );
+    assert_windows_is_published_everywhere_or_nowhere(&release_off, &ci_off, false);
+
+    let mut mixtures: Vec<(String, String, String, bool)> = vec![
+        (
+            "only the switch".into(),
+            release_off.clone(),
+            ci_off.clone(),
+            true,
+        ),
+        (
+            "all but the switch".into(),
+            release_on.clone(),
+            ci_on.clone(),
+            false,
+        ),
+        (
+            "only the legs".into(),
+            with_windows_legs(&release_off),
+            ci_off.clone(),
+            false,
+        ),
+        (
+            "only Scoop".into(),
+            with_scoop_steps(&release_off),
+            ci_off.clone(),
+            false,
+        ),
+        (
+            "only CI's alert".into(),
+            release_off.clone(),
+            insert_after(
+                &ci_off,
+                "      - windows-cross-check\n      - build-windows\n",
+                "      - build-windows-release\n",
+            ),
+            false,
+        ),
+        (
+            "only CI on `main`".into(),
+            release_off.clone(),
+            replace_once(
+                &ci_off,
+                &format!("{header}{dispatch}"),
+                &format!("{header}{on_main}"),
+            ),
+            false,
+        ),
+        ("no alert".into(), release_on.clone(), ci_no_alert, true),
+    ];
+    for (label, piece) in [
+        ("x86_64 leg", WINDOWS_AMD64_LEG),
+        ("ARM64 leg", WINDOWS_ARM64_LEG),
+        ("build step", WINDOWS_BUILD_STEP),
+        ("Scoop steps", SCOOP_STEPS),
+    ] {
+        mixtures.push((
+            format!("all but the {label}"),
+            without(&release_on, piece),
+            ci_on.clone(),
+            true,
+        ));
+    }
+    for (label, release, ci, switch) in mixtures {
+        let rejected = std::panic::catch_unwind(|| {
+            assert_windows_is_published_everywhere_or_nowhere(&release, &ci, switch)
+        })
+        .is_err();
+        assert!(rejected, "accepted: {label}");
+    }
+}
+
+/// Compares a release matrix with `Platform::cli_asset`. Without `windows`, the
+/// two Windows assets are the ones it must not publish.
+fn assert_matrix_publishes_cli_assets(release: &str, windows: bool) {
     let assets = upgrade_cli_assets();
+    assert_eq!(
+        assets.len(),
+        CLI_TARGETS.len(),
+        "`cli_asset` names a platform this test has no target for: {assets:?}"
+    );
     let expected: BTreeMap<String, String> = CLI_TARGETS
         .iter()
+        .filter(|(_, target)| windows || !target.contains("-windows-"))
         .map(|(variant, target)| {
             let asset = assets
                 .get(*variant)
@@ -3919,13 +4225,8 @@ fn the_cli_matrix_publishes_every_asset_an_upgrade_asks_for() {
             (target.to_string(), asset.clone())
         })
         .collect();
-    assert_eq!(
-        assets.len(),
-        CLI_TARGETS.len(),
-        "`cli_asset` names a platform this test has no target for: {assets:?}"
-    );
 
-    let legs = matrix_legs(&workflow(), "build");
+    let legs = matrix_legs(release, "build");
     let published: BTreeMap<String, String> = legs
         .iter()
         .map(|leg| {
@@ -3944,7 +4245,19 @@ fn the_cli_matrix_publishes_every_asset_an_upgrade_asks_for() {
          an installed copy would ask for an asset the release does not have"
     );
     assert_eq!(legs.len(), published.len(), "a target is built twice");
+}
 
+/// Scenario: Reads release.yml's `build` matrix and `Platform::cli_asset` and
+/// checks each target a release publishes is built exactly once under the asset
+/// name `dot-agent-deck upgrade` downloads, with nothing extra, as the workflow
+/// is and as it will be with Windows builds. The Scoop manifest template names
+/// both Windows assets.
+#[test]
+fn the_cli_matrix_publishes_every_asset_an_upgrade_asks_for() {
+    assert_matrix_publishes_cli_assets(&workflow(), windows_builds_published());
+    assert_matrix_publishes_cli_assets(&published_workflows().0, true);
+
+    let assets = upgrade_cli_assets();
     let taskfile = read_repo_file("Taskfile.yml");
     for variant in ["WindowsAmd64", "WindowsArm64"] {
         let asset = &assets[variant];
@@ -3970,15 +4283,9 @@ fn windows_build_step(what: &str, block: &str) -> String {
     found[0].clone()
 }
 
-/// Scenario: Reads release.yml's `build` job and ci.yml's
-/// `build-windows-release` and checks both build the same Windows targets on
-/// the same runners through the same action, the release with the version it
-/// publishes and CI with a per-run sentinel, and that a red CI leg reaches
-/// `notify-main-red`.
-#[test]
-fn the_release_and_ci_share_the_windows_build_step() {
-    let release_text = workflow();
-    let ci_text = read_repo_file(".github/workflows/ci.yml");
+/// The release's Windows legs and ci.yml's `build-windows-release` are one
+/// build. Over text, so it holds for the workflows as they will be.
+fn assert_release_and_ci_share_the_windows_build(release_text: &str, ci_text: &str) {
     let windows = |text: &str, job: &str| -> Vec<(String, String)> {
         matrix_legs(text, job)
             .into_iter()
@@ -3986,16 +4293,16 @@ fn the_release_and_ci_share_the_windows_build_step() {
             .map(|leg| (leg["target"].clone(), leg["os"].clone()))
             .collect()
     };
-    let released = windows(&release_text, "build");
+    let released = windows(release_text, "build");
     assert_eq!(released.len(), 2, "{released:?}");
     assert_eq!(
         released,
-        windows(&ci_text, "build-windows-release"),
+        windows(ci_text, "build-windows-release"),
         "ci.yml's `build-windows-release` must build release.yml's Windows legs on the same \
          runners, or it stops predicting them"
     );
 
-    let all = jobs(&release_text);
+    let all = jobs(release_text);
     let build = job(&all, "build");
     let step = windows_build_step("release.yml's `build` job", build);
     assert_eq!(
@@ -4016,7 +4323,7 @@ fn the_release_and_ci_share_the_windows_build_step() {
         "the plain build must leave the Windows legs to the shared action, which checks them"
     );
 
-    let ci = jobs(&ci_text);
+    let ci = jobs(ci_text);
     let ci_job = ci
         .get("build-windows-release")
         .expect("ci.yml has build-windows-release");
@@ -4031,21 +4338,22 @@ fn the_release_and_ci_share_the_windows_build_step() {
         sentinel.starts_with("0.0.0-") && sentinel.contains("${{ github.run_id }}"),
         "CI must inject a per-run sentinel version, got `{sentinel}`"
     );
-    assert!(
-        code(&ci["notify-main-red"])
-            .lines()
-            .any(|l| l.trim() == "- build-windows-release"),
-        "`notify-main-red` must need `build-windows-release`: it runs on `main` only"
-    );
 }
 
-/// Scenario: Reads release.yml and checks a failed CLI leg still stops the
-/// release (`finalize` needs `build`, and nothing in `build` is non-fatal) and
-/// that the Homebrew formula is published before the Scoop manifest is
-/// generated, so a manifest that cannot be generated does not hold it back.
+/// Scenario: Takes release.yml and ci.yml with Windows builds published and
+/// checks the release's `build` job and `build-windows-release` build the same
+/// Windows targets on the same runners through the same action, the release
+/// with the version it publishes and CI with a per-run sentinel.
 #[test]
-fn a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew() {
-    let all = jobs(&workflow());
+fn the_release_and_ci_share_the_windows_build_step() {
+    let (release, ci) = published_workflows();
+    assert_release_and_ci_share_the_windows_build(&release, &ci);
+}
+
+/// A failed CLI leg stops the release, and with `scoop` the Homebrew formula is
+/// published before the Scoop manifest is generated.
+fn assert_cli_release_policy(release: &str, scoop: bool) {
+    let all = jobs(release);
     let finalize = job(&all, "finalize");
     assert!(needs(finalize).contains(&"build".to_string()));
     for name in ["build", "finalize"] {
@@ -4053,6 +4361,9 @@ fn a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew() {
             !code(job(&all, name)).contains("continue-on-error"),
             "`{name}` has a non-fatal step or leg: a release could publish without one of its assets"
         );
+    }
+    if !scoop {
+        return;
     }
     let order: Vec<usize> = [
         "task homebrew-publish",
@@ -4063,6 +4374,17 @@ fn a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew() {
     .map(|cmd| step_index(&steps(finalize), cmd, |s| step_code(s).contains(cmd)))
     .collect();
     assert!(order.is_sorted(), "finalize runs {order:?}");
+}
+
+/// Scenario: Reads release.yml and checks a failed CLI leg stops the release
+/// (`finalize` needs `build`, and nothing in `build` is non-fatal), and that
+/// with Windows builds published the Homebrew formula is out before the Scoop
+/// manifest is generated, so a manifest that cannot be generated does not hold
+/// it back.
+#[test]
+fn a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew() {
+    assert_cli_release_policy(&workflow(), windows_builds_published());
+    assert_cli_release_policy(&published_workflows().0, true);
 }
 
 /// The checks on the shared Windows build, over its text so the mutation test
@@ -4117,27 +4439,29 @@ fn the_windows_build_step_verifies_the_version_by_bytes_and_by_running_it() {
     assert_windows_build_action(&read_repo_file(WINDOWS_BUILD_ACTION));
 }
 
-/// Scenario: Feeds the guards above a release.yml with a Windows leg dropped,
-/// an asset renamed, the wrong runner, a non-fatal leg and the shared build
-/// replaced, and the action with its checks disabled, and checks each edit is
-/// rejected.
+/// Scenario: Feeds the guards above a published release.yml with a Windows leg
+/// dropped, an asset renamed, the wrong runner, a non-fatal leg and the shared
+/// build replaced, and the action with its checks disabled, and checks each edit
+/// is rejected.
 #[test]
 fn the_windows_release_guards_reject_mutations() {
-    let original = workflow();
-    let arm_leg = "          - target: aarch64-pc-windows-msvc\n            os: windows-11-arm\n            artifact_suffix: windows-arm64\n            use_cross: false\n            binary_ext: \".exe\"\n";
-    let amd_leg = "          - target: x86_64-pc-windows-msvc\n            os: windows-latest\n            artifact_suffix: windows-amd64\n            use_cross: false\n            binary_ext: \".exe\"\n";
-    let assets: fn() = the_cli_matrix_publishes_every_asset_an_upgrade_asks_for;
-    let shared: fn() = the_release_and_ci_share_the_windows_build_step;
-    let policy: fn() = a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew;
-    let cases: [(&str, String, fn()); 7] = [
+    let (original, ci) = published_workflows();
+    let assets: &dyn Fn(&str) = &|text| assert_matrix_publishes_cli_assets(text, true);
+    let shared: &dyn Fn(&str) = &|text| assert_release_and_ci_share_the_windows_build(text, &ci);
+    let policy: &dyn Fn(&str) = &|text| assert_cli_release_policy(text, true);
+    for guard in [assets, shared, policy] {
+        guard(&original);
+    }
+    type Guard<'a> = &'a dyn Fn(&str);
+    let cases: [(&str, String, Guard); 8] = [
         (
             "ARM64 leg dropped",
-            replace_once(&original, arm_leg, ""),
+            replace_once(&original, WINDOWS_ARM64_LEG, ""),
             assets,
         ),
         (
             "x86_64 leg dropped",
-            replace_once(&original, amd_leg, ""),
+            replace_once(&original, WINDOWS_AMD64_LEG, ""),
             assets,
         ),
         (
@@ -4151,7 +4475,11 @@ fn the_windows_release_guards_reject_mutations() {
         ),
         (
             "extension lost",
-            replace_once(&original, amd_leg, &amd_leg.replace("\".exe\"", "\"\"")),
+            replace_once(
+                &original,
+                WINDOWS_AMD64_LEG,
+                &WINDOWS_AMD64_LEG.replace("\".exe\"", "\"\""),
+            ),
             assets,
         ),
         (
@@ -4168,16 +4496,24 @@ fn the_windows_release_guards_reject_mutations() {
             "a leg made non-fatal",
             replace_once(
                 &original,
-                "    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          fetch-depth: 0\n",
-                "    continue-on-error: true\n    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          fetch-depth: 0\n",
+                WINDOWS_BUILD_STEP,
+                &format!("{WINDOWS_BUILD_STEP}        continue-on-error: true\n"),
+            ),
+            policy,
+        ),
+        (
+            "Scoop before Homebrew",
+            replace_once(
+                &replace_once(&original, SCOOP_STEPS, ""),
+                "      - name: Generate Homebrew formula\n",
+                &format!("{SCOOP_STEPS}      - name: Generate Homebrew formula\n"),
             ),
             policy,
         ),
     ];
     for (label, mutated, guard) in cases {
-        WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = Some(mutated));
-        let rejected = std::panic::catch_unwind(guard).is_err();
-        WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
+        let rejected =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard(&mutated))).is_err();
         assert!(rejected, "mutation accepted: {label}");
     }
 

@@ -11,7 +11,19 @@ use std::path::{Path, PathBuf};
 use super::scoop::{self, ScoopManifest, ScoopRoot};
 use super::{DESKTOP_DEB_PACKAGE, Host};
 
-/// A platform a release ships assets for.
+/// Whether releases carry the Windows builds [`Platform::cli_asset`] names and
+/// the Scoop manifest that installs them (PRD #164). While this is off, a copy
+/// running on Windows was built by whoever runs it, so an upgrade names no file
+/// or package to get ([`InstallMethod::NoWindowsBuilds`]).
+///
+/// `docs/develop/windows.md` lists what has to work before this is turned on,
+/// and the other files that change with it;
+/// `xtask/linkage-check/src/release_workflow_wiring.rs` fails while the release
+/// workflow says otherwise.
+pub const WINDOWS_BUILDS_PUBLISHED: bool = false;
+
+/// A platform the deck has release asset names for. A release carries the
+/// Windows ones only once [`WINDOWS_BUILDS_PUBLISHED`] is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     LinuxAmd64,
@@ -36,7 +48,7 @@ impl Platform {
         }
     }
 
-    /// The platform this process runs on, when releases ship for it.
+    /// The platform this process runs on, when it is one of these.
     pub fn current() -> Option<Self> {
         Self::from_os_arch(std::env::consts::OS, std::env::consts::ARCH)
     }
@@ -54,7 +66,8 @@ impl Platform {
     }
 
     /// The release asset holding the CLI binary. `release.yml`'s `build`
-    /// matrix and `Taskfile.yml`'s Scoop manifest use the same names;
+    /// matrix (its Windows legs once [`WINDOWS_BUILDS_PUBLISHED`] is on) and
+    /// `Taskfile.yml`'s Scoop manifest use the same names;
     /// `xtask/linkage-check/src/release_workflow_wiring.rs` reads them from
     /// this `match` and compares.
     pub fn cli_asset(self) -> &'static str {
@@ -152,6 +165,9 @@ pub enum InstallMethod {
     Nix,
     /// Built from source. Never replaced.
     Source { reason: SourceReason },
+    /// On Windows while [`WINDOWS_BUILDS_PUBLISHED`] is off: whatever folder it
+    /// is in, somebody built it, and there is nothing to replace it with.
+    NoWindowsBuilds,
     /// A file another system package owns.
     SystemPackage { package: String },
     /// The desktop app from the `.dmg`, at `app`.
@@ -364,9 +380,34 @@ pub fn inspect(
     build_id: Option<&str>,
     platform: Option<Platform>,
 ) -> Installation {
+    inspect_with(
+        host,
+        copy,
+        executable,
+        version,
+        build_id,
+        platform,
+        WINDOWS_BUILDS_PUBLISHED,
+    )
+}
+
+/// [`inspect`], with [`WINDOWS_BUILDS_PUBLISHED`] as an argument so the tests
+/// cover both of its values.
+fn inspect_with(
+    host: &dyn Host,
+    copy: CopyKind,
+    executable: &Path,
+    version: &str,
+    build_id: Option<&str>,
+    platform: Option<Platform>,
+    windows_builds_published: bool,
+) -> Installation {
     let mut tools = Tools::find(host);
-    let inputs = gather_inputs(host, &tools, executable, build_id, platform);
-    let method = detect(&inputs);
+    let method = if platform.is_some_and(Platform::is_windows) && !windows_builds_published {
+        InstallMethod::NoWindowsBuilds
+    } else {
+        detect(&gather_inputs(host, &tools, executable, build_id, platform))
+    };
     if let InstallMethod::Homebrew { prefix, .. } = &method {
         tools.brew = formula_brew(host, tools.brew.take(), prefix);
     }
@@ -999,16 +1040,72 @@ mod tests {
 
     // ── Matrix rows: Windows ──
 
+    /// The install method once Windows builds are published.
     fn inspect_windows(host: &FakeHost, exe: &str) -> InstallMethod {
-        inspect(
+        inspect_with(
             host,
             CopyKind::Cli,
             Path::new(exe),
             "0.50.0",
             None,
             Some(Platform::WindowsAmd64),
+            true,
         )
         .method
+    }
+
+    /// Scenario: the same Scoop copy, downloaded `.exe` and build-tree copy are
+    /// inspected with Windows builds published and not. Not published, each is
+    /// a copy with nothing to upgrade to; published, each is what its folder
+    /// says. No other platform is affected, and a release build follows
+    /// [`WINDOWS_BUILDS_PUBLISHED`].
+    #[test]
+    fn inspect_006_no_windows_copy_has_an_upgrade_until_builds_are_published() {
+        let host = FakeHost::new().home(r"C:\Users\u");
+        let inspect_on = |exe: &str, platform, published| {
+            inspect_with(
+                &host,
+                CopyKind::Cli,
+                Path::new(exe),
+                "0.50.0",
+                None,
+                Some(platform),
+                published,
+            )
+            .method
+        };
+        for exe in [
+            r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe",
+            r"C:\Users\u\bin\dot-agent-deck.exe",
+        ] {
+            for platform in [Platform::WindowsAmd64, Platform::WindowsArm64] {
+                assert_eq!(
+                    inspect_on(exe, platform, false),
+                    InstallMethod::NoWindowsBuilds
+                );
+                let published = inspect_on(exe, platform, true);
+                assert_ne!(published, InstallMethod::NoWindowsBuilds, "{exe}");
+                let shipped = inspect(
+                    &host,
+                    CopyKind::Cli,
+                    Path::new(exe),
+                    "0.50.0",
+                    None,
+                    Some(platform),
+                );
+                assert_eq!(
+                    shipped.method == InstallMethod::NoWindowsBuilds,
+                    !WINDOWS_BUILDS_PUBLISHED
+                );
+            }
+        }
+        for platform in [Platform::LinuxAmd64, Platform::MacosArm64] {
+            let exe = "/home/u/.local/bin/dot-agent-deck";
+            assert_eq!(
+                inspect_on(exe, platform, false),
+                inspect_on(exe, platform, true)
+            );
+        }
     }
 
     #[test]
