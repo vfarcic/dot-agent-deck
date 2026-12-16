@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::{AgentPtyRegistry, SpawnOptions};
+use dot_agent_deck::event::AgentType;
 
 /// The recorder: with `--version` it answers as OpenCode 2 does, and otherwise
 /// it writes its record to `DAD_TEST_RECORD`.
@@ -206,6 +207,16 @@ impl Machine {
     /// Start `command` as an agent in the project folder with `path` first on
     /// its `PATH`, and answer what the program that ran wrote.
     fn start(&self, path: &[&Path], command: &str) -> Result<Record, String> {
+        self.start_as(None, path, command)
+    }
+
+    /// [`Self::start`], for an agent the deck was told is an `agent_type`.
+    fn start_as(
+        &self,
+        agent_type: Option<AgentType>,
+        path: &[&Path],
+        command: &str,
+    ) -> Result<Record, String> {
         let record = self.root.path().join("record.txt");
         let _ = std::fs::remove_file(&record);
         let id = self
@@ -214,6 +225,7 @@ impl Machine {
                 command: Some(command),
                 cwd: Some(self.project().to_str().unwrap()),
                 env: self.env(path, &record),
+                agent_type,
                 ..SpawnOptions::default()
             })
             .map_err(|e| e.to_string())?;
@@ -547,4 +559,113 @@ fn the_agent_does_not_get_its_command_in_its_environment() {
         assert!(holding.is_empty(), "`{command}`: {holding:?}");
         assert_eq!(quoted.env_names(), plain.env_names(), "`{command}`");
     }
+}
+
+/// Scenario: Start a compound command as a Codex agent, which the deck hands to
+/// its own wrapper as a list of arguments and not as a line, with a recorder in
+/// the wrapper's place. The wrapper must be told not to look for programs in the
+/// project folder, as every other agent is.
+#[test]
+fn an_agent_started_through_the_decks_wrapper_skips_the_project_folder() {
+    use dot_agent_deck::platform::shell::NO_WORKING_DIRECTORY_SEARCH;
+
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    let wrapper = put(&tools, "deck", Kind::Exe);
+    // SAFETY: Windows' environment is safe to change from any thread.
+    unsafe { std::env::set_var("DOT_AGENT_DECK_WRAP_BIN", &wrapper) };
+    let command = "set DAD_TEST_X=1&& codex go";
+    let record = machine
+        .start_as(Some(AgentType::Codex), &[&tools], command)
+        .unwrap();
+    assert!(same_file(&record.program, &wrapper), "{record:?}");
+    assert_eq!(record.args[..4], ["wrap", "--agent", "codex", "--"]);
+    assert_eq!(record.args.last().unwrap(), command);
+    assert!(
+        record
+            .env_names()
+            .contains(&NO_WORKING_DIRECTORY_SEARCH.to_uppercase()),
+        "{:?}",
+        record.env_names()
+    );
+}
+
+/// TEMPORARY, for one CI run: what `cmd.exe` does with a line break.
+#[test]
+fn probe_a_line_break_in_a_command() {
+    let mut report = Vec::new();
+    for command in [
+        "agent \"one x\"\necho \"two & x\"> second.txt",
+        "agent \"one x\"\r\necho \"two & x\"> second.txt",
+        "agent \"one x\"\recho \"two & x\"> second.txt",
+        "echo first> first.txt\nagent \"one x\"",
+        "agent \"a b\nc d\" e",
+        "agent \"a b\r\nc d\" e",
+        "agent \"a b\rc d\" e",
+        "agent ^\n\"one x\"",
+        "(agent \"one x\"\n)",
+        "agent \"one x\"\n",
+        "agent \"one x\"\r\n",
+        "\nagent \"one x\"",
+        "agent\n",
+    ] {
+        for by_deck in [false, true] {
+            let machine = Machine::new();
+            let tools = machine.folder("tools");
+            put(&tools, "agent", Kind::Exe);
+            let ran = if by_deck {
+                machine.start(&[&tools], command)
+            } else {
+                machine.typed(&[&tools], command)
+            };
+            std::thread::sleep(Duration::from_millis(500));
+            let read = |name: &str| std::fs::read_to_string(machine.project().join(name)).ok();
+            report.push(format!(
+                "PROBE {command:?} deck={by_deck}: {:?}; first.txt {:?}; second.txt {:?}",
+                ran.map(|record| record.args),
+                read("first.txt"),
+                read("second.txt"),
+            ));
+        }
+    }
+    panic!("{}", report.join("\n"));
+}
+
+/// Scenario: Turn `cmd.exe`'s delayed expansion on, as a user's registry can,
+/// and run the deck's line for a program whose folder's name holds a `!`. That
+/// program must start. A `!NAME!` the user typed is still expanded.
+#[test]
+fn a_bang_in_a_path_the_deck_wrote_is_not_a_variable() {
+    use dot_agent_deck::platform::shell::{cmd_exe_line, cmd_exe_path};
+
+    let machine = Machine::new();
+    let record = machine.folder("record.txt");
+    let mut failures = Vec::new();
+    let mut check = |command: &str, program: &Path, args: &[&str]| {
+        let _ = std::fs::remove_file(&record);
+        let line = cmd_exe_line(command);
+        // A switch is read after the registry, so this stands for the setting.
+        let out = Command::new(std::env::var_os("ComSpec").expect("Windows sets ComSpec"))
+            .arg("/V:ON")
+            .args(&line.args)
+            .current_dir(machine.project())
+            .envs(machine.env(&[program.parent().unwrap()], &record))
+            .envs(line.env.iter().copied())
+            .output()
+            .unwrap();
+        match std::fs::read_to_string(&record).map(|text| Record::parse(&text)) {
+            Ok(ran) if same_file(&ran.program, program) && ran.args == args => {}
+            other => failures.push(format!("`{command}`: {other:?}, {out:?}")),
+        }
+    };
+    for folder in ["one! tool", "!DAD_TEST_VALUE! tools", "a^b! 100% tools"] {
+        for kind in [Kind::Exe, Kind::Cmd] {
+            let agent = put(&machine.folder(folder), "agent", kind);
+            let path = cmd_exe_path(agent.to_str().unwrap());
+            check(&format!("{path} go"), &agent, &["go"]);
+        }
+    }
+    let agent = put(&machine.folder("tools"), "agent", Kind::Exe);
+    check(r#"agent "!DAD_TEST_VALUE!""#, &agent, &["abc def"]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
