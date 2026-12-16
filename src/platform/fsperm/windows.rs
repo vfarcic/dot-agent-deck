@@ -901,7 +901,7 @@ struct OwnedDacl {
 }
 
 /// Parse `sddl` into a security descriptor.
-fn security_descriptor_from_sddl(sddl: &str) -> io::Result<OwnedSecurityDescriptor> {
+pub(crate) fn security_descriptor_from_sddl(sddl: &str) -> io::Result<OwnedSecurityDescriptor> {
     let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: `wide` is a NUL-terminated UTF-16 SDDL string that outlives the

@@ -54,10 +54,10 @@ pub use windows::{
 // read back from a handle, and the check that refuses anything wider. Their
 // Unix counterparts are `mkdirat(…, 0o700)` and an `fstat` mode check, which
 // the spool does itself.
-#[cfg(all(windows, test))]
-pub(crate) use windows::read_dacl;
 #[cfg(windows)]
 pub(crate) use windows::{create_dir_owner_only, verify_dacl_owner_only};
+#[cfg(all(windows, test))]
+pub(crate) use windows::{read_dacl, security_descriptor_from_sddl};
 // Windows-only (PRD #164): whether someone else could replace a program or edit
 // a task, and the upgrade staging folder's owner check. Their Unix
 // counterparts are `platform::paths::untrusted_writer` and the staging code's

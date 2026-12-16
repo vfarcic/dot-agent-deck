@@ -93,6 +93,11 @@ impl SecondAccount {
         &self.name
     }
 
+    /// The account's SID, read from its own logon token.
+    pub(crate) fn sid(&self) -> String {
+        crate::platform::paths::user_sid_in_token(self.token.0).expect("read the account's SID")
+    }
+
     /// Run `f` as this account, on a thread of its own. Only what `f` does on
     /// that thread is the account's: a thread or process it starts is not.
     pub(crate) fn run<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {

@@ -369,17 +369,9 @@ enum TokenSid {
 /// [`endpoint_user_suffix`]).
 #[cfg(windows)]
 fn token_sid_string(which: TokenSid) -> std::io::Result<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    let class = match which {
-        TokenSid::User => TokenUser,
-        TokenSid::DefaultOwner => TokenOwner,
-    };
 
     /// Closes the opened process token on every exit path below.
     struct TokenHandle(HANDLE);
@@ -398,13 +390,42 @@ fn token_sid_string(which: TokenSid) -> std::io::Result<String> {
         return Err(std::io::Error::last_os_error());
     }
     let token = TokenHandle(raw_token);
+    sid_in_token(token.0, which)
+}
+
+/// The user SID of the account whose `token` this is, for a test that needs
+/// another account's SID.
+#[cfg(all(windows, test))]
+pub(crate) fn user_sid_in_token(
+    token: windows_sys::Win32::Foundation::HANDLE,
+) -> std::io::Result<String> {
+    sid_in_token(token, TokenSid::User)
+}
+
+/// Read one SID from `token`, which must be open for `TOKEN_QUERY`, in the
+/// canonical string form.
+#[cfg(windows)]
+fn sid_in_token(
+    token: windows_sys::Win32::Foundation::HANDLE,
+    which: TokenSid,
+) -> std::io::Result<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_OWNER, TOKEN_USER, TokenOwner, TokenUser,
+    };
+
+    let class = match which {
+        TokenSid::User => TokenUser,
+        TokenSid::DefaultOwner => TokenOwner,
+    };
 
     // Documented size probe: a null buffer fails with ERROR_INSUFFICIENT_BUFFER
     // and reports the required byte count.
     let mut needed: u32 = 0;
     // SAFETY: null buffer + zero length is the probe form; `needed` is a valid
     // out-pointer.
-    unsafe { GetTokenInformation(token.0, class, std::ptr::null_mut(), 0, &mut needed) };
+    unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut needed) };
     if needed == 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -415,7 +436,7 @@ fn token_sid_string(which: TokenSid) -> std::io::Result<String> {
     let mut buf = vec![0u64; needed.div_ceil(8) as usize];
     // SAFETY: `buf` owns at least `needed` bytes of writable, 8-byte-aligned
     // storage, and `needed` is passed as its true length.
-    if unsafe { GetTokenInformation(token.0, class, buf.as_mut_ptr().cast(), needed, &mut needed) }
+    if unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), needed, &mut needed) }
         == 0
     {
         return Err(std::io::Error::last_os_error());
@@ -446,7 +467,6 @@ fn token_sid_string(which: TokenSid) -> std::io::Result<String> {
     // `wide` is not read again.
     unsafe { LocalFree(wide.cast()) };
 
-    drop(token);
     Ok(sid_string)
 }
 
