@@ -8,7 +8,6 @@ import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 /** PRD #2662 M5a — the words both clients use (the TUI's `ui_blocked.rs`). */
 export const ALLOW_AGENT = "Allow for this agent";
 export const ALLOW_DECK = "Allow on this deck";
-export const ROLE_HINT = "To allow it for the role, add it to the role's network in .dot-agent-deck.toml.";
 export const NOTHING_BLOCKED = "Nothing this agent looked up was blocked.";
 
 /**
@@ -88,7 +87,6 @@ export function BlockedHostsDialog({ name, target, hosts, note, voice, status, o
           </label>
         </li>)}
       </ul>}
-      <p className="blocked-hosts-hint">{ROLE_HINT}</p>
       {status && <p className={status.failed ? "blocked-hosts-status failed" : "blocked-hosts-status"} role="status" data-testid="blocked-hosts-status">{status.text}</p>}
       <div>
         <button className="button secondary" data-testid="blocked-hosts-close" onClick={() => VOICE_ACTIONS.closeBlockedHosts.run(voice)}>Close</button>

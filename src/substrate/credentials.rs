@@ -456,67 +456,6 @@ pub fn deck_git_config(env: &[(String, String)]) -> Vec<(String, String)> {
     entries
 }
 
-/// Whether an environment variable named `name` reads as a credential's, by
-/// the words of its name (`AWS_BEARER_TOKEN_BEDROCK`, `MY_API_KEY`,
-/// `PGPASSWORD`). What a sandbox is sent does not rest on this
-/// ([`super::actor_env`]): it catches a credential a role names by mistake,
-/// and errs towards yes.
-pub(super) fn credential_name(name: &str) -> bool {
-    const WORDS: &[&str] = &["KEY", "PAT", "AUTH", "CREDENTIAL", "CREDENTIALS", "HEADERS"];
-    const ENDINGS: &[&str] = &[
-        "APIKEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "PASSPHRASE",
-    ];
-    let name = name.to_ascii_uppercase();
-    name.contains("CONNECTION_STRING")
-        || name
-            .split('_')
-            .any(|word| WORDS.contains(&word) || ENDINGS.iter().any(|end| word.ends_with(end)))
-}
-
-/// Whether `text` reads as a credential: one in a form a provider gives its
-/// keys and tokens, a URL with a password (`scheme://user:password@`), an
-/// HTTP authorization header, or a connection string with a key or password.
-pub(super) fn credential_text(text: &str) -> bool {
-    const KINDS: &[&str] = &[
-        "sk-",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "AKIA",
-        "ASIA",
-        "AIza",
-        "-----BEGIN",
-    ];
-    const PARTS: &[&str] = &[
-        "extraheader",
-        "authorization:",
-        "api-key:",
-        "accountkey=",
-        "accesskey=",
-        "password=",
-    ];
-    let url = text.split("://").skip(1).any(|rest| {
-        let authority = rest.split(['/', '?', '#', ' ', '\'', '"']).next();
-        authority
-            .and_then(|a| a.rsplit_once('@'))
-            .is_some_and(|(user, _)| user.contains(':'))
-    });
-    let lower = text.to_ascii_lowercase();
-    url || KINDS.iter().any(|kind| text.trim_start().starts_with(kind))
-        || PARTS.iter().any(|part| lower.contains(part))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -124,7 +124,7 @@ pub fn describe(key: &str) -> &'static str {
             "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."
         }
         "network.allow" => {
-            "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label). A role adds its own with network = [...] in .dot-agent-deck.toml."
+            "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."
         }
         "network.defaults" => {
             "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."

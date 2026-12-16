@@ -3498,8 +3498,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 }],
             }),
         };
@@ -4662,8 +4660,6 @@ mod tests {
                 role_name: name.to_string(),
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             };
             let req = SpawnRequest {
                 work_id: None,
@@ -4686,8 +4682,6 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
-                            network: Vec::new(),
-                            env_passthrough: Vec::new(),
                         }],
                     }),
                 }),
@@ -4918,8 +4912,6 @@ mod tests {
                 role_name: name.to_string(),
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             };
             let resolved_target = if orchestration {
                 SpawnTarget::Orchestration {
@@ -4937,8 +4929,6 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
-                            network: Vec::new(),
-                            env_passthrough: Vec::new(),
                         }],
                     }),
                 }

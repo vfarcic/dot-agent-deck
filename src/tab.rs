@@ -1925,8 +1925,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -1936,8 +1934,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -1959,8 +1955,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         let cases = [
             // The goal's config: named `orchestrator`, no `start` anywhere.
@@ -2047,8 +2041,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         let config = OrchestrationConfig {
             default: false,
@@ -2101,8 +2093,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         let pc = Arc::new(MockPaneController::new());
         let mut tm = TabManager::new(pc.clone());
@@ -2849,8 +2839,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2860,8 +2848,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2871,8 +2857,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2882,8 +2866,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         }

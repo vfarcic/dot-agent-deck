@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{RwLock, broadcast};
 use tracing::warn;
 
-use crate::agent_pty::{AgentPtyRegistry, RoleAccess};
+use crate::agent_pty::AgentPtyRegistry;
 use crate::config_validation::{escape_id_for_log, sanitize_role_name};
 use crate::daemon_client::Incarnation;
 pub use crate::event::BackgroundWork;
@@ -7197,10 +7197,6 @@ async fn dispatch_one_owned(
                 crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
                 pane_id.clone(),
             )],
-            // PRD #2662 M5a (audit A10-1, A10-2): from the read the trust
-            // check above passed.
-            network: role.network.clone(),
-            env_passthrough: role.env_passthrough.clone(),
         };
         // Issue #962: hold the title across the respawn, as before.
         let title_reservation = match (
@@ -14561,8 +14557,6 @@ pub async fn handle_restart_role_with_state(
             crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
             resolved.pane_id.clone(),
         )],
-        network: resolved.role_config.network.clone(),
-        env_passthrough: resolved.role_config.env_passthrough.clone(),
     };
 
     // PRD #1666 S5: a restart is how an orchestrator cancels in-flight work
@@ -14860,21 +14854,15 @@ pub async fn handle_spawn_role_with_state(
     let pane_id = crate::spawn::next_pane_id(resolved.identity.name(), Some(resolved.role_index));
     let orchestration_id = Some(resolved.identity.id.clone());
 
-    // Same env shape `spawn::spawn`'s orchestration batch path gives every
-    // role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL` override when
-    // the command needs shell-wrapping, which orchestration role commands
-    // never do — `pin_sh: false` matches that path exactly).
-    let env = crate::spawn::pane_env(&pane_id, false);
-
     let spawn_result = registry.spawn_agent(crate::agent_pty::SpawnOptions {
         command: Some(resolved.role_config.command.as_str()),
         cwd: resolved.cwd.as_deref(),
         display_name: Some(&signal.role),
-        env,
-        role_access: RoleAccess {
-            network: resolved.role_config.network.clone(),
-            env_passthrough: resolved.role_config.env_passthrough.clone(),
-        },
+        // Same env shape `spawn::spawn`'s orchestration batch path gives
+        // every role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL`
+        // override when the command needs shell-wrapping, which orchestration
+        // role commands never do — `pin_sh: false` matches that path exactly).
+        env: crate::spawn::pane_env(&pane_id, false),
         tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
             name: resolved.identity.name().to_string(),
             role_index: resolved.role_index,
@@ -21569,8 +21557,6 @@ mod tests {
                 // No `start = true` anywhere — the shape that used to leave
                 // the orchestration with no registered orchestrator at all.
                 is_start_role: false,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             })
             .collect();
         let orch_idx = crate::spawn::orchestrator_role_index(&roles);

@@ -50,8 +50,6 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `clear` | boolean | no | `true` | `true` starts a fresh agent for each task; `false` keeps the agent and its conversation ([What `clear` does to delivery](orchestration-delegation.md#what-clear-does-to-delivery)). |
 | `subscribe` | array of strings | no | `[]` | Additional announcement topics received by this role. |
 | `take_offers` | array of strings | no | `[]` | Job pools this role can take work from. |
-| `network` | array of strings | no | `[]` | Sites the role's agent may reach in Substrate beside the deck's list, such as `["docs.rs", "*.crates.io"]`. See [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
-| `env_passthrough` | array of strings | no | `[]` | Names of environment variables the role's agent is given in Substrate, such as `["RUST_LOG"]`; it gets none of yours otherwise. See [Give a role an environment variable](substrate-credentials.md#give-a-role-an-environment-variable). |
 
 ### Declaring the agent behind a launcher command
 

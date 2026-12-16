@@ -36,8 +36,7 @@
 //! - PRD #2662 M5a: [`NETWORK_ENV`] in the DAEMON's environment gives each
 //!   direct host a stand-in for its actor's egress policy ([`DirectPolicy`]),
 //!   so an allow can be refused or wait without a cluster: the list is the
-//!   one the deck's settings and the role's `network` make
-//!   ([`crate::substrate::egress`]), and one over Substrate's limit is
+//!   one the deck's settings make ([`crate::substrate::egress`]), and one over Substrate's limit is
 //!   refused. While [`NET_REFUSE_FILE`] is in the host's directory every
 //!   write is refused, as a cluster that does not answer refuses it, and
 //!   while [`NET_HOLD_FILE`] is there a write waits. Without the variable a
@@ -267,9 +266,9 @@ pub fn provision(
     })
 }
 
-/// `launch`, the direct host started for the pane `key`, with its role's
-/// `network` and, under [`NETWORK_ENV`], the stand-in egress policy.
-pub fn with_network(launch: RemoteLaunch, key: &str, role: Vec<String>) -> RemoteLaunch {
+/// `launch`, the direct host started for the pane `key`, with, under
+/// [`NETWORK_ENV`], the stand-in egress policy.
+pub fn with_network(launch: RemoteLaunch, key: &str) -> RemoteLaunch {
     let pointer = crate::config::state_dir()
         .join(HOSTS_DIR)
         .join(format!("{}.current", host_key(key)));
@@ -277,23 +276,22 @@ pub fn with_network(launch: RemoteLaunch, key: &str, role: Vec<String>) -> Remot
         .and_then(|_| std::fs::read_to_string(pointer).ok())
         .map(|dir| PathBuf::from(dir.trim()));
     let Some(dir) = dir else {
-        return launch.with_network(Vec::new(), role, None);
+        return launch.with_network(Vec::new(), None);
     };
     let settings =
         crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
             .unwrap_or_default();
     let policy = DirectPolicy {
         dir,
-        network: std::sync::Mutex::new((settings.network.clone(), role.clone())),
+        network: std::sync::Mutex::new(settings.network.clone()),
         settings,
     };
     let allow = crate::substrate::egress::allow_list(crate::substrate::egress::Inputs {
         settings: &policy.settings,
         credentials: &[],
-        role: &role,
         agent: &[],
     });
-    launch.with_network(allow, role, Some(Arc::new(policy)))
+    launch.with_network(allow, Some(Arc::new(policy)))
 }
 
 /// PRD #2662 M5a: the direct host's stand-in for its actor's egress policy
@@ -304,38 +302,29 @@ pub struct DirectPolicy {
     dir: PathBuf,
     /// The deck's settings as they were when the host started.
     settings: crate::substrate::settings::SubstrateSettings,
-    /// The deck and role networks in force.
-    network: std::sync::Mutex<(crate::substrate::settings::NetworkSettings, Vec<String>)>,
+    /// The deck's network in force.
+    network: std::sync::Mutex<crate::substrate::settings::NetworkSettings>,
 }
 
 impl DirectPolicy {
-    /// The deck and role networks `change` makes from what is in force.
+    /// The deck's network `change` makes from what is in force.
     fn candidate(
         &self,
         change: &super::remote_pty::PolicyChange,
-    ) -> (crate::substrate::settings::NetworkSettings, Vec<String>) {
-        let (deck, role) = self
-            .network
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        (
-            change.deck.clone().unwrap_or(deck),
-            change.role.clone().unwrap_or(role),
-        )
+    ) -> crate::substrate::settings::NetworkSettings {
+        let in_force = self.network.lock().unwrap_or_else(|e| e.into_inner());
+        change.deck.clone().unwrap_or_else(|| in_force.clone())
     }
 
     /// The list `change` makes, refused when Substrate would not take it.
     fn list(&self, change: &super::remote_pty::PolicyChange) -> Result<Vec<String>, String> {
-        let (network, role) = self.candidate(change);
         let settings = crate::substrate::settings::SubstrateSettings {
-            network,
+            network: self.candidate(change),
             ..self.settings.clone()
         };
         let inputs = crate::substrate::egress::Inputs {
             settings: &settings,
             credentials: &[],
-            role: &role,
             agent: &change.agent,
         };
         crate::substrate::egress::policy("e2e", inputs)?;
@@ -379,7 +368,6 @@ impl super::remote_pty::NetworkPolicy for DirectPolicy {
             self.network
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .0
                 .clone(),
         )
     }

@@ -20,7 +20,7 @@ The sandbox clones the project from its remote over HTTPS, so:
 - The sandbox gets the remote's host and path, and none of its user name, password, query or fragment, so a token written into one of those parts does not reach the agent. The path is sent as it is: do not put a token in the path of the remote's URL, because it reaches the agent. A private repository needs `git_token_secret` instead: see [Credentials and Network for Agents in Substrate](substrate-credentials.md).
 - When the project has several remotes, the sandbox clones from the first one on a host the agent may reach.
 - A repository with no remote of the kinds listed above (no remote at all, or only a local path or a URL of another kind, such as `file://`) is sent whole from the deck's machine. A shallow clone cannot be sent whole, so its start is refused until you run `git fetch --unshallow` or add a remote of one of those kinds, and a whole repository past [the size limit](#the-size-limit) is refused too.
-- When the project has remotes of those kinds but none on a host the agent's network allows, the start is refused with a message that names the host. Add that host to `git_hosts`, or to the role's `network`, and start the agent again: the deck does not send the whole repository instead.
+- When the project has remotes of those kinds but none on a host the agent's network allows, the start is refused with a message that names the host. Add that host to `git_hosts` and start the agent again: the deck does not send the whole repository instead.
 
 If the checkout fails, the agent does not start, and its pane shows git's reason.
 

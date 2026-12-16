@@ -819,8 +819,6 @@ mod tests {
                 clear: false,
                 description: None,
                 prompt_template: None,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             }],
             verdict: TrustVerdict::NeverApproved,
         }

@@ -7371,76 +7371,6 @@ fn serves_tokenless_orchestration_for_test() -> bool {
             .is_some_and(|v| v == "1")
 }
 
-/// PRD #2662 M5a: what the role `membership` names gives its agent in
-/// Substrate, read from the `.dot-agent-deck.toml` of its orchestration's
-/// directory. Blocking: it reads the file.
-///
-/// Fails closed (audit H3): a config that exists but cannot be read or parsed
-/// is an `Err`, and so is a config that declares no such orchestration, or no
-/// such role in it (an on-demand instance is the role it is an instance of). A
-/// directory with no config, and a membership naming no directory, give the
-/// role nothing.
-fn configured_role_access(
-    membership: &TabMembership,
-) -> Result<crate::agent_pty::RoleAccess, String> {
-    let TabMembership::Orchestration {
-        name,
-        role_name,
-        orchestration_cwd: Some(dir),
-        ..
-    } = membership
-    else {
-        return Ok(Default::default());
-    };
-    let dir = std::path::Path::new(dir);
-    let config = match crate::project_config::load_project_config(dir) {
-        Ok(Some(config)) => config,
-        Ok(None) => return Ok(Default::default()),
-        Err(e) => return Err(format!("the project config could not be read ({e})")),
-    };
-    let mut declared = config
-        .orchestrations
-        .iter()
-        .filter(|o| crate::project_config::resolve_orchestration_name(&o.name, dir) == *name)
-        .peekable();
-    if declared.peek().is_none() {
-        return Err(format!(
-            "the project config declares no orchestration named {name:?}"
-        ));
-    }
-    let (orchestration, role) = declared
-        .find_map(|o| crate::state::on_demand::role_started_as(o, role_name).map(|role| (o, role)))
-        .ok_or_else(|| {
-            format!("the project config's orchestration {name:?} declares no role {role_name:?}")
-        })?;
-    // Audit A11-1: a role's hosts widen its agent's network, so they are
-    // taken only from a config whose orchestration is approved as it reads
-    // now. So are the variables it names (audit A18-1).
-    if !(role.network.is_empty() && role.env_passthrough.is_empty())
-        && !crate::project_trust::check_blocking(
-            &crate::project_trust::TrustStore::default_location(),
-            dir,
-            orchestration,
-        )
-        .verdict
-        .is_approved()
-    {
-        let key = if role.network.is_empty() {
-            "env_passthrough"
-        } else {
-            "network"
-        };
-        return Err(format!(
-            "the role's {key} is not part of an approved configuration of orchestration {name:?}; \
-             approve the orchestration again"
-        ));
-    }
-    Ok(crate::agent_pty::RoleAccess {
-        network: role.network.clone(),
-        env_passthrough: role.env_passthrough.clone(),
-    })
-}
-
 /// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.
 async fn allow_substrate_host(
     registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
@@ -9743,10 +9673,6 @@ async fn handle_connection(
             // the start role's `ListAgents` record can name it and the file can
             // be removed when the orchestration ends.
             let mut prepared_context_path: Option<std::path::PathBuf> = None;
-            // PRD #2662 M5a (audit A10-1): what a prepared role gives its agent
-            // in Substrate, from the config read the preparation check just
-            // passed, never from a second read of the file.
-            let mut prepared_access: Option<crate::agent_pty::RoleAccess> = None;
             if let Some(token) = prepared_token.as_deref() {
                 let Some(binding) = crate::prep_token::binding(token) else {
                     write_resp(
@@ -9798,10 +9724,6 @@ async fn handle_connection(
                         {
                             prepared_dir = Some(verified.project_dir);
                         }
-                        prepared_access = Some(crate::agent_pty::RoleAccess {
-                            network: verified.role.network.clone(),
-                            env_passthrough: verified.role.env_passthrough.clone(),
-                        });
                         configured_role = Some((verified.role, coordinator_prompt));
                         prepared_context_path = Some(bound_context_path);
                         None
@@ -9994,31 +9916,6 @@ async fn handle_connection(
                 .await?;
                 return Ok(());
             }
-            // PRD #2662 M5a (audits A10-1, A18-1): what the role gives its
-            // agent in Substrate, read only where its agent runs there.
-            let role_access = match (&tab_membership, prepared_access) {
-                (_, Some(verified)) => Ok(verified),
-                (Some(membership), None) if registry.deck_kind().is_cluster() => {
-                    let membership = membership.clone();
-                    tokio::task::spawn_blocking(move || configured_role_access(&membership))
-                        .await
-                        .unwrap_or_else(|_| Err("reading the project config did not finish".into()))
-                }
-                _ => Ok(Default::default()),
-            };
-            let role_access = match role_access {
-                Ok(access) => access,
-                Err(why) => {
-                    write_resp(
-                        &mut stream,
-                        &AttachResponse::start_refused(format!(
-                            "start-agent: {why}. Nothing was started."
-                        )),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
             // PRD #1223 M7: an authoring start's seed is composed — and its
             // preconditions checked — before anything spawns, so a refusal
             // starts nothing. See `AttachRequest::StartAgent::authoring_kind`.
@@ -10149,7 +10046,6 @@ async fn handle_connection(
                 // pane work, minted by the spawn), or a role of its
                 // orchestration's work.
                 work_id: None,
-                role_access,
                 // PRD #1886 (design 2.3): decided here, before the fork, from
                 // what this start names; an agent caller cannot reach this arm
                 // (`StartAgent` is refused to it), and would get an agent pane.
@@ -14484,182 +14380,6 @@ mod tests {
     }
     use spec::spec;
 
-    /// Scenario: A cluster deck reads what a role gives its agent from its project's config. An on-demand instance takes what the role it is an instance of says, and a declared role its own. A name the config does not declare, a config that does not parse and one that declares no such orchestration are each an error, not a role with nothing. A directory with no config, and a membership naming no directory, give the role nothing.
-    #[spec("substrate/placement/008")]
-    #[test]
-    fn placement_008_a_role_its_config_does_not_declare_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let access = |team: &str, role: &str, cwd: bool| {
-            configured_role_access(&TabMembership::Orchestration {
-                name: team.into(),
-                role_index: 1,
-                role_name: role.into(),
-                is_start_role: false,
-                orchestration_cwd: cwd.then(|| dir.path().display().to_string()),
-                display_title: None,
-                orchestration_id: Some("orch-placement-008".into()),
-            })
-        };
-        let nothing = Ok(crate::agent_pty::RoleAccess::default());
-        assert_eq!(access("team", "worker", true), nothing, "no config");
-        let write = |on_demand: bool| {
-            std::fs::write(
-                dir.path().join(".dot-agent-deck.toml"),
-                format!(
-                    "[[orchestrations]]\nname='team'\non_demand={on_demand}\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\ncommand='sh'\n"
-                ),
-            )
-            .unwrap();
-        };
-        write(true);
-        assert_eq!(access("team", "worker-2", true), nothing, "an instance");
-        for not_declared in ["worker-02", "worker-0", "orchestrator-1", "tester-1"] {
-            assert!(
-                access("team", not_declared, true).is_err(),
-                "{not_declared}"
-            );
-        }
-        write(false);
-        assert_eq!(access("team", "worker", true), nothing, "declared");
-        for (team, role, missing) in [
-            ("other", "worker", "no orchestration named \"other\""),
-            ("team", "tester", "no role \"tester\""),
-            ("team", "worker-2", "no role \"worker-2\""),
-        ] {
-            let refused = access(team, role, true).unwrap_err();
-            assert!(refused.contains(missing), "{refused}");
-        }
-        assert_eq!(access("other", "worker", false), nothing, "no directory");
-        std::fs::write(
-            dir.path().join(".dot-agent-deck.toml"),
-            "[[orchestrations]\nname='team'\n",
-        )
-        .unwrap();
-        let refused = access("team", "worker", true).unwrap_err();
-        assert!(refused.contains("could not be read"), "{refused}");
-    }
-
-    /// Scenario: A client starts a role through a cluster deck's attach socket, the way the TUI does after its trust check, from a config whose role names a host in its `network` and that was never approved; then the config is approved and started again; then only the role's `network` is edited and the role is started once more. The unapproved and the edited starts are refused, saying the role's network is not approved and that nothing was started; the approved one gets past that check (and is refused only because the deck has no agent image), a role naming a variable in `env_passthrough` since the approval is refused too, and a role naming neither needs no approval for them. (Audit A11-1, A18-1.)
-    #[spec("substrate/net/009")]
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn net_009_a_client_role_start_takes_its_network_only_from_an_approved_config() {
-        use crate::daemon_client::{DaemonClient, StartAgentOptions};
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("attach.sock");
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
-        let (event_tx, _rx) = broadcast::channel(16);
-        let state: SharedState =
-            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
-        let server = {
-            let sock = sock.clone();
-            let registry = registry.clone();
-            tokio::spawn(async move {
-                let _ = run_attach_server_with_counter(
-                    &sock,
-                    registry,
-                    event_tx,
-                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                    state,
-                )
-                .await;
-            })
-        };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while tokio::net::UnixStream::connect(&sock).await.is_err() {
-            assert!(tokio::time::Instant::now() < deadline, "the socket came up");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let start = |n: usize| {
-            let membership = TabMembership::Orchestration {
-                name: "team".into(),
-                role_index: 1,
-                role_name: "worker".into(),
-                is_start_role: false,
-                orchestration_cwd: Some(project.display().to_string()),
-                display_title: None,
-                orchestration_id: Some("orch-net-009".into()),
-            };
-            let client = DaemonClient::new(sock.clone());
-            let cwd = project.display().to_string();
-            async move {
-                client
-                    .start_agent(StartAgentOptions {
-                        command: Some("cat".into()),
-                        cwd: Some(cwd),
-                        env: crate::test_isolation::pin_unreachable_endpoints(vec![(
-                            DOT_AGENT_DECK_PANE_ID.to_string(),
-                            format!("net-009-{n}"),
-                        )]),
-                        tab_membership: Some(membership),
-                        ..StartAgentOptions::default()
-                    })
-                    .await
-                    .expect_err("no start reaches Substrate here")
-                    .to_string()
-            }
-        };
-        let config = |network: &str| {
-            std::fs::write(
-                project.join(".dot-agent-deck.toml"),
-                format!(
-                    "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\ncommand='sh'\nnetwork=[{network}]\n"
-                ),
-            )
-            .unwrap();
-        };
-        let not_approved = "network is not part of an approved configuration";
-
-        config("'approved.example.com'");
-        let refused = start(1).await;
-        assert!(refused.contains(not_approved), "{refused}");
-        assert!(refused.contains("Nothing was started"), "{refused}");
-
-        let store = crate::project_trust::TrustStore::default_location();
-        let check = crate::project_trust::inspect(&store, &project, "team").expect("the config");
-        crate::project_trust::approve_if_unchanged(&store, &project, "team", &check.digest())
-            .expect("approved");
-        let past_trust = start(2).await;
-        assert!(
-            !past_trust.contains(not_approved),
-            "an approved network gets past the check: {past_trust}"
-        );
-        assert!(past_trust.contains("set image"), "{past_trust}");
-
-        config("'approved.example.com','added.example.com'");
-        let refused = start(3).await;
-        assert!(
-            refused.contains(not_approved),
-            "a network edited after the approval is not consumed: {refused}"
-        );
-
-        config("");
-        let path = project.join(".dot-agent-deck.toml");
-        let mut naming = std::fs::read_to_string(&path).unwrap();
-        naming.push_str("env_passthrough=['RUST_LOG']\n");
-        std::fs::write(&path, naming).unwrap();
-        let refused = start(5).await;
-        assert!(
-            refused.contains("env_passthrough is not part of an approved configuration"),
-            "a variable named after the approval is not consumed: {refused}"
-        );
-
-        config("");
-        let empty = start(4).await;
-        assert!(
-            !empty.contains(not_approved),
-            "a role naming no hosts grants nothing to approve: {empty}"
-        );
-        assert!(
-            registry.agent_records().is_empty(),
-            "a refused start holds no agent"
-        );
-        registry.shutdown_all();
-        server.abort();
-    }
-
     /// A registry whose Substrate settings live in `dir`, with one agent in
     /// Substrate per `(pane, launch)`, each published from `launch`.
     #[cfg(unix)]
@@ -14732,7 +14452,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Recorder::new(&[], &[], None));
         let (registry, ids) =
-            deck_allow_registry(dir.path(), vec![("net-010-a", launch(&recorder, &[], &[]))]);
+            deck_allow_registry(dir.path(), vec![("net-010-a", launch(&recorder))]);
         let (first, reached, release) = deck_allow_paused(&registry, "x.example.com");
         tokio::time::timeout(Duration::from_secs(10), reached)
             .await
@@ -14785,8 +14505,7 @@ mod tests {
         let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
         // Placed from the settings as they stood before the allow.
         let recorder = Arc::new(Recorder::new(&[], &[], None));
-        let placed =
-            launch(&recorder, &[], &[]).with_deck_revision(registry.deck_network().revision());
+        let placed = launch(&recorder).with_deck_revision(registry.deck_network().revision());
         let allowed =
             allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck).await;
         assert!(allowed.ok, "{:?}", allowed.error);
@@ -14817,10 +14536,8 @@ mod tests {
         use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
         let dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Recorder::new(&[], &["r.example.com"], Some(2)));
-        let (registry, ids) = deck_allow_registry(
-            dir.path(),
-            vec![("net-007-a", launch(&recorder, &[], &["r.example.com"]))],
-        );
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-007-a", launch(&recorder))]);
         let (deck, reached, release) = deck_allow_paused(&registry, "h.example.com");
         tokio::time::timeout(Duration::from_secs(10), reached)
             .await
@@ -14868,12 +14585,12 @@ mod tests {
         }
     }
 
-    /// Scenario: two agents run in Substrate, one still starting (its policy write does not finish until it is let go) and one healthy. A deck allow of `x.example.com` writes the healthy agent and answers within its bound, naming the starting agent as still being updated; meanwhile an allow of `k.example.com` for the healthy agent alone and a restart of it under a new role network both finish. Once the starting agent's write is let go, it has `x.example.com` too. (Audit A12-3, review R13-1.)
+    /// Scenario: two agents run in Substrate, one still starting (its policy write does not finish until it is let go) and one healthy. A deck allow of `x.example.com` writes the healthy agent and answers within its bound, naming the starting agent as still being updated; meanwhile an allow of `k.example.com` for the healthy agent alone and a restart of it signing in elsewhere both finish. Once the starting agent's write is let go, it has `x.example.com` too. (Audit A12-3, review R13-1.)
     #[spec("substrate/net/010")]
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn net_010_a_starting_agent_holds_up_no_other_agents_allow_or_restart() {
-        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch, save_git_hosts};
         let dir = tempfile::tempdir().unwrap();
         let starting = Arc::new(Recorder::new(&[], &[], None));
         let release = Arc::new(tokio::sync::Notify::new());
@@ -14882,11 +14599,8 @@ mod tests {
         let (registry, ids) = deck_allow_registry(
             dir.path(),
             vec![
-                ("net-010-starting", launch(&starting, &[], &[])),
-                (
-                    "net-010-healthy",
-                    launch(&healthy, &[], &["old.example.com"]),
-                ),
+                ("net-010-starting", launch(&starting)),
+                ("net-010-healthy", launch(&healthy)),
             ],
         );
         registry
@@ -14917,20 +14631,15 @@ mod tests {
         .expect("an allow for the healthy agent is not held up by the starting one");
         assert!(agent.ok, "{:?}", agent.error);
         assert_eq!(healthy.in_force().agent, vec!["k.example.com".to_string()]);
+        save_git_hosts(&registry.deck_network().settings_path(), "new.example.com");
         tokio::time::timeout(
             Duration::from_secs(10),
-            registry.respawn_agent_for_pane_declared(
-                "net-010-healthy",
-                "/bin/cat",
-                None,
-                &["new.example.com".to_string()],
-                &[],
-            ),
+            registry.respawn_agent_for_pane_declared("net-010-healthy", "/bin/cat", None),
         )
         .await
         .expect("a restart of the healthy agent is not held up by the starting one")
         .expect("the healthy agent restarts");
-        assert_eq!(healthy.in_force().role, vec!["new.example.com".to_string()]);
+        assert_eq!(healthy.in_force().sign_in, ["new.example.com"]);
         let answer = tokio::time::timeout(Duration::from_secs(5), deck)
             .await
             .expect("the deck allow answers within its bound")
@@ -14963,8 +14672,7 @@ mod tests {
         recorder.then(Step::Refuse(
             "the agent's network names 257 hosts, more than the 256 Substrate takes".into(),
         ));
-        let placed =
-            launch(&recorder, &[], &[]).with_deck_revision(registry.deck_network().revision());
+        let placed = launch(&recorder).with_deck_revision(registry.deck_network().revision());
         let allowed =
             allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck).await;
         assert!(allowed.ok, "{:?}", allowed.error);
@@ -14984,7 +14692,7 @@ mod tests {
         );
 
         let other = Arc::new(Recorder::new(&[], &[], None));
-        publish_remote(&registry, "net-010-later", launch(&other, &[], &[]));
+        publish_remote(&registry, "net-010-later", launch(&other));
         eventually("a later start tries the catch-up again", || {
             recorder
                 .in_force()
@@ -15012,10 +14720,8 @@ mod tests {
         use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
         let dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Recorder::new(&[], &[], None));
-        let (registry, ids) = deck_allow_registry(
-            dir.path(),
-            vec![("net-013-running", launch(&recorder, &[], &[]))],
-        );
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-013-running", launch(&recorder))]);
         let path = dir.path().join("substrate.toml");
         let edit = |value: &str| crate::substrate::settings::SubstrateSettingEdit {
             key: "network.allow".into(),
@@ -15027,11 +14733,7 @@ mod tests {
             let settings = crate::substrate::settings::load_from(&path).unwrap();
             let at = registry.deck_network().observe(read_at, &settings.network);
             let other = Arc::new(Recorder::new(&[], &[], None));
-            publish_remote(
-                &registry,
-                pane,
-                launch(&other, &[], &[]).with_deck_revision(at),
-            );
+            publish_remote(&registry, pane, launch(&other).with_deck_revision(at));
         };
         let ever_had = |host: &str| {
             let writes = recorder.writes.lock().unwrap();
@@ -15086,7 +14788,7 @@ mod tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: a running agent's policy has room for two rules and its role takes one. A settings change that puts `d1.example.com` and `d2.example.com` in the deck's network is refused, as a deck allow is, naming the agent, and the settings stay as they were; one that adds `d1.example.com` alone is saved and reaches the agent. The settings are then edited by hand to name two sites that do not fit, and a settings change that takes one of them out is saved, though what is left is more than the agent has room for beside what it has: taking a site out is never refused. (Audit A18-3.)
+    /// Scenario: a running agent's policy has room for two rules and its sign-in takes one. A settings change that puts `d1.example.com` and `d2.example.com` in the deck's network is refused, as a deck allow is, naming the agent, and the settings stay as they were; one that adds `d1.example.com` alone is saved and reaches the agent. The settings are then edited by hand to name two sites that do not fit, and a settings change that takes one of them out is saved, though what is left is more than the agent has room for beside what it has: taking a site out is never refused. (Audit A18-3.)
     #[spec("substrate/net/013")]
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -15094,13 +14796,8 @@ mod tests {
         use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
         let dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Recorder::new(&[], &["r1.example.com"], Some(2)));
-        let (registry, ids) = deck_allow_registry(
-            dir.path(),
-            vec![(
-                "net-013-checked",
-                launch(&recorder, &[], &["r1.example.com"]),
-            )],
-        );
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-013-checked", launch(&recorder))]);
         let path = dir.path().join("substrate.toml");
         let edit = |value: &str| crate::substrate::settings::SubstrateSettingEdit {
             key: "network.allow".into(),
@@ -15130,7 +14827,7 @@ mod tests {
             recorder.in_force().deck.is_empty()
         })
         .await;
-        assert_eq!(recorder.in_force().role, ["r1.example.com"]);
+        assert_eq!(recorder.in_force().sign_in, ["r1.example.com"]);
         registry.shutdown_all();
     }
 
@@ -15204,8 +14901,8 @@ mod tests {
         let (registry, ids) = deck_allow_registry(
             dir.path(),
             vec![
-                ("net-010-healthy", launch(&healthy, &[], &[])),
-                ("net-010-slow", launch(&slow, &[], &[])),
+                ("net-010-healthy", launch(&healthy)),
+                ("net-010-slow", launch(&slow)),
             ],
         );
         registry
@@ -15241,7 +14938,7 @@ mod tests {
             Some(crate::agent_pty::NETWORK_NOT_UPDATED)
         );
         let later = Arc::new(Recorder::new(&[], &[], None));
-        publish_remote(&registry, "net-010-later", launch(&later, &[], &[]));
+        publish_remote(&registry, "net-010-later", launch(&later));
         eventually("a later start gives the slow agent change 2", || {
             slow.in_force().deck == vec![x.clone(), y.clone()]
         })
@@ -15366,8 +15063,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             }],
         };
         let startup =

@@ -2817,7 +2817,6 @@ async fn start(
         // A fresh pane work: the agent comes back as a dashboard pane of its
         // own, which every client shows through the ordinary events.
         work_id: None,
-        role_access: Default::default(),
         // PRD #1886 (design 2.3): the kind the pane was spawned with, or, for
         // a record an older daemon wrote without one, the kind its frozen
         // spawn-time fields give; the new launch record keeps it.

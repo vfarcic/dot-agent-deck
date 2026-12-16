@@ -1139,11 +1139,11 @@ impl LinkTransport for Gated {
     }
 }
 
-/// Scenario: while an agent's link is down, a person allows `mine.example.com` for it, so its host is to be told the list, and its role is then restarted under `new.example.com` in place of `old.example.com`. Once the link is up, the host gets the restarted agent's start and then the older list that was waiting. It keeps the restarted agent's list: a refused lookup of `old.example.com` is counted. A host allowed after that still reaches it. (Audit A15-1.)
+/// Scenario: while an agent's link is down, a person allows `mine.example.com` for it, so its host is to be told the list, and its pane is then restarted signing in at `new.example.com` in place of `old.example.com`. Once the link is up, the host gets the restarted agent's start and then the older list that was waiting. It keeps the restarted agent's list: a refused lookup of `old.example.com` is counted. A host allowed after that still reaches it. (Audit A15-1.)
 #[spec::spec("substrate/net/002")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn net_002_a_list_from_before_a_restart_never_replaces_the_restarts() {
-    use crate::agent_link::remote_pty::test_policy::Recorder;
+    use crate::agent_link::remote_pty::test_policy::{Recorder, signing_in_at};
     use crate::agent_link::remote_pty::{NetworkPolicy, RemoteLaunch, RemoteStart};
     let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("l.sock");
@@ -1175,7 +1175,6 @@ async fn net_002_a_list_from_before_a_restart_never_replaces_the_restarts() {
     )
     .with_network(
         vec!["old.example.com".into()],
-        vec!["old.example.com".into()],
         Some(Arc::clone(&recorder) as Arc<dyn NetworkPolicy>),
     );
     let start = || RemoteStart {
@@ -1195,7 +1194,7 @@ async fn net_002_a_list_from_before_a_restart_never_replaces_the_restarts() {
 
     let hold = launch.hold().expect("a live session can be held");
     launch
-        .begin_role_network(vec!["new.example.com".into()], None, None, &|| None)
+        .begin_restart(None, Some(signing_in_at(&["new.example.com"])), &|| None)
         .await
         .expect("the restart's network is written")
         .keep();

@@ -169,8 +169,6 @@ pub(super) async fn dispatch_orchestration(
         role_name: role.to_string(),
         command: "cat".to_string(),
         is_start_role: idx == 0,
-        network: Vec::new(),
-        env_passthrough: Vec::new(),
     };
     let req = SpawnRequest {
         work_id: None,
@@ -193,8 +191,6 @@ pub(super) async fn dispatch_orchestration(
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 }],
             }),
         }),

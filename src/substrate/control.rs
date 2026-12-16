@@ -653,8 +653,7 @@ mod policy_write_tests {
             super::super::egress::Inputs {
                 settings: &settings,
                 credentials: &[],
-                role: hosts,
-                agent: &[],
+                agent: hosts,
             },
         )
         .unwrap();

@@ -81,7 +81,7 @@ mod work;
 pub use conns::AgentAttachService;
 #[cfg(test)]
 pub(crate) use net::test_policy;
-pub use net::{NetState, NetworkPolicy, Pending, PolicyChange, RoleChange, WriteError};
+pub use net::{NetState, NetworkPolicy, Pending, PolicyChange, RestartChange, WriteError};
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
 /// generation is ended without it.
@@ -286,9 +286,6 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5a: what the agent may reach, and what its host reported
     /// its network refused ([`Self::with_network`]).
     net: Arc<NetState>,
-    /// PRD #2662 M5a (audit A18-1): the variables its role names for the
-    /// agent's environment ([`Self::set_env_passthrough`]).
-    env_passthrough: Mutex<Vec<String>>,
     /// PRD #2662 M5b: the project the agent is given, and what came back of
     /// its work ([`Self::with_checkout`]).
     work: Option<Arc<work::WorkState>>,
@@ -366,7 +363,6 @@ impl RemoteLaunch {
             terminal: Mutex::new(None),
             sleeper: None,
             net: Arc::new(NetState::default()),
-            env_passthrough: Mutex::new(Vec::new()),
             work: None,
         }
     }
@@ -378,26 +374,6 @@ impl RemoteLaunch {
     pub fn with_checkout(mut self, plan: CheckoutPlan) -> Self {
         self.work = Some(Arc::new(work::WorkState::new(plan)));
         self
-    }
-
-    /// PRD #2662 M5a (audit A18-1): the agent is given the variables `names`
-    /// beside the deck's own ([`crate::substrate::actor_env::for_actor`]).
-    /// Set before [`Self::start`].
-    pub fn with_env_passthrough(self, names: Vec<String>) -> Self {
-        self.set_env_passthrough(names);
-        self
-    }
-
-    /// The next generation started here is given the variables `names`, as
-    /// its role's configuration now says.
-    pub fn set_env_passthrough(&self, names: Vec<String>) {
-        *self.env_passthrough.lock().unwrap() = names;
-    }
-
-    /// The variables the next generation started here is given beside the
-    /// deck's own.
-    pub fn env_passthrough(&self) -> Vec<String> {
-        self.env_passthrough.lock().unwrap().clone()
     }
 
     /// PRD #2662 M5a (audit A11-2): its placement read the deck's settings
@@ -421,16 +397,10 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M5a: the agent may reach `allow` (its actor's policy as
-    /// written at the start), of which `role` is its role's `network`, and
-    /// `policy` rewrites that policy when the agent's network changes. Set
+    /// written at the start), and `policy` rewrites that policy when the agent's network changes. Set
     /// before [`Self::start`].
-    pub fn with_network(
-        self,
-        allow: Vec<String>,
-        role: Vec<String>,
-        policy: Option<Arc<dyn NetworkPolicy>>,
-    ) -> Self {
-        self.net.set(allow, role, policy);
+    pub fn with_network(self, allow: Vec<String>, policy: Option<Arc<dyn NetworkPolicy>>) -> Self {
+        self.net.set(allow, policy);
         self
     }
 
@@ -491,26 +461,25 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M5a (audit A10-2, review R12-1, R13-2): a restart of the
-    /// agent on this host, under the role `network` its newly approved config
-    /// gives and the deck's network settings `deck` as they now stand (read
+    /// agent on this host, under the deck's network settings `deck` as they
+    /// now stand (read
     /// at deck network revision `revision`; superseded when newer ones are in
     /// force or queued, and left out when the agent missed them and they do
-    /// not fit the role): the policy is rewritten from them and the hosts
+    /// not fit): the policy is rewritten from them and the hosts
     /// allowed for this agent alone, before the next generation starts.
     /// Answers why it could not be, in which case the old policy stays and
     /// the restart is to be refused; otherwise the change, which a restart
-    /// refused afterwards undoes ([`RoleChange::undo`]).
+    /// refused afterwards undoes ([`RestartChange::undo`]).
     /// `access` is what the next generation signs in with, when it is another
     /// kind of agent or the deck's credential settings changed (Qodo
     /// 4896924938); `None` keeps what the policy has.
-    pub async fn begin_role_network(
+    pub async fn begin_restart(
         &self,
-        role: Vec<String>,
         deck: Option<(u64, crate::substrate::settings::NetworkSettings)>,
         access: Option<crate::substrate::credentials::Access>,
         in_flight: net::InFlight<'_>,
-    ) -> Result<RoleChange, String> {
-        self.net.begin_restart(role, deck, access, in_flight).await
+    ) -> Result<RestartChange, String> {
+        self.net.begin_restart(deck, access, in_flight).await
     }
 
     /// What the running agent was started to sign in with through the

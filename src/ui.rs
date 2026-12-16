@@ -4127,8 +4127,6 @@ pub fn reported_instance_role(
             clear: false,
             // PRD #2662 M3: not known here. The daemon placed the instance, and
             // its card shows where from the listing, not from this.
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         });
     instance.name = role_name.to_string();
     instance.start = false;
@@ -24052,8 +24050,6 @@ mod deck_attention_tests {
             description: None,
             prompt_template: None,
             clear: true,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         vec![
             Tab::Dashboard {
@@ -37306,8 +37302,6 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -37357,8 +37351,6 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -37468,8 +37460,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
@@ -38323,8 +38313,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38334,8 +38322,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38395,8 +38381,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             }],
         };
         let open = |orchestration_id: Option<&str>| {
@@ -38485,8 +38469,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38496,8 +38478,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38728,8 +38708,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38739,8 +38717,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38848,8 +38824,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38859,8 +38833,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -39404,8 +39376,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39415,8 +39385,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42007,8 +41975,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             }
         }
 
@@ -42608,8 +42574,6 @@ mod tests {
                     description: Some("Coordinates".into()),
                     prompt_template: Some("You coordinate.".into()),
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42619,8 +42583,6 @@ mod tests {
                     description: Some("Reviews code".into()),
                     prompt_template: Some("Run tests.".into()),
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -43084,8 +43046,6 @@ mod tests {
                     description: None,
                     prompt_template: Some("You coordinate the team.".to_string()),
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43095,8 +43055,6 @@ mod tests {
                     description: Some("Implements code changes".to_string()),
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43106,8 +43064,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -43263,8 +43219,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43274,8 +43228,6 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -43303,8 +43255,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43314,8 +43264,6 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -43363,8 +43311,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             }],
         };
         let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
@@ -46706,8 +46652,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46717,8 +46661,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -47472,8 +47414,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -47483,8 +47423,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -47494,8 +47432,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -50910,8 +50846,6 @@ mod tests {
                     description: None,
                     prompt_template: Some("Code.".to_string()),
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -50921,8 +50855,6 @@ mod tests {
                     description: Some("Reviews code".to_string()),
                     prompt_template: Some("Review.".to_string()),
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -52954,8 +52886,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -52965,8 +52895,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
-                    network: Vec::new(),
-                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -55711,8 +55639,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             }],
         };
         let (index, _) = tab_manager
@@ -58123,8 +58049,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -58228,8 +58152,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -62255,8 +62177,6 @@ mod pane_closure_tests {
             description: None,
             prompt_template: None,
             clear: false,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         }
     }
 
@@ -62531,8 +62451,6 @@ mod config_drift_tests {
             description: None,
             prompt_template: None,
             clear: true,
-            network: Vec::new(),
-            env_passthrough: Vec::new(),
         }
     }
 

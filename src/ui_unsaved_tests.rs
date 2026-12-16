@@ -288,8 +288,6 @@ fn work_003_a_tab_whose_role_is_refused_after_the_save_asks_again() {
         description: None,
         prompt_template: None,
         clear: false,
-        network: Vec::new(),
-        env_passthrough: Vec::new(),
     };
     let team = OrchestrationConfig {
         default: false,
@@ -340,8 +338,6 @@ fn two_roles(panes: &Arc<WorkingPanes>) -> TabManager {
         description: None,
         prompt_template: None,
         clear: false,
-        network: Vec::new(),
-        env_passthrough: Vec::new(),
     };
     let team = OrchestrationConfig {
         default: false,
@@ -534,8 +530,6 @@ fn work_003_roles_that_share_a_name_are_told_apart_by_their_agent() {
         description: None,
         prompt_template: None,
         clear: false,
-        network: Vec::new(),
-        env_passthrough: Vec::new(),
     };
     let team = OrchestrationConfig {
         default: false,
@@ -808,8 +802,6 @@ fn work_003_a_loss_whose_role_shares_its_name_with_another_role_names_its_agent(
         description: None,
         prompt_template: None,
         clear: false,
-        network: Vec::new(),
-        env_passthrough: Vec::new(),
     };
     let team = OrchestrationConfig {
         default: false,

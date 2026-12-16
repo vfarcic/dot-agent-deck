@@ -1043,93 +1043,10 @@ fn placement_002_a_team_reuses_the_worker_actor_after_clear() {
     }
 }
 
-/// The direct host's allow list, as its e2e status file reports it.
-fn host_allow(status: &Value) -> Vec<String> {
-    status["allow"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|h| h.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// A team whose `clear = true` worker has `network`.
-fn network_team(plane: &Plane, network: &str) {
-    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nnetwork={network}\ncommand={}\n",
-        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
-    )).unwrap();
-    plane.daemon.approve_project_trust(&plane.repo);
-}
-
-/// Scenario: A Substrate worker starts with `network = ['keep.example.com', 'drop.example.com']`, and its host is handed both. The config is changed to `['keep.example.com', 'add.example.com']` and approved, and a delegate restarts the `clear = true` worker on the same host: the new generation's host is handed keep and add and no longer drop, so a narrowed role network withdraws a host on a reused actor (PRD #2662 M5a, audit A10-2).
-#[spec("substrate/net/008")]
-#[test]
-fn net_008_a_clear_restart_on_the_same_host_applies_the_newly_approved_role_network() {
-    let plane = direct_plane();
-    network_team(&plane, "['keep.example.com','drop.example.com']");
-    plane.placed("orchestrator", Some(team_role("orchestrator", 0)));
-    ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
-    let worker = plane
-        .records()
-        .into_iter()
-        .find(|r| r["tab_membership"]["role_name"] == "worker")
-        .expect("the configured worker is listed");
-    let pane = worker["pane_id_env"].as_str().unwrap().to_string();
-    let first = plane.ready(&pane);
-    let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
-    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap());
-    let before = substrate::wait_status(
-        &host,
-        "the first generation is handed the role's hosts",
-        |s| {
-            let allow = host_allow(s);
-            allow.contains(&"keep.example.com".to_string())
-                && allow.contains(&"drop.example.com".to_string())
-        },
-    );
-
-    network_team(&plane, "['keep.example.com','add.example.com']");
-    assert_eq!(plane.probe(&pane, json!({"idle":true}))["idle"], true);
-    std::fs::remove_file(plane.root.path().join(format!("ready-{pane}.json"))).unwrap();
-    ok_cli(&plane.cli(
-        "orchestrator",
-        &["delegate", "--to", "worker", "--task", "NET-NARROW-2662"],
-        false,
-        false,
-    ));
-    let fresh = plane.ready(&pane);
-    assert_ne!(
-        fresh["agent"], first["agent"],
-        "clear=true replaced the agent"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&pointer).unwrap(),
-        host.to_str().unwrap(),
-        "the restart reused the same host"
-    );
-    let after = substrate::wait_status(
-        &host,
-        "the restart is handed the newly approved role network",
-        |s| {
-            s["generation"].as_u64() > before["generation"].as_u64()
-                && host_allow(s).contains(&"add.example.com".to_string())
-        },
-    );
-    let allow = host_allow(&after);
-    assert!(allow.contains(&"keep.example.com".to_string()), "{allow:?}");
-    assert!(
-        !allow.contains(&"drop.example.com".to_string()),
-        "a host the approved role network no longer names is withdrawn: {allow:?}"
-    );
-}
-
-/// Scenario: The daemon's own environment holds a region and an Azure connection string, and a team's worker role names only the region in `env_passthrough`. On a deck on this machine the worker has both. On a cluster deck it has the region and what the deck and the host set, and not the connection string or anything else of the deck's machine (PRD #2662 M5a, audit A18-1).
+/// Scenario: The daemon's own environment holds a region and an Azure connection string. On a deck on this machine a team's worker has both. On a cluster deck it has what the deck and the host set, and neither of those nor anything else of the deck's machine (PRD #2662 M5a, audit A18-1).
 #[spec("substrate/creds/005")]
 #[test]
-fn creds_005_a_sandbox_has_only_the_variables_its_role_names() {
+fn creds_005_a_sandbox_has_none_of_the_decks_machines_variables() {
     let worker_environment = |cluster: bool| -> std::collections::BTreeMap<String, String> {
         let mut extra = vec![
             ("CONTROL_TEAM_REGION", "eu-made-up"),
@@ -1154,7 +1071,7 @@ fn creds_005_a_sandbox_has_only_the_variables_its_role_names() {
         )
         .unwrap();
         std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nenv_passthrough=['CONTROL_TEAM_REGION','CONTROL_NOT_SET']\ncommand={}\n",
+            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\ncommand={}\n",
             toml::Value::String(plane.command.clone()),
             toml::Value::String(format!("exec sh {}", quote(&script)))
         )).unwrap();
@@ -1179,12 +1096,10 @@ fn creds_005_a_sandbox_has_only_the_variables_its_role_names() {
     assert_eq!(local["CONTROL_TEAM_REGION"], "eu-made-up");
     assert!(local.contains_key("CONTROL_TEAM_STORE"));
     let moved = worker_environment(true);
-    assert_eq!(moved["CONTROL_TEAM_REGION"], "eu-made-up");
     // What the deck and the host set, and what the shell adds.
     let known = |name: &str| {
         name.starts_with("DOT_AGENT_DECK_")
             || [
-                "CONTROL_TEAM_REGION",
                 "HOME",
                 "PATH",
                 "TERM",
@@ -1202,7 +1117,7 @@ fn creds_005_a_sandbox_has_only_the_variables_its_role_names() {
     let strangers: Vec<&String> = moved.keys().filter(|name| !known(name)).collect();
     assert!(
         strangers.is_empty(),
-        "only named variables reach the sandbox: {strangers:?}"
+        "only the deck's and the host's variables reach the sandbox: {strangers:?}"
     );
     for machines in ["DOT_AGENT_DECK_CONFIG", "DOT_AGENT_DECK_STATE_DIR"] {
         assert!(
@@ -1210,128 +1125,6 @@ fn creds_005_a_sandbox_has_only_the_variables_its_role_names() {
             "{machines} names this machine"
         );
     }
-}
-
-/// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration: the two configs disagree, so it is refused, saying to commit the change, and no worker starts with either network (PR #2778). Then the commit is replaced by one that does not declare this orchestration, and the pane dispatches again: the worker starts in the unit's worktree and its host is handed the approved host, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
-#[spec("substrate/net/009")]
-#[test]
-fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout() {
-    let plane = direct_plane();
-    let config = |network: &str| {
-        format!(
-            "[[orchestrations]]\nname='net-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nnetwork=['{network}']\ncommand={}\n",
-            toml::Value::String(plane.command.clone()),
-            toml::Value::String(plane.command.clone())
-        )
-    };
-    std::fs::write(plane.repo.join(".git/info/exclude"), "/.dot-agent-deck/\n").unwrap();
-    // Commit `committed`, then leave the approved config uncommitted.
-    let commit_then_edit = |committed: &str| {
-        let path = plane.repo.join(".dot-agent-deck.toml");
-        std::fs::write(&path, committed).unwrap();
-        for args in [&["add", "-A"][..], &["commit", "-qm", "base config"][..]] {
-            let out = common::fixture_git(&plane.repo, &plane.repo)
-                .args(args)
-                .output()
-                .expect("run git");
-            assert!(out.status.success(), "git {args:?} failed: {out:?}");
-        }
-        std::fs::write(&path, config("approved.example.com")).unwrap();
-    };
-    commit_then_edit(&config("base.example.com"));
-    plane.daemon.approve_project_trust(&plane.repo);
-    plane.start("net-dispatcher", false);
-    let dispatch = || {
-        plane.cli(
-            "net-dispatcher",
-            &[
-                "dispatch",
-                // One letter: the stand-in host's socket path, under the
-                // harness's scratch root and this pane's id, must fit
-                // `SUN_LEN`.
-                "n",
-                "--orchestration",
-                "net-team",
-                "--task",
-                "NET-DISPATCH-2662",
-            ],
-            false,
-            false,
-        )
-    };
-    // The CLI only hands the request over; the answer is the caller's mail.
-    ok_cli(&dispatch());
-    let said = std::cell::RefCell::new(String::new());
-    assert!(
-        common::wait_until(common::child_boot_budget(), || {
-            let mail = plane.cli("net-dispatcher", &["inbox", "fetch"], false, false);
-            said.borrow_mut().push_str(&mail.to_string());
-            said.borrow()
-                .contains("commit the change to .dot-agent-deck.toml")
-        }),
-        "a dispatch whose worktree holds another network is refused: {}",
-        said.borrow()
-    );
-    assert!(
-        !plane
-            .records()
-            .iter()
-            .any(|r| r["tab_membership"]["role_name"] == "worker"),
-        "the refused dispatch starts no worker: {:?}",
-        plane.records()
-    );
-
-    commit_then_edit(
-        "[[orchestrations]]\nname='other-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n",
-    );
-    ok_cli(&dispatch());
-    let worker = || {
-        plane
-            .records()
-            .into_iter()
-            .find(|r| r["tab_membership"]["role_name"] == "worker" && r["cwd"] != json!(plane.repo))
-    };
-    let host_logs = || {
-        std::fs::read_dir(plane.root.path().join("state/sd"))
-            .map(|dirs| {
-                dirs.flatten()
-                    .filter_map(|d| std::fs::read_to_string(d.path().join("host.log")).ok())
-                    .collect::<Vec<_>>()
-                    .join("\n---\n")
-            })
-            .unwrap_or_default()
-    };
-    assert!(
-        common::wait_until(common::child_boot_budget(), || worker().is_some()),
-        "the dispatch starts its worker in the unit's worktree: {:?}\nhost logs:\n{}",
-        plane.records(),
-        host_logs()
-    );
-    let worker = worker().unwrap();
-    let worktree = PathBuf::from(worker["cwd"].as_str().unwrap());
-    assert!(
-        !std::fs::read_to_string(worktree.join(".dot-agent-deck.toml"))
-            .unwrap()
-            .contains("net-team"),
-        "the premise: the worktree holds the committed config, without the team"
-    );
-    let pane = worker["pane_id_env"].as_str().unwrap();
-    let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
-    assert!(
-        common::wait_for_path(&pointer, substrate::LIMIT),
-        "host pointer: {}",
-        pointer.display()
-    );
-    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap());
-    let status =
-        substrate::wait_status(&host, "the worker's host is handed its role network", |s| {
-            !host_allow(s).is_empty()
-        });
-    assert_eq!(
-        host_allow(&status),
-        ["approved.example.com"],
-        "the approved role network, not one read in the worktree"
-    );
 }
 
 fn mail_team(plane: &Plane, clear: bool) {

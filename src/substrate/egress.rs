@@ -11,7 +11,6 @@
 //! - the deck's curated package registries ([`DEFAULT_REGISTRIES`]), unless
 //!   `network.defaults = off`;
 //! - the deck's `network.allow`;
-//! - its role's `network` in `.dot-agent-deck.toml`;
 //! - the hosts a person allowed for this agent alone.
 //!
 //! One `https` rule per host pattern; Substrate ranks an exact name above a
@@ -55,8 +54,6 @@ pub const DEFAULT_REGISTRIES: &[&str] = &[
 pub struct Inputs<'a> {
     pub settings: &'a SubstrateSettings,
     pub credentials: &'a [Credential],
-    /// Its role's `network`, from the project config.
-    pub role: &'a [String],
     /// Hosts a person allowed for this agent alone.
     pub agent: &'a [String],
 }
@@ -222,13 +219,7 @@ pub fn allow_list(inputs: Inputs<'_>) -> Vec<String> {
         .collect();
     list.extend(super::credentials::git_hosts(inputs.settings));
     list.extend(deck_list(inputs.settings));
-    list.extend(
-        inputs
-            .role
-            .iter()
-            .chain(inputs.agent)
-            .filter_map(|p| validate_pattern(p).ok()),
-    );
+    list.extend(inputs.agent.iter().filter_map(|p| validate_pattern(p).ok()));
     list.sort();
     list.dedup();
     list
@@ -352,7 +343,7 @@ fn policy_with_stub(
     // Every rule the policy holds is counted, the stub's included.
     if rules.len() > MAX_RULES {
         return Err(format!(
-            "the agent's network names {} hosts, more than the {MAX_RULES} Substrate takes in one policy; shorten network.allow or the role's network",
+            "the agent's network names {} hosts, more than the {MAX_RULES} Substrate takes in one policy; shorten network.allow",
             rules.len()
         ));
     }
@@ -463,7 +454,6 @@ mod tests {
             Inputs {
                 settings: &s,
                 credentials: &creds,
-                role: &[],
                 agent: &[],
             },
         )
@@ -496,7 +486,6 @@ mod tests {
         let inputs = Inputs {
             settings: &s,
             credentials: &credentials,
-            role: &[],
             agent: &[],
         };
         let p = policy("a", inputs).unwrap();
@@ -519,7 +508,7 @@ mod tests {
         assert_eq!(twin.effects, anthropic.effects);
     }
 
-    /// Scenario: Build an agent's egress policy from the deck's settings, its credentials, its role's `network` and a host allowed for it alone. The policy is the union, one rule per host, the credential hosts carry the gateway's headers (an exact host keeps them beside a wildcard that also covers it), `network.defaults = off` drops the curated registries, patterns are checked as Substrate checks them, and a list over Substrate's 256 rules is refused with the count.
+    /// Scenario: Build an agent's egress policy from the deck's settings, its credentials and a host allowed for it alone. The policy is the union, one rule per host, the credential hosts carry the gateway's headers (an exact host keeps them beside a wildcard that also covers it), `network.defaults = off` drops the curated registries, patterns are checked as Substrate checks them, and a list over Substrate's 256 rules is refused with the count.
     #[spec("substrate/net/001")]
     #[test]
     fn net_001_the_policy_is_the_union_one_rule_per_host() {
@@ -534,12 +523,13 @@ mod tests {
             Credential::GitToken,
             Credential::GitBasic,
         ];
-        let role = vec!["*.internal.example.com".to_string()];
-        let agent = vec!["pypi.example.net".to_string()];
+        let agent = vec![
+            "*.internal.example.com".to_string(),
+            "pypi.example.net".to_string(),
+        ];
         let inputs = Inputs {
             settings: &s,
             credentials: &credentials,
-            role: &role,
             agent: &agent,
         };
         let list = allow_list(inputs);
@@ -621,7 +611,6 @@ mod tests {
             Inputs {
                 settings: &both,
                 credentials: &creds,
-                role: &[],
                 agent: &[],
             },
         )
@@ -636,7 +625,6 @@ mod tests {
         let list = allow_list(Inputs {
             settings: &off,
             credentials: &[],
-            role: &[],
             agent: &[],
         });
         assert_eq!(list, vec!["github.com".to_string()]);
@@ -652,7 +640,6 @@ mod tests {
             Inputs {
                 settings: &off,
                 credentials: &[],
-                role: &[],
                 agent: &[],
             },
         )
@@ -730,8 +717,7 @@ mod tests {
             Inputs {
                 settings: &off,
                 credentials: &[],
-                role: &many,
-                agent: &[],
+                agent: &many,
             },
         )
         .unwrap_err();
@@ -747,25 +733,24 @@ mod tests {
         ]);
         let credentials = [Credential::AnthropicKey];
         // api.anthropic.com and github.com take two of the rules.
-        let role: Vec<String> = (0..MAX_RULES - 2)
+        let agent: Vec<String> = (0..MAX_RULES - 2)
             .map(|i| format!("h{i}.example.com"))
             .collect();
-        let with = |role: &[String], stub| {
+        let with = |agent: &[String], stub| {
             policy_with_stub(
                 "a",
                 Inputs {
                     settings: &s,
                     credentials: &credentials,
-                    role,
-                    agent: &[],
+                    agent,
                 },
                 stub,
             )
             .map(|p| p.rules.len())
         };
-        assert_eq!(with(&role, None), Ok(MAX_RULES));
-        let why = with(&role, Some("stub.test")).unwrap_err();
+        assert_eq!(with(&agent, None), Ok(MAX_RULES));
+        let why = with(&agent, Some("stub.test")).unwrap_err();
         assert!(why.contains("257"), "{why}");
-        assert_eq!(with(&role[1..], Some("stub.test")), Ok(MAX_RULES));
+        assert_eq!(with(&agent[1..], Some("stub.test")), Ok(MAX_RULES));
     }
 }

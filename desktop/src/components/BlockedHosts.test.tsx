@@ -6,7 +6,7 @@ import { blockedHostsFromDto, blockedLineOf, DEFAULT_DESKTOP_SETTINGS, networkNo
 import { dispatchVoiceAction, VOICE_ACTIONS, type VoiceDispatchContext, type VoiceOverviewContext } from "../lib/voiceActions";
 import type { BlockedHost, BlockedHostTarget, DeckRuntimeState, DeckSnapshot } from "../types";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { ALLOW_AGENT, ALLOW_DECK, ROLE_HINT } from "./BlockedHostsDialog";
+import { ALLOW_AGENT, ALLOW_DECK } from "./BlockedHostsDialog";
 
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
@@ -67,7 +67,7 @@ async function shown(hosts: BlockedHost[]) {
 const AGENT = { deckId: "deck-a", agentId: "1", incarnation: "process-a" };
 
 describe("substrate/net/005: blocked hosts in the desktop", () => {
-  /** Scenario: the deck lists a Substrate agent whose network refused PyPI and a docs site (PRD #2662 M5a, substrate/net/005), at a fixed clock time so the rendered ages do not depend on the machine's load. Its dashboard row shows "Blocked: pypi.org (+1 more)", the TUI card's words; clicking the line opens the list with each host's count, the role hint and the two allows; Allow on this deck sends a deck-wide allow, and Allow for this agent, with the second host picked, allows that host for the agent alone. */
+  /** Scenario: the deck lists a Substrate agent whose network refused PyPI and a docs site (PRD #2662 M5a, substrate/net/005), at a fixed clock time so the rendered ages do not depend on the machine's load. Its dashboard row shows "Blocked: pypi.org (+1 more)", the TUI card's words; clicking the line opens the list with each host's count and the two allows; Allow on this deck sends a deck-wide allow, and Allow for this agent, with the second host picked, allows that host for the agent alone. */
   it("shows the line, opens the list and allows for the agent or the deck", async () => {
     const { allow } = await shown([PYPI, DOCS]);
     expect(screen.getByTestId("overview-blocked-line")).toHaveTextContent("Blocked: pypi.org (+1 more)");
@@ -75,7 +75,6 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     const dialog = screen.getByTestId("blocked-hosts-dialog");
     expect(dialog).toHaveTextContent("pypi.org 3 times, last 40s ago");
     expect(dialog).toHaveTextContent("docs.example.com 1 time, last 5m ago");
-    expect(dialog).toHaveTextContent(ROLE_HINT);
     expect(screen.getByTestId("blocked-hosts-allow-agent")).toHaveTextContent(ALLOW_AGENT);
     expect(screen.getByTestId("blocked-hosts-allow-deck")).toHaveTextContent(ALLOW_DECK);
     await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-deck")); });

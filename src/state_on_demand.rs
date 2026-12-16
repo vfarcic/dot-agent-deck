@@ -550,24 +550,6 @@ impl OrchestrationRoleNames {
     }
 }
 
-/// The role of `orchestration` that a pane named `role_name` is started from:
-/// the one declared under that name, else, in an on-demand orchestration, the
-/// worker role `role_name` is an instance of.
-pub(crate) fn role_started_as<'a>(
-    orchestration: &'a crate::project_config::OrchestrationConfig,
-    role_name: &str,
-) -> Option<&'a OrchestrationRoleConfig> {
-    let named = |name: &str| orchestration.roles.iter().find(|r| r.name == name);
-    named(role_name).or_else(|| {
-        if !orchestration.on_demand {
-            return None;
-        }
-        let names = OrchestrationRoleNames::of(orchestration);
-        let (role, _) = parse_instance_name(role_name, &names.workers, &names.declared)?;
-        named(role)
-    })
-}
-
 /// Review R1: the role names [`AppState::adopt_restored_instances`] needs
 /// when a pane is about to be registered as `role_name` of orchestration
 /// `orchestration` from `cwd`'s config: `Some` only when that orchestration
@@ -1087,23 +1069,12 @@ async fn start_instance(
         keep_number_or_refuse(dir, &instance, open).await?;
     }
     let pane_id = crate::spawn::next_pane_id(identity.name(), Some(plan.role_index));
-    let not_started = |why: &dyn std::fmt::Display| {
-        format!(
-            "failed to start `{}`: {why}",
-            crate::untrusted_text::escape_control_and_bidi(&instance.name)
-        )
-    };
-    let env = crate::spawn::pane_env(&pane_id, false);
     let agent_id = registry
         .spawn_agent(crate::agent_pty::SpawnOptions {
             command: Some(plan.role_config.command.as_str()),
             cwd: Some(seat.cwd),
             display_name: Some(&instance.name),
-            env,
-            role_access: crate::agent_pty::RoleAccess {
-                network: plan.role_config.network.clone(),
-                env_passthrough: plan.role_config.env_passthrough.clone(),
-            },
+            env: crate::spawn::pane_env(&pane_id, false),
             tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
                 name: identity.name().to_string(),
                 role_index: plan.role_index,
@@ -1119,7 +1090,12 @@ async fn start_instance(
             origin: registry.origin_of_instance(&identity.id),
             ..crate::agent_pty::SpawnOptions::default()
         })
-        .map_err(|e| not_started(&e))?;
+        .map_err(|e| {
+            format!(
+                "failed to start `{}`: {e}",
+                crate::untrusted_text::escape_control_and_bidi(&instance.name)
+            )
+        })?;
     register_started_instance(
         StartedInstance {
             instance,
@@ -2183,8 +2159,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
-                network: Vec::new(),
-                env_passthrough: Vec::new(),
             },
         }
     }
@@ -2228,48 +2202,6 @@ mod tests {
             let _ = registry.close_agent(&agent);
         }
         assert_eq!(started.as_deref(), Ok("reviewer-3"));
-    }
-
-    /// PRD #2662: an instance a cluster deck cannot place in Substrate, here
-    /// for want of an agent image, is refused with the reason, and no agent
-    /// starts on the deck's own machine instead.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_instance_substrate_cannot_place_is_refused_and_not_started_here() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let (event_tx, _) = broadcast::channel(16);
-        let a = identity("a");
-        state.write().await.register_orchestration_role(
-            "p0",
-            "orchestrator",
-            true,
-            a.clone(),
-            None,
-        );
-        let declared = names(&["reviewer"]);
-        let reserved = HashSet::new();
-        let seat = InstanceSeat {
-            orchestrator_pane: "p0",
-            identity: &a,
-            cwd: "/",
-            display_title: None,
-            names: &declared,
-            reserved: &reserved,
-        };
-        let plan = reviewer_plan("sleep 30");
-        let refused = start_instance(&plan, &seat, &state, &registry, &event_tx).await;
-        let live = registry.live_pane_agents();
-        for (_, agent) in &live {
-            let _ = registry.close_agent(agent);
-        }
-        let refused = refused.expect_err("the instance is refused");
-        assert!(
-            refused.contains("failed to start `reviewer-1`") && refused.contains("set image"),
-            "{refused}"
-        );
-        assert!(live.is_empty(), "nothing started here: {live:?}");
     }
 
     /// Audit A2: when the instance's number cannot be kept on disk, the start

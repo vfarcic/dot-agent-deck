@@ -22,14 +22,6 @@ pub(crate) fn build(
     {
         return Err(super::cluster_deck::NOT_FOR_MODES.to_string());
     }
-    // Audit A18-1: before anything is created, as the rest of a refusal is.
-    if let Some(why) = super::actor_env::refusal(
-        &opts.role_access.env_passthrough,
-        &opts.env,
-        super::actor_env::daemons,
-    ) {
-        return Err(format!("{why}. Nothing was started."));
-    }
     let pane = opts
         .env
         .iter()
@@ -37,15 +29,11 @@ pub(crate) fn build(
         .find(|(k, _)| k == DOT_AGENT_DECK_PANE_ID)
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| "agent".to_string());
-    let access = opts.role_access.clone();
     #[cfg(feature = "e2e")]
     if matches!(registry.deck_kind(), super::cluster_deck::DeckKind::Direct) {
         use crate::agent_link::direct;
         return direct::provision(&pane, opts.cwd, registry.hook_socket())
-            .map(|launch| {
-                direct::with_network(launch, &pane, access.network)
-                    .with_env_passthrough(access.env_passthrough)
-            })
+            .map(|launch| direct::with_network(launch, &pane))
             .map_err(|e| e.to_string());
     }
     // Audit A11-2: read before the settings, so an agent whose settings a deck
@@ -76,7 +64,6 @@ pub(crate) fn build(
         deck_id: registry.inbox().deck().to_string(),
         env: super::check::CheckEnv::for_deck(registry.deck_kind()),
         pane,
-        role_network: access.network.clone(),
     };
     // PRD #2662 M5a: a network too long for one policy is refused here.
     plan.egress("", &[])?;
@@ -107,9 +94,8 @@ pub(crate) fn build(
         .with_session_key(session_key)
         .in_actor(atespace, actor)
         .with_sleeper(sleeper)
-        .with_network(allow, access.network, Some(policy))
-        .with_deck_revision(deck_revision)
-        .with_env_passthrough(access.env_passthrough);
+        .with_network(allow, Some(policy))
+        .with_deck_revision(deck_revision);
     Ok(match checkout {
         Some(checkout) => launch.with_checkout(checkout),
         None => launch,

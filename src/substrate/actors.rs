@@ -304,18 +304,15 @@ pub struct Plan {
     pub pane: String,
     /// The credentials the agent gets through the gateway (PRD #2662 M5a).
     pub credentials: Vec<Credential>,
-    /// Its role's `network` from the project config (PRD #2662 M5a).
-    pub role_network: Vec<String>,
 }
 
 impl Plan {
     /// What the agent may reach: its credentials' hosts, the git hosts, the
-    /// deck's list, its role's and `agent` (hosts a person allowed for it).
+    /// deck's list and `agent` (hosts a person allowed for it).
     pub fn egress_inputs<'a>(&'a self, agent: &'a [String]) -> super::egress::Inputs<'a> {
         super::egress::Inputs {
             settings: &self.settings,
             credentials: &self.credentials,
-            role: &self.role_network,
             agent,
         }
     }
@@ -742,9 +739,6 @@ pub struct SubstrateTransport {
     /// PRD #2662 M5a: the deck's network settings the policy in force was
     /// written from: the start's, then each written change's.
     network: Mutex<super::settings::NetworkSettings>,
-    /// PRD #2662 M5a (audit A10-2): the role's `network` the policy in
-    /// force was written from: the start's, then a restart's.
-    role: Mutex<Vec<String>>,
     /// What the agent signs in with under the policy in force (Qodo
     /// 4896924938): the start's, then a restart's.
     access: Mutex<super::credentials::Access>,
@@ -784,7 +778,6 @@ impl SubstrateTransport {
             fresh_identity: AtomicBool::new(false),
             delete_limit: DELETE_LIMIT,
             network: Mutex::new(plan.settings.network.clone()),
-            role: Mutex::new(plan.role_network.clone()),
             access: Mutex::new(super::credentials::Access::with(
                 plan.credentials.clone(),
                 &plan.settings,
@@ -909,11 +902,11 @@ impl SubstrateTransport {
     }
 }
 
-/// PRD #2662 M5a: an allow, or a restart under a new role network, rewrites
-/// the actor's egress policy; Substrate applies it to the running actor. The
-/// candidate is checked before the control API is reached, and the deck and
-/// role networks kept here change only once the write succeeded (audit
-/// A10-3). A write needs the actor the start made (review R14-1).
+/// PRD #2662 M5a: an allow, or a restart that signs in with something else,
+/// rewrites the actor's egress policy; Substrate applies it to the running
+/// actor. The candidate is checked before the control API is reached, and the
+/// deck's network and the access kept here change only once the write
+/// succeeded (audit A10-3). A write needs the actor the start made (review R14-1).
 impl SubstrateTransport {
     /// The plan `change` makes from what is in force.
     fn candidate(&self, change: &crate::agent_link::remote_pty::PolicyChange) -> Plan {
@@ -924,15 +917,10 @@ impl SubstrateTransport {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         });
-        let role_network = change
-            .role
-            .clone()
-            .unwrap_or_else(|| self.role.lock().unwrap_or_else(|e| e.into_inner()).clone());
         let access = self.access_of(change);
         access.place_in(&mut settings);
         Plan {
             settings,
-            role_network,
             credentials: access.credentials,
             ..self.plan.clone()
         }
@@ -985,7 +973,6 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
                 })?;
             *self.access.lock().unwrap_or_else(|e| e.into_inner()) = self.access_of(&change);
             *self.network.lock().unwrap_or_else(|e| e.into_inner()) = plan.settings.network.clone();
-            *self.role.lock().unwrap_or_else(|e| e.into_inner()) = plan.role_network.clone();
             Ok(plan.allow_list(&change.agent))
         })
     }
@@ -1351,7 +1338,6 @@ mod tests {
             },
             pane: "1".into(),
             credentials: Vec::new(),
-            role_network: Vec::new(),
         })
         .unwrap();
         *transport.conn.lock().unwrap() = Some(Arc::clone(&conn));
@@ -1674,7 +1660,6 @@ mod tests {
             },
             pane: "1".into(),
             credentials: Vec::new(),
-            role_network: Vec::new(),
         })
         .unwrap();
         let started = Instant::now();
@@ -1730,7 +1715,6 @@ mod tests {
                 },
                 pane: pane.into(),
                 credentials: Vec::new(),
-                role_network: Vec::new(),
             })
             .unwrap()
         };
@@ -1824,7 +1808,7 @@ mod tests {
         }
     }
 
-    /// Scenario: an agent's policy already holds Substrate's 256 rules, and a person allows one more host for it, or the deck (PRD #2662 M5a, audit A10-3). The write is refused naming the count before the control API is reached, the transport keeps the deck network and the role network it had, and a check of the same change answers the same refusal; a role network that fits is accepted by the check.
+    /// Scenario: an agent's policy already holds Substrate's 256 rules, and a person allows one more host for it, or the deck (PRD #2662 M5a, audit A10-3). The write is refused naming the count before the control API is reached, the transport keeps the deck network it had, and a check of the same change answers the same refusal; the policy as it stands passes the check.
     #[spec::spec("substrate/net/007")]
     #[tokio::test]
     async fn net_007_a_write_past_the_rule_limit_is_refused_before_anything_changes() {
@@ -1843,13 +1827,11 @@ mod tests {
             },
             pane: "1".into(),
             credentials: Vec::new(),
-            role_network: Vec::new(),
         })
         .unwrap();
         let one_more = PolicyChange {
             agent: vec!["pypi.org".into()],
             deck: None,
-            role: None,
             access: None,
         };
         let why = transport.check(&one_more).unwrap_err();
@@ -1862,24 +1844,15 @@ mod tests {
             .apply(PolicyChange {
                 agent: Vec::new(),
                 deck: Some(deck),
-                role: Some(vec!["docs.example.com".into()]),
                 access: None,
             })
             .await
             .unwrap_err()
             .to_string();
-        assert!(why.contains("258 hosts"), "{why}");
+        assert!(why.contains("257 hosts"), "{why}");
         assert_eq!(*transport.network.lock().unwrap(), full_network());
-        assert!(transport.role.lock().unwrap().is_empty());
         assert!(
-            transport
-                .check(&PolicyChange {
-                    agent: Vec::new(),
-                    deck: None,
-                    role: Some(Vec::new()),
-                    access: None,
-                })
-                .is_ok(),
+            transport.check(&PolicyChange::default()).is_ok(),
             "the policy as it stands fits"
         );
     }
@@ -1902,14 +1875,12 @@ mod tests {
             },
             pane: "1".into(),
             credentials: Vec::new(),
-            role_network: Vec::new(),
         })
         .unwrap();
         let why = transport
             .apply(PolicyChange {
                 agent: vec!["pypi.org".into()],
                 deck: None,
-                role: None,
                 access: None,
             })
             .await
@@ -1930,7 +1901,7 @@ mod tests {
         );
     }
 
-    /// Scenario: a person allows a host while Substrate's control API refuses the connection (PRD #2662 M5a, audit A10-3). The write answers why the agent's network was not updated, and the transport keeps the deck network and role network it had, so the next write is built from what is actually in force.
+    /// Scenario: a person allows a host while Substrate's control API refuses the connection (PRD #2662 M5a, audit A10-3). The write answers why the agent's network was not updated, and the transport keeps the deck network it had, so the next write is built from what is actually in force.
     #[spec::spec("substrate/net/007")]
     #[tokio::test]
     async fn net_007_a_refused_control_api_update_keeps_the_grants_in_force() {
@@ -1951,7 +1922,6 @@ mod tests {
                     allow: Some("docs.example.com".into()),
                     defaults: None,
                 }),
-                role: Some(vec!["role.example.com".into()]),
                 access: None,
             })
             .await
@@ -1959,7 +1929,6 @@ mod tests {
             .to_string();
         assert!(!why.is_empty());
         assert_eq!(*transport.network.lock().unwrap(), before);
-        assert!(transport.role.lock().unwrap().is_empty());
     }
 
     /// Scenario: an agent started as Claude Code restarts on its actor as Codex (Qodo 4896924938). The policy the deck writes for it sends OpenAI's key where Codex signs in and no longer sends Anthropic's anywhere, and a write that names no change of sign-in keeps that.
@@ -1986,7 +1955,6 @@ mod tests {
                 cluster: None,
             },
             pane: "1".into(),
-            role_network: Vec::new(),
         })
         .unwrap();
         let rules = |change: &PolicyChange| {

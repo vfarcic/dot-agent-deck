@@ -30,8 +30,7 @@ pub enum Request {
 
 /// The identity of a commit the agent makes when nothing else names one: the
 /// deck sends no name or address of the person's, and without any git
-/// refuses to commit. A role's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
-/// (`env_passthrough`) win over it.
+/// refuses to commit.
 const DEFAULT_IDENTITY: [(&str, &str); 2] = [
     ("user.name", "DOT Deck agent"),
     ("user.email", "agent@dot-agent-deck.invalid"),

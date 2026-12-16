@@ -5410,7 +5410,7 @@ fn docs_screenshot_substrate_blocked_help() {
 
 /// Scenario: With the coder's card selected, press `b` and move down to the
 /// second site. Capture the Blocked hosts list: each site with how often and
-/// when it was blocked, the second selected, the role hint, and the buttons
+/// when it was blocked, the second selected, and the buttons
 /// of both allows with their keys.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]

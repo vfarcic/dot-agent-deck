@@ -20,11 +20,6 @@ const ALLOW_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ALLOW_AGENT: &str = "Allow for this agent";
 pub const ALLOW_DECK: &str = "Allow on this deck";
 
-/// What the list says about the role allow, which is an edit of the
-/// project's file rather than a press.
-pub const ROLE_HINT: &str =
-    "To allow it for the role, add it to the role's network in .dot-agent-deck.toml.";
-
 /// What an allow pressed with no host chosen says.
 pub const CHOOSE_FIRST: &str = "Choose a site first.";
 
@@ -253,7 +248,7 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The list's body, as text rows; the network note and the role hint are
+/// The list's body, as text rows; the network note is
 /// wrapped to `width`, the popup's text width (audit A13-6).
 pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(String, bool)> {
     let mut rows = Vec::new();
@@ -284,8 +279,6 @@ pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(Strin
             Some(i) == chosen,
         ));
     }
-    rows.push((String::new(), false));
-    rows.extend(wrap(ROLE_HINT, width).into_iter().map(|line| (line, false)));
     rows
 }
 
@@ -469,7 +462,7 @@ mod tests {
     #[test]
     fn net_005_an_allows_answer_is_shown_whole() {
         let full = "the agent's network names 257 hosts, more than the 256 Substrate takes in one \
-                    policy; shorten network.allow or the role's network";
+                    policy; shorten network.allow";
         let still = "docs.rs is still being allowed for agent 2: it is starting, or another change \
                      to its network is being written, and the allow goes on once that is done.";
         for (why, want) in [

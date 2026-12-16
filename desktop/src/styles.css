@@ -2165,7 +2165,6 @@ span.agent-card-blocked-line { cursor: default; }
 .blocked-hosts-dialog { width: min(560px, 100%); }
 .blocked-hosts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
 .blocked-hosts-list label { display: flex; gap: 8px; align-items: center; font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
-.blocked-hosts-hint { margin: 0; color: var(--muted); font-size: var(--text-xs); }
 .blocked-hosts-status { margin: 0; font-size: var(--text-sm); }
 .blocked-hosts-status.failed { color: var(--red); }
 .overview-card-menu { position: relative; flex: 0 0 auto; }

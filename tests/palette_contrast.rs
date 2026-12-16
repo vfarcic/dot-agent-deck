@@ -387,8 +387,6 @@ fn contrast_003_trust_prompt_labels_and_values_are_legible_on_light_and_dark_ter
         description: Some(format!("The {name} of the team")),
         prompt_template: Some(prompt.to_string()),
         clear: false,
-        network: Vec::new(),
-        env_passthrough: Vec::new(),
     };
     let team = OrchestrationConfig {
         default: false,

@@ -196,7 +196,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["openai_key_secret", false, undefined, "The Kubernetes Secret holding the OpenAI API key for Codex and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to OpenAI; the agent itself never holds it."],
   ["git_token_secret", false, undefined, "The Kubernetes Secret holding a git token for every agent's git and gh, as namespace/secret. It holds two keys: basic, the value git sends (base64 of x-access-token:<token> for GitHub), and token, the token itself for gh. Substrate's gateway adds them to the agent's requests; the agent itself never holds them."],
   ["git_hosts", false, "github.com", "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."],
-  ["network.allow", false, undefined, "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label). A role adds its own with network = [...] in .dot-agent-deck.toml."],
+  ["network.allow", false, undefined, "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."],
   ["network.defaults", false, "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."],
   ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
@@ -401,7 +401,7 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
  * `tests/fixtures/substrate-network-words.json`, which holds them.
  */
 export const FIXTURE_NETWORK_WORDS = {
-  full: "the agent's network names 257 hosts, more than the 256 Substrate takes in one policy; shorten network.allow or the role's network",
+  full: "the agent's network names 257 hosts, more than the 256 Substrate takes in one policy; shorten network.allow",
   stillAllowing: "docs.rs is still being allowed for agent 2: it is starting, or another change to its network is being written, and the allow goes on once that is done.",
   deckMissed: "docs.example.com was added to the deck's network, but these running agents were not updated, and their cards say so: 2: the agent's network was not updated: tcp connect error: Connection refused (os error 111)",
   note: "The deck's network changed (change 1) and this agent's network was not updated (the agent's network was not updated: tcp connect error: Connection refused (os error 111)). The deck tries again when a site is next allowed on the deck, when another agent starts and when this agent restarts; allow a host for this agent to reach it now.",

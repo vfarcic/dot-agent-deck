@@ -14,7 +14,7 @@ DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate 
 
 The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies the next time an agent starts, a restarted role included. A role restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
 
-Nothing else from the deck's machine is sent along: an agent in Substrate, an orchestration role included, does not get your environment variables unless its role names them ([Give a role an environment variable](#give-a-role-an-environment-variable)).
+Nothing else from the deck's machine is sent along: an agent in Substrate, an orchestration role included, does not get your environment variables. To give a role one that is not a secret, such as a log level, write it into the role's `command` in `.dot-agent-deck.toml`, as in `RUST_LOG=debug claude`.
 
 The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
 
@@ -65,25 +65,6 @@ The settings name Secrets; none holds a key, so every client shows them as plain
 
 A key or token of a known kind (`sk-ant-`, `ghp_`) is refused as a setting's value.
 
-## Give a role an environment variable
-
-An agent in Substrate starts with the variables the deck and the sandbox set for it, and none of yours. To give an orchestration role one of yours, such as a log level or a region, name it in the role's `env_passthrough` in `.dot-agent-deck.toml`:
-
-```toml
-[[orchestrations.roles]]
-name = "coder"
-command = "claude"
-env_passthrough = ["RUST_LOG", "AWS_REGION"]
-```
-
-List names, not values: the agent gets the value the variable has where the deck's daemon runs, and nothing for one that is not set there. Restart the daemon after changing a value. Adding or removing a name asks for the orchestration's [approval](project-trust.md) again, in the desktop app and the TUI alike, and reaches a running role when it restarts. The **New agent** form has no such setting, so an agent started from it gets none of your variables.
-
-Do not pass a credential this way: the sandbox, and every snapshot of it, would hold the value. The deck refuses a name that reads like one (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `OTEL_EXPORTER_OTLP_HEADERS`) or that it sets itself (`ANTHROPIC_API_KEY`, `PATH`) when it loads the file, and refuses to start the role when a value looks like a key, a token or an address with a password. A restart is refused for the same reason, and the running agent is left as it is. It cannot recognise every secret, so check what you name. For a model key or a git token, name its Secret instead ([Put a key in the cluster](#put-a-key-in-the-cluster)).
-
-The deck also refuses, whatever its value, a name that can make programs run other code, such as `LD_PRELOAD`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH` and every `GIT_*` except the commit identity. If an agent needs one of these, write it into the role's `command`, as in `NODE_OPTIONS=--max-old-space-size=8192 claude`.
-
-A role that runs on the deck's machine is not affected: it gets the daemon's environment, as before.
-
 ## Subscriptions and cloud identities
 
 - **A Claude subscription: Claude Code only.** Run `claude setup-token` on your machine and put the token in a Secret ([Put a key in the cluster](#put-a-key-in-the-cluster)). Then run `dot-agent-deck substrate set claude_sign_in subscription` and `dot-agent-deck substrate set claude_token_secret <namespace/secret/key>`. With no token Secret named, Claude Code starts without a credential and the connection check fails. A token sent this way has not been tested with Anthropic: if Claude Code shows `Please run /login`, it was refused, so check the Secret or go back to `api_key`.
@@ -98,7 +79,6 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 - the git hosts in `git_hosts`;
 - common package registries: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `ghcr.io` and `deb.debian.org`;
 - the hosts in the deck's `network.allow` setting;
-- for an orchestration role, the hosts in its `network` list;
 - the hosts allowed for that agent from its card.
 
 `dot-agent-deck substrate show` prints the deck's part of the list as `every agent may reach: …`.
@@ -112,15 +92,6 @@ Changing either setting reaches the agents already running as well as new ones, 
 
 An agent's list holds at most 256 entries. An entry is one host, or one wildcard such as `*.example.org`, which covers many hosts but counts once. An agent whose list would be longer does not start, and the deck says how long the list is.
 
-To give one orchestration role more, add `network` to the role in `.dot-agent-deck.toml`. Changing it asks for the orchestration's [approval](project-trust.md) again:
-
-```toml
-[[orchestrations.roles]]
-name = "coder"
-command = "claude"
-network = ["docs.rs", "*.crates.io"]
-```
-
 ## When an agent is blocked
 
 When an agent looks up a site it may not reach, its card says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
@@ -132,13 +103,13 @@ Allow a site in either client, from the CLI or by voice:
 - **Voice:** say "allow the blocked site", naming the agent when more than one agent on the dashboard has blocked sites, or when the dashboard's filter hides it ([Voice Control](desktop/voice.md)). With an agent's list open, it means that agent. When the agent has one blocked site it is allowed for that agent; with several, the list opens so you can choose, because site names are easy to mishear. When its card says `Network not updated` and no site is blocked, the list opens to say why. Allowing a site for the whole deck is a press of its button, not a voice command.
 - **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --deck` for the deck.
 
-**Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included. To allow a site for an orchestration role every time it starts, add it to the role's `network` (above); the list says so too.
+**Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included.
 
 When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list, the CLI and voice say why, such as the agent's list being full or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
 
 A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
 
-A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it, and sites allowed for that agent or on the deck stay allowed. When a site allowed on the deck no longer fits in its list, the role restarts without it and its card says `Network not updated`.
+Sites allowed for an agent stay allowed when its orchestration role restarts, a `clear = true` worker started over included. When a site allowed on the deck no longer fits in its list, the role restarts without it and its card says `Network not updated`.
 
 Allowing needs a daemon from this release. An older one refuses with "This deck's daemon cannot allow hosts", followed by how to restart it on the current version.
 
