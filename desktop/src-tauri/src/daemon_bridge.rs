@@ -6813,17 +6813,6 @@ mod tests {
         let pending = crate::wire_stop_message(Ok(WireStopOutcome::AcceptedNotConfirmed)).unwrap();
         assert!(!pending.contains("stopped"), "{pending}");
         assert!(pending.contains("still shutting down"), "{pending}");
-        // PRD #2662 M5b: each agent whose work the stop lost is named.
-        let lost = vec!["coder: its work since 14:02 was lost (it is late)".to_string()];
-        for (confirmed, how) in [(true, "Daemon stopped gracefully."), (false, &*pending)] {
-            let lost = lost.clone();
-            assert_eq!(
-                crate::wire_stop_message(Ok(WireStopOutcome::LostWork { confirmed, lost })),
-                Ok(format!(
-                    "{how} coder: its work since 14:02 was lost (it is late)."
-                ))
-            );
-        }
         let refusal = |reason, agent_ids: Vec<&str>| {
             StopError::Refused(Box::new(StopDaemonRefusal {
                 reason,
@@ -7169,18 +7158,13 @@ mod tests {
             "deck-ffffffffffffffff",
             &remote_agent,
             &incarnation,
-            crate::StopHow::default(),
+            false,
         )
         .await;
         let after_unknown = (live_ids(&local), live_ids(&remote));
-        let stopped = crate::stop_agent_action(
-            &state,
-            &remote_wire,
-            &remote_agent,
-            &incarnation,
-            crate::StopHow::default(),
-        )
-        .await;
+        let stopped =
+            crate::stop_agent_action(&state, &remote_wire, &remote_agent, &incarnation, false)
+                .await;
         let on_local = live_ids(&local);
         let on_remote = live_ids(&remote);
         local.shutdown();
@@ -7250,21 +7234,11 @@ mod tests {
             },
         ];
 
-        let (unknown_scope, unknown) = crate::stop_orchestration_action(
-            &state,
-            "deck-ffffffffffffffff",
-            &roles,
-            crate::StopHow::default(),
-        )
-        .await;
+        let (unknown_scope, unknown) =
+            crate::stop_orchestration_action(&state, "deck-ffffffffffffffff", &roles, false).await;
         let after_unknown = live_ids(&remote).len();
-        let (scope, closed) = crate::stop_orchestration_action(
-            &state,
-            &remote_wire,
-            &roles,
-            crate::StopHow::default(),
-        )
-        .await;
+        let (scope, closed) =
+            crate::stop_orchestration_action(&state, &remote_wire, &roles, false).await;
         let on_local = live_ids(&local);
         let on_remote = live_ids(&remote);
         local.shutdown();
@@ -9056,15 +9030,9 @@ start = true
         assert_eq!(before.agents.len(), 3);
         assert!(before.ended_roles.is_empty());
         let wire = deck_wire_id(&local.endpoint);
-        crate::stop_agent_action(
-            &state,
-            &wire,
-            &first,
-            &local.incarnation(),
-            crate::StopHow::default(),
-        )
-        .await
-        .expect("desktop stop succeeds for the selected instance");
+        crate::stop_agent_action(&state, &wire, &first, &local.incarnation(), false)
+            .await
+            .expect("desktop stop succeeds for the selected instance");
         let after = snapshot_of(&local.endpoint, &state.daemon).await;
         assert_eq!(after.connection.status, ConnectionStatus::Connected);
         let ids: Vec<_> = after.agents.iter().map(|agent| agent.id.as_str()).collect();

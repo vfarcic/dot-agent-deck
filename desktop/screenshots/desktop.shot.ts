@@ -1919,17 +1919,6 @@ desktopScenario("substrate-settings", async (page) => {
   await expect(panel.getByTestId("substrate-row-control_api")).toContainText("installed");
 });
 
-desktopScenario("substrate-import-memory", async (page) => {
-  const panel = await openSubstrateSettings(page);
-  const row = panel.getByTestId("substrate-row-checkout.import_memory");
-  await row.scrollIntoViewIfNeeded();
-  await expect(row).toContainText("2Gi");
-  await panel.getByRole("button", { name: "Edit checkout.import_memory", exact: true }).click();
-  await expect(row.getByTestId("substrate-description")).toContainText("counted together on the deck's machine");
-  await row.scrollIntoViewIfNeeded();
-  await expect(row).toBeInViewport();
-});
-
 desktopScenario("substrate-edit", async (page) => {
   const panel = await openSubstrateSettings(page);
   await panel.getByRole("button", { name: "Edit image", exact: true }).click();
@@ -2176,73 +2165,14 @@ async function blockedList(page: Page, query = ""): Promise<Locator> {
   return dialog;
 }
 
-// PRD #2662 M5b — the same team (`substrate-team=work`) after the coder's work
-// was saved and the reviewer's could not be.
-async function savedWorkTeam(page: Page): Promise<void> {
-  await overview(page, "docs", "&substrate-team=work");
-  await expect(page.locator(".overview-row")).toHaveCount(3);
-  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-work-line")).toHaveText("Work saved 2m ago");
-}
-
-desktopScenario("substrate-work", async (page) => {
-  await savedWorkTeam(page);
-  await expect(page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-work-line")).toContainText("Work not saved:");
-});
-
-desktopScenario("substrate-work-cards", async (page) => {
-  await savedWorkTeam(page);
-  await page.getByTestId("overview-mode-cards").click();
-  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
-  const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
-  await expect(card.getByTestId("agent-card-work-line")).toHaveText("Work saved 2m ago");
-});
-
-desktopScenario("substrate-work-pane", async (page) => {
-  await useDomTerminal(page);
-  await savedWorkTeam(page);
-  await page.getByRole("row", { name: "Open coder" }).click({ position: { x: 4, y: 4 } });
-  const pane = page.getByTestId("agent-pane-overlay");
-  await expect(pane.getByTestId("work-line-2")).toHaveText("Work saved 2m ago");
-  await expect(pane.locator(".xterm-rows")).toContainText("Implementing the checkout retry");
-});
-
-// Closing the reviewer, whose work did not come back: the close asks again.
-desktopScenario("substrate-close-unsaved", async (page) => {
-  await savedWorkTeam(page);
+// Closing an agent in Substrate: the question says what the close deletes and
+// offers no worktree to keep.
+desktopScenario("substrate-close", async (page) => {
+  await substrateTeamTable(page, "reconnecting");
   await page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-stop-agent").click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Close agent" }).click();
   const dialog = page.getByRole("alertdialog");
-  await expect(dialog.getByRole("button", { name: "Stop anyway" })).toBeVisible();
-  await expect(dialog).toContainText("stopping it now loses all of it");
-});
-
-// Closing the whole team when the reviewer's work did not come back and the
-// orchestrator's stop fails for another reason (audit AQ-5): the close asks
-// about the reviewer's work, and the error line names the other failure while
-// the question is open.
-desktopScenario("substrate-close-unsaved-mixed", async (page) => {
-  await overview(page, "docs", "&substrate-team=work&close-fails=orchestrator");
-  await expect(page.locator(".overview-row")).toHaveCount(3);
-  await page.getByTestId("overview-close-orchestration").click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Close all 3 roles" }).click();
-  const dialog = page.getByRole("alertdialog");
-  await expect(dialog.getByRole("button", { name: "Stop anyway" })).toBeVisible();
-  await expect(dialog).toContainText("stopping it now loses all of it");
-  await expect(page.getByText(/could not confirm stop for 1 of 3 role\(s\): orchestrator/)).toBeVisible();
-});
-
-// The same from the Cards view, closing the two workers at once: the coder is
-// closed, and the results ask about the reviewer.
-desktopScenario("substrate-close-unsaved-cards", async (page) => {
-  await savedWorkTeam(page);
-  await page.getByTestId("overview-mode-cards").click();
-  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
-  for (const role of ["coder", "reviewer"]) await page.getByRole("checkbox", { name: `Select ${role}` }).click();
-  await page.getByTestId("agent-cards-selection-bar").getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByTestId("agent-cards-batch-confirm").getByRole("button", { name: "Send", exact: true }).click();
-  const results = page.getByTestId("agent-cards-batch-results");
-  await expect(results.getByRole("button", { name: "Stop anyway" })).toBeVisible();
-  await expect(results).toContainText("stopping it now loses all of it");
+  await expect(dialog).toContainText("The agent's sandbox and everything in it will be deleted.");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
 });
 
 // The entry point in the Table view: the coder's row names a blocked site.

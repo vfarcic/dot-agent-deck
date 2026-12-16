@@ -783,7 +783,6 @@ mod tests {
                     pane_id: Some(format!("pane-{i}")),
                     cwd: None,
                     comes_back: None,
-                    lost_work: None,
                 })
                 .collect(),
             roles: Vec::new(),

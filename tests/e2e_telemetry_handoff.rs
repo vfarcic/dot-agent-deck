@@ -102,7 +102,6 @@ fn stop(deck: &TuiDeck, pane: &inbox::Pane) {
         &AttachRequest::StopAgent {
             id: pane.agent.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();

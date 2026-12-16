@@ -2517,7 +2517,6 @@ mod tests {
                     pane_id: Some("p1".into()),
                     cwd: None,
                     comes_back: None,
-                    lost_work: None,
                 }],
                 roles: vec![],
             };

@@ -1453,60 +1453,6 @@ pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 /// true of the build: [`AttachResponse::for_deck`] adds it.
 pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
 
-/// Capability string for PRD #2662 M5b's work: the daemon brings back the
-/// work of an agent in Substrate, fills
-/// [`crate::agent_pty::PlacementView::work_saved_at`], answers
-/// [`AttachRequest::FetchAgentWork`], and reads `StopAgent.discard_work` and
-/// `ListDirectories.project`. A client sends each only to a daemon whose
-/// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only.
-pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
-
-/// PRD #2662 M5b: how a stop refused because the agent's last work did not
-/// come back starts ([`AttachRequest::StopAgent`]); the sentence after it
-/// says what the stop would lose. A client that knows it asks whether to stop
-/// anyway ([`unsaved_work_in`]); an older one shows the whole text.
-pub const STOP_ERR_UNSAVED_WORK: &str = "unsaved-work: ";
-
-/// What a stop refused with [`STOP_ERR_UNSAVED_WORK`] would lose; `None` for
-/// any other error.
-pub fn unsaved_work_in(error: &str) -> Option<&str> {
-    error
-        .split_once(STOP_ERR_UNSAVED_WORK)
-        .map(|(_, lost)| lost)
-}
-
-/// PRD #2662 M5b: [`AttachRequest::FetchAgentWork`]'s answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentWork {
-    /// The repository on the deck's machine the work is kept in.
-    pub repo: String,
-    /// What each ref of the agent's starts with; `None` until any of its
-    /// work came back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-    /// The refs, the agent's branches and what it had not committed.
-    #[serde(default)]
-    pub refs: Vec<AgentWorkRef>,
-    /// When the newest of it was asked for, in Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub saved_at: Option<u64>,
-    /// Why the latest return failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// What stopping the agent now would lose, as a sentence; `None` when
-    /// that is nothing the deck knows of.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lost: Option<String>,
-}
-
-/// One ref of [`AgentWork`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentWorkRef {
-    /// Its full name.
-    pub name: String,
-    pub commit: String,
-}
-
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1757,10 +1703,9 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated. PRD #2662 M5b's [`CAP_SUBSTRATE_WORK`] is on the
-/// Unix list only: the remote backend is `cfg(unix)`. Issue #929's
-/// [`CAP_ON_DEMAND_ORCHESTRATION`] is on both lists: the delegate path that
-/// starts an instance is not `#[cfg]`-gated.
+/// arms is `#[cfg]`-gated. Issue #929's [`CAP_ON_DEMAND_ORCHESTRATION`] is on
+/// both lists: the delegate path that starts an instance is not
+/// `#[cfg]`-gated.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1815,7 +1760,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
     CAP_VIEWER_SHOWN,
-    CAP_SUBSTRATE_WORK,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
 #[cfg(not(unix))]
@@ -2923,17 +2867,6 @@ pub enum AttachRequest {
         /// `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_worktree: bool,
-        /// PRD #2662 M5b: stop the agent although its last work did not come
-        /// back, which the person was told. Without it, the stop of an agent
-        /// in Substrate waits for its work to come back (at most 30 seconds)
-        /// and is refused with [`STOP_ERR_UNSAVED_WORK`] when it does not.
-        ///
-        /// **Withheld unless the daemon advertises [`CAP_SUBSTRATE_WORK`]**:
-        /// the refusal it answers comes from no other daemon. No
-        /// [`PROTOCOL_VERSION`] bump: an additive optional field, omitted
-        /// when `false`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        discard_work: bool,
     },
     /// PRD #1589: close dispatched units, one agent, or one orchestration
     /// instance — the `dot-agent-deck close` verb.
@@ -3848,7 +3781,7 @@ pub enum AttachRequest {
         filter: Option<String>,
         /// PRD #2662 M5b: say what an agent started in Substrate for the
         /// directory gets of it ([`crate::directory_listing::DirectoryListing::project`]).
-        /// **Sent only to a daemon advertising [`CAP_SUBSTRATE_WORK`]**, and
+        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**, and
         /// omitted when `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         project: bool,
@@ -4218,17 +4151,6 @@ pub enum AttachRequest {
         host: String,
         scope: AllowScope,
     },
-    /// PRD #2662 M5b: where the work of agent `id` (an agent id or a pane id)
-    /// is kept, on [`AttachResponse::agent_work`]. With `fetch`, bring it back
-    /// first, waking the agent if it sleeps; a return that fails is in the
-    /// answer's `error`, beside what was kept before. A person's read: an
-    /// agent caller is refused by PRD #1886's gate. **Withheld unless the
-    /// daemon advertises [`CAP_SUBSTRATE_WORK`].**
-    FetchAgentWork {
-        id: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        fetch: bool,
-    },
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
     /// [`AttachResponse::substrate_test`]. It changes no setting and starts
@@ -4473,11 +4395,6 @@ pub struct RestartAgent {
     /// Additive and optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comes_back: Option<crate::interrupted_work::ComesBack>,
-    /// PRD #2662 M5b, in [`RestartDaemonReply::Accepted`]: what the restart
-    /// loses of this agent's work, since it did not come back in time
-    /// ([`save_work_before_exit`]). Display only. Additive and optional.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lost_work: Option<String>,
 }
 
 impl RestartStopSet {
@@ -5592,15 +5509,6 @@ pub struct AttachResponse {
     /// Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substrate_test: Option<crate::substrate::check::SubstrateTestReport>,
-    /// PRD #2662 M5b: the answer to [`AttachRequest::FetchAgentWork`].
-    /// Additive and optional; the request is capability-gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_work: Option<AgentWork>,
-    /// PRD #2662 M5b, on an accepted [`AttachRequest::StopDaemon`]: each
-    /// agent whose work did not come back in time ([`save_work_before_exit`]),
-    /// as `<its name>: <what is lost>`. Additive and optional.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lost_work: Option<Vec<String>>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -8050,27 +7958,6 @@ async fn handle_restart_daemon(
         return answer_without_accepting(stream, restart, guard, Some(admission), &resp).await;
     }
 
-    // PRD #2662 M5b: what the agents in Substrate did goes to their projects
-    // before their sandboxes go.
-    let mut lost = save_work_before_exit(registry).await;
-    for agent in &mut at_stake.agents {
-        agent.lost_work = lost.remove(&agent.id).map(|work| work.lost);
-    }
-    // An agent whose process ended is not at stake, and its sandbox goes
-    // with the restart all the same (Qodo, PR #2732).
-    let mut ended: Vec<_> = lost.into_iter().collect();
-    ended.sort_by(|a, b| a.0.cmp(&b.0));
-    at_stake
-        .agents
-        .extend(ended.into_iter().map(|(id, work)| RestartAgent {
-            id,
-            label: work.label,
-            pane_id: work.pane_id,
-            cwd: work.cwd,
-            comes_back: None,
-            lost_work: Some(work.lost),
-        }));
-
     #[cfg(test)]
     restart
         .checkpoint(crate::daemon_restart::RestartPause::BeforeAccepting)
@@ -8280,145 +8167,6 @@ fn launch_of(
     })
 }
 
-/// PRD #2662 M5b: what stopping agent `id` now would lose, once its work had
-/// its chance to come back; `None` when that is nothing, and at once for an
-/// agent that runs on the deck's machine.
-pub(crate) async fn unsaved_work_of(registry: &AgentPtyRegistry, id: &str) -> Option<String> {
-    #[cfg(unix)]
-    {
-        registry.remote_launch_of(id)?.unsaved_work().await
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (registry, id);
-        None
-    }
-}
-
-/// PRD #2662 M5b: what the daemon's stop or restart loses of one agent's
-/// work ([`save_work_before_exit`]), with what names the agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LostWork {
-    /// Its display name, else its id.
-    pub label: String,
-    pub pane_id: Option<String>,
-    pub cwd: Option<String>,
-    pub lost: String,
-}
-
-/// PRD #2662 M5b: the last save before the daemon stops or restarts, of every
-/// agent in Substrate at once and at most [`FINAL_SAVE_LIMIT`]: what is lost of
-/// the ones whose work did not come back, by agent id. It holds no stop up.
-/// An agent whose process ended is asked too (Qodo, PR #2732): one whose last
-/// save failed still holds its sandbox, and the names in the answer are read
-/// with the agents, not from a list that leaves it out.
-///
-/// [`FINAL_SAVE_LIMIT`]: crate::daemon_restart::FINAL_SAVE_LIMIT
-pub(crate) async fn save_work_before_exit(
-    registry: &AgentPtyRegistry,
-) -> std::collections::HashMap<String, LostWork> {
-    #[cfg(unix)]
-    {
-        let mut saving = tokio::task::JoinSet::new();
-        for agent in registry.remote_agents() {
-            saving.spawn(async move {
-                let limit = crate::daemon_restart::FINAL_SAVE_LIMIT;
-                let lost = agent.launch.lost_with_the_deck(limit).await?;
-                Some((
-                    agent.id,
-                    LostWork {
-                        label: agent.label,
-                        pane_id: agent.pane_id,
-                        cwd: agent.cwd,
-                        lost,
-                    },
-                ))
-            });
-        }
-        let lost: std::collections::HashMap<_, _> =
-            saving.join_all().await.into_iter().flatten().collect();
-        for (agent_id, work) in &lost {
-            warn!(
-                agent_id,
-                lost = work.lost,
-                "the daemon stops without this agent's work"
-            );
-        }
-        lost
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = registry;
-        Default::default()
-    }
-}
-
-/// PRD #2662 M5b (review R23-5, R24-5): `save`, the agents' last save before
-/// a stop, unless `restart` already committed, which refuses the stop anyway:
-/// then `None`, and nothing is saved.
-async fn save_unless_restarting<F, Fut, T>(
-    restart: &crate::daemon_restart::RestartControl,
-    save: F,
-) -> Option<T>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = T>,
-{
-    if restart.restart_committed() {
-        return None;
-    }
-    Some(save().await)
-}
-
-/// PRD #2662 M5b: [`AttachRequest::FetchAgentWork`]'s handling.
-async fn fetch_agent_work(registry: &AgentPtyRegistry, id: &str, fetch: bool) -> AttachResponse {
-    #[cfg(unix)]
-    {
-        let Some(launch) = launch_of(registry, id) else {
-            return AttachResponse::err(format!("agent {id} does not run in Substrate"));
-        };
-        if launch.work().is_none() {
-            return AttachResponse::err(format!(
-                "agent {id} was not started in a git repository, so it has no work to bring back"
-            ));
-        }
-        // A return that is late goes on, and its error says it is late.
-        let limit = crate::agent_link::remote_pty::STOP_LIMIT;
-        let (failed, lost) = if fetch {
-            match launch.save_work_or_say_lost(limit).await {
-                Ok(()) => (None, None),
-                Err((why, lost)) => (Some(why), lost),
-            }
-        } else {
-            (None, None)
-        };
-        let work = launch.work().unwrap_or_default();
-        AttachResponse {
-            agent_work: Some(AgentWork {
-                repo: work.repo.display().to_string(),
-                prefix: work.prefix,
-                refs: work
-                    .refs
-                    .into_iter()
-                    .map(|kept| AgentWorkRef {
-                        name: kept.name,
-                        commit: kept.commit,
-                    })
-                    .collect(),
-                saved_at: work.saved_at,
-                error: failed.or(work.error),
-                lost,
-            }),
-            ..AttachResponse::ok()
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (registry, id, fetch);
-        AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER)
-    }
-}
-
 /// The whole of [`AttachRequest::StopAgent`] for agent `id`: its pane-scoped
 /// cleanup, the stop itself and the dispatched-worktree cleanup or keep. PRD
 /// #2374: shared with an agent card's close, so a card's close is the same
@@ -8428,7 +8176,6 @@ async fn fetch_agent_work(registry: &AgentPtyRegistry, id: &str, fetch: bool) ->
 pub(crate) async fn stop_agent_request(
     id: &str,
     keep_worktree: bool,
-    discard_work: bool,
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
@@ -8438,11 +8185,6 @@ pub(crate) async fn stop_agent_request(
     Option<crate::agent_pty::PaneCleanupHold>,
 ) {
     let id = id.to_string();
-    // PRD #2662 M5b: an agent in Substrate leaves its work in the deck's
-    // repository before its sandbox goes, and before anything below is held.
-    if !discard_work && let Some(lost) = unsaved_work_of(registry, &id).await {
-        return (Err(format!("{STOP_ERR_UNSAVED_WORK}{lost}")), None);
-    }
     // PRD #93 round-5: capture the agent's `pane_id_env` BEFORE
     // close_agent removes the registry entry, so we can clean up
     // the daemon's per-pane role-map entries after a successful
@@ -9387,31 +9129,6 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
-            // PRD #2662 M5b: what the agents in Substrate did goes to their
-            // projects before their sandboxes go. Before the stop is claimed,
-            // so a restart that commits meanwhile still wins.
-            let Some(lost) =
-                save_unless_restarting(&restart, || save_work_before_exit(&registry)).await
-            else {
-                warn!("StopDaemon refused: the daemon already committed to a restart");
-                let resp = AttachResponse::err(
-                    crate::daemon_restart::STOP_REFUSED_RESTART_COMMITTED.to_string(),
-                );
-                drop(admission);
-                write_resp(&mut stream, &resp).await?;
-                return Ok(());
-            };
-            let mut accepted = AttachResponse::ok();
-            if !lost.is_empty() {
-                // Named as the save read them (Qodo, PR #2732): an agent
-                // whose process ended is on no list of live ones.
-                let mut named: Vec<String> = lost
-                    .values()
-                    .map(|work| format!("{}: {}", work.label, work.lost))
-                    .collect();
-                named.sort();
-                accepted.lost_work = Some(named);
-            }
             info!(
                 force,
                 agent_count = agent_ids.len(),
@@ -9451,7 +9168,7 @@ async fn handle_connection(
             };
             // A failed write returns here and drops `claim` and `admission`,
             // withdrawing both.
-            write_resp(&mut stream, &accepted).await?;
+            write_resp(&mut stream, &AttachResponse::ok()).await?;
             claim.confirm("stop-daemon");
             if let Some(admission) = admission {
                 admission.keep();
@@ -10373,15 +10090,10 @@ async fn handle_connection(
                 }
             }
         }
-        AttachRequest::StopAgent {
-            id,
-            keep_worktree,
-            discard_work,
-        } => {
+        AttachRequest::StopAgent { id, keep_worktree } => {
             let (outcome, pane_cleanup_hold) = stop_agent_request(
                 &id,
                 keep_worktree,
-                discard_work,
                 &registry,
                 &state,
                 &event_tx,
@@ -10973,7 +10685,6 @@ async fn handle_connection(
                     let (outcome, hold) = stop_agent_request(
                         &id,
                         keep,
-                        false,
                         &registry,
                         &state,
                         &event_tx,
@@ -11045,11 +10756,6 @@ async fn handle_connection(
             let resp = allow_substrate_host(&registry, id, host, scope).await;
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::FetchAgentWork { id, fetch } => {
-            // PRD #1886: an agent caller never reaches this arm.
-            let resp = fetch_agent_work(&registry, &id, fetch).await;
-            write_resp(&mut stream, &resp).await?
-        }
         AttachRequest::TestSubstrateConnection => {
             let resp = match test_substrate_connection(registry.deck_kind()).await {
                 Ok(report) => AttachResponse {
@@ -11107,7 +10813,6 @@ async fn handle_connection(
                         let (outcome, hold) = stop_agent_request(
                             &id,
                             keep,
-                            false,
                             &registry,
                             &state,
                             &event_tx,
@@ -18216,53 +17921,23 @@ mod tests {
         assert!(resp.ok);
     }
 
-    /// PRD #2662 M5b: what the work verbs add is omitted from the wire when
-    /// unset, so a request or an answer without them is byte for byte what an
-    /// older build reads and writes, and one without them decodes as unset.
+    /// PRD #2662 M5b: what a listing says of a project is omitted from the
+    /// wire unless asked, so a request or an answer without it is byte for
+    /// byte what an older build reads and writes.
     #[test]
-    fn the_work_fields_are_omitted_when_unset() {
-        let wire = |request: AttachRequest| serde_json::to_value(request).unwrap();
-        let stop = |discard_work| AttachRequest::StopAgent {
-            id: "a1".into(),
-            keep_worktree: false,
-            discard_work,
-        };
-        assert_eq!(
-            wire(stop(false)),
-            serde_json::json!({"op": "stop-agent", "id": "a1"})
-        );
-        assert_eq!(
-            wire(stop(true)),
-            serde_json::json!({"op": "stop-agent", "id": "a1", "discard_work": true})
-        );
-        let fetch = |fetch| AttachRequest::FetchAgentWork {
-            id: "p1".into(),
-            fetch,
-        };
-        assert_eq!(
-            wire(fetch(false)),
-            serde_json::json!({"op": "fetch-agent-work", "id": "p1"})
-        );
-        assert_eq!(
-            wire(fetch(true)),
-            serde_json::json!({"op": "fetch-agent-work", "id": "p1", "fetch": true})
-        );
+    fn the_project_question_is_omitted_when_unset() {
         let mut listing = plain_listing_request(Some("/srv"));
         if let AttachRequest::ListDirectories { project, .. } = &mut listing {
             *project = true;
         }
         assert_eq!(
-            wire(listing),
+            serde_json::to_value(listing).unwrap(),
             serde_json::json!({"op": "list-directories", "path": "/srv", "project": true})
         );
-        let answer = serde_json::to_value(AttachResponse::ok()).unwrap();
-        assert!(answer.get("agent_work").is_none(), "{answer}");
         let old = serde_json::json!({"path": "/srv", "parent": "/", "entries": []});
         let old: crate::directory_listing::DirectoryListing = serde_json::from_value(old).unwrap();
         assert_eq!(old.project, None);
         assert!(serde_json::to_value(&old).unwrap().get("project").is_none());
-        #[cfg(unix)]
-        assert!(DAEMON_CAPABILITIES.contains(&CAP_SUBSTRATE_WORK));
     }
 
     /// Issue #1958 (U1): `keep_worktree` is omitted from the wire when
@@ -18273,14 +17948,12 @@ mod tests {
         let plain = serde_json::to_value(AttachRequest::StopAgent {
             id: "a1".into(),
             keep_worktree: false,
-            discard_work: false,
         })
         .unwrap();
         assert_eq!(plain, serde_json::json!({"op": "stop-agent", "id": "a1"}));
         let keep = serde_json::to_value(AttachRequest::StopAgent {
             id: "a1".into(),
             keep_worktree: true,
-            discard_work: false,
         })
         .unwrap();
         assert_eq!(
@@ -18292,7 +17965,6 @@ mod tests {
             old,
             AttachRequest::StopAgent {
                 keep_worktree: false,
-                discard_work: false,
                 ..
             }
         ));
@@ -21282,38 +20954,6 @@ mod tests {
         stall.extend_from_slice(&1024u32.to_be_bytes());
         stall.extend_from_slice(b"{\"op\":");
         a_stalled_follow_on_releases_its_slot(&stall).await;
-    }
-
-    /// Scenario: The daemon is asked to stop after it already committed to a restart. It refuses without spending its agents' last save on a stop it would refuse anyway; asked before any restart commits, it saves first.
-    #[tokio::test]
-    async fn stop_daemon_refuses_a_committed_restart_before_it_saves_the_agents_work() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let control = crate::daemon_restart::RestartControl::default();
-        let saves = AtomicUsize::new(0);
-        let save = || async {
-            saves.fetch_add(1, Ordering::SeqCst);
-            std::collections::HashMap::<String, super::LostWork>::new()
-        };
-        assert!(
-            super::save_unless_restarting(&control, save)
-                .await
-                .is_some()
-        );
-        assert_eq!(saves.load(Ordering::SeqCst), 1, "a stop saves first");
-
-        assert!(control.mark_accepted(Some(std::path::PathBuf::from("/x/dot-agent-deck"))));
-        let _ = control.take_successor_plan();
-        assert!(control.restart_committed());
-        assert!(
-            super::save_unless_restarting(&control, save)
-                .await
-                .is_none()
-        );
-        assert_eq!(
-            saves.load(Ordering::SeqCst),
-            1,
-            "no save for a refused stop"
-        );
     }
 }
 

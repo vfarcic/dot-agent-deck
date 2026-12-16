@@ -336,12 +336,6 @@ pub fn describe_stop_set(set: &RestartStopSet) -> String {
                 "    {}\n",
                 crate::interrupted_work::forecast_line(&label, agent.comes_back.as_ref())
             ));
-            if let Some(lost) = &agent.lost_work {
-                text.push_str(&format!(
-                    "      {}\n",
-                    display_line(lost, REMOTE_PATH_MAX_BYTES)
-                ));
-            }
         }
     }
     if !set.roles.is_empty() {
@@ -1695,8 +1689,6 @@ impl WireDaemonPort {
             // which runs no upgrade.
             Ok(StopOutcome::NoDaemonRunning | StopOutcome::Stopped { .. })
             | Ok(StopOutcome::ForceKilled { .. } | StopOutcome::Requested) => {}
-            // Nor does a daemon too old to be asked to restart save any work.
-            Ok(StopOutcome::LostWork { .. }) => {}
             Err(
                 refusal @ (StopError::LiveAgents { .. } | StopError::LiveOrchestrations { .. }),
             ) => {
@@ -1896,7 +1888,6 @@ mod tests {
                 pane_id: Some(format!("pane-{agent}")),
                 cwd: Some("/work".into()),
                 comes_back: None,
-                lost_work: None,
             }],
             roles: vec![OrchestrationRoleRecord {
                 pane_id: format!("pane-{agent}"),
@@ -4457,27 +4448,6 @@ mod tests {
             "{summary}"
         );
         assert_inert(&summary);
-    }
-
-    /// Scenario: An upgrade restarts a daemon whose agent in Substrate could not bring its last work back. The summary names that agent with what it lost, on one line and with nothing a terminal would act on; an agent that lost nothing has no such line.
-    #[spec::spec("substrate/work/006")]
-    #[test]
-    fn work_006_an_upgrade_says_whose_work_it_lost() {
-        let mut stopped = live("coder");
-        assert!(!describe_stop_set(&stopped).contains("lost"));
-        stopped.agents[0].lost_work = Some("its work was lost (\u{1b}[31mlate\nreally)".into());
-        let shown = describe_stop_set(&stopped);
-        let mut lines = shown.lines().skip_while(|line| !line.contains("coder"));
-        lines.next();
-        let lost = lines.next().unwrap();
-        assert!(
-            lost.trim_start().starts_with("its work was lost ("),
-            "{shown}"
-        );
-        assert!(
-            lost.ends_with("really)") && !shown.contains('\u{1b}'),
-            "{shown}"
-        );
     }
 
     /// Scenario: remote-reported versions and a refusal message carrying

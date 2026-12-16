@@ -17,8 +17,7 @@ use crate::event::AgentType;
 use crate::focus_report::FocusReporter;
 use crate::hyperlink::{HyperlinkMap, Osc8Filter, Osc8Segment};
 use crate::pane::{
-    AgentSpawnOptions, BoundPane, CloseHow, PaneController, PaneDirection, PaneError, PaneInfo,
-    RenameOutcome,
+    AgentSpawnOptions, BoundPane, PaneController, PaneDirection, PaneError, PaneInfo, RenameOutcome,
 };
 use crate::terminal_modes::{
     ModeDirective, MouseEncoding, MouseModes, MouseProtocol, PrivateModeScanner,
@@ -2909,7 +2908,7 @@ impl EmbeddedPaneController {
     /// An empty match is reported as SUCCESS: the card is backed by nothing, so
     /// "close it" has already been achieved and the caller should drop the card
     /// rather than preserve an unclosable one.
-    fn stop_unattached_pane(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
+    fn stop_unattached_pane(&self, card: &BoundPane, keep_worktree: bool) -> Result<(), PaneError> {
         let pane_id = card.pane_id.as_str();
         // PRD #1666 part 2 (G-fix5, G-fix6): the card's agent is looked up only
         // on the daemon process it was attached on here, or else the one the
@@ -2970,14 +2969,10 @@ impl EmbeddedPaneController {
         // daemon process that listed it, never a successor's namesake.
         let stop_client = bound_to_known(&self.client, incarnation.as_ref());
         let stop_id = agent_id.clone();
-        // PRD #2662 M5b (audit AQ-1): Stop anyway loses this agent's work only
-        // when the person agreed to lose this agent's, on this process.
-        let discarding = how.discards(&agent_id, incarnation.as_ref());
-        let wait = stop_timeout(discarding);
         match self.runtime.block_on(async move {
             tokio::time::timeout(
-                wait,
-                stop_for_close(&stop_client, &stop_id, &how, discarding),
+                CTRL_W_STOP_TIMEOUT,
+                stop_for_close(&stop_client, &stop_id, keep_worktree),
             )
             .await
         }) {
@@ -2991,7 +2986,7 @@ impl EmbeddedPaneController {
                 Ok(())
             }
             // Already gone between the list and the stop — the close is done.
-            Ok(Err(e)) if crate::daemon_client::is_agent_not_found(&e, &agent_id) => {
+            Ok(Err(e)) if is_agent_not_found(&e, &agent_id) => {
                 self.forget_card(pane_id);
                 Ok(())
             }
@@ -3017,19 +3012,12 @@ impl EmbeddedPaneController {
             Ok(Err(e @ ClientError::KeepWorktreeUnsupported)) => {
                 Err(PaneError::Refused(e.to_string()))
             }
-            Ok(Err(e)) => {
-                let message = format!("Failed to stop agent {agent_id} behind pane {pane_id}: {e}");
-                if crate::daemon_protocol::unsaved_work_in(&message).is_some() {
-                    return Err(PaneError::UnsavedWork {
-                        agent: crate::pane::DiscardConsent::new(agent_id, incarnation.as_ref()),
-                        message,
-                    });
-                }
-                Err(PaneError::CommandFailed(message))
-            }
+            Ok(Err(e)) => Err(PaneError::CommandFailed(format!(
+                "Failed to stop agent {agent_id} behind pane {pane_id}: {e}"
+            ))),
             Err(_) => Err(PaneError::CommandFailed(format!(
                 "stop-agent for {agent_id} (pane {pane_id}) timed out after {}s",
-                wait.as_secs()
+                CTRL_W_STOP_TIMEOUT.as_secs()
             ))),
         }
     }
@@ -3518,50 +3506,37 @@ const CREATE_PANE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// gets the "stop-agent timed out" error message with a retry hint.
 const CTRL_W_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// PRD #2662 M5b: the same for a stop that may first bring the agent's work
-/// back, which the daemon gives 30 s (`STOP_LIMIT`).
-const SAVING_STOP_TIMEOUT: Duration = Duration::from_secs(40);
-
-/// How long a close waits for one stop, `discarding` its agent's work or
-/// not. The daemon saves the work of an agent in Substrate on a project
-/// before a stop that does not discard it, and the placement the client has
-/// heard of may be out of date (Qodo, PR #2732), so only a discarding stop
-/// gets the shorter wait. That holds for the stop of a replacement found in
-/// the pane's slot too (audit AQ-2): one the current consent does not cover
-/// ([`CloseHow::discards`]) saves first and gets the longer wait, and one the
-/// person was asked about in a later round, and agreed to lose, gets the
-/// shorter.
-fn stop_timeout(discarding: bool) -> Duration {
-    if discarding {
-        CTRL_W_STOP_TIMEOUT
-    } else {
-        SAVING_STOP_TIMEOUT
-    }
-}
-
-#[cfg(test)]
-mod stop_timeout_tests {
-    use super::{CTRL_W_STOP_TIMEOUT, SAVING_STOP_TIMEOUT, stop_timeout};
-    use crate::pane::{CloseHow, DiscardConsent};
-    use spec::spec;
-
-    /// Scenario: A close is sent before the client has heard where the agent runs, so it did not ask for the agent's work first. Its stop still waits as long as the deck's save takes, since the deck saves the work of an agent in Substrate before a stop that does not discard it; only a stop that discards it waits the shorter time, and only the stop of the agent the person agreed to lose discards.
-    #[spec("substrate/work/003")]
-    #[test]
-    fn work_003_a_stop_that_may_save_waits_as_long_as_the_save() {
-        let wait = |how: &CloseHow, agent: &str| stop_timeout(how.discards(agent, None));
-        assert_eq!(wait(&CloseHow::default(), "a"), SAVING_STOP_TIMEOUT);
-        let keep = CloseHow {
-            keep_worktree: true,
-            ..CloseHow::default()
-        };
-        assert_eq!(wait(&keep, "a"), SAVING_STOP_TIMEOUT);
-        let discard = CloseHow {
-            discard: vec![DiscardConsent::new("a", None)],
-            ..CloseHow::default()
-        };
-        assert_eq!(wait(&discard, "a"), CTRL_W_STOP_TIMEOUT);
-        assert_eq!(wait(&discard, "b"), SAVING_STOP_TIMEOUT);
+/// PRD #241 M2: is this `stop-agent` failure the daemon telling us that
+/// **this exact agent id** is already gone?
+///
+/// The daemon's only agent-scoped not-found condition is
+/// [`AgentPtyError::NotFound`](crate::agent_pty::AgentPtyError), whose `Display`
+/// is `"Agent {id} not found"`. `handle_request`'s `StopAgent` arm passes that
+/// string through verbatim into `AttachResponse::err`, and `stop_agent` wraps it
+/// verbatim into `ClientError::Server` — so the whole message, for the id we
+/// actually sent, is what this predicate matches.
+///
+/// It is deliberately an EXACT match on that rendering rather than a
+/// `contains("not found")` substring test (PRD #241 review F3a). The loose form
+/// also swallowed unrelated server errors — `"Pane 3 not found"`,
+/// `"session not found"`, a wrapped `"file not found"` from anything the stop
+/// path might grow — and classifying one of those as "already stopped" silently
+/// discards a **live** pane. Binding the match to the requested id also means a
+/// not-found reported for some *other* agent can never authorize dropping this
+/// one.
+///
+/// Kept as the ONE place the string is sniffed. A typed protocol error would be
+/// better still, but it does not remove the string match: a newer TUI must keep
+/// understanding an older daemon's message, so the sniff would survive as the
+/// compatibility path while the typed variant moved the wire shape and forced a
+/// `PROTOCOL_VERSION` bump this PRD deliberately does not take. Narrowing the
+/// predicate buys the safety; the wire change would only add surface.
+fn is_agent_not_found(err: &crate::daemon_client::ClientError, agent_id: &str) -> bool {
+    match err {
+        crate::daemon_client::ClientError::Server(msg) => msg
+            .trim()
+            .eq_ignore_ascii_case(&format!("Agent {agent_id} not found")),
+        _ => false,
     }
 }
 
@@ -3651,15 +3626,8 @@ const CLOSE_SLOT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// PRD #241 F3b (review finding G3): worst-case wall clock for one *resolution
 /// round* — the `list-agents` that names the pane slot's current occupant plus
 /// the `stop-agent` sent to that occupant.
-///
-/// PRD #2662 M5b (audit AQ-2): that stop discards the replacement's work only
-/// when the current consent covers it ([`CloseHow::discards`]); otherwise the
-/// daemon may save it first. The round affords the save's wait
-/// ([`SAVING_STOP_TIMEOUT`]), and with it [`CLOSE_SLOT_RESOLVE_TOTAL_BUDGET`],
-/// so an unchurned replacement found at the end of the settle window still
-/// gets its whole save before the close gives up on it.
 const CLOSE_SLOT_RESOLVE_ROUND_WORST_CASE: Duration = Duration::from_millis(
-    CLOSE_SLOT_LOOKUP_TIMEOUT.as_millis() as u64 + SAVING_STOP_TIMEOUT.as_millis() as u64,
+    CLOSE_SLOT_LOOKUP_TIMEOUT.as_millis() as u64 + CTRL_W_STOP_TIMEOUT.as_millis() as u64,
 );
 
 /// PRD #241 F3b (review finding G3): hard cap on how many *replacement* agents
@@ -3728,7 +3696,7 @@ enum StopOutcome {
 enum StopClass {
     /// The daemon acknowledged the stop.
     Stopped,
-    /// The daemon reports THIS id does not exist (see [`crate::daemon_client::is_agent_not_found`]).
+    /// The daemon reports THIS id does not exist (see [`is_agent_not_found`]).
     NotFound,
     /// Any other server/transport error.
     Failed(String),
@@ -3783,27 +3751,16 @@ impl StopClass {
 }
 
 /// Issue #1958: the `stop-agent` a Ctrl+W close sends — keeping the dispatched
-/// worktree as `how` says. Every stop of one close carries the same keep,
-/// retries and replacement stops included: the daemon keeps the tree at the
-/// first stop that carries the keep, and a stop sent without it could remove
-/// the tree if it reached the daemon first.
-///
-/// PRD #2662 M5b: it discards unsaved work only when `discarding`, which the
-/// caller decides for the agent `id` on the process the client is bound to
-/// ([`CloseHow::discards`], audit AQ-1): a replacement in the pane discards
-/// only when the person was asked about that agent, on that process, and
-/// agreed to lose its work.
+/// worktree when `keep_worktree` is set. Every stop of one close carries the
+/// same flag, retries and replacement stops included: the daemon keeps the
+/// tree at the first stop that carries the keep, and a stop sent without it
+/// could remove the tree if it reached the daemon first.
 async fn stop_for_close(
     client: &DaemonClient,
     id: &str,
-    how: &CloseHow,
-    discarding: bool,
+    keep_worktree: bool,
 ) -> Result<(), ClientError> {
-    if discarding {
-        client
-            .stop_agent_discarding_work(id, how.keep_worktree)
-            .await
-    } else if how.keep_worktree {
+    if keep_worktree {
         client.stop_agent_keeping_worktree(id).await
     } else {
         client.stop_agent(id).await
@@ -3811,7 +3768,7 @@ async fn stop_for_close(
 }
 
 /// PRD #241 F3: classify one bounded `stop_agent` attempt against the id it was
-/// sent for. The id matters — [`crate::daemon_client::is_agent_not_found`] only accepts the daemon's
+/// sent for. The id matters — [`is_agent_not_found`] only accepts the daemon's
 /// agent-scoped not-found for exactly this agent.
 fn classify_stop(
     result: Result<Result<(), crate::daemon_client::ClientError>, tokio::time::error::Elapsed>,
@@ -3819,7 +3776,7 @@ fn classify_stop(
 ) -> StopClass {
     match result {
         Ok(Ok(())) => StopClass::Stopped,
-        Ok(Err(e)) if crate::daemon_client::is_agent_not_found(&e, agent_id) => StopClass::NotFound,
+        Ok(Err(e)) if is_agent_not_found(&e, agent_id) => StopClass::NotFound,
         Ok(Err(ClientError::DaemonRestarted)) => StopClass::Restarted,
         Ok(Err(ClientError::ProtocolMismatch { daemon, local })) => {
             StopClass::OtherProtocol { daemon, local }
@@ -3956,8 +3913,7 @@ async fn resolve_pane_slot_after_not_found(
     pane_id_env: &str,
     already_stopped: [String; 2],
     io_state: &AtomicU8,
-    how: &CloseHow,
-    incarnation: Option<&Incarnation>,
+    keep_worktree: bool,
 ) -> (String, StopOutcome) {
     resolve_pane_slot_within(
         CLOSE_SLOT_RESOLVE_TOTAL_BUDGET,
@@ -3965,8 +3921,7 @@ async fn resolve_pane_slot_after_not_found(
         pane_id_env,
         already_stopped,
         io_state,
-        how,
-        incarnation,
+        keep_worktree,
     )
     .await
 }
@@ -3974,16 +3929,13 @@ async fn resolve_pane_slot_after_not_found(
 /// [`resolve_pane_slot_after_not_found`] with its total wall-clock `budget`
 /// passed in, so a test can reach the hard-deadline arm without waiting out
 /// [`CLOSE_SLOT_RESOLVE_TOTAL_BUDGET`].
-/// `incarnation` is the daemon process `client` is bound to, which a stop's
-/// [`CloseHow::discards`] is decided for.
 async fn resolve_pane_slot_within(
     budget: Duration,
     client: &DaemonClient,
     pane_id_env: &str,
     already_stopped: [String; 2],
     io_state: &AtomicU8,
-    how: &CloseHow,
-    incarnation: Option<&Incarnation>,
+    keep_worktree: bool,
 ) -> (String, StopOutcome) {
     // Owned out here so the id survives the hard-deadline arm below, which
     // cancels the loop mid-round and therefore cannot return it.
@@ -3996,8 +3948,7 @@ async fn resolve_pane_slot_within(
             already_stopped,
             io_state,
             &mut last_tried,
-            how,
-            incarnation,
+            keep_worktree,
         ),
     )
     .await;
@@ -4017,7 +3968,7 @@ async fn resolve_pane_slot_within(
         // keep, so nothing says the daemon heard it — and a pane forgotten now
         // leaves the user no way to ask again. Retain the pane and report a
         // failure they can retry; the ordinary close keeps the behaviour above.
-        Err(_) if how.keep_worktree => {
+        Err(_) if keep_worktree => {
             tracing::warn!(
                 pane_id = %pane_id_env,
                 agent_id = %last_tried,
@@ -4063,8 +4014,7 @@ async fn chase_pane_slot_owner(
     already_stopped: [String; 2],
     io_state: &AtomicU8,
     last_tried: &mut String,
-    how: &CloseHow,
-    incarnation: Option<&Incarnation>,
+    keep_worktree: bool,
 ) -> StopOutcome {
     let mut already_stopped: Vec<String> = already_stopped.into();
     let started = tokio::time::Instant::now();
@@ -4123,14 +4073,9 @@ async fn chase_pane_slot_owner(
                 // Recorded before the stop is sent, so a deadline that cancels
                 // it mid-flight still names the agent it was for.
                 last_tried.clone_from(&id);
-                // PRD #2662 M5b (audit AQ-1, AQ-2): a replacement the current
-                // consent does not cover saves its work first, and its stop is
-                // given as long as that takes; one the person agreed to lose
-                // in a later round is stopped discarding, with the short wait.
-                let discarding = how.discards(&id, incarnation);
                 let stop = tokio::time::timeout(
-                    stop_timeout(discarding),
-                    stop_for_close(client, &id, how, discarding),
+                    CTRL_W_STOP_TIMEOUT,
+                    stop_for_close(client, &id, keep_worktree),
                 )
                 .await;
                 let class = classify_stop(stop, &id);
@@ -4185,77 +4130,6 @@ async fn chase_pane_slot_owner(
             }
         }
     }
-}
-
-/// The stops behind the Ctrl+W close of an attached pane (`pane_id_env`),
-/// bound to the daemon process `incarnation` through `client`: the agent the
-/// pane was bound to when the close started (`initial_agent_id`), then the one
-/// `shared_attached` names by then, then whichever owns the pane's slot
-/// ([`resolve_pane_slot_after_not_found`]). Answers the last agent sent a
-/// stop and what became of the close.
-///
-/// PRD #2662 M5b (audit AQ-1): each stop discards its agent's work only when
-/// `how` names that agent on that process ([`CloseHow::discards`]), so an
-/// agent that took over the pane while the person was asked about another's
-/// work is saved first, and asked about in its turn if that fails.
-async fn stop_attached_agent(
-    client: &DaemonClient,
-    shared_attached: &Mutex<PaneAttachment>,
-    initial_agent_id: String,
-    incarnation: Option<&Incarnation>,
-    pane_id_env: &str,
-    io_state: &AtomicU8,
-    how: &CloseHow,
-) -> (String, StopOutcome) {
-    // Attempt 1: the id this pane was bound to when the close started.
-    let discarding = how.discards(&initial_agent_id, incarnation);
-    let first = tokio::time::timeout(
-        stop_timeout(discarding),
-        stop_for_close(client, &initial_agent_id, how, discarding),
-    )
-    .await;
-    if let Some(outcome) = classify_stop(first, &initial_agent_id).resolved() {
-        return (initial_agent_id, outcome);
-    }
-
-    // Attempt 2 (PRD #92 F12): re-read the shared id — the io_task may
-    // already have swapped in the respawned agent — and try that.
-    // Unconditional even when the id is unchanged: for a ghost card
-    // this second identical answer is what proves the id is dead
-    // rather than merely stale.
-    let retry_id = shared_attached.lock().unwrap().agent_id.clone();
-    tracing::debug!(
-        first_agent_id = %initial_agent_id,
-        retry_agent_id = %retry_id,
-        "close_pane: stop-agent returned 'not found'; retrying once with currently-bound agent id"
-    );
-    let discarding = how.discards(&retry_id, incarnation);
-    let second = tokio::time::timeout(
-        stop_timeout(discarding),
-        stop_for_close(client, &retry_id, how, discarding),
-    )
-    .await;
-    if let Some(outcome) = classify_stop(second, &retry_id).resolved() {
-        return (retry_id, outcome);
-    }
-
-    // PRD #241 F3b: both ids are gone as far as the daemon is
-    // concerned. That is NOT yet proof this pane has no agent: the F9
-    // `clear = true` respawn removes the old agent and spawns a
-    // replacement under the SAME `pane_id_env`, and until the io_task
-    // adopts it the shared id we just asked about is the dead one. If
-    // we returned success here, the card would vanish while the
-    // replacement kept running on the daemon with nothing attached to
-    // it. Ask the daemon who owns the slot instead.
-    resolve_pane_slot_after_not_found(
-        client,
-        pane_id_env,
-        [initial_agent_id, retry_id],
-        io_state,
-        how,
-        incarnation,
-    )
-    .await
 }
 
 /// PRD #92 F12: initial wait between `list_agents` lookups when the
@@ -5572,21 +5446,23 @@ impl EmbeddedPaneController {
     /// one that lost its agent is dropped, and the card's own agent is stopped
     /// on its own process.
     ///
-    /// Issue #1958: `how` rides on every stop the close sends.
-    fn close_card_with(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
+    /// Issue #1958: `keep_worktree` rides on every stop the close sends.
+    fn close_card_with(&self, card: &BoundPane, keep_worktree: bool) -> Result<(), PaneError> {
         match self.local_pane_for(card) {
-            LocalPaneFor::Card => self.close_pane_with(&card.pane_id, how),
+            LocalPaneFor::Card => self.close_pane_with(&card.pane_id, keep_worktree),
             LocalPaneFor::Other if !self.drop_replaced_local_pane(card) => Err(PaneError::Refused(
                 crate::daemon_client::AGENT_GONE_AFTER_RESTART.to_string(),
             )),
-            LocalPaneFor::Other | LocalPaneFor::None => self.stop_unattached_pane(card, how),
+            LocalPaneFor::Other | LocalPaneFor::None => {
+                self.stop_unattached_pane(card, keep_worktree)
+            }
         }
     }
 
     /// The Ctrl+W close of `pane_id` — [`PaneController::close_pane`], and
-    /// with `how.keep_worktree` (issue #1958) every stop it sends asks the daemon
+    /// with `keep_worktree` (issue #1958) every stop it sends asks the daemon
     /// to keep the dispatched worktree.
-    fn close_pane_with(&self, pane_id: &str, how: CloseHow) -> Result<(), PaneError> {
+    fn close_pane_with(&self, pane_id: &str, keep_worktree: bool) -> Result<(), PaneError> {
         // Hold the registry lock across the whole close so a stop-agent
         // failure can leave the pane in place for the user to retry. The
         // backend teardown (blocking child reap or async stop-agent) is
@@ -5617,7 +5493,10 @@ impl EmbeddedPaneController {
                     // the pane id is the controller's own, with no card stamp.
                     // A card's close comes through `close_card` and carries
                     // the process the card was learned from.
-                    return self.stop_unattached_pane(&BoundPane::held_by_controller(pane_id), how);
+                    return self.stop_unattached_pane(
+                        &BoundPane::held_by_controller(pane_id),
+                        keep_worktree,
+                    );
                 }
             }
         };
@@ -5679,18 +5558,54 @@ impl EmbeddedPaneController {
         // claims during a respawn. `resolve_pane_slot_after_not_found` asks the
         // daemon which agent owns the pane slot now and stops THAT one, so a
         // replacement can never be left running with its card gone.
-        // PRD #2662 M5b (audit AQ-1): the process the stops go to, which the
-        // person's Stop anyway is checked against with each agent's id.
-        let incarnation = attachment.incarnation.clone();
-        let (agent_id, stop_outcome) = s.runtime.block_on(stop_attached_agent(
-            &client,
-            &shared_attached,
-            initial_agent_id,
-            incarnation.as_ref(),
-            &pane_id_env,
-            &io_state,
-            &how,
-        ));
+        let (agent_id, stop_outcome) = s.runtime.block_on(async move {
+            // Attempt 1: the id this pane was bound to when the close started.
+            let first = tokio::time::timeout(
+                CTRL_W_STOP_TIMEOUT,
+                stop_for_close(&client, &initial_agent_id, keep_worktree),
+            )
+            .await;
+            if let Some(outcome) = classify_stop(first, &initial_agent_id).resolved() {
+                return (initial_agent_id, outcome);
+            }
+
+            // Attempt 2 (PRD #92 F12): re-read the shared id — the io_task may
+            // already have swapped in the respawned agent — and try that.
+            // Unconditional even when the id is unchanged: for a ghost card
+            // this second identical answer is what proves the id is dead
+            // rather than merely stale.
+            let retry_id = shared_attached.lock().unwrap().agent_id.clone();
+            tracing::debug!(
+                first_agent_id = %initial_agent_id,
+                retry_agent_id = %retry_id,
+                "close_pane: stop-agent returned 'not found'; retrying once with currently-bound agent id"
+            );
+            let second = tokio::time::timeout(
+                CTRL_W_STOP_TIMEOUT,
+                stop_for_close(&client, &retry_id, keep_worktree),
+            )
+            .await;
+            if let Some(outcome) = classify_stop(second, &retry_id).resolved() {
+                return (retry_id, outcome);
+            }
+
+            // PRD #241 F3b: both ids are gone as far as the daemon is
+            // concerned. That is NOT yet proof this pane has no agent: the F9
+            // `clear = true` respawn removes the old agent and spawns a
+            // replacement under the SAME `pane_id_env`, and until the io_task
+            // adopts it the shared id we just asked about is the dead one. If
+            // we returned success here, the card would vanish while the
+            // replacement kept running on the daemon with nothing attached to
+            // it. Ask the daemon who owns the slot instead.
+            resolve_pane_slot_after_not_found(
+                &client,
+                &pane_id_env,
+                [initial_agent_id, retry_id],
+                &io_state,
+                keep_worktree,
+            )
+            .await
+        });
         match stop_outcome {
             StopOutcome::Done => {
                 self.forget_card(pane_id);
@@ -5750,17 +5665,9 @@ impl EmbeddedPaneController {
                     .lock()
                     .unwrap()
                     .insert(pane_id.to_string(), restored);
-                let message = format!("stop-agent failed for pane {pane_id}: {e}");
-                // PRD #2662 M5b (audit AQ-1): refused for work that did not
-                // come back, which the close asks about, with the agent whose
-                // work it is, so Stop anyway loses that agent's and no other's.
-                if crate::daemon_protocol::unsaved_work_in(&e).is_some() {
-                    return Err(PaneError::UnsavedWork {
-                        agent: crate::pane::DiscardConsent::new(agent_id, incarnation.as_ref()),
-                        message,
-                    });
-                }
-                Err(PaneError::CommandFailed(message))
+                Err(PaneError::CommandFailed(format!(
+                    "stop-agent failed for pane {pane_id}: {e}"
+                )))
             }
             StopOutcome::TimedOut => {
                 // Timeout: daemon never answered. Same restore path as
@@ -5770,8 +5677,7 @@ impl EmbeddedPaneController {
                 // against rather than a phantom-closed one.
                 tracing::error!(
                     agent_id = %agent_id,
-                    timeout_ms = stop_timeout(how.discards(&agent_id, incarnation.as_ref()))
-                        .as_millis() as u64,
+                    timeout_ms = CTRL_W_STOP_TIMEOUT.as_millis() as u64,
                     "stop-agent timed out during Ctrl+W close — pane retained for retry"
                 );
                 let restored = Pane {
@@ -5837,7 +5743,6 @@ impl PaneController for EmbeddedPaneController {
     fn try_hydrate_pane(&self, card: &BoundPane) -> bool {
         self.hydrate_pane(card)
     }
-
     fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError> {
         let mut panes = self.panes.lock().unwrap();
         if !panes.contains_key(pane_id) {
@@ -5964,21 +5869,11 @@ impl PaneController for EmbeddedPaneController {
 
     /// See [`EmbeddedPaneController::close_card_with`].
     fn close_card(&self, card: &BoundPane) -> Result<(), PaneError> {
-        self.close_card_with(card, CloseHow::default())
-    }
-
-    fn close_card_how(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
-        self.close_card_with(card, how)
+        self.close_card_with(card, false)
     }
 
     fn close_card_keeping_worktree(&self, card: &BoundPane) -> Result<(), PaneError> {
-        self.close_card_with(
-            card,
-            CloseHow {
-                keep_worktree: true,
-                ..CloseHow::default()
-            },
-        )
+        self.close_card_with(card, true)
     }
 
     /// PRD #1666 part 2 (G-fix7): focus the local pane behind `card` only when
@@ -6045,21 +5940,11 @@ impl PaneController for EmbeddedPaneController {
     }
 
     fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
-        self.close_pane_with(pane_id, CloseHow::default())
-    }
-
-    fn close_pane_how(&self, pane_id: &str, how: CloseHow) -> Result<(), PaneError> {
-        self.close_pane_with(pane_id, how)
+        self.close_pane_with(pane_id, false)
     }
 
     fn close_pane_keeping_worktree(&self, pane_id: &str) -> Result<(), PaneError> {
-        self.close_pane_with(
-            pane_id,
-            CloseHow {
-                keep_worktree: true,
-                ..CloseHow::default()
-            },
-        )
+        self.close_pane_with(pane_id, true)
     }
 
     fn list_panes(&self) -> Result<Vec<PaneInfo>, PaneError> {
@@ -9884,11 +9769,7 @@ mod keep_close_deadline_tests {
                     "pane",
                     ["agent-0".to_string(), "agent-1".to_string()],
                     &io_state,
-                    &CloseHow {
-                        keep_worktree: keep,
-                        ..CloseHow::default()
-                    },
-                    None,
+                    keep,
                 ),
             )
             .await
@@ -9920,230 +9801,6 @@ mod keep_close_deadline_tests {
                 (keep, StopOutcome::Refused(m)) => panic!("keep={keep}: unexpected refusal: {m}"),
                 (keep, StopOutcome::TimedOut) => panic!("keep={keep}: unexpected stop timeout"),
             }
-        }
-    }
-}
-
-/// PRD #2662 M5b (audit AQ-1, AQ-2): which agent a close's Stop anyway
-/// reaches, and how long the stop of a replacement in the pane's slot waits.
-#[cfg(all(test, unix))]
-mod close_consent_tests {
-    use super::*;
-    use crate::daemon_protocol::{
-        AttachResponse, KIND_REQ, PROTOCOL_VERSION, read_frame, write_resp,
-    };
-    use crate::pane::DiscardConsent;
-    use spec::spec;
-
-    /// What the fake daemon answers a stop of one agent.
-    #[derive(Clone, Copy)]
-    enum Answer {
-        NotFound,
-        /// Stopped, after this long (the save it made first).
-        StoppedAfter(Duration),
-        /// Refused for work that did not come back, after this long.
-        RefusedAfter(Duration),
-    }
-
-    /// A daemon whose pane slot `pane` is held by `occupant`, and which
-    /// records every stop as (agent, discarding its work).
-    struct ScriptedDaemon {
-        _dir: tempfile::TempDir,
-        path: PathBuf,
-        stops: Arc<Mutex<Vec<(String, bool)>>>,
-        server: tokio::task::JoinHandle<()>,
-    }
-
-    const LOST: &str = "the agent's work since 14:02 is not saved, and stopping it now loses it";
-
-    impl ScriptedDaemon {
-        fn spawn(occupant: &str, answers: &[(&str, Answer)]) -> Self {
-            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
-            let path = dir.path().join("consent.sock");
-            let listener = tokio::net::UnixListener::bind(&path).expect("bind the fake daemon");
-            let stops = Arc::new(Mutex::new(Vec::new()));
-            let log = Arc::clone(&stops);
-            let occupant = occupant.to_string();
-            let answers: HashMap<String, Answer> = answers
-                .iter()
-                .map(|(id, answer)| (id.to_string(), *answer))
-                .collect();
-            let server = tokio::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    let log = Arc::clone(&log);
-                    let occupant = occupant.clone();
-                    let answers = answers.clone();
-                    tokio::spawn(async move {
-                        while let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await {
-                            let request: serde_json::Value =
-                                serde_json::from_slice(&payload).expect("a JSON request");
-                            let reply = match request["op"].as_str().unwrap_or("?") {
-                                "hello" => {
-                                    AttachResponse::hello(PROTOCOL_VERSION).with_capabilities()
-                                }
-                                "list-agents" => AttachResponse::agent_records(vec![
-                                    serde_json::from_value(serde_json::json!({
-                                        "id": occupant,
-                                        "pane_id_env": "pane",
-                                        "rows": 24,
-                                        "cols": 80,
-                                    }))
-                                    .expect("a minimal agent record"),
-                                ]),
-                                "stop-agent" => {
-                                    let id = request["id"].as_str().unwrap_or("?").to_string();
-                                    log.lock()
-                                        .unwrap()
-                                        .push((id.clone(), request["discard_work"] == true));
-                                    match answers.get(&id).copied().unwrap_or(Answer::NotFound) {
-                                        Answer::NotFound => {
-                                            AttachResponse::err(format!("Agent {id} not found"))
-                                        }
-                                        Answer::StoppedAfter(wait) => {
-                                            tokio::time::sleep(wait).await;
-                                            AttachResponse::ok()
-                                        }
-                                        Answer::RefusedAfter(wait) => {
-                                            tokio::time::sleep(wait).await;
-                                            AttachResponse::err(format!(
-                                                "{}{LOST}",
-                                                crate::daemon_protocol::STOP_ERR_UNSAVED_WORK
-                                            ))
-                                        }
-                                    }
-                                }
-                                other => panic!("unexpected request {other}"),
-                            };
-                            if write_resp(&mut stream, &reply).await.is_err() {
-                                return;
-                            }
-                        }
-                    });
-                }
-            });
-            Self {
-                _dir: dir,
-                path,
-                stops,
-                server,
-            }
-        }
-
-        fn stops(&self) -> Vec<(String, bool)> {
-            self.stops.lock().unwrap().clone()
-        }
-    }
-
-    impl Drop for ScriptedDaemon {
-        fn drop(&mut self) {
-            self.server.abort();
-        }
-    }
-
-    /// Close pane `pane` of `daemon`, bound to `first` when the close starts
-    /// and to `then` from its first stop on, as Stop anyway for `agent-1`.
-    async fn close_as_stop_anyway(daemon: &ScriptedDaemon, first: &str, then: &str) -> StopOutcome {
-        let client = DaemonClient::new(daemon.path.clone());
-        let shared = Mutex::new(PaneAttachment {
-            agent_id: then.to_string(),
-            ..PaneAttachment::default()
-        });
-        let how = CloseHow {
-            discard: vec![DiscardConsent::new("agent-1", None)],
-            ..CloseHow::default()
-        };
-        let io_state = AtomicU8::new(IO_FINISHED);
-        stop_attached_agent(
-            &client,
-            &shared,
-            first.to_string(),
-            None,
-            "pane",
-            &io_state,
-            &how,
-        )
-        .await
-        .1
-    }
-
-    /// Scenario: The close dialog asked about agent-1's work, and the person pressed Stop anyway after agent-2 took over the pane, as a `clear = true` delegate's respawn does. Whether the close's first stop, its retry after agent-1 was gone, or its chase of the pane's slot reaches agent-2, that stop does not discard agent-2's work; only a stop that reaches agent-1 itself discards (audit AQ-1).
-    #[spec("substrate/work/003")]
-    #[tokio::test]
-    async fn work_003_stop_anyway_discards_only_the_agent_the_person_was_asked_about() {
-        let stopped = Answer::StoppedAfter(Duration::ZERO);
-        // The pane was bound to agent-2 by the time the person confirmed.
-        let daemon = ScriptedDaemon::spawn("agent-2", &[("agent-2", stopped)]);
-        let outcome = close_as_stop_anyway(&daemon, "agent-2", "agent-2").await;
-        assert!(matches!(outcome, StopOutcome::Done));
-        assert_eq!(daemon.stops(), [("agent-2".to_string(), false)]);
-
-        // Bound to agent-1, which is gone; the retry finds agent-2 bound.
-        let daemon = ScriptedDaemon::spawn("agent-2", &[("agent-2", stopped)]);
-        close_as_stop_anyway(&daemon, "agent-1", "agent-2").await;
-        assert_eq!(
-            daemon.stops(),
-            [
-                ("agent-1".to_string(), true),
-                ("agent-2".to_string(), false)
-            ]
-        );
-
-        // Bound to agent-1 throughout; agent-2 holds the pane's slot.
-        let daemon = ScriptedDaemon::spawn("agent-2", &[("agent-2", stopped)]);
-        close_as_stop_anyway(&daemon, "agent-1", "agent-1").await;
-        assert_eq!(
-            daemon.stops(),
-            [
-                ("agent-1".to_string(), true),
-                ("agent-1".to_string(), true),
-                ("agent-2".to_string(), false)
-            ]
-        );
-
-        // Agent-1 itself is stopped discarding its work.
-        let daemon = ScriptedDaemon::spawn("agent-1", &[("agent-1", stopped)]);
-        close_as_stop_anyway(&daemon, "agent-1", "agent-1").await;
-        assert_eq!(daemon.stops(), [("agent-1".to_string(), true)]);
-    }
-
-    /// Scenario: A close finds that both ids its pane knew are gone and that a replacement holds the pane's slot, and the deck saves the replacement's work before it stops it, which takes longer than a discarding stop is given. The close waits for the save: a save that succeeds closes the pane, and one that does not come back is reported as the refusal the dialog asks about, not as a stop that timed out (audit AQ-2).
-    #[spec("substrate/work/003")]
-    #[tokio::test]
-    async fn work_003_a_replacements_stop_in_the_slot_waits_for_its_save() {
-        let slow = CTRL_W_STOP_TIMEOUT + Duration::from_millis(500);
-        let chase = |answer| async move {
-            let daemon = ScriptedDaemon::spawn("agent-2", &[("agent-2", answer)]);
-            let client = DaemonClient::new(daemon.path.clone());
-            let io_state = AtomicU8::new(IO_FINISHED);
-            let (last, outcome) = resolve_pane_slot_after_not_found(
-                &client,
-                "pane",
-                ["agent-0".to_string(), "agent-1".to_string()],
-                &io_state,
-                &CloseHow::default(),
-                None,
-            )
-            .await;
-            (daemon.stops(), last, outcome)
-        };
-        let ((saved, last, done), (refused, _, failed)) = tokio::join!(
-            chase(Answer::StoppedAfter(slow)),
-            chase(Answer::RefusedAfter(slow))
-        );
-        assert_eq!(saved, [("agent-2".to_string(), false)]);
-        assert_eq!(last, "agent-2");
-        assert!(
-            matches!(done, StopOutcome::Done),
-            "a saved replacement closes"
-        );
-        assert_eq!(refused, [("agent-2".to_string(), false)]);
-        match failed {
-            StopOutcome::Failed(message) => assert!(
-                crate::daemon_protocol::unsaved_work_in(&message).is_some(),
-                "{message}"
-            ),
-            StopOutcome::TimedOut => panic!("the save was cut off by a discarding stop's wait"),
-            _ => panic!("the refusal is reported as one"),
         }
     }
 }

@@ -382,11 +382,6 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-import-memory",
-        description: "The desktop Substrate connection settings scrolled down to checkout.import_memory, opened for editing so its description shows: the memory git may use to read an agent's work back.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
         name: "substrate-edit",
         description: "Editing the image setting in the Substrate connection settings.",
         clients: &[Client::Tui, Client::Desktop],
@@ -477,39 +472,9 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-work",
-        description: "An agent in Substrate after a turn: its card or row says when its work was saved.",
+        name: "substrate-close",
+        description: "Closing an agent in Substrate: the question says that its sandbox and everything in it will be deleted.",
         clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-work-not-saved",
-        description: "The same agent once its checkout is broken: since when its work is not saved, and why.",
-        clients: &[Client::Tui],
-    },
-    Scenario {
-        name: "substrate-work-cards",
-        description: "The saved-work line on the desktop's Cards view.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-work-pane",
-        description: "The saved-work line in the agent's pane in the desktop app.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-close-unsaved",
-        description: "A close whose agent's work did not come back, asking again with Stop anyway.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-close-unsaved-mixed",
-        description: "Closing a whole team when one role's work did not come back and another role's stop failed otherwise: the question about the work, with the other failure on the error line.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-close-unsaved-cards",
-        description: "The same question after closing several agents at once from the desktop's Cards view.",
-        clients: &[Client::Desktop],
     },
     Scenario {
         name: "substrate-blocked",

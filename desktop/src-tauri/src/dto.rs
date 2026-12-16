@@ -1084,18 +1084,6 @@ pub struct DesktopAgent {
     /// absent when nothing, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
-    /// PRD #2662 M5b: when the newest of its work that is in the deck's
-    /// repository was asked for, in Unix seconds, for the row's line
-    /// ([`dot_agent_deck::agent_pty::PlacementView::work_line`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub work_saved_at: Option<u64>,
-    /// PRD #2662 M5b: why its latest work is not saved; absent when it is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub work_error: Option<String>,
-    /// PRD #2662 M5b: it works on a project in Substrate, so its work can be
-    /// asked for, also before any came back.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub on_project: bool,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -1673,15 +1661,6 @@ pub enum DesktopAction {
         /// an ordinary stop.
         #[serde(default)]
         keep_worktree: bool,
-        /// PRD #2662 M5b: what becomes of the work of an agent in Substrate.
-        #[serde(default)]
-        work: ClosingWork,
-        /// PRD #2662 M5b, with [`ClosingWork::Discard`]: the agents whose
-        /// loss the person was shown and stopped anyway. The stop of any other
-        /// agent in Substrate on a project still saves its work first (Qodo,
-        /// PR #2732).
-        #[serde(default)]
-        discard: Vec<String>,
     },
     /// PRD #1223 U4 — close a whole orchestration: stop every role the
     /// webview's fleet entry lists for it, on the deck `deck_id` names,
@@ -1697,15 +1676,6 @@ pub enum DesktopAction {
         /// Absent means false.
         #[serde(default)]
         keep_worktree: bool,
-        /// PRD #2662 M5b: what becomes of the work of its agents in Substrate.
-        #[serde(default)]
-        work: ClosingWork,
-        /// PRD #2662 M5b, with [`ClosingWork::Discard`]: the roles whose loss
-        /// the person was shown and stopped anyway, by agent id. The stop of
-        /// any other role in Substrate on a project still saves its work first
-        /// (Qodo, PR #2732).
-        #[serde(default)]
-        discard: Vec<String>,
     },
     /// Stop the daemon of the deck `deck_id` names (issue #1073). It read the
     /// applied selection until then, so the overview could not stop a deck it
@@ -1761,24 +1731,6 @@ pub struct StopOrchestrationRole {
     pub incarnation: Incarnation,
 }
 
-/// PRD #2662 M5b: what a close does about the work its agents in Substrate
-/// have not handed over yet.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ClosingWork {
-    /// Nothing first: none of them runs in Substrate. A deck still refuses
-    /// the stop of one whose work did not come back.
-    #[default]
-    Unasked,
-    /// Bring it back first; what does not come back rejects the close with
-    /// [`DesktopActionError::UnsavedWork`], and nothing is stopped.
-    Save,
-    /// The person was told what is lost, and chose Stop anyway: the work of
-    /// the agents the action's `discard` names is lost, and the stop of any
-    /// other agent in Substrate on a project saves its work first.
-    Discard,
-}
-
 /// What the close dialog learns before it asks (issue #717 / #1958): the
 /// dispatched worktree a close would leave holding uncommitted work, and
 /// whether to offer "keep worktree".
@@ -1817,27 +1769,6 @@ pub enum DesktopActionError {
     /// PRD #1790 review R10: a refused Stop daemon, as the lines the TUI's
     /// Stop dialog shows for the same refusal (CLAUDE.md rule 22).
     StopRefused(DesktopStopRefusal),
-    /// PRD #2662 M5b: a close that would lose work, which asks again.
-    UnsavedWork(DesktopUnsavedWork),
-}
-
-/// A close of agents in Substrate whose work did not all come back — see
-/// [`DesktopActionError::UnsavedWork`]. Nothing was stopped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopUnsavedWork {
-    /// Every sentence on one string.
-    pub message: String,
-    /// What the close would lose, a sentence per agent, as the TUI's dialog
-    /// words it. The key the webview tells this rejection by.
-    pub unsaved_work: Vec<String>,
-    /// The agent each sentence of `unsaved_work` is about, in its order: the
-    /// ones Stop anyway names in its `discard`.
-    pub lost_by: Vec<String>,
-    /// What else failed in the same close, for the close's error line; the
-    /// question is asked all the same (Qodo, PR #2732).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub also_failed: Option<String>,
 }
 
 /// A refused Stop daemon — see [`DesktopActionError::StopRefused`]. Built from
@@ -1954,35 +1885,7 @@ impl DesktopActionError {
             Self::Message(message) => message,
             Self::LaunchCleanup(failure) => &failure.message,
             Self::StopRefused(refusal) => &refusal.message,
-            Self::UnsavedWork(unsaved) => &unsaved.message,
         }
-    }
-
-    /// PRD #2662 M5b: a close that would lose `lost`, a sentence per agent
-    /// with the agent's id, and `also_failed` beside it.
-    pub fn unsaved_work(lost: Vec<(String, String)>, also_failed: Option<String>) -> Self {
-        let (lost_by, lost): (Vec<String>, Vec<String>) = lost
-            .into_iter()
-            .map(|(agent, one)| {
-                let mut chars = one.chars();
-                let first = chars.next().map(|c| c.to_uppercase().to_string());
-                (
-                    agent,
-                    safe_message(format!("{}{}.", first.unwrap_or_default(), chars.as_str())),
-                )
-            })
-            .unzip();
-        let also_failed = also_failed.map(safe_message);
-        let mut message = lost.join(" ");
-        if let Some(also) = &also_failed {
-            message = format!("{message} {also}");
-        }
-        Self::UnsavedWork(DesktopUnsavedWork {
-            message,
-            unsaved_work: lost,
-            lost_by,
-            also_failed,
-        })
     }
 
     /// A launch failure, as the variant its cleanup calls for.
@@ -2970,9 +2873,6 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .placement
             .as_ref()
             .and_then(|p| p.network_note.clone()),
-        work_saved_at: record.placement.as_ref().and_then(|p| p.work_saved_at),
-        work_error: record.placement.as_ref().and_then(|p| p.work_error.clone()),
-        on_project: record.placement.as_ref().is_some_and(|p| p.on_project),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).

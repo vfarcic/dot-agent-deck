@@ -311,40 +311,6 @@ pub enum CloseAgentsError {
     Client(ClientError),
 }
 
-/// PRD #241 M2: is this `stop-agent` failure the daemon telling us that
-/// **this exact agent id** is already gone?
-///
-/// The daemon's only agent-scoped not-found condition is
-/// [`AgentPtyError::NotFound`](crate::agent_pty::AgentPtyError), whose `Display`
-/// is `"Agent {id} not found"`. `handle_request`'s `StopAgent` arm passes that
-/// string through verbatim into `AttachResponse::err`, and `stop_agent` wraps it
-/// verbatim into `ClientError::Server` — so the whole message, for the id we
-/// actually sent, is what this predicate matches.
-///
-/// It is deliberately an EXACT match on that rendering rather than a
-/// `contains("not found")` substring test (PRD #241 review F3a). The loose form
-/// also swallowed unrelated server errors — `"Pane 3 not found"`,
-/// `"session not found"`, a wrapped `"file not found"` from anything the stop
-/// path might grow — and classifying one of those as "already stopped" silently
-/// discards a **live** pane. Binding the match to the requested id also means a
-/// not-found reported for some *other* agent can never authorize dropping this
-/// one.
-///
-/// Kept as the ONE place the string is sniffed. A typed protocol error would be
-/// better still, but it does not remove the string match: a newer TUI must keep
-/// understanding an older daemon's message, so the sniff would survive as the
-/// compatibility path while the typed variant moved the wire shape and forced a
-/// `PROTOCOL_VERSION` bump this PRD deliberately does not take. Narrowing the
-/// predicate buys the safety; the wire change would only add surface.
-pub fn is_agent_not_found(err: &ClientError, agent_id: &str) -> bool {
-    match err {
-        ClientError::Server(msg) => msg
-            .trim()
-            .eq_ignore_ascii_case(&format!("Agent {agent_id} not found")),
-        _ => false,
-    }
-}
-
 /// PRD #1487: what [`DaemonClient::restart_daemon`] asks for. Mirrors the
 /// fields of [`crate::daemon_protocol::AttachRequest::RestartDaemon`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -360,14 +326,12 @@ pub struct RestartDaemonRequest {
 /// PRD #1487: the bound on one `restart-daemon` round trip. Before it answers,
 /// the daemon may spend up to [`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]
 /// checking the installed build and then up to
-/// [`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`] waiting for respawns to settle
-/// and [`crate::daemon_restart::FINAL_SAVE_LIMIT`] saving its agents' work,
+/// [`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`] waiting for respawns to settle,
 /// so this is that sum plus [`RESTART_REPLY_MARGIN`] for the round trip itself
 /// — a reply sent in the daemon's worst case still arrives inside it.
 pub const RESTART_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
     crate::daemon_restart::RESTART_VERIFY_TIMEOUT.as_secs()
         + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_secs()
-        + crate::daemon_restart::FINAL_SAVE_LIMIT.as_secs()
         + RESTART_REPLY_MARGIN.as_secs(),
 );
 
@@ -381,7 +345,6 @@ const _: () = assert!(
     RESTART_REQUEST_TIMEOUT.as_millis()
         > crate::daemon_restart::RESTART_VERIFY_TIMEOUT.as_millis()
             + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_millis()
-            + crate::daemon_restart::FINAL_SAVE_LIMIT.as_millis()
 );
 
 /// Where a daemon lives, from a client's point of view (PRD #741 M2).
@@ -4136,7 +4099,7 @@ impl DaemonClient {
     /// PRD #2662 M5b: what an agent started in Substrate for directory `path`
     /// gets of it, for the New agent form; `None` when the deck cannot say.
     /// **Withheld unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_SUBSTRATE_WORK`].**
+    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
     pub async fn project_preview(
         &self,
         path: &str,
@@ -4152,7 +4115,7 @@ impl DaemonClient {
             .substrate_request(
                 &req,
                 "list-directories",
-                crate::daemon_protocol::CAP_SUBSTRATE_WORK,
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
             )
             .await?
         {
@@ -5798,65 +5761,6 @@ impl DaemonClient {
         }
     }
 
-    /// PRD #2662 M5b: where agent `id`'s work is kept (`id` may name its
-    /// pane), with `fetch` brought back first. **Withheld unless the daemon
-    /// advertises [`crate::daemon_protocol::CAP_SUBSTRATE_WORK`].**
-    pub async fn fetch_agent_work(
-        &self,
-        id: &str,
-        fetch: bool,
-    ) -> Result<GatedQuery<crate::daemon_protocol::AgentWork>, ClientError> {
-        let req = AttachRequest::FetchAgentWork {
-            id: id.to_string(),
-            fetch,
-        };
-        match self
-            .substrate_request(
-                &req,
-                "fetch-agent-work",
-                crate::daemon_protocol::CAP_SUBSTRATE_WORK,
-            )
-            .await?
-        {
-            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
-            GatedQuery::Answered(resp) => resp
-                .agent_work
-                .map(GatedQuery::Answered)
-                .ok_or_else(|| ClientError::Malformed("the daemon answered no work".into())),
-        }
-    }
-
-    /// PRD #2662 M5b: [`Self::stop_agent`], losing the work that did not come
-    /// back, which the person was told ([`crate::daemon_protocol::unsaved_work_in`]).
-    /// `keep_worktree` as [`Self::stop_agent_keeping_worktree`]. The daemon
-    /// must advertise [`crate::daemon_protocol::CAP_SUBSTRATE_WORK`], read on
-    /// the connection that carries the stop.
-    pub async fn stop_agent_discarding_work(
-        &self,
-        id: &str,
-        keep_worktree: bool,
-    ) -> Result<(), ClientError> {
-        let req = AttachRequest::StopAgent {
-            id: id.to_string(),
-            keep_worktree,
-            discard_work: true,
-        };
-        match self
-            .substrate_request(
-                &req,
-                "stop-agent",
-                crate::daemon_protocol::CAP_SUBSTRATE_WORK,
-            )
-            .await?
-        {
-            GatedQuery::Answered(_) => Ok(()),
-            GatedQuery::Unsupported => Err(ClientError::Server(
-                "this daemon cannot stop an agent whose work it did not save; nothing was stopped"
-                    .into(),
-            )),
-        }
-    }
-
     /// PRD #2662: run the Substrate connection check on the daemon's
     /// machine. **Withheld unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
@@ -5894,7 +5798,6 @@ impl DaemonClient {
             &AttachRequest::StopAgent {
                 id: id.to_string(),
                 keep_worktree: false,
-                discard_work: false,
             },
         )
         .await?;
@@ -5929,7 +5832,6 @@ impl DaemonClient {
             &AttachRequest::StopAgent {
                 id: id.to_string(),
                 keep_worktree: true,
-                discard_work: false,
             },
         )
         .await?;

@@ -39,7 +39,7 @@ The deck tells the orchestrator how the mode works, so you give it requests as y
 | `dot-agent-deck delegate --to reviewer-2 …` | Sends a follow-up into `reviewer-2`'s running conversation, which still holds its earlier work. |
 | `dot-agent-deck delegate --to reviewer-2 --addendum …` | Adds to the task `reviewer-2` is still working on, without restarting it ([Adding to a task in progress](orchestration-delegation.md#adding-to-a-task-in-progress)). Name the instance: an addendum to `reviewer` is refused. |
 | `dot-agent-deck instance list` | Lists the open instances: `NAME`, `ROLE` and `STATE`, where `busy` means it still owes a report and `idle` means it is waiting. `--json` prints the same as JSON. |
-| `dot-agent-deck instance close reviewer-2` | Stops that instance's agent and removes it. Prints `Closed instance reviewer-2`. An instance in [Substrate](substrate.md) saves its work first, and is not closed when that work cannot be saved. |
+| `dot-agent-deck instance close reviewer-2` | Stops that instance's agent and removes it. Prints `Closed instance reviewer-2`. In [Substrate](substrate.md), that deletes its sandbox and everything in it. |
 
 Each worker's report names its instance and says that it stays open until closed, with the commands to send it a follow-up or close it. An idle instance costs memory, not provider requests.
 

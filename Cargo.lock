@@ -1430,7 +1430,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serial_test",
- "sha1",
  "sha2 0.11.3",
  "shlex",
  "spec",

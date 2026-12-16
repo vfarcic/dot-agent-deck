@@ -88,7 +88,6 @@ use dot_agent_deck::daemon_client::{
     ClientError, DaemonClient, Endpoint, EventSubscription, GatedQuery, Incarnation,
     LastCommandKeeper, StartAgentOptions,
 };
-use dot_agent_deck::daemon_protocol::unsaved_work_in;
 use dot_agent_deck::daemon_stop::{StopError, StopOutcome, WireStopOutcome, run_daemon_stop};
 use dot_agent_deck::event::{AgentType, BroadcastMsg, PreparedOrchestration, ProjectRole};
 use tauri::ipc::{Channel, Response};
@@ -280,10 +279,14 @@ trait OrchestrationDaemon {
     /// The agent type the deck recorded for `agent_id` at spawn — for a
     /// configured role, the role's resolved type. `None` when it recorded none.
     async fn launched_agent_type(&self, agent_id: &str) -> Result<Option<AgentType>, String>;
-    /// Stop one role. [`StopHow::keep_worktree`] (issue #1958) keeps the dispatched
+    /// Stop one role. `keep_worktree` (issue #1958) keeps the dispatched
     /// worktree if this stop is the one that would remove it, and is refused
     /// with nothing sent by a deck that cannot keep.
-    async fn stop_orchestration_agent(&self, agent_id: &str, how: StopHow) -> Result<(), String>;
+    async fn stop_orchestration_agent(
+        &self,
+        agent_id: &str,
+        keep_worktree: bool,
+    ) -> Result<(), String>;
     async fn reconcile_orchestration_agent(
         &self,
         pane_id: &str,
@@ -354,10 +357,17 @@ impl OrchestrationDaemon for DaemonClient {
             })
     }
 
-    async fn stop_orchestration_agent(&self, agent_id: &str, how: StopHow) -> Result<(), String> {
-        how.stop(self, agent_id)
-            .await
-            .map_err(|error| safe_message(error.to_string()))
+    async fn stop_orchestration_agent(
+        &self,
+        agent_id: &str,
+        keep_worktree: bool,
+    ) -> Result<(), String> {
+        let stopped = if keep_worktree {
+            self.stop_agent_keeping_worktree(agent_id).await
+        } else {
+            self.stop_agent(agent_id).await
+        };
+        stopped.map_err(|error| safe_message(error.to_string()))
     }
 
     async fn reconcile_orchestration_agent(
@@ -459,144 +469,6 @@ const ORCHESTRATION_ROLE_START_TIMEOUT: Duration = crate::daemon_bridge::DECK_RE
 /// rollback moves on to the next role instead of waiting behind it.
 const ORCHESTRATION_ROLE_STOP_TIMEOUT: Duration = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
 
-/// PRD #2662 M5b: how long a close waits for the work of one agent in
-/// Substrate: longer than the deck's own 30 seconds, so its answer arrives.
-const SAVE_WORK_TIMEOUT: Duration = Duration::from_secs(40);
-
-/// How one agent is stopped.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct StopHow {
-    /// Issue #1958: keep its dispatched worktree.
-    keep_worktree: bool,
-    /// PRD #2662 M5b: lose the work that did not come back, which the person
-    /// was told.
-    discard_work: bool,
-    /// PRD #2662 M5b: a person's close, which the deck may make wait for its
-    /// agent's work first: every one that does not discard it (Qodo, PR
-    /// #2732), whatever the client has heard of where the agent runs.
-    saves_work: bool,
-    /// PRD #2662 M5b: the close comes after the person was asked about lost
-    /// work, so an agent that ended meanwhile counts as stopped.
-    asked: bool,
-}
-
-impl StopHow {
-    /// For `restart_binding_tests`, which is Unix only.
-    #[cfg(all(test, unix))]
-    const KEEP: Self = Self {
-        keep_worktree: true,
-        discard_work: false,
-        saves_work: false,
-        asked: false,
-    };
-
-    /// A person's close of `agent_id`: its work is lost only when `work` is
-    /// [`crate::dto::ClosingWork::Discard`] and `discard` names it.
-    fn new(
-        keep_worktree: bool,
-        work: crate::dto::ClosingWork,
-        discard: &[String],
-        agent_id: &str,
-    ) -> Self {
-        let asked = work == crate::dto::ClosingWork::Discard;
-        let discard_work = asked && discard.iter().any(|id| id == agent_id);
-        Self {
-            keep_worktree,
-            discard_work,
-            saves_work: !discard_work,
-            asked,
-        }
-    }
-
-    /// How long one such stop may take.
-    fn limit(self) -> Duration {
-        if self.saves_work {
-            SAVE_WORK_TIMEOUT
-        } else {
-            ORCHESTRATION_ROLE_STOP_TIMEOUT
-        }
-    }
-
-    async fn stop(self, client: &DaemonClient, agent_id: &str) -> Result<(), ClientError> {
-        let stopped = if self.discard_work {
-            client
-                .stop_agent_discarding_work(agent_id, self.keep_worktree)
-                .await
-        } else if self.keep_worktree {
-            client.stop_agent_keeping_worktree(agent_id).await
-        } else {
-            client.stop_agent(agent_id).await
-        };
-        match stopped {
-            // It ended while the person was asked, such as a role of an
-            // orchestration whose other role held the close up.
-            Err(error)
-                if self.asked
-                    && dot_agent_deck::daemon_client::is_agent_not_found(&error, agent_id) =>
-            {
-                Ok(())
-            }
-            stopped => stopped,
-        }
-    }
-}
-
-/// PRD #2662 M5b: bring back the work of `roles` on deck `deck_id` before a
-/// close stops them, and refuse the close, saying what it would lose, when
-/// some did not come back. The TUI's close does the same (`ui_unsaved.rs`).
-/// An agent with no such work, or a deck that keeps none, holds nothing up.
-async fn save_work_first(
-    state: &DesktopState,
-    deck_id: &str,
-    roles: &[crate::dto::StopOrchestrationRole],
-) -> Result<(), DesktopActionError> {
-    for role in roles {
-        validate_agent_id(&role.agent_id)?;
-    }
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    let asks = roles.iter().map(|role| {
-        // Bound to the process that listed the agent, as its stop is.
-        let client = daemon.client.bound_to(role.incarnation.clone());
-        async move {
-            let ask = client.fetch_agent_work(&role.agent_id, true);
-            match tokio::time::timeout(SAVE_WORK_TIMEOUT, ask).await {
-                Ok(Ok(GatedQuery::Answered(work))) => work.lost,
-                // Not an answer about the work: the stop asks the deck again.
-                Ok(Ok(GatedQuery::Unsupported)) | Ok(Err(ClientError::Server(_))) => None,
-                Ok(Err(other)) => Some(format!("the deck could not say what is saved: {other}")),
-                Err(_) => Some(
-                    "the deck did not say in time whether the agent's work is saved".to_string(),
-                ),
-            }
-        }
-    });
-    let lost: Vec<(String, String)> = join_ordered(asks.collect())
-        .await
-        .into_iter()
-        .zip(roles)
-        .filter_map(|(lost, role)| Some((role.agent_id.clone(), lost?)))
-        .collect();
-    if lost.is_empty() {
-        Ok(())
-    } else {
-        Err(DesktopActionError::unsaved_work(lost, None))
-    }
-}
-
-/// PRD #2662 M5b: a stop's error as the webview reads it: one the deck
-/// refused since it would lose `agent_id`'s work is the question
-/// [`save_work_first`] asks.
-fn stop_error(agent_id: &str, error: String) -> DesktopActionError {
-    match unsaved_work_in(&error) {
-        Some(lost) => {
-            DesktopActionError::unsaved_work(vec![(agent_id.to_string(), lost.to_string())], None)
-        }
-        None => error.into(),
-    }
-}
-
 /// A role a launch started (or found started by reconciliation), which a
 /// rollback must stop.
 #[derive(Debug, Clone)]
@@ -651,7 +523,7 @@ async fn rollback_orchestration_agents<D: OrchestrationDaemon + Sync>(
 ) -> RollbackOutcome {
     let mut unconfirmed = Vec::new();
     for started_role in started.iter().rev() {
-        if let Some(stop) = bounded_role_stop(daemon, started_role, StopHow::default()).await {
+        if let Some(stop) = bounded_role_stop(daemon, started_role, false).await {
             unconfirmed.push(stop);
         }
     }
@@ -668,11 +540,11 @@ async fn rollback_orchestration_agents<D: OrchestrationDaemon + Sync>(
 async fn bounded_role_stop<D: OrchestrationDaemon + Sync>(
     daemon: &D,
     role: &StartedRole,
-    how: StopHow,
+    keep_worktree: bool,
 ) -> Option<UnconfirmedStop> {
     let reason = match tokio::time::timeout(
-        how.limit(),
-        daemon.stop_orchestration_agent(&role.agent_id, how),
+        ORCHESTRATION_ROLE_STOP_TIMEOUT,
+        daemon.stop_orchestration_agent(&role.agent_id, keep_worktree),
     )
     .await
     {
@@ -681,7 +553,7 @@ async fn bounded_role_stop<D: OrchestrationDaemon + Sync>(
         Err(_) => format!(
             "{}: the daemon did not answer the stop within {}s",
             safe_message(&role.agent_id),
-            how.limit().as_secs()
+            ORCHESTRATION_ROLE_STOP_TIMEOUT.as_secs()
         ),
     };
     Some(UnconfirmedStop {
@@ -701,26 +573,17 @@ async fn bounded_role_stop<D: OrchestrationDaemon + Sync>(
 /// A handle per role because each is bound to the daemon process that listed
 /// that role (PRD #1666 part 2, G-fix4).
 ///
-/// [`StopHow::keep_worktree`] (issue #1958) goes on EVERY role's stop: the deck
-/// keeps the dispatched worktree at the first stop carrying the keep that it handles,
+/// `keep_worktree` (issue #1958) goes on EVERY role's stop: the deck keeps the
+/// dispatched worktree at the first stop carrying the keep that it handles,
 /// and which one that is depends on how the concurrent stops land.
-#[cfg(test)]
 async fn stop_roles_concurrently<D: OrchestrationDaemon + Sync>(
     roles: &[(&D, &StartedRole)],
-    how: StopHow,
-) -> Vec<Option<UnconfirmedStop>> {
-    stop_roles_each(roles, &|_| how).await
-}
-
-/// [`stop_roles_concurrently`], each role stopped as `how` says for it.
-async fn stop_roles_each<D: OrchestrationDaemon + Sync>(
-    roles: &[(&D, &StartedRole)],
-    how: &(dyn Fn(&StartedRole) -> StopHow + Sync),
+    keep_worktree: bool,
 ) -> Vec<Option<UnconfirmedStop>> {
     join_ordered(
         roles
             .iter()
-            .map(|(daemon, role)| bounded_role_stop(*daemon, role, how(role)))
+            .map(|(daemon, role)| bounded_role_stop(*daemon, role, keep_worktree))
             .collect(),
     )
     .await
@@ -848,11 +711,6 @@ impl RoleStartFailure {
 struct LaunchFailure {
     message: String,
     unconfirmed_stops: Vec<String>,
-    /// PRD #2662 M5b: what each role refused for unsaved work would lose, by
-    /// agent id, whatever else failed beside it (Qodo, PR #2732).
-    unsaved_work: Vec<(String, String)>,
-    /// PRD #2662 M5b: with `unsaved_work`, what else failed, if anything.
-    also_failed: Option<String>,
 }
 
 impl LaunchFailure {
@@ -871,8 +729,6 @@ impl LaunchFailure {
                 .chain(uncertain)
                 .map(|stop| stop.role.clone())
                 .collect(),
-            unsaved_work: Vec::new(),
-            also_failed: None,
         }
     }
 }
@@ -883,8 +739,6 @@ impl From<String> for LaunchFailure {
         Self {
             message,
             unconfirmed_stops: Vec::new(),
-            unsaved_work: Vec::new(),
-            also_failed: None,
         }
     }
 }
@@ -2425,26 +2279,6 @@ async fn substrate_allow(
     }
 }
 
-/// PRD #2662 M5b: bring the work of agent `agent_id` of deck `deck_id` back
-/// now; the agent's row then says when it was saved. `incarnation` is the
-/// daemon process that listed it.
-#[tauri::command]
-async fn substrate_fetch_work(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    agent_id: String,
-    incarnation: Option<Incarnation>,
-) -> Result<crate::substrate::SubstrateReply<bool>, String> {
-    ensure_main_webview(&webview)?;
-    validate_agent_id(&agent_id)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    let client = daemon.client.bound_to(incarnation.unwrap_or_default());
-    crate::substrate::fetch_work(&client, &agent_id).await
-}
-
 /// PRD #2662 M5b: what an agent started in Substrate for directory `path` of
 /// deck `deck_id` does not get of it, for the New agent form, in the TUI
 /// form's words; `None` when that is nothing, or the deck cannot say.
@@ -2695,18 +2529,6 @@ pub(crate) fn card_action_reply_timeout() -> Duration {
     card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1)
 }
 
-/// PRD #2662 M5b: `bound`, and for a card's close the time the deck may take to
-/// bring back the work of each agent it closes.
-fn saving_card_timeout(action_id: &str, entries: usize, bound: Duration) -> Duration {
-    if !matches!(action_id, "close" | "close-keep-worktree") {
-        return bound;
-    }
-    let entries = u32::try_from(entries).unwrap_or(u32::MAX);
-    bound
-        .saturating_add(SAVE_WORK_TIMEOUT.saturating_mul(entries))
-        .min(CARD_BATCH_EXECUTE_CEILING)
-}
-
 /// A single press's answer whose fate the bridge cannot confirm (issue
 /// #2490): outcome [`CARD_BATCH_UNKNOWN`] with `code`, as an executed batch
 /// entry's would be. Neither `refused` ("not sent") nor `sent`.
@@ -2754,7 +2576,7 @@ pub(crate) async fn agent_card_invoke_on(
     confirm: bool,
     text: Option<&str>,
 ) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
-    let deadline = saving_card_timeout(&target.action_id, 1, card_action_reply_timeout());
+    let deadline = card_action_reply_timeout();
     let until = tokio::time::Instant::now() + deadline;
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
@@ -3173,14 +2995,7 @@ async fn agent_card_invoke_batch_on(
                 .collect(),
         };
     // One deadline for the whole command, the link's acquisition included.
-    let deadline = match mode {
-        CardBatchMode::Preview => card_batch_reply_timeout(mode, entries.len()),
-        CardBatchMode::Execute => saving_card_timeout(
-            action_id,
-            entries.len(),
-            card_batch_reply_timeout(mode, entries.len()),
-        ),
-    };
+    let deadline = card_batch_reply_timeout(mode, entries.len());
     let until = tokio::time::Instant::now() + deadline;
     let failed = dot_agent_deck::agent_cards::BATCH_FAILED;
     // The request was not written: a preview fails, an execution's entries
@@ -6993,14 +6808,6 @@ pub(crate) async fn stop_daemon_action(
     Ok((scope, message))
 }
 
-/// PRD #2662 M5b: `message`, and a sentence for each agent whose work the stop
-/// lost.
-fn with_lost_work(message: String, lost: &[String]) -> String {
-    dot_agent_deck::daemon_stop::lost_work_lines(lost)
-        .into_iter()
-        .fold(message, |said, lost| format!("{said} {lost}."))
-}
-
 /// The pid stop's outcome in the words the desktop shows.
 fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, String> {
     match outcome {
@@ -7009,12 +6816,6 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
         // Returned only to an agent in a Substrate actor, never to this app.
         Ok(StopOutcome::Requested) => Ok("The daemon accepted the stop.".into()),
-        Ok(StopOutcome::LostWork { pid, lost }) => {
-            let how = pid.map_or(Ok(StopOutcome::Requested), |pid| {
-                Ok(StopOutcome::Stopped { pid })
-            });
-            Ok(with_lost_work(pid_stop_message(how)?, &lost))
-        }
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }
@@ -7035,14 +6836,6 @@ pub(crate) fn wire_stop_message(
             "The daemon accepted the stop and is still shutting down; its agents are being closed."
                 .into(),
         ),
-        Ok(WireStopOutcome::LostWork { confirmed, lost }) => {
-            let how = if confirmed {
-                WireStopOutcome::Stopped
-            } else {
-                WireStopOutcome::AcceptedNotConfirmed
-            };
-            Ok(with_lost_work(wire_stop_message(Ok(how))?, &lost))
-        }
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }
@@ -7117,7 +6910,7 @@ fn stop_refusal_text(error: &StopError) -> String {
 ///
 /// # Keeping the worktree (issue #1958)
 ///
-/// [`StopHow::keep_worktree`] sends the stop through
+/// `keep_worktree` sends the stop through
 /// `DaemonClient::stop_agent_keeping_worktree`, which refuses with nothing
 /// sent when the deck does not advertise the keep — so a deck that cannot keep
 /// stops nothing, rather than stopping the agent and removing the worktree the
@@ -7127,7 +6920,7 @@ async fn stop_agent_action(
     deck_id: &str,
     agent_id: &str,
     incarnation: &Incarnation,
-    how: StopHow,
+    keep_worktree: bool,
 ) -> Result<crate::dto::DeckScope, String> {
     validate_agent_id(agent_id)?;
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
@@ -7137,14 +6930,20 @@ async fn stop_agent_action(
     // row, which may be long gone by the time a confirmation is accepted. A
     // successor that numbered an unrelated agent with this id is sent nothing.
     let client = daemon.client.bound_to(incarnation.clone());
-    let stop = how.stop(&client, agent_id);
-    match tokio::time::timeout(how.limit(), stop).await {
+    let stop = async {
+        if keep_worktree {
+            client.stop_agent_keeping_worktree(agent_id).await
+        } else {
+            client.stop_agent(agent_id).await.map(|_| ())
+        }
+    };
+    match tokio::time::timeout(ORCHESTRATION_ROLE_STOP_TIMEOUT, stop).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => return Err(safe_message(error.to_string())),
         Err(_) => {
             return Err(format!(
                 "the daemon did not answer the stop within {}s",
-                how.limit().as_secs()
+                ORCHESTRATION_ROLE_STOP_TIMEOUT.as_secs()
             ));
         }
     }
@@ -7184,31 +6983,18 @@ fn keep_capability_unanswered_message() -> String {
 /// data, in the [`LaunchFailure`] — the same shape a launch's rollback reports,
 /// so the webview shows it with the same cleanup warning.
 ///
-/// [`StopHow::keep_worktree`] (issue #1958) keeps the orchestration's dispatched
+/// `keep_worktree` (issue #1958) keeps the orchestration's dispatched
 /// worktree: it goes on every role's stop. A deck whose capabilities say it
 /// cannot keep is refused before ANY role is stopped. Each stop also checks the
 /// capability on its own connection, which is bound to the process that listed
 /// its role, so a role's stop is never sent to a successor process. The
 /// fan-out is concurrent, so if the deck is replaced partway through, roles
 /// already stopped on the old process stay stopped.
-#[cfg(all(test, unix))]
 async fn stop_orchestration_action(
     state: &DesktopState,
     deck_id: &str,
     roles: &[crate::dto::StopOrchestrationRole],
-    how: StopHow,
-) -> (Option<crate::dto::DeckScope>, Result<(), LaunchFailure>) {
-    stop_orchestration_action_each(state, deck_id, roles, how.keep_worktree, &|_| how).await
-}
-
-/// [`stop_orchestration_action`], each role stopped as `how` says for its
-/// agent id, every one keeping the worktree when `keep_worktree` says so.
-async fn stop_orchestration_action_each(
-    state: &DesktopState,
-    deck_id: &str,
-    roles: &[crate::dto::StopOrchestrationRole],
     keep_worktree: bool,
-    how: &(dyn Fn(&str) -> StopHow + Sync),
 ) -> (Option<crate::dto::DeckScope>, Result<(), LaunchFailure>) {
     if roles.is_empty() {
         return (
@@ -7272,20 +7058,13 @@ async fn stop_orchestration_action_each(
         })
         .collect();
     let stops: Vec<(&DaemonClient, &StartedRole)> = clients.iter().zip(&started).collect();
-    let outcomes = stop_roles_each(&stops, &|role: &StartedRole| how(&role.agent_id)).await;
+    let outcomes = stop_roles_concurrently(&stops, keep_worktree).await;
     let mut unconfirmed = Vec::new();
-    // PRD #2662 M5b (Qodo, PR #2732): the roles refused for unsaved work, by
-    // agent id, apart from those whose stop failed otherwise, so one failure
-    // of another kind does not hide the question about the work.
-    let mut unsaved_work = Vec::new();
     for ((role, listed), outcome) in started.iter().zip(roles).zip(outcomes) {
         match outcome {
             // A refused or unanswered stop leaves its terminal alone, as
             // `stop_agent_action` does: the agent may still be running.
-            Some(stop) => match unsaved_work_in(&stop.reason) {
-                Some(lost) => unsaved_work.push((role.agent_id.clone(), lost.to_string())),
-                None => unconfirmed.push(stop),
-            },
+            Some(stop) => unconfirmed.push(stop),
             None => {
                 terminal::detach_agent_on(
                     state,
@@ -7297,7 +7076,7 @@ async fn stop_orchestration_action_each(
             }
         }
     }
-    if unconfirmed.is_empty() && unsaved_work.is_empty() {
+    if unconfirmed.is_empty() {
         return (Some(scope), Ok(()));
     }
     let message = format!(
@@ -7310,12 +7089,9 @@ async fn stop_orchestration_action_each(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let also_failed = (!unconfirmed.is_empty()).then(|| message.clone());
     (
         Some(scope),
         Err(LaunchFailure {
-            unsaved_work,
-            also_failed,
             message,
             unconfirmed_stops: unconfirmed.into_iter().map(|stop| stop.role).collect(),
         }),
@@ -8553,21 +8329,9 @@ async fn desktop_run_action(
             agent_id,
             incarnation,
             keep_worktree,
-            work,
-            discard,
         } => {
-            if work == crate::dto::ClosingWork::Save {
-                let role = crate::dto::StopOrchestrationRole {
-                    agent_id: agent_id.clone(),
-                    name: String::new(),
-                    incarnation: incarnation.clone(),
-                };
-                save_work_first(&state, &deck_id, &[role]).await?;
-            }
-            let how = StopHow::new(keep_worktree, work, &discard, &agent_id);
-            let scope = stop_agent_action(&state, &deck_id, &agent_id, &incarnation, how)
-                .await
-                .map_err(|error| stop_error(&agent_id, error))?;
+            let scope =
+                stop_agent_action(&state, &deck_id, &agent_id, &incarnation, keep_worktree).await?;
             // PRD #1223 U4: the TARGET deck, directly, for the StartAgent
             // arm's reason — the tail below refreshes only the selected one.
             if let Some(snapshot) = target_deck_snapshot(&state.daemon, &scope).await {
@@ -8580,17 +8344,9 @@ async fn desktop_run_action(
             deck_id,
             roles,
             keep_worktree,
-            work,
-            discard,
         } => {
-            if work == crate::dto::ClosingWork::Save {
-                save_work_first(&state, &deck_id, &roles).await?;
-            }
-            // PRD #2662 M5b (Qodo, PR #2732): Stop anyway loses the work of
-            // the roles the question named, and no other's.
-            let how = |agent_id: &str| StopHow::new(keep_worktree, work, &discard, agent_id);
             let (scope, outcome) =
-                stop_orchestration_action_each(&state, &deck_id, &roles, keep_worktree, &how).await;
+                stop_orchestration_action(&state, &deck_id, &roles, keep_worktree).await;
             // Refreshed whatever the outcome: a close that could not confirm
             // every stop has still stopped the rest.
             if let Some(scope) = &scope {
@@ -8600,11 +8356,7 @@ async fn desktop_run_action(
                 state.request_refetch(&scope.identity());
             }
             outcome.map_err(|failure| {
-                if failure.unsaved_work.is_empty() {
-                    DesktopActionError::launch(failure.message, failure.unconfirmed_stops)
-                } else {
-                    DesktopActionError::unsaved_work(failure.unsaved_work, failure.also_failed)
-                }
+                DesktopActionError::launch(failure.message, failure.unconfirmed_stops)
             })?;
             result_agent_ids = roles.into_iter().map(|role| role.agent_id).collect();
         }
@@ -9093,7 +8845,6 @@ pub fn run() {
             substrate_settings,
             substrate_set,
             substrate_allow,
-            substrate_fetch_work,
             substrate_project_note,
             substrate_test,
             interrupted_work_show,
@@ -12222,13 +11973,13 @@ mod tests {
         async fn stop_orchestration_agent(
             &self,
             agent_id: &str,
-            how: StopHow,
+            keep_worktree: bool,
         ) -> Result<(), String> {
             self.stop_attempts
                 .lock()
                 .unwrap()
                 .push(agent_id.to_string());
-            if how.keep_worktree {
+            if keep_worktree {
                 self.kept_stops.lock().unwrap().push(agent_id.to_string());
             }
             let hangs = self.stop_hangs.lock().unwrap().contains(agent_id);
@@ -13264,7 +13015,7 @@ command = "configured-planner"
         let began = tokio::time::Instant::now();
 
         let stops: Vec<_> = roles.iter().map(|role| (&daemon, role)).collect();
-        let outcomes = stop_roles_concurrently(&stops, StopHow::default()).await;
+        let outcomes = stop_roles_concurrently(&stops, false).await;
 
         let mut attempts = daemon.stop_attempts.lock().unwrap().clone();
         attempts.sort();
@@ -13390,10 +13141,9 @@ command = "configured-planner"
             })
             .collect();
         for keep in [true, false] {
-            let how = StopHow::new(keep, crate::dto::ClosingWork::Unasked, &[], "");
             let daemon = FakeOrchestrationDaemon::new([], Ok(()));
             let stops: Vec<_> = roles.iter().map(|role| (&daemon, role)).collect();
-            let outcomes = stop_roles_concurrently(&stops, how).await;
+            let outcomes = stop_roles_concurrently(&stops, keep).await;
             assert!(outcomes.iter().all(Option::is_none));
             let mut kept = daemon.kept_stops.lock().unwrap().clone();
             kept.sort();

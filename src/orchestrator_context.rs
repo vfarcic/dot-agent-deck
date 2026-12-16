@@ -374,7 +374,9 @@ const SANDBOXES_SECTION: &str = "\n## Sandboxes\n\n\
      Exchange work through pushed branches. Have a worker push its branch and name it in its \
      report, and tell the next worker to fetch that branch. A checkout is made when its sandbox \
      is created, from the commit the project is on then: commits made later do not reach it, \
-     and neither do changes nobody committed.\n";
+     and neither do changes nobody committed.\n\n\
+     Closing an agent deletes its sandbox and everything in it, and nothing is saved first: \
+     before you close one, have it push whatever you want to keep.\n";
 
 /// The heading of the unattended notice.
 ///
@@ -5940,7 +5942,8 @@ mod tests {
                 compose_orchestrator_context(&config, None, Attendance::Attended, main, true);
             assert!(
                 cluster.contains("each in a sandbox of its own")
-                    && cluster.contains("Exchange work through pushed branches"),
+                    && cluster.contains("Exchange work through pushed branches")
+                    && cluster.contains("Closing an agent deletes its sandbox"),
                 "{cluster}"
             );
             assert!(

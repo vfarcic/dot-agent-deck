@@ -439,14 +439,6 @@ export function exactTextString(value: string): string {
  */
 export type CardResults = Readonly<Record<string, CardActionResult | { outcome: "pending" } | { outcome: "failed"; message: string }>>;
 
-/** PRD #2662 M5b — the code of a close the deck refused since it would lose an agent's work (`CODE_UNSAVED_WORK` in `src/agent_cards.rs`); its message says which work. */
-const CODE_UNSAVED_WORK = "unsaved_work";
-
-/** Whether a press, or an agent's share of a batch, was a close refused since it would lose the agent's work. */
-export function wouldLoseWork(answer: { outcome: string } | undefined): boolean {
-  return answer !== undefined && "code" in answer && answer.code === CODE_UNSAVED_WORK;
-}
-
 /** A deck as the cards view needs it: whether it is connected, and the daemon process its connection names. */
 export interface CardsConnection {
   connected: boolean;
@@ -539,7 +531,6 @@ export function resultSentence(result: CardResults[string]): string {
     case "unknown":
       return `No answer: ${"message" in result && result.message ? result.message : "it is not known whether this agent got it. Check the agent before sending again"}`;
     case "refused":
-      if (wouldLoseWork(result) && "message" in result && result.message) return `Not closed: ${result.message}.`;
       return `Refused: ${"message" in result && result.message ? result.message : "code" in result && result.code ? result.code : "the daemon did not say why"}`;
     default:
       return String(result.outcome);

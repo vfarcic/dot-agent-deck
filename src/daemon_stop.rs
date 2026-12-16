@@ -77,27 +77,7 @@ pub enum StopOutcome {
     /// the stop over the wire. Nothing on this machine is the deck's, so its
     /// going is not watched from here.
     Requested,
-    /// PRD #2662 M5b: stopped as [`Self::Stopped`] says, or requested as
-    /// [`Self::Requested`] says when there is no `pid`, and these agents' work
-    /// did not come back in time ([`AttachResponse::lost_work`]).
-    ///
-    /// [`AttachResponse::lost_work`]: crate::daemon_protocol::AttachResponse::lost_work
-    LostWork {
-        pid: Option<u32>,
-        lost: Vec<String>,
-    },
 }
-
-/// What a stop says of the work it lost: one line for each agent, safe to
-/// print.
-pub fn lost_work_lines(lost: &[String]) -> Vec<String> {
-    lost.iter()
-        .map(|lost| crate::untrusted_text::display_line(lost, LOST_WORK_MAX_BYTES))
-        .collect()
-}
-
-/// The most of one agent's lost work shown.
-const LOST_WORK_MAX_BYTES: usize = 400;
 
 #[derive(Debug)]
 pub enum StopError {
@@ -168,7 +148,7 @@ pub enum StopError {
     /// says what happened and what to do.
     AgentRefused(String),
     /// Issue #1049, wire path only: the daemon accepted the connection but never
-    /// answered within [`WIRE_STOP_ANSWER_TIMEOUT`].
+    /// answered within [`WIRE_STOP_REQUEST_TIMEOUT`].
     ///
     /// Its own variant because the recovery differs from every other error here:
     /// this side does **not** know whether the daemon saw the request, so the
@@ -247,7 +227,7 @@ impl std::fmt::Display for StopError {
             Self::WireTimedOut => write!(
                 f,
                 "daemon accepted the connection but did not answer stop-daemon within {}s;                  whether it saw the request is unknown — retrying is safe",
-                WIRE_STOP_ANSWER_TIMEOUT.as_secs()
+                WIRE_STOP_REQUEST_TIMEOUT.as_secs()
             ),
             // The reason is logged where the query failed.
             Self::Unchecked(_) => write!(f, "{STOP_UNCHECKED} {STOP_ANYWAY_HINT}"),
@@ -607,20 +587,13 @@ async fn stop_over_local_wire(
             "another daemon took over while the stop was being decided".into(),
         ));
     }
-    let lost = match request_wire_stop(stream, force, WIRE_STOP_ANSWER_TIMEOUT).await {
-        Ok(lost) => lost,
+    match request_wire_stop(stream, force, WIRE_STOP_REQUEST_TIMEOUT).await {
+        Ok(()) => {}
         Err(StopError::Refused(refusal)) => return Err(local_refusal(endpoint, *refusal).await),
         Err(e) => return Err(e),
-    };
+    }
     if poll_daemon_gone(endpoint.path(), STOP_GRACE_TIMEOUT).await {
-        Ok(if lost.is_empty() {
-            StopOutcome::Stopped { pid }
-        } else {
-            StopOutcome::LostWork {
-                pid: Some(pid),
-                lost,
-            }
-        })
+        Ok(StopOutcome::Stopped { pid })
     } else {
         Err(StopError::TimedOut { pid })
     }
@@ -636,9 +609,8 @@ async fn stop_from_agent_host(
     let Some(stream) = connect_daemon(endpoint.path()).await? else {
         return Ok(StopOutcome::NoDaemonRunning);
     };
-    match request_wire_stop(stream, force, WIRE_STOP_ANSWER_TIMEOUT).await {
-        Ok(lost) if lost.is_empty() => Ok(StopOutcome::Requested),
-        Ok(lost) => Ok(StopOutcome::LostWork { pid: None, lost }),
+    match request_wire_stop(stream, force, WIRE_STOP_REQUEST_TIMEOUT).await {
+        Ok(()) => Ok(StopOutcome::Requested),
         Err(StopError::Refused(refusal)) => Err(local_refusal(endpoint, *refusal).await),
         Err(e) => Err(e),
     }
@@ -1390,21 +1362,14 @@ const WIRE_STOP_CONFIRM_TIMEOUT: Duration = STOP_GRACE_TIMEOUT;
 /// Gap between confirmation probes. Matches the PID path's poll cadence.
 const WIRE_STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Bound on the `Hello` a stop asks first: slack for a loaded host or a slow
-/// tunnel, not a budget anything is expected to use.
-const WIRE_STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Bound on the `StopDaemon` round trip itself.
 ///
 /// The daemon answers this verb *before* it drains anything — a refusal is
 /// immediate and an accept is written ahead of the teardown — so a healthy peer
-/// replies in well under a second plus the transport's round trip, after the
-/// [`FINAL_SAVE_LIMIT`] its agents' work may take to come back (PRD #2662
-/// M5b). Exceeding it yields [`StopError::WireTimedOut`].
-///
-/// [`FINAL_SAVE_LIMIT`]: crate::daemon_restart::FINAL_SAVE_LIMIT
-const WIRE_STOP_ANSWER_TIMEOUT: Duration =
-    WIRE_STOP_REQUEST_TIMEOUT.saturating_add(crate::daemon_restart::FINAL_SAVE_LIMIT);
+/// replies in well under a second plus the transport's round trip. Ten seconds
+/// is slack for a loaded host or a slow tunnel, not a budget anything is
+/// expected to use. Exceeding it yields [`StopError::WireTimedOut`].
+const WIRE_STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Bound on one confirmation probe.
 ///
@@ -1451,23 +1416,6 @@ pub enum WireStopOutcome {
     /// PRD #741's own cautionary case is a stop path that printed success for a
     /// daemon it had not touched.
     AcceptedNotConfirmed,
-    /// PRD #2662 M5b: [`Self::Stopped`] when `confirmed`, otherwise
-    /// [`Self::AcceptedNotConfirmed`], and these agents' work did not come
-    /// back in time ([`AttachResponse::lost_work`]).
-    ///
-    /// [`AttachResponse::lost_work`]: crate::daemon_protocol::AttachResponse::lost_work
-    LostWork { confirmed: bool, lost: Vec<String> },
-}
-
-impl WireStopOutcome {
-    /// An accepted stop that was `confirmed` or not, and what it lost.
-    fn accepted(confirmed: bool, lost: Vec<String>) -> Self {
-        match (lost.is_empty(), confirmed) {
-            (false, _) => Self::LostWork { confirmed, lost },
-            (true, true) => Self::Stopped,
-            (true, false) => Self::AcceptedNotConfirmed,
-        }
-    }
 }
 
 /// Issue #1049: stop a deck over the wire, from a client that need not be on
@@ -1503,7 +1451,7 @@ pub async fn run_daemon_stop_over_wire(
     run_daemon_stop_over_wire_with(
         address,
         force,
-        WIRE_STOP_ANSWER_TIMEOUT,
+        WIRE_STOP_REQUEST_TIMEOUT,
         WIRE_STOP_CONFIRM_TIMEOUT,
     )
     .await
@@ -1515,7 +1463,7 @@ pub async fn run_daemon_stop_over_wire(
 /// reason to choose them — a GUI that wants to surface "still stopping" sooner
 /// than [`WIRE_STOP_CONFIRM_TIMEOUT`] would, say — and because the timeout and
 /// confirmation behaviour has to be testable in the fast tier, where spending
-/// the production 18 s and 5 s would not be acceptable. Every decision other
+/// the production 10 s and 5 s would not be acceptable. Every decision other
 /// than the two budgets is shared with the wrapper, so a test through this
 /// exercises the real path.
 pub async fn run_daemon_stop_over_wire_with(
@@ -1528,7 +1476,7 @@ pub async fn run_daemon_stop_over_wire_with(
         return Ok(WireStopOutcome::NoDaemonRunning);
     };
 
-    let lost = request_wire_stop(stream, force, request_timeout).await?;
+    request_wire_stop(stream, force, request_timeout).await?;
 
     debug!(
         target: "daemon_stop",
@@ -1536,8 +1484,11 @@ pub async fn run_daemon_stop_over_wire_with(
         force,
         "daemon acknowledged stop-daemon; confirming it stops answering"
     );
-    let confirmed = poll_daemon_gone_over_wire(address, confirm_timeout).await;
-    Ok(WireStopOutcome::accepted(confirmed, lost))
+    if poll_daemon_gone_over_wire(address, confirm_timeout).await {
+        Ok(WireStopOutcome::Stopped)
+    } else {
+        Ok(WireStopOutcome::AcceptedNotConfirmed)
+    }
 }
 
 /// PR #2646 audit A7: what [`stop_daemon_checked`] did.
@@ -1586,7 +1537,7 @@ pub async fn stop_daemon_checked(
         force,
         legacy,
         expected,
-        WIRE_STOP_ANSWER_TIMEOUT,
+        WIRE_STOP_REQUEST_TIMEOUT,
         WIRE_STOP_CONFIRM_TIMEOUT,
     )
     .await
@@ -1607,8 +1558,7 @@ pub async fn stop_daemon_checked_with(
     };
     let probed = peer_pid(&stream).ok();
     let (mut rd, mut wr) = stream.into_split();
-    let hello_timeout = request_timeout.min(WIRE_STOP_REQUEST_TIMEOUT);
-    let resp = ask_hello(&mut rd, &mut wr, hello_timeout).await?;
+    let resp = ask_hello(&mut rd, &mut wr, request_timeout).await?;
     let named = crate::daemon_client::Incarnation::of_hello(&resp);
     if let Some(expected) = expected
         && !expected.same_process(&named)
@@ -1643,7 +1593,7 @@ pub async fn stop_daemon_checked_with(
         };
         let (mut again_rd, mut again_wr) = stream.into_split();
         let again = crate::daemon_client::Incarnation::of_hello(
-            &ask_hello(&mut again_rd, &mut again_wr, hello_timeout).await?,
+            &ask_hello(&mut again_rd, &mut again_wr, request_timeout).await?,
         );
         if again.as_deref() != named.as_deref()
             || expected.is_some_and(|expected| !expected.same_process(&again))
@@ -1662,12 +1612,15 @@ pub async fn stop_daemon_checked_with(
             .map(|()| CheckedStop::Shutdown)
             .map_err(|e| StopError::WireRejected(e.to_string()));
     }
-    let lost = request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await?;
+    request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await?;
     drop((rd, wr));
-    let confirmed = poll_daemon_gone_over_wire(address, confirm_timeout).await;
-    Ok(CheckedStop::Wire(WireStopOutcome::accepted(
-        confirmed, lost,
-    )))
+    Ok(CheckedStop::Wire(
+        if poll_daemon_gone_over_wire(address, confirm_timeout).await {
+            WireStopOutcome::Stopped
+        } else {
+            WireStopOutcome::AcceptedNotConfirmed
+        },
+    ))
 }
 
 /// Why a stop was not sent to a daemon that may not be the one asked.
@@ -1712,7 +1665,7 @@ async fn request_wire_stop(
     stream: IpcStream,
     force: bool,
     request_timeout: Duration,
-) -> Result<Vec<String>, StopError> {
+) -> Result<(), StopError> {
     let (mut rd, mut wr) = stream.into_split();
     request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await
 }
@@ -1723,7 +1676,7 @@ async fn request_wire_stop_on<R: tokio::io::AsyncRead + Unpin, W: tokio::io::Asy
     wr: &mut W,
     force: bool,
     request_timeout: Duration,
-) -> Result<Vec<String>, StopError> {
+) -> Result<(), StopError> {
     // Bounded: `issue_command` has no timeout of its own, and over a forwarded
     // socket a stalled upstream yields a connection that is open and silent
     // forever. See `StopError::WireTimedOut`.
@@ -1757,7 +1710,7 @@ async fn request_wire_stop_on<R: tokio::io::AsyncRead + Unpin, W: tokio::io::Asy
             ),
         });
     }
-    Ok(resp.lost_work.unwrap_or_default())
+    Ok(())
 }
 
 /// How every sentence the daemon refuses an agent caller with starts (design

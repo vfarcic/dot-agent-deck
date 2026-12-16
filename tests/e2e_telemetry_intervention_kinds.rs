@@ -277,7 +277,6 @@ fn finish(receiver: &Receiver, deck: &TuiDeck, agent: &AgentRecord) -> Value {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();

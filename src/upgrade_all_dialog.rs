@@ -883,7 +883,6 @@ mod tests {
                     pane_id: Some("3".into()),
                     cwd: None,
                     comes_back: None,
-                    lost_work: None,
                 }],
                 roles: vec![OrchestrationRoleRecord {
                     pane_id: "3".into(),

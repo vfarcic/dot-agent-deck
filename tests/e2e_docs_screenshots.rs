@@ -357,7 +357,6 @@ fn capture_unless(
 /// [`capture_unless`] rewrites by name: the form's Dir and the status line's
 /// "Created agent … in <dir>".
 const SANDBOX_PATH_SCENES: &[&str] = &[
-    "substrate-run-in",
     "substrate-pane",
     "substrate-reconnecting",
     "substrate-team",
@@ -375,11 +374,7 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-network-not-updated",
     "substrate-network-note",
     "substrate-project-note",
-    "substrate-old-daemon",
-    "substrate-work",
-    "substrate-work-not-saved",
-    "substrate-close-unsaved",
-    "substrate-close-unsaved-mixed",
+    "substrate-close",
 ];
 
 /// Every sandbox path in a rendered page, from its root to the end of its
@@ -4354,12 +4349,11 @@ const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
 /// direct test host, with the stand-in typed as its command; nothing started
 /// yet.
 fn substrate_form() -> TuiDeck {
-    substrate_form_with(SUBSTRATE_STAND_IN, |_| {})
+    substrate_form_with(|_| {})
 }
 
-/// [`substrate_form`] with `stand_in` as the agent, in a project `prepare`
-/// was given first.
-fn substrate_form_with(stand_in: &str, prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
+/// [`substrate_form`], in a project `prepare` was given first.
+fn substrate_form_with(prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     let deck = launch_fixture_with("docs-screenshots", |builder| {
         builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
@@ -4367,7 +4361,7 @@ fn substrate_form_with(stand_in: &str, prepare: impl FnOnce(&std::path::Path)) -
     });
     deck.wait_for_string("No active agents");
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
-    std::fs::write(project.join("agent.sh"), stand_in).expect("write the stand-in");
+    std::fs::write(project.join("agent.sh"), SUBSTRATE_STAND_IN).expect("write the stand-in");
     prepare(&project);
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
@@ -4378,23 +4372,6 @@ fn substrate_form_with(stand_in: &str, prepare: impl FnOnce(&std::path::Path)) -
     deck.send_keys(b"sh agent.sh");
     deck
 }
-
-/// The saved-work scenes' agent: for each line typed to it, it works, commits
-/// a file and ends its turn; `break` breaks its checkout first.
-const SUBSTRATE_COMMITTER: &str = "stty -echo\n\
-                                   report() { \"$DOT_AGENT_DECK_EXE\" agent-event --type \"$1\"; }\n\
-                                   report finished\n\
-                                   printf 'Ready for a task.\\n'\n\
-                                   while IFS= read -r line; do\n\
-                                   report running\n\
-                                   if [ \"$line\" = break ]; then mv .git .git-moved\n\
-                                   else\n\
-                                   printf '> %s\\nEditing src/checkout.rs\\n' \"$line\"\n\
-                                   echo retry >> checkout-retry.txt; git add -A; git commit -qm 'Retry the checkout'\n\
-                                   printf 'Committed on main: Retry the checkout\\n'\n\
-                                   fi\n\
-                                   report finished\n\
-                                   done\n";
 
 /// Commit everything in the docs project, so its agent gets a checkout.
 fn substrate_commit_project(project: &std::path::Path) {
@@ -4417,7 +4394,7 @@ fn substrate_commit_project(project: &std::path::Path) {
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_project_note() {
     html_dir();
-    let deck = substrate_form_with(SUBSTRATE_STAND_IN, |project| {
+    let deck = substrate_form_with(|project| {
         substrate_commit_project(project);
         for file in ["notes.md", "retry-plan.md"] {
             std::fs::write(project.join(file), "draft\n").expect("change the project");
@@ -4429,59 +4406,15 @@ fn docs_screenshot_substrate_project_note() {
     });
 }
 
-/// The committing agent started in Substrate on the docs project, after one
-/// task, its card saying its work is saved.
-fn substrate_work_saved() -> TuiDeck {
-    let deck = substrate_form_with(SUBSTRATE_COMMITTER, substrate_commit_project);
-    deck.send_keys(b"\r");
-    deck.wait_for_string("Ready for a task.");
-    deck.send_keys(b"Retry a failed checkout\r");
-    deck.wait_for_string("Committed on main: Retry the checkout");
-    deck.wait_for_string("Work saved");
-    deck
-}
-
-/// Scenario: Start an agent in Substrate on a project and give it a task,
-/// which it commits. Capture its card, Idle, saying when its work was saved.
+/// Scenario: Start an agent in Substrate and give it a task, leave its pane
+/// with Ctrl+D and press Ctrl+W. Capture the dialog saying that its sandbox
+/// and everything in it will be deleted, beside Cancel and Close.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_work() {
+fn docs_screenshot_substrate_close() {
     html_dir();
-    let deck = substrate_work_saved();
-    capture(&deck, "substrate-work", |grid| {
-        grid.contains("Work saved") && grid.contains("Committed on main: Retry the checkout")
-    });
-}
-
-/// The same agent once its checkout is broken, so its next turn's work could
-/// not be saved.
-fn substrate_work_not_saved() -> TuiDeck {
-    let deck = substrate_work_saved();
-    deck.send_keys(b"break\r");
-    deck.wait_for_string("Work not saved since");
-    deck
-}
-
-/// Scenario: Break the agent's checkout, so the work of its next turn cannot
-/// be saved. Capture its card saying since when, and why.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_work_not_saved() {
-    html_dir();
-    let deck = substrate_work_not_saved();
-    capture(&deck, "substrate-work-not-saved", |grid| {
-        grid.contains("Work not saved since")
-    });
-}
-
-/// Scenario: Leave that agent's pane with Ctrl+D, press Ctrl+W and choose
-/// Close. Capture the dialog that comes back: what closing loses, and Stop
-/// anyway beside Cancel.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_close_unsaved() {
-    html_dir();
-    let deck = substrate_work_not_saved();
+    let deck = substrate_form();
+    substrate_working(&deck);
     if substrate_mode(&deck.snapshot_grid(), "TYPING") {
         deck.send_keys(b"\x04");
         deck.wait_until_grid("the dashboard has the keyboard", |grid| {
@@ -4489,223 +4422,9 @@ fn docs_screenshot_substrate_close_unsaved() {
         });
     }
     deck.send_keys(b"\x17");
-    deck.wait_for_string("Close selected agent?");
-    deck.send_keys(b"j\r");
-    capture(&deck, "substrate-close-unsaved", |grid| {
-        grid.contains("The agent's work since") && grid.contains("Stop anyway")
+    capture(&deck, "substrate-close", |grid| {
+        grid.contains("Close selected agent?") && grid.contains("sandbox and everything in it")
     });
-}
-
-/// What [`StopStub`] does with one `stop-agent` the TUI sends.
-enum StubStop {
-    /// Never answer it, nor pass it on: the TUI's wait for the stop runs
-    /// out, which is the failure the scene shows beside the question.
-    Hold,
-    /// Run this first, then pass the stop on to the daemon.
-    Before(Box<dyn Fn() + Send + Sync>),
-}
-
-/// PRD #2662 M5b: the screenshot fixture's stand-in between a TUI and its
-/// daemon, for the one scene in which a role's stop fails for a reason other
-/// than its work. It listens on a socket of its own beside the deck's, which a
-/// second TUI is launched against, and passes every connection through to the
-/// daemon's attach socket unchanged except a `stop-agent` for an agent `stops`
-/// names. The daemon keeps its own socket (it would shut down if that were
-/// taken from it), and nothing of the stub is in the deck: what the TUI and
-/// the daemon do is theirs.
-struct StopStub {
-    socket: PathBuf,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl StopStub {
-    fn start(deck: &TuiDeck, stops: Vec<(String, StubStop)>) -> Self {
-        let daemon = deck.attach_socket_path().to_path_buf();
-        let socket = daemon.with_file_name("attach-stub.sock");
-        let listener =
-            std::os::unix::net::UnixListener::bind(&socket).expect("bind the stub's socket");
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("make the stub's socket owner-only");
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stops = std::sync::Arc::new(stops);
-        let (finished, to) = (done.clone(), daemon);
-        let thread = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("the stub's runtime");
-            runtime.block_on(async move {
-                let listener =
-                    tokio::net::UnixListener::from_std(listener).expect("the stub's listener");
-                while !finished.load(std::sync::atomic::Ordering::SeqCst) {
-                    let accepted =
-                        tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
-                    if let Ok(Ok((client, _))) = accepted {
-                        tokio::spawn(stub_relay(client, to.clone(), stops.clone()));
-                    }
-                }
-            });
-            runtime.shutdown_background();
-        });
-        Self {
-            socket,
-            done,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for StopStub {
-    fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        let _ = std::fs::remove_file(&self.socket);
-    }
-}
-
-/// One connection through [`StopStub`]: the daemon's bytes go back as they
-/// come, and the client's frames go on one at a time, each request read for
-/// whether it is a `stop-agent` the stub stands in for.
-async fn stub_relay(
-    client: tokio::net::UnixStream,
-    daemon: PathBuf,
-    stops: std::sync::Arc<Vec<(String, StubStop)>>,
-) {
-    use dot_agent_deck::daemon_protocol::{KIND_REQ, read_frame, write_frame};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let Ok(upstream) = tokio::net::UnixStream::connect(&daemon).await else {
-        return;
-    };
-    let (mut from_client, mut to_client) = client.into_split();
-    let (mut from_daemon, mut to_daemon) = upstream.into_split();
-    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let holding = held.clone();
-    tokio::spawn(async move {
-        let mut buf = vec![0u8; 64 << 10];
-        while let Ok(n) = from_daemon.read(&mut buf).await {
-            if n == 0 || to_client.write_all(&buf[..n]).await.is_err() {
-                break;
-            }
-        }
-        // A held stop's client waits on: it is the TUI's own wait that ends.
-        if holding.load(std::sync::atomic::Ordering::SeqCst) {
-            std::future::pending::<()>().await;
-        }
-    });
-    while let Ok(Some((kind, payload))) = read_frame(&mut from_client).await {
-        if kind == KIND_REQ
-            && let Ok(request) = serde_json::from_slice::<serde_json::Value>(&payload)
-            && request["op"] == "stop-agent"
-            && let Some((_, stop)) = stops
-                .iter()
-                .find(|(agent, _)| request["id"].as_str() == Some(agent.as_str()))
-        {
-            match stop {
-                StubStop::Hold => {
-                    held.store(true, std::sync::atomic::Ordering::SeqCst);
-                    std::future::pending::<()>().await;
-                }
-                StubStop::Before(first) => first(),
-            }
-        }
-        if write_frame(&mut to_daemon, kind, &payload).await.is_err() {
-            break;
-        }
-    }
-}
-
-/// The checkout of the docs project in `role`'s direct test host, once the
-/// deck has made it.
-fn substrate_team_checkout(deck: &TuiDeck, role: &str) -> PathBuf {
-    let work = substrate_team_host(deck, role).join("work");
-    let found = || {
-        std::fs::read_dir(&work).ok().and_then(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .find(|path| path.join(".git").exists())
-        })
-    };
-    assert!(
-        common::wait_until(Duration::from_secs(60), || found().is_some()),
-        "{role}'s checkout under {}",
-        work.display()
-    );
-    found().expect("the checkout")
-}
-
-/// Scenario: Start the team on a committed project, with the coder and the
-/// reviewer each in a checkout of it in Substrate, attach a second TUI to the
-/// deck, and in it press Ctrl+W on the team's tab and choose Close. The work
-/// of each role in Substrate (the coder and the reviewer; the orchestrator
-/// runs locally) is saved first; then the reviewer's checkout breaks before its
-/// stop, so its stop is refused for its work, and the orchestrator's stop
-/// never answers (the fixture's stand-in between that TUI and the daemon).
-/// Capture the dialog asking about the reviewer's work with Stop anyway, and
-/// the status line saying a role could not be stopped and why.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_close_unsaved_mixed() {
-    html_dir();
-    let deck = substrate_team_on(
-        |builder| builder,
-        |deck| substrate_commit_project(&deck.workdir().join(DOCS_PROJECT_DIR)),
-    );
-    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
-        substrate_team_working(&deck, role);
-    }
-    substrate_team_checkout(&deck, "coder");
-    let reviewer = substrate_team_checkout(&deck, "reviewer");
-    let id = |role: &str| wait_for_record(&deck, role, |_| true).id;
-    let stub = StopStub::start(
-        &deck,
-        vec![
-            (id("orchestrator"), StubStop::Hold),
-            (
-                id("reviewer"),
-                StubStop::Before(Box::new(move || {
-                    std::fs::rename(reviewer.join(".git"), reviewer.join(".git-moved"))
-                        .expect("break the reviewer's checkout");
-                })),
-            ),
-        ],
-    );
-    let attach = stub.socket.to_string_lossy().into_owned();
-    let hooks = deck.hook_socket_path().to_string_lossy().into_owned();
-    let client = launch_fixture_with("docs-screenshots", |builder| {
-        builder
-            .with_launch_subdir(DOCS_PROJECT_DIR)
-            .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach)
-            .with_env("DOT_AGENT_DECK_SOCKET", hooks)
-    });
-    client.wait_until_grid("the team's cards", |grid| {
-        SUBSTRATE_TEAM_ROLES
-            .iter()
-            .all(|(role, _, _, _)| grid.contains(&format!("· {role}")))
-    });
-    if substrate_mode(&client.snapshot_grid(), "TYPING") {
-        client.send_keys(b"\x04");
-        client.wait_until_grid("the dashboard has the keyboard", |grid| {
-            substrate_mode(grid, "COMMAND")
-        });
-    }
-    client.send_keys(b"\x17");
-    client.wait_for_string("Close this tab and all its agents?");
-    client.send_keys(b"j\r");
-    let mixed = |grid: &str| grid.contains("Stop anyway") && grid.contains("could not be stopped");
-    assert!(
-        client.wait_for_grid_predicate_within(Duration::from_secs(120), mixed),
-        "the close did not come back with the question and the failure:\n{}",
-        client.snapshot_grid()
-    );
-    capture(&client, "substrate-close-unsaved-mixed", mixed);
-    drop(client);
-    drop(stub);
 }
 
 /// Start the form's agent and give it a task, so its card reads Thinking.

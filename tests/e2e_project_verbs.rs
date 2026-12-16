@@ -1414,7 +1414,6 @@ fn project_launch_008_ended_orchestration_removes_only_its_own_context() {
         .send_attach_request(&AttachRequest::StopAgent {
             id: first_id,
             keep_worktree: false,
-            discard_work: false,
         })
         .expect("stop first orchestration's only pane");
     assert!(stopped.ok, "stop failed: {:?}", stopped.error);

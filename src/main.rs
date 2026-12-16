@@ -265,11 +265,10 @@ enum Commands {
     /// closes exactly those.
     ///
     /// Refused unless --force: a dispatched unit that has not reported
-    /// `work-done --done`, an agent that is mid-turn, one role of a live
-    /// orchestration closed on its own, and an agent in Substrate whose last
-    /// work could not be saved. Run from an agent's pane, `close` acts only on
-    /// units that agent dispatched, never on its own pane or orchestration,
-    /// and --force does not change that.
+    /// `work-done --done`, an agent that is mid-turn, and one role of a live
+    /// orchestration closed on its own. Run from an agent's pane, `close` acts
+    /// only on units that agent dispatched, never on its own pane or
+    /// orchestration, and --force does not change that.
     ///
     /// Exit status: 0 everything named was closed (or listed); 1 something was
     /// refused or failed; 2 the running daemon is too old for `close`; 3 no
@@ -308,8 +307,7 @@ enum Commands {
         #[arg(long = "dry-run")]
         dry_run: bool,
         /// Close even a unit that has not reported, an agent that is mid-turn,
-        /// one role of a live orchestration, or an agent in Substrate whose
-        /// last work could not be saved.
+        /// or one role of a live orchestration.
         #[arg(long)]
         force: bool,
         /// Print the report as JSON.
@@ -756,25 +754,6 @@ enum PaneCmd {
     Spawn {
         /// Worker role name to spawn (as declared in .dot-agent-deck.toml).
         role: String,
-    },
-    /// Print where the work of an agent in Substrate is kept: the git refs in
-    /// the deck's copy of its repository, and when they were last updated.
-    ///
-    /// The deck brings an agent's commits and uncommitted changes back after
-    /// each of its turns. Run from an agent's pane, this is refused.
-    ///
-    /// Exit status: 0 it was printed; 1 the agent has no such work, or it
-    /// could not be brought back; 2 the running daemon is too old; 3 no
-    /// daemon could be reached.
-    Work {
-        /// The agent's pane (or agent) id.
-        pane: String,
-        /// Bring the work back now, waking the agent if it is asleep.
-        #[arg(long)]
-        fetch: bool,
-        /// Print it as JSON.
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -1243,8 +1222,8 @@ enum SubstrateAction {
     /// anthropic_key_secret, claude_sign_in (api_key or subscription),
     /// claude_token_secret, openai_key_secret, git_token_secret, git_hosts,
     /// network.allow, network.defaults (on or off), size.cpu, size.memory,
-    /// size.disk, checkout.max_bundle (256Mi), checkout.import_memory (2Gi, or 0
-    /// for no limit), sleep_after (90s, 5m, 1h or off).
+    /// size.disk, checkout.max_bundle (256Mi),
+    /// sleep_after (90s, 5m, 1h or off).
     /// No key holds a secret (the *_secret keys name a Kubernetes Secret).
     Set {
         /// The setting to change.
@@ -3680,11 +3659,6 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
-            PaneCmd::Work { pane, fetch, json } => {
-                print_cli_output(run_card_attach(move |client| async move {
-                    dot_agent_deck::substrate::cli::run_work(&client, &pane, fetch, json).await
-                }))
-            }
             PaneCmd::Spawn { role } => {
                 let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                     Ok(id) => id,
@@ -6050,16 +6024,6 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
             println!("the deck accepted the stop");
             ExitCode::SUCCESS
         }
-        Ok(dot_agent_deck::daemon_stop::StopOutcome::LostWork { pid, lost }) => {
-            match pid {
-                Some(pid) => println!("daemon stopped (pid {pid})"),
-                None => println!("the deck accepted the stop"),
-            }
-            for line in dot_agent_deck::daemon_stop::lost_work_lines(&lost) {
-                eprintln!("{line}");
-            }
-            ExitCode::SUCCESS
-        }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
             eprint!(
                 "{}",
@@ -6112,18 +6076,6 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
         }
         Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
             println!("the deck accepted the stop");
-            ExitCode::SUCCESS
-        }
-        Ok(dot_agent_deck::daemon_stop::StopOutcome::LostWork { pid, lost }) => {
-            match pid {
-                Some(pid) => println!(
-                    "daemon stopped (pid {pid}); next invocation will spawn a fresh daemon"
-                ),
-                None => println!("the deck accepted the stop"),
-            }
-            for line in dot_agent_deck::daemon_stop::lost_work_lines(&lost) {
-                eprintln!("{line}");
-            }
             ExitCode::SUCCESS
         }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {

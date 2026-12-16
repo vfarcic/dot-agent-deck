@@ -18,8 +18,8 @@
 //!   (M3).
 //! - [`mail`]: the agent's receipt spool, and what the host tells the daemon
 //!   about the agent's mail (M3).
-//! - [`checkout`], [`returns`] and [`repo`]: the agent's project, on its way
-//!   in, its work on the way back, and the git child that does both (M5b).
+//! - [`checkout`] and [`repo`]: the agent's project, on its way in, and the
+//!   git child that makes it (M5b).
 //! - [`procs`]: the process list `PROCS` answers with.
 //!
 //! Unix only: the agent's process group is signalled with `killpg`, and the
@@ -36,7 +36,6 @@ mod link_tests;
 pub mod mail;
 pub mod procs;
 pub mod repo;
-pub mod returns;
 pub mod server;
 
 use std::net::SocketAddr;
@@ -188,8 +187,6 @@ pub struct Host {
     conns: conns::Conns,
     /// PRD #2662 M5b: the bundles arriving for checkouts.
     bundles: checkout::Bundles,
-    /// PRD #2662 M5b: the agent's work, on its way back.
-    returns: returns::Returns,
     /// The link version agreed with the attached daemon.
     link_version: AtomicU32,
     next_conn: AtomicU32,
@@ -238,7 +235,6 @@ impl Host {
             hooks: hooks::Pending::default(),
             conns: conns::Conns::default(),
             bundles: checkout::Bundles::default(),
-            returns: returns::Returns::default(),
             link_version: AtomicU32::new(0),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
@@ -591,10 +587,6 @@ impl Host {
                     let Some(body) = self.bundles.deliver(body).await else {
                         continue;
                     };
-                    if matches!(&body, Sequenced::ConnClose { conn } if self.returns.closed(*conn))
-                    {
-                        continue;
-                    }
                     if let Some(conn) = self.conns.deliver(body) {
                         self.push(Sequenced::ConnClose { conn });
                     }
@@ -655,7 +647,6 @@ impl Host {
                     }
                 }
                 Inbound::Control(Frame::NetAllow(allow)) => self.net.set_allow(allow),
-                Inbound::Control(Frame::Work(ask)) => returns::answer(&self, ask),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent host: the daemon reported an error");
                 }
@@ -863,7 +854,6 @@ async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
         () = orphaned => tracing::info!("agent host: its parent is gone"),
     }
     host.agent.kill_all();
-    host.returns.kill();
     std::process::exit(0);
 }
 

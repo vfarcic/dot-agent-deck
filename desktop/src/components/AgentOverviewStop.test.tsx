@@ -2,8 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
 import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
-import { StopRefusedError, UnsavedWorkError } from "../lib/actionError";
-import { STOP_ANYWAY } from "../lib/agentWork";
+import { StopRefusedError } from "../lib/actionError";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
 import { AgentOverview, agentKey } from "./AgentOverview";
 import { dispatchVoiceAction, VOICE_ACTIONS } from "../lib/voiceActions";
@@ -77,6 +76,34 @@ it("substrate/pane/001: an orchestration in Substrate keeps each role's mark aft
   view.rerender(<AgentOverview runtime={runtime(vi.fn(), placed("43"))} onNavigate={vi.fn()} />);
   expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "42" })}`)).toBeNull();
   check("43");
+});
+
+/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, asks the deck about no worktree and offers none to keep. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
+it("substrate/work/003: closing agents in Substrate says their sandboxes are deleted and offers no worktree", async () => {
+  const preview = vi.fn(async () => undefined);
+  const ask = (placement: string | undefined, open: () => void) => {
+    const fleet = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.tab.kind === "orchestration" && placement ? { ...agent, placement } : agent)) }));
+    const view = render(<AgentOverview runtime={{ ...runtime(vi.fn(), fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
+    open();
+    return view;
+  };
+  const closeRole = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42")).getByTestId("overview-stop-agent"));
+  const closeTeam = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42").closest<HTMLElement>(".overview-card, .overview-group")!).getByTestId("overview-close-orchestration"));
+  const one = "The agent's sandbox and everything in it will be deleted.";
+  const team = "The agents' sandboxes and everything in them will be deleted.";
+
+  let view = ask("Substrate", closeRole);
+  expect(confirmation()).toHaveTextContent(one);
+  expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  view.unmount();
+  view = ask("Substrate", closeTeam);
+  expect(confirmation()).toHaveTextContent(team);
+  expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  expect(preview).not.toHaveBeenCalled();
+  view.unmount();
+  ask(undefined, closeRole);
+  expect(confirmation()).not.toHaveTextContent("sandbox");
+  await waitFor(() => expect(preview).toHaveBeenCalled());
 });
 
 describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
@@ -173,23 +200,6 @@ describe("closing an on-demand instance asks the TUI's question (issue #929)", (
     expect(dialog).toHaveTextContent("Close agent stops only reviewer-2; the rest of demo-project-orchestrator-1 keeps running.");
     expect(dialog).not.toHaveTextContent("one role short");
     expect(within(dialog).getByRole("button", { name: "Close agent" })).toHaveClass("leads");
-  });
-
-  /// Scenario: Press Close agent on reviewer-2, an on-demand instance in Substrate whose work does not come back. The question that follows keeps the instance's title, names what is lost and offers Stop anyway, which sends the same close discarding that work.
-  it("keeps the instance's question when its work does not come back", async () => {
-    const fleet = onDemandFleet().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.id === "instance" ? { ...agent, placement: "Substrate" } : agent)) }));
-    const runAction = vi.fn(async (action: Parameters<DeckRuntimeState["runAction"]>[0]): Promise<DeckActionResult> => {
-      if (action.type === "stop_agent" && action.work === "save") throw new UnsavedWorkError(["Its last commit."], ["instance"]);
-      return { ok: true };
-    });
-    render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} />);
-    fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "instance")).getByTestId("overview-stop-agent"));
-    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close agent" })));
-    const asked = await waitFor(() => { const dialog = confirmation()!; within(dialog).getByRole("button", { name: STOP_ANYWAY }); return dialog; });
-    expect(within(asked).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
-    expect(asked).toHaveTextContent("Its last commit.");
-    await act(async () => fireEvent.click(within(asked).getByRole("button", { name: STOP_ANYWAY })));
-    expect(runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "stop_agent", agentId: "instance", work: "discard", discard: ["instance"] }));
   });
 
   /// Scenario: Press Close on tester-1, a declared role whose name only looks like an instance's. The dialog keeps the declared role's words: its own name in the title, and the orchestration left one role short.

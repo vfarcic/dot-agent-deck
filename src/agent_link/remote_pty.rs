@@ -70,13 +70,12 @@ use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
 use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
 use crate::substrate::work::CheckoutPlan;
-pub use work::{STOP_LIMIT, WorkView};
 
+mod checkout;
 mod conns;
 mod mode;
 mod net;
 mod procs;
-mod work;
 
 pub use conns::AgentAttachService;
 #[cfg(test)]
@@ -279,7 +278,7 @@ pub struct RemoteLaunch {
     net: Arc<NetState>,
     /// PRD #2662 M5b: the project the agent is given, and what came back of
     /// its work ([`Self::with_checkout`]).
-    work: Option<Arc<work::WorkState>>,
+    project: Option<Arc<checkout::Project>>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -354,7 +353,7 @@ impl RemoteLaunch {
             terminal: Mutex::new(None),
             sleeper: None,
             net: Arc::new(NetState::default()),
-            work: None,
+            project: None,
         }
     }
 
@@ -363,7 +362,7 @@ impl RemoteLaunch {
     /// refused at its greeting, so the agent never starts in an empty folder
     /// instead.
     pub fn with_checkout(mut self, plan: CheckoutPlan) -> Self {
-        self.work = Some(Arc::new(work::WorkState::new(plan)));
+        self.project = Some(Arc::new(checkout::Project::new(plan)));
         self
     }
 
@@ -488,9 +487,7 @@ impl RemoteLaunch {
 
     /// PRD #2662 M4: ask the link to put the host to sleep, once its
     /// connection is idle. `false` when it cannot (no sleeper, not
-    /// connected, already sleeping or asked). PRD #2662 M5b: `false` too
-    /// while the agent's work is asked for first, which it then is; asked
-    /// again once that return ended, it is taken.
+    /// connected, already sleeping or asked).
     pub fn try_sleep(&self) -> bool {
         self.live_session()
             .is_some_and(|s| s.core.ask_sleep(s.core.activity_mark()))
@@ -594,9 +591,9 @@ impl RemoteLaunch {
             .is_some_and(|s| s.core.input_outstanding())
     }
 
-    /// PRD #2662 M5b: the agent's project is on its way to it or back.
-    pub fn work_in_flight(&self) -> bool {
-        self.live_session().is_some_and(|s| s.core.work_in_flight())
+    /// PRD #2662 M5b: the agent's project is being checked out on its host.
+    pub fn checking_out(&self) -> bool {
+        self.live_session().is_some_and(|s| s.core.checking_out())
     }
 
     /// PRD #2662 M4: the deck's own admitted inbox waiters on this link's
@@ -680,9 +677,6 @@ impl RemoteLaunch {
 
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
     pub fn view(&self) -> crate::agent_pty::PlacementView {
-        let work = self.work();
-        let on_project = work.is_some();
-        let work = work.unwrap_or_default();
         crate::agent_pty::PlacementView {
             atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
             actor: self.actor.as_ref().map(|(_, n)| n.clone()),
@@ -690,9 +684,6 @@ impl RemoteLaunch {
             wake_error: self.wake_error(),
             blocked: self.blocked(),
             network_note: self.network_note(),
-            work_saved_at: work.saved_at,
-            work_error: work.error,
-            on_project,
         }
     }
 
@@ -766,7 +757,7 @@ impl RemoteLaunch {
             start.role.is_some(),
             self.sleeper.clone(),
             Arc::clone(&self.net),
-            self.work.clone(),
+            self.project.clone(),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -796,7 +787,10 @@ impl RemoteLaunch {
             role: start.role,
             allow: allow.hosts,
             allow_revision: allow.stamp.revision,
-            checkout: self.work.as_ref().map(|work| work.plan.spec.clone()),
+            checkout: self
+                .project
+                .as_ref()
+                .map(|project| project.plan.spec.clone()),
         };
         let reader = session.start_generation(spec, start.receipt_spool)?;
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
@@ -901,9 +895,8 @@ struct Core {
     /// refused names update.
     net: Arc<NetState>,
     /// PRD #2662 M5b: the project the agent is given, whose bundle the host
-    /// asks for ([`Core::push_bundle`]), and its work, which the host sends
-    /// back ([`Core::return_work`]).
-    work: Option<Arc<work::WorkState>>,
+    /// asks for ([`Core::push_bundle`]).
+    project: Option<Arc<checkout::Project>>,
     /// Whether the host reports the keystrokes it is done with, so the
     /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
     /// otherwise (a link-version-1 host), it does.
@@ -1152,8 +1145,6 @@ struct Gen {
     /// PRD #2662 M5b: its project is still being checked out: the host has
     /// said neither that the agent started nor that it ended.
     preparing: bool,
-    /// The daemon signalled it, so it is being stopped or restarted.
-    signalled: bool,
     /// The agent type the daemon started it as, as the hook socket spells it
     /// (`claude_code`, `codex`): a relayed status event naming another is
     /// refused. `None` when the daemon named none.
@@ -1208,7 +1199,7 @@ impl LinkSession {
         needs_commands: bool,
         sleeper: Option<Arc<dyn Sleeper>>,
         net: Arc<NetState>,
-        work: Option<Arc<work::WorkState>>,
+        project: Option<Arc<checkout::Project>>,
     ) -> std::io::Result<Arc<Self>> {
         let session_key = match session_key {
             Some(key) => key,
@@ -1260,7 +1251,7 @@ impl LinkSession {
             activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
             net,
-            work,
+            project,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -1365,7 +1356,6 @@ impl LinkSession {
                 exit: None,
                 owner,
                 preparing: spec.checkout.is_some(),
-                signalled: false,
                 agent_type: spec.agent_type.clone(),
             },
         );
@@ -1404,9 +1394,6 @@ impl LinkSession {
     fn signal(self: &Arc<Self>, generation: u32, signo: i32) -> bool {
         if self.core.exit_status(generation).is_some() {
             return true;
-        }
-        if let Some(g) = self.core.lock_gens().get_mut(&generation) {
-            g.signalled = true;
         }
         self.core.bump_activity();
         // PRD #2662 M4: a signal to a sleeping agent is a stop unless a
@@ -1520,11 +1507,11 @@ impl Core {
     }
 
     /// No command from the agent is in flight, every keystroke was written,
-    /// and its project is not being moved.
+    /// and its project is not being checked out.
     fn link_quiet(&self) -> bool {
         // The deck's own inbox waiter waits for the agent's mail for as long
         // as the agent is idle: it is not a command in flight.
-        !self.commands_open() && !self.input_outstanding() && !self.work_in_flight()
+        !self.commands_open() && !self.input_outstanding() && !self.checking_out()
     }
 
     /// Keystrokes pushed that the host has not reported written.
@@ -1568,15 +1555,6 @@ impl Core {
             // counts: a wake either counted before this read (refused here)
             // or finds the sleep asked for (and cancels it).
             if self.activity_mark() != mark {
-                return false;
-            }
-            // PRD #2662 M5b (review R23-3, R24-1, R25-1, audit A24-1, A26-6):
-            // the agent's work is asked for first, by this sleep, so a save is
-            // attempted in case the sandbox is lost while it sleeps; the sleep
-            // is decided again once that return ended, whatever it came to.
-            if let Some(work::BeforeSleep::Saving) =
-                self.work.as_ref().map(|work| work.before_sleep(mark))
-            {
                 return false;
             }
             sleep.phase = SleepPhase::Asked;
@@ -2053,27 +2031,6 @@ impl Core {
         }
     }
 
-    /// The host said `generation` ended with `status`. One that ended by
-    /// itself takes its sandbox with it, so its work comes back first (PRD
-    /// #2662 M5b), and its pane ends after.
-    fn ended(self: &Arc<Self>, generation: u32, status: ExitStatus) {
-        let by_itself = self
-            .lock_gens()
-            .get(&generation)
-            .is_some_and(|g| !g.signalled && !g.preparing)
-            && self.holds.load(Ordering::SeqCst) == 0;
-        let Some(work) = self.work.clone().filter(|_| by_itself) else {
-            return self.finish(generation, status, None);
-        };
-        let core = Arc::clone(self);
-        tokio::spawn(async move {
-            let last = work.last_return().await.err().map(|why| {
-                format!("\r\n[dot-agent-deck] the agent's last work was not kept: {why}\r\n")
-            });
-            core.finish(generation, status, last);
-        });
-    }
-
     fn lock_gens(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Gen>> {
         self.gens.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -2155,9 +2112,6 @@ impl Core {
 
     /// End the session for good with `why`.
     fn fail_for_good(&self, why: &str) {
-        // PRD #2662 M5b: what is left of its work.
-        let left = self.work.as_ref().and_then(|work| work.left());
-        let why = &left.map_or_else(|| why.to_string(), |left| format!("{why}; {left}"));
         *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
         self.set_link(LinkState::Failed);
         self.fail_all(why);
@@ -2168,10 +2122,6 @@ impl Core {
         // PRD #2662 M5a (review R14-1): the agent's network writer ends with
         // the session, and what was queued for it is dropped.
         self.net.close();
-        // PRD #2662 M5b: and whoever waits for its work stops waiting.
-        if let Some(work) = &self.work {
-            work.close();
-        }
         // However the session ended, a generation still open ends with it,
         // so its reader reads EOF and its waiters return.
         let open: Vec<u32> = self
@@ -2193,9 +2143,6 @@ impl Core {
         let (deliver_tx, deliver_rx) = session::deliver_queue();
         let inlet = Arc::new(Inlet::new(deliver_rx));
         tokio::spawn(Arc::clone(self).consume(Arc::clone(&inlet)));
-        if self.work.is_some() {
-            tokio::spawn(Arc::clone(self).return_work());
-        }
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
@@ -2433,7 +2380,8 @@ impl Core {
                     // PRD #2662 M5b: an image from before projects were
                     // checked out would ignore it and start the agent in an
                     // empty folder.
-                    if self.work.is_some() && !hello.features.iter().any(|f| f == FEATURE_CHECKOUT)
+                    if self.project.is_some()
+                        && !hello.features.iter().any(|f| f == FEATURE_CHECKOUT)
                     {
                         return Err(ConnectError::Fatal(
                             "this agent image is too old to work on a project: rebuild it"
@@ -2565,11 +2513,6 @@ impl Core {
             Inbound::Seq(Sequenced::ConnData { conn, .. }) => {
                 self.conn_frame_is_activity(*conn, false)
             }
-            // The deck asked for it, not the agent.
-            Inbound::Seq(Sequenced::ConnOpen {
-                kind: super::frame::ConnKind::BundleOut,
-                ..
-            }) => false,
             Inbound::Seq(_) => true,
             Inbound::Control(_) => false,
         }
@@ -2598,12 +2541,8 @@ impl Core {
                     copies,
                 })) => {
                     tracing::info!(generation, ?pid, ?cwd, host = %self.transport.describe(), "agent link: the agent started");
-                    let pane = self.lock_gens().get_mut(&generation).and_then(|g| {
+                    if let Some(g) = self.lock_gens().get_mut(&generation) {
                         g.preparing = false;
-                        g.owner.pane_id.clone()
-                    });
-                    if let Some(work) = &self.work {
-                        work.started(pane);
                     }
                     if let Some(dir) = copies {
                         let mail = self
@@ -2634,17 +2573,11 @@ impl Core {
                         );
                         let _ = out.send(line.into_bytes()).await;
                     }
-                    self.ended(generation, status);
+                    self.finish(generation, status, None);
                 }
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
                     self.hook_from_host(event).await
                 }
-                // PRD #2662 M5b: the agent's work, on its way back.
-                Inbound::Seq(
-                    body @ (Sequenced::ConnData { .. }
-                    | Sequenced::ConnEof { .. }
-                    | Sequenced::ConnClose { .. }),
-                ) if self.is_returned(&body) => self.returned_frame(body).await,
                 Inbound::Seq(Sequenced::ConnOpen {
                     conn,
                     kind,

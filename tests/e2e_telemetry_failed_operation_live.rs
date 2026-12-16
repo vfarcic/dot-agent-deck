@@ -108,7 +108,6 @@ fn telemetry_otlp_046_real_claude_failed_command_ends_its_operation() {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();
@@ -288,7 +287,6 @@ fn telemetry_otlp_050_real_claude_interrupted_command_ends_at_the_escape() {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();

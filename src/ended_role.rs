@@ -86,9 +86,6 @@ pub fn placement_at_end(
         wake_error: None,
         blocked: None,
         network_note: None,
-        work_saved_at: None,
-        work_error: None,
-        on_project: false,
     })
 }
 
@@ -292,9 +289,6 @@ mod tests {
             wake_error: None,
             blocked: None,
             network_note: None,
-            work_saved_at: None,
-            work_error: None,
-            on_project: false,
         };
         let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
         assert_eq!(

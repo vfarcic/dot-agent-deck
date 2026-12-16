@@ -294,15 +294,6 @@ describe("substrate/net/005: blocked hosts in the Cards view (review R11-2)", ()
     expect(openBlockedHosts).toHaveBeenCalledWith(AGENT);
   });
 
-  /** Scenario: the network of three agents in Substrate refused a host. The card of the one whose work is not saved says both; the card of the one whose work is saved, and the one with no work, say only which host was refused. */
-  it("substrate/work/002: a card with a blocked host still says that the work is not saved", () => {
-    const agents = ["1", "2", "3"].map((id) => ({ id, daemonId: "deck-a", incarnation: "process-a", blockedLine: "Blocked: pypi.org" }));
-    const lines: Record<string, { text: string; failed: boolean }> = { 1: { text: "Work not saved: late", failed: true }, 2: { text: "Work saved 2m ago", failed: false } };
-    render(<AgentCardsDeckBody deckId="deck-a" cards={agents.map(({ id }) => cardOf(id, `coder-${id}`))} needsYouOnly={false} controls={{} as never} blockedOf={(card) => cardBlocked(agents, card.entry, undefined)} workOf={(card) => lines[card.entry.agent_id]} />);
-    expect(screen.getAllByTestId("agent-card-blocked-line")).toHaveLength(3);
-    expect(screen.getAllByTestId("agent-card-work-line").map((line) => line.textContent)).toEqual(["Work not saved: late"]);
-  });
-
   /** Scenario: the card's Blocked line is looked up as its placement is (PRD #2662 M5a review R11-2): a card of another daemon process's agent under the same id has none, and on a deck that cannot allow hosts the line shows but opens nothing. */
   it("finds the line for the card's own agent and offers no list without allows", () => {
     const agents = [{ id: "1", daemonId: "deck-a", incarnation: "process-a", blockedLine: "Blocked: pypi.org" }];

@@ -184,7 +184,6 @@ fn close(deck: &TuiDeck, record: &AgentRecord) {
         &AttachRequest::StopAgent {
             id: record.id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();

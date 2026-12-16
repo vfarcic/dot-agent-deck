@@ -4,7 +4,6 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 
 import { cardStatusClass, cardStatusLabel, disabledReasonSentence, exactTextSegments, hasMarkers, MARKER_CLOSE, MARKER_OPEN, markerTitle, resultSentence, type CardResults, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
 import { cardTone, issueLabels, referenceUrl, referenceView, rollupSegments, rollupSentence, type CardKind, type IssueLabelView } from "../lib/agentCardsTree";
-import type { WorkLine } from "../lib/agentWork";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle, domIdentity } from "../lib/displayText";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 import { CardActionIcon, cardActionHover, cardIconName, hoverCutsPrompt } from "../lib/cardIcons";
@@ -359,7 +358,7 @@ export interface CardBlocked {
   controls?: Pick<VoiceActionContext, "openBlockedHosts">;
 }
 
-export function AgentCard({ card, controls, results, place, ended, placement, blocked, work }: {
+export function AgentCard({ card, controls, results, place, ended, placement, blocked }: {
   card: PlacedCard;
   controls: CardControls;
   results?: CardResults;
@@ -370,8 +369,6 @@ export function AgentCard({ card, controls, results, place, ended, placement, bl
   placement?: string;
   /** PRD #2662 M5a — the agent's Blocked line; absent when its network refused nothing. */
   blocked?: CardBlocked;
-  /** PRD #2662 M5b — when the agent's work was last saved, or why it is not. */
-  work?: WorkLine;
 }) {
   const { entry } = card;
   const name = displayIdentity(entry.name, DISPLAY_LIMITS.name, entry.pane_id);
@@ -508,8 +505,6 @@ export function AgentCard({ card, controls, results, place, ended, placement, bl
             </span>
           )
           : <span className="agent-card-blocked agent-card-blocked-line" data-testid="agent-card-blocked-line" title={displayTitle(blocked.line)}>{displayText(blocked.line, DISPLAY_LIMITS.name)}</span>)}
-        {/* PRD #2662 M5b — the TUI card's saved-work line; a blocked host, which holds the agent up, takes the place of one that says all is well. */}
-        {work && (!blocked || work.failed) && <span className={`agent-card-work-line${work.failed ? " failed" : ""}`} data-testid="agent-card-work-line" title={displayTitle(work.text)}>{displayText(work.text, DISPLAY_LIMITS.name)}</span>}
         {icons.length > 0 && (
           <span className="agent-card-control agent-card-foot-actions" onClick={(event) => event.stopPropagation()}>
             <CardActionIconRow card={card} actions={icons} controls={controls} label={`${name}'s actions`}>

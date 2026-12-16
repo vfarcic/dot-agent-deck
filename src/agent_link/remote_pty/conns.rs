@@ -204,9 +204,6 @@ impl Admission {
 impl Core {
     /// The host's [`Sequenced::ConnOpen`].
     pub(super) fn open_conn(self: &Arc<Self>, conn: u32, kind: ConnKind, generation: u32) {
-        if kind == ConnKind::BundleOut {
-            return self.take_returned(conn);
-        }
         let refuse = |why: &str| {
             tracing::warn!(
                 conn,
@@ -232,9 +229,9 @@ impl Core {
             // one transfer. It takes none of the relays, which are for the
             // daemon's own sockets: a start would fail while they are busy.
             if !self
-                .work
+                .project
                 .as_ref()
-                .is_some_and(|work| work.begin_sending(generation))
+                .is_some_and(|project| project.begin_sending(generation))
             {
                 return refuse("the deck has no project to send it, or sent it already");
             }
@@ -273,7 +270,7 @@ impl Core {
                 );
                 Local::Attach(ours)
             }
-            ConnKind::BundleIn | ConnKind::BundleOut => {
+            ConnKind::BundleIn => {
                 return refuse("a project is not moved by a command");
             }
         };

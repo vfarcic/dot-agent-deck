@@ -2,8 +2,7 @@ import type { KeyboardEvent } from "react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { CardReviewView } from "../hooks/useAgentCardsView";
-import { actionLabel, resultSentence, wouldLoseWork } from "../lib/agentCards";
-import { STOP_ANYWAY } from "../lib/agentWork";
+import { actionLabel, resultSentence } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity, displayText } from "../lib/displayText";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 import { cardRef, ExactText, ExactTextNote, SourceBadge } from "./AgentCard";
@@ -83,15 +82,7 @@ export function AgentCardReviewDialog({ review, controls }: {
             </>
           )}
         <div className="agent-card-confirm-buttons">
-          {/* PRD #2662 M5b — the close would lose the agent's work, said above: the same choice the dashboard row's close asks for. */}
-          {sent && card && wouldLoseWork(sent.result)
-            ? (
-              <>
-                <button type="button" className="button secondary" data-testid="agent-card-confirm-cancel" onClick={() => VOICE_ACTIONS.closeCardReview.run(controls)}>Cancel</button>
-                <button type="button" className="button danger" data-testid="agent-card-stop-anyway" onClick={() => VOICE_ACTIONS.confirmCardAction.run(controls)}>{STOP_ANYWAY}</button>
-              </>
-            )
-            : review.sent || !entry || !action || !card
+          {review.sent || !entry || !action || !card
             ? <button type="button" className="button primary" data-testid="agent-card-confirm-close" onClick={() => VOICE_ACTIONS.closeCardReview.run(controls)}>Close</button>
             : (
               <>

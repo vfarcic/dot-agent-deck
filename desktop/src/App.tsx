@@ -396,19 +396,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   // voice-registry-exempt: the channel object itself, created once and never replaced; what flows through it is the overview's cards, not a choice of the user's
   const [paneCards] = useState<PaneCardsChannel>(createPaneCardsChannel);
   const [agentStopConfirm, setAgentStopConfirm] = useState<ConfirmState & { ownerView: NonNullable<typeof agentView> }>(); // voice-registry-exempt: the confirmation confirmStopAgent (or confirmGenerateConfig) opens, not an independently opened capability
-  /**
-   * PRD #2662 M5b (Qodo, PR #2732) — the confirmation whose close of the
-   * whole orchestration was sent. It no longer belongs to its pane: that
-   * close can stop the pane's own role, and the listing then retires the
-   * pane, while another role's refusal is still on its way to ask Stop
-   * anyway. So it stays on the shell when its pane goes. A close of this
-   * agent alone still goes with its pane, since the agent leaving is that
-   * stop done. One the person cancelled, or that a newer question replaced,
-   * is not this one, and the stop's answer does not bring it back.
-   */
-  const sentStopConfirm = useRef<ConfirmState | undefined>(undefined);
   useEffect(() => {
-    setAgentStopConfirm((current) => current?.ownerView === agentView || (current !== undefined && current === sentStopConfirm.current) ? current : undefined);
+    setAgentStopConfirm((current) => current?.ownerView === agentView ? current : undefined);
   }, [agentView]);
   /** PRD #2119 — Generate config's outcome for one agent, shown in that agent's pane while it is open — and only for the process (incarnation) it was asked of. */
   const [paneConfigNotice, setPaneConfigNotice] = useState<{ deckId: string; agentId: string; incarnation?: string; message: string }>(); // voice-registry-exempt: the sentence reporting what a Generate config request did, shown in the pane
@@ -1230,23 +1219,13 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     const overviewAgent = toOverviewAgent(paneAgent);
     // Issue #2436: a role of an orchestration is also offered closing the whole orchestration.
     const question = stopAgentConfirmation(overviewAgent, paneDeck.connection, runtime.runAction, stopped, runtime.previewWorktreeClose, orchestrationOf(overviewAgent, paneDeck.agents.map(toOverviewAgent)));
-    // PRD #2662 M5b (review RQ2-1): the dialog reads the action's outcome, so
-    // a close refused for work it would lose asks Stop anyway here as on the
-    // dashboard; that next close is tracked the same way.
-    const opened: { confirm?: ConfirmState } = {};
-    const tracked = (stop: ConfirmAction, team = false): ConfirmAction => async (choice: ConfirmChoice) => {
+    const tracked = (stop: ConfirmAction) => async (choice: ConfirmChoice) => {
       const attempt = { view: agentView };
       stoppingAttempt.current = attempt;
-      if (team) sentStopConfirm.current = opened.confirm;
-      try {
-        const outcome = await stop(choice);
-        return outcome && "again" in outcome ? { again: { ...outcome.again, action: tracked(outcome.again.action, team) } } : outcome;
-      } finally { if (stoppingAttempt.current === attempt) stoppingAttempt.current = undefined; }
+      try { await stop(choice); } finally { if (stoppingAttempt.current === attempt) stoppingAttempt.current = undefined; }
     };
     // Issue #2436: closing the whole orchestration is a stop of this agent too, tracked the same way.
-    const confirm = { ...question, ownerView: agentView, action: tracked(question.action), ...(question.alternative ? { alternative: { ...question.alternative, action: tracked(question.alternative.action, true) } } : {}) };
-    opened.confirm = confirm;
-    setAgentStopConfirm(confirm);
+    setAgentStopConfirm({ ...question, ownerView: agentView, action: tracked(question.action), ...(question.alternative ? { alternative: { ...question.alternative, action: tracked(question.alternative.action) } } : {}) });
     return undefined;
   }, [agentView, confirmationOpen, paneAgent, paneDeck, paneDeckAttachable, runtime.runAction]);
   const agentStopContext = agentView && paneDeckAttachable && paneAgent ? {

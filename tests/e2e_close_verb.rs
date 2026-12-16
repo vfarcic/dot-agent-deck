@@ -645,7 +645,6 @@ fn close_verb_007_team_still_resolves_after_orchestrator_stops() {
         &AttachRequest::StopAgent {
             id: members[0].id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .expect("existing StopAgent reply");

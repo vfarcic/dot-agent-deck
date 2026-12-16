@@ -625,7 +625,6 @@ impl IdleHarness {
                 &AttachRequest::StopAgent {
                     id: agent_id,
                     keep_worktree: false,
-                    discard_work: false,
                 },
             )
         })

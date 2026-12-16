@@ -968,8 +968,8 @@ regex = []
 [[question]]
 id = "substrate-work-01"
 page = "substrate-work"
-question = "Which dot-agent-deck command saves the work of an agent running in Agent Substrate into my repository right now?"
-all = ["dot-agent-deck pane work", "--fetch"]
+question = "What happens to commits an agent in Agent Substrate has not pushed when I close that agent in DOT Deck?"
+all = ["delet"]
 any = []
 none = []
 regex = []

@@ -32,7 +32,6 @@ pub mod kube;
 #[cfg(unix)]
 pub mod launch;
 pub mod router;
-pub mod saved_work;
 pub mod settings;
 pub mod sleep;
 #[cfg(unix)]

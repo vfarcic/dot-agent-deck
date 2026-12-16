@@ -1498,7 +1498,6 @@ mod tests {
                 ),
                 ("send_saved_task", "sendSavedTask", vec!["overview"]),
                 ("allow_blocked_host", "allowBlockedHost", vec!["overview"]),
-                ("fetch_agent_work", "fetchAgentWork", vec!["overview"]),
                 ("switch_deck", "switchDeck", vec!["overview"]),
                 // No screens: see the row's own comment — stopping must never
                 // be unavailable.
@@ -2755,7 +2754,6 @@ mod tests {
                 "restore_interrupted",
                 "send_saved_task",
                 "allow_blocked_host",
-                "fetch_agent_work",
                 "switch_deck",
                 "voice_off",
                 "list_commands",

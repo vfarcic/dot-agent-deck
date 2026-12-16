@@ -73,7 +73,7 @@ function setup({ partial = false, entries = ENTRIES, preview = [...INCLUDED, SKI
     invokeCardAction, invokeCardActionBatch,
   } as unknown as DeckRuntimeState;
   render(<AgentOverview runtime={live} onNavigate={vi.fn()} />);
-  return { invokeCardAction, invokeCardActionBatch, runAction: live.runAction as ReturnType<typeof vi.fn> };
+  return { invokeCardAction, invokeCardActionBatch };
 }
 
 function card(card: AgentCardEntry) {
@@ -221,6 +221,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); window.localStorage.clear(); });
 
 describe("batch card actions (#2399)", () => {
+  /** Scenario: the confirmation of closing two agents at once, on a deck whose agents run in Substrate and on one whose agents do not. The first says that the agents' sandboxes and everything in them will be deleted; the second does not. */
+  it("substrate/work/003: a batch close on a cluster deck says the sandboxes are deleted", () => {
+    const entries = INCLUDED.map(({ prompt: _prompt, ...one }) => ({ ...one, kind: "close", label: "Close" }));
+    const view = { actionId: "close", label: "Close", stage: "review", scope: "2 selected agents", groups: [{ deckId: FIXTURE_DAEMON_ID, entries }], results: [] } as unknown as CardBatchView;
+    const shown = (cluster: boolean) => render(<AgentCardBatchDialog view={view} controls={{ sendCardBatch: vi.fn(), closeCardBatch: vi.fn() }} daemonName={() => "fixture"} inSubstrate={() => cluster} />);
+    const words = "The agents' sandboxes and everything in them will be deleted.";
+    const { unmount } = shown(true);
+    expect(screen.getByTestId("agent-cards-batch-confirm")).toHaveTextContent(words);
+    unmount();
+    shown(false);
+    expect(screen.getByTestId("agent-cards-batch-confirm")).not.toHaveTextContent(words);
+  });
+
   /// Scenario: Tick the checkbox of a closed root with a child and grandchild. The selection counts the whole subtree while its cards remain closed; clearing the root clears the selection and its bar, and an unrelated root stays unselected.
   it("desktop/agent-cards/028: selecting a closed root selects its whole subtree", async () => {
     const calls = setup();
@@ -629,27 +642,6 @@ describe("batch card actions (#2399)", () => {
     expect(headline).not.toHaveTextContent(/sent|delivered/i);
   });
 
-  /// Scenario: Close two selected agents at once. One closes; the other's work did not come back, so its row says what its close loses and the results offer Stop anyway. Pressing it stops that one agent and no other, giving up its work, its row then says Closed, and the choice is gone.
-  it("substrate/work/003: a batch close that would lose an agent's work offers Stop anyway for that agent", async () => {
-    const calls = setup();
-    const lost = "the agent's work since 11:40 is not saved, and stopping it now loses it";
-    calls.invokeCardActionBatch.mockImplementation(async (_deckId: string, _actionId: string, options: BatchOptions) => ({
-      request_id: options.requestId,
-      entries: options.mode === "preview"
-        ? INCLUDED.map(({ prompt: _prompt, ...one }) => ({ ...one, kind: "close", label: "Close" }))
-        : [{ ...INCLUDED[0], outcome: "closed" }, { ...INCLUDED[1], outcome: "failed", code: "unsaved_work", message: lost }],
-    }) as never);
-    calls.runAction.mockResolvedValue({ ok: true });
-    await pressSend(await startSelectedBatch());
-    const results = screen.getByTestId("agent-cards-batch-results");
-    expect(within(results).getByText(lost)).toBeInTheDocument();
-    await act(async () => { fireEvent.click(within(results).getByRole("button", { name: "Stop anyway" })); });
-    expect(calls.runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: CHILD.agent_id, incarnation: INSTANCE, work: "discard", discard: [CHILD.agent_id] });
-    expect(within(results).getAllByTestId("agent-cards-batch-entry").map((one) => one.getAttribute("data-outcome"))).toEqual(["closed", "closed"]);
-    expect(within(results).queryByRole("button", { name: "Stop anyway" })).toBeNull();
-    expect(within(results).getByRole("status")).toHaveTextContent("Closed all 2");
-  });
-
   /// Scenario: Send a reviewed batch to two agents whose daemon posts to the first and is then interrupted before it can say what became of the second, so it answers the second `unknown` with code `interrupted`. The first agent's row reads "Queued for the agent"; the second reads "No answer" with the daemon's sentence, never "Failed" and never that nothing was delivered.
   it("desktop/agent-cards/045: an agent the daemon cannot account for after starting a batch reads No answer, never Failed", async () => {
     const calls = setup();
@@ -988,7 +980,7 @@ describe("batch card actions (#2399)", () => {
           expect(queued.map((sample) => sample.target.textContent)).toEqual(["RACE-109-1 VERSION-1", "RACE-109-2 VERSION-1"]);
           deliver(raced[0], queued);
         }, [at]);
-        return <AgentCardBatchDialog view={version(at)} controls={controls} daemonName={() => "fixture"} />;
+        return <AgentCardBatchDialog view={version(at)} controls={controls} daemonName={() => "fixture"} inSubstrate={() => false} />;
       };
       const { rerender } = render(<Scene at={0} />);
       const send = () => screen.getByRole("button", { name: /^Send$/ });

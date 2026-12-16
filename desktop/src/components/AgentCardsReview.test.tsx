@@ -263,34 +263,6 @@ describe("agent cards: what is sent is what was shown (PRD #2374 review round 1)
     expect(within(step).getByTestId("agent-card-confirm-close")).toBeInTheDocument();
   });
 
-  /// Scenario: Close an agent in Substrate from its card, keeping its worktree, while its work does not come back. The review says what the close loses in place of an error, with Cancel and Stop anyway; Cancel sends nothing more. Closing again, Stop anyway stops that agent on its own deck, giving up its work and keeping its worktree, and the review says it is closed.
-  it("substrate/work/003: a card's close that would lose work offers Stop anyway", async () => {
-    const lost = "the agent's work since 11:40 is not saved, and stopping it now loses it";
-    const invoke = vi.fn(async (_target: unknown, _actionId: string, options: { requestId?: string }) => ({ request_id: options.requestId ?? "r", outcome: "refused", code: "unsaved_work", message: lost }));
-    const keep = action("close-keep-worktree", { label: "Close, keep worktree", kind: "close_keep_worktree", prompt: null, confirm: true, source: "deck", placement: "detail" });
-    const live = runtime([entry("7", "coder", { actions: [keep], primary_action_id: keep.id })], invoke as never);
-    const runAction = vi.fn(async () => ({ ok: true }));
-    live.runAction = runAction;
-    render(<AgentOverview runtime={live} onNavigate={vi.fn()} />);
-    const close = async () => {
-      fireEvent.click(within(row()).getByTestId("overview-row-menu"));
-      await act(async () => { fireEvent.click(within(row()).getByTestId("overview-row-primary")); });
-      await act(async () => { fireEvent.click(screen.getByTestId("agent-card-confirm-send")); });
-      expect(screen.getByTestId("agent-card-action-result")).toHaveTextContent(`Not closed: ${lost}.`);
-    };
-    await close();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByTestId("agent-card-confirm")).toBeNull();
-    expect(runAction).not.toHaveBeenCalled();
-
-    await close();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop anyway" })); });
-    // The payload the crate reads: `discard` names this agent, or the crate keeps its work and the deck refuses the stop again (`StopHow::new`, pinned against this payload by `work_003_a_cards_stop_anyway_payload_discards_its_agent`).
-    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: "7", incarnation: INSTANCE, keepWorktree: true, work: "discard", discard: ["7"] });
-    expect(screen.getByTestId("agent-card-action-result")).toHaveTextContent("Closed.");
-    expect(screen.queryByRole("button", { name: "Stop anyway" })).toBeNull();
-  });
-
   /// Scenario: Review and send an action on a deck that never answers the press, or loses its answer after the request was sent. The review shows "No answer" with the bridge's sentence that the deck may still deliver it, never "Not sent" or "Nothing was sent", offers only Close, and the press was sent once and not again.
   it.each([
     { case: "the bound ran out", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" },

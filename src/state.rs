@@ -5423,17 +5423,6 @@ impl AppState {
         if !from_current_generation {
             return;
         }
-        // PRD #2662 M5b: its turn ended or paused, so the work of an agent in
-        // Substrate comes back. Only notes that it is wanted; the agent's own
-        // link task does it.
-        if let Some(agent_id) = live_agent_id.as_deref()
-            && status_before.as_ref().is_some_and(is_turn_in_progress)
-            && self
-                .pane_status(&pane_id)
-                .is_some_and(|now| !is_turn_in_progress(&now))
-        {
-            registry.bring_work_back(agent_id);
-        }
         // Issue #2454: the agent started working again — its pane went into a
         // turn in progress from a status where its turn had ended, or from a
         // pause (a permission prompt, a subagent's wait) that itself began after

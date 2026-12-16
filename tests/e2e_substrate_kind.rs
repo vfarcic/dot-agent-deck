@@ -561,7 +561,7 @@ impl Drop for StopOnPanic {
             .ok()
             .and_then(|records| records.into_iter().find(|r| r.id == self.id))
             .and_then(|r| r.placement.and_then(|p| p.actor));
-        let _ = rt.block_on(client.stop_agent_discarding_work(&self.id, false));
+        let _ = rt.block_on(client.stop_agent(&self.id));
         // The daemon deletes the actor after the stop; wait for it, so the
         // daemon is not dropped first.
         if let (Some(actor), Some(cluster)) = (actor, kind_cluster()) {
@@ -635,7 +635,7 @@ fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. The agent works on a git project: its pushed commit is cloned in the actor from the stub's git server, which takes the injected git credential only, its unpushed one comes from the deck, and a commit the agent makes comes back to the project's own repository under the agent's refs. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
+/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. The agent works on a git project: its pushed commit is cloned in the actor from the stub's git server, which takes the injected git credential only, and its unpushed one comes from the deck. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
 #[spec("substrate/kind/004")]
 #[test]
 fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
@@ -832,37 +832,6 @@ while IFS= read -r line; do sh -c "$line"; done
             .iter()
             .any(|l| l.to_string().contains("dad-placeholder")),
         "no placeholder reached the stub: {lines:?}"
-    );
-
-    // The agent's own commit comes back to the person's repository.
-    rt.block_on(attached.write_input(
-        b"echo made > made.txt; git add made.txt; git commit -qm made; printf 'kind4-%s-%s\\n' committed \"$?\"\n",
-    ))
-    .expect("type");
-    read_until(
-        &mut attached,
-        "kind4-committed-0",
-        remaining(Duration::from_secs(30)),
-        &mut seen,
-    );
-    let work = rt
-        .block_on(client.fetch_agent_work("kind-004", true))
-        .expect("the work comes back");
-    let GatedQuery::Answered(work) = work else {
-        panic!("{work:?}");
-    };
-    let shown = common::fixture_git(&project, &cwd)
-        .args([
-            "show",
-            "refs/dot-agent-deck/substrate/kind-004/main:made.txt",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&shown.stdout),
-        "made\n",
-        "{work:?}: {}",
-        text(&shown)
     );
 
     let blocked = |records: &[dot_agent_deck::agent_pty::AgentRecord]| -> Vec<String> {

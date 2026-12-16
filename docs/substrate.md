@@ -65,7 +65,7 @@ Every client shows where each value comes from: **installed** (decided when the 
 | `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
-| `checkout.max_bundle`, `checkout.import_memory` | no | `256Mi`, `2Gi` | [The size and memory limits](substrate-work.md#the-size-limit) of a project's work. |
+| `checkout.max_bundle` | no | `256Mi` | The most that commits you have not pushed may take when an agent starts ([The size limit](substrate-work.md#the-size-limit)). |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
@@ -143,7 +143,7 @@ The deck puts an agent to sleep once all of these have held for the `sleep_after
 - No mail or typed message is waiting for it, and none of its own `dot-agent-deck` commands is still running.
 - Nothing it started is still running: a command Claude Code started that is still going, such as a dev server or a test run, keeps it awake until that command ends.
 
-**What wakes it:** opening its pane, typing in it, mail or a delegated task sent to it, a deck schedule that sends it a prompt, and restarting its pane. Waking usually takes a few seconds (`Substrate · waking`), and what you send meanwhile is delivered once it is awake. Stopping an agent that works on your project, or closing its pane, wakes it first to save its work.
+**What wakes it:** opening its pane, typing in it, mail or a delegated task sent to it, a deck schedule that sends it a prompt, and restarting its pane. Waking usually takes a few seconds (`Substrate · waking`), and what you send meanwhile is delivered once it is awake.
 
 **Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; by voice, say "let agents sleep after ten minutes" or "keep agents awake"; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes).
 
@@ -156,7 +156,7 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
-- Stopping the agent, or closing its pane, deletes its sandbox, once its work on your project is saved ([Work on a Project in Agent Substrate](substrate-work.md)).
+- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Work on a Project in Agent Substrate](substrate-work.md#keep-the-agents-work)).
 - Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. A sandbox the daemon could not delete within a few seconds, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
 
 **What does not work in Substrate yet:**

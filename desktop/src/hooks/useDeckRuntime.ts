@@ -6,7 +6,7 @@ import type { DesktopSettingsDto, EndpointSettingsDto, RemoteEndpointDto, VoiceD
 import type { ReadingSentenceDto, ReadingTarget } from "../lib/reading";
 import { voiceDeckStep } from "../lib/newAgent";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
-import { LaunchCleanupError, StopRefusedError, UnsavedWorkError } from "../lib/actionError";
+import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
@@ -338,12 +338,8 @@ export function useDeckRuntime(): DeckRuntimeState {
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       // PRD #1790 review R10: a refused Stop daemon is shown by the dialog that
-      // asked, in full, so the toast does not say it a second time. So is a
-      // close that would lose work (PRD #2662 M5b).
-      if (!(cause instanceof StopRefusedError) && !(cause instanceof UnsavedWorkError)) setError(message);
-      // What else failed beside the unsaved work is not the dialog's question,
-      // so the error line still says it (Qodo, PR #2732).
-      if (cause instanceof UnsavedWorkError && cause.alsoFailed) setError(cause.alsoFailed);
+      // asked, in full, so the toast does not say it a second time.
+      if (!(cause instanceof StopRefusedError)) setError(message);
       // Issue #1234: the roles as data (audit V7), in a queue of their own, so
       // a later rejection replacing the sentence above cannot take them too.
       if (cause instanceof LaunchCleanupError) {
@@ -838,11 +834,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const allowSubstrateHost = useMemo(() => (typeof bridge.allowSubstrateHost === "function"
     ? (target: BlockedHostTarget & { host: string }, deck: boolean): Promise<string | undefined> => bridge.allowSubstrateHost!(target.deckId, target.host, deck ? undefined : { agentId: target.agentId, incarnation: target.incarnation })
     : undefined), [bridge]);
-  /* PRD #2662 M5b — bring an agent's work back now, bound to the process that
-     listed it, and what an agent in Substrate does not get of a directory. */
-  const fetchAgentWork = useMemo(() => (typeof bridge.fetchAgentWork === "function"
-    ? (target: BlockedHostTarget): Promise<string | undefined> => bridge.fetchAgentWork!(target.deckId, target.agentId, target.incarnation)
-    : undefined), [bridge]);
+  /* PRD #2662 M5b — what an agent in Substrate does not get of a directory. */
   const projectNote = useMemo(() => (typeof bridge.projectNote === "function"
     ? (deckId: string, path: string) => bridge.projectNote!(deckId, path)
     : undefined), [bridge]);
@@ -899,7 +891,6 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(interruptedWork ? { interruptedWork } : {}),
     ...(sendSavedTask ? { sendSavedTask } : {}),
     ...(allowSubstrateHost ? { allowSubstrateHost } : {}),
-    ...(fetchAgentWork ? { fetchAgentWork } : {}),
     ...(projectNote ? { projectNote } : {}),
     sendTerminalInput,
     resizeTerminal,

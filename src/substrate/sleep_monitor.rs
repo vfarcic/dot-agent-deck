@@ -307,11 +307,6 @@ impl Monitor {
         checked?;
         if launch.try_sleep_since(mark) {
             Ok(())
-        } else if launch.work_in_flight() {
-            // PRD #2662 M5b: its work is brought back before it sleeps.
-            Err(Awake::Unknown(
-                "the agent's work is being saved before it sleeps",
-            ))
         } else {
             Err(Awake::Unknown(
                 "something happened for the agent while the deck decided",
@@ -349,7 +344,7 @@ fn gather(
         // Review R5-9: each in its own clause, so the log names which.
         input_outstanding: launch.input_outstanding(),
         open_connections: launch.commands_open(),
-        work_in_flight: launch.work_in_flight(),
+        checking_out: launch.checking_out(),
     })
 }
 
@@ -519,7 +514,7 @@ mod tests {
             typed_delivery: false,
             input_outstanding: false,
             open_connections: false,
-            work_in_flight: false,
+            checking_out: false,
         }
     }
 

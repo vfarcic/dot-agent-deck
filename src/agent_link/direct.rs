@@ -174,10 +174,11 @@ pub fn provision(
         std::fs::write(dir.join(crate::agent_host::E2E_DROP_LINK_FILE), "held")
             .map_err(|e| fail("no hold", &e))?;
     }
+    let own_work = dir.join("work");
     let work = cwd
         .filter(|c| checkout.is_none() && Path::new(c).is_dir())
         .map(PathBuf::from)
-        .unwrap_or_else(|| dir.join("work"));
+        .unwrap_or_else(|| own_work.clone());
     // The host admits only this session's first attach: its claim file
     // holds the commitment to the key the session attaches with.
     let session_key = super::random_hex(32).map_err(|e| fail("no session key", &e))?;
@@ -257,6 +258,9 @@ pub fn provision(
         // frozen agent would outlive the `SIGKILL` that follows.
         thaw.thaw();
         stop_host(&mut child);
+        // A checkout goes with its sandbox, as an actor's disk does. Never
+        // `work` itself: without a checkout that is the caller's `cwd`.
+        let _ = std::fs::remove_dir_all(own_work);
     });
     let launch = RemoteLaunch::new(
         Arc::new(DirectTransport::Tcp(addr)),

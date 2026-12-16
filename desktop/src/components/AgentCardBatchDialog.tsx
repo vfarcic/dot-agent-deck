@@ -5,8 +5,8 @@ import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { CardBatchGroup, CardBatchView } from "../hooks/useAgentCardsView";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
-import { deliveryStateWord, wouldLoseWork } from "../lib/agentCards";
-import { STOP_ANYWAY } from "../lib/agentWork";
+import { deliveryStateWord } from "../lib/agentCards";
+import { closingDeletes } from "../lib/substrate";
 import type { CardBatchOutcome } from "../types";
 import { ExactText, ExactTextNote, SourceBadge } from "./AgentCard";
 
@@ -133,9 +133,9 @@ function GroupSource({ rows }: { rows: readonly BatchRow[] }) {
 }
 
 /** What an action with no text does to the agents of one group. */
-function closeWords(kind: string | undefined, label: string, several: boolean): string {
+function closeWords(kind: string | undefined, label: string, several: boolean, inSubstrate: boolean): string {
   if (kind === "close_keep_worktree") return several ? "Closes each of these agents and keeps its worktree." : "Closes this agent and keeps its worktree.";
-  if (kind === "close") return several ? "Closes each of these agents." : "Closes this agent.";
+  if (kind === "close") return `${several ? "Closes each of these agents." : "Closes this agent."}${inSubstrate ? ` ${closingDeletes(several)}` : ""}`;
   return several ? `Runs ${label} on each of these agents.` : `Runs ${label} on this agent.`;
 }
 
@@ -335,11 +335,13 @@ function byReason(rows: readonly BatchRow[]): { code: string; rows: BatchRow[] }
  * it, all through `closeCardBatch`, which refuses while the batch is being
  * sent, so none of them throws its results away (#2399 review 2 and 4).
  */
-export function AgentCardBatchDialog({ view, controls, daemonName }: {
+export function AgentCardBatchDialog({ view, controls, daemonName, inSubstrate }: {
   view: CardBatchView;
   controls: Pick<VoiceActionContext, "sendCardBatch" | "closeCardBatch">;
   /** The name the dashboard gives a deck's daemon, for a batch that reaches more than one. */
   daemonName: (deckId: string) => string;
+  /** PRD #2662 — whether a deck runs its agents in Substrate, where a close deletes their sandboxes. */
+  inSubstrate: (deckId: string) => boolean;
 }) {
   /* Voice's `close` reaches this through the overlay stack; while the batch is
      being sent it is refused, and the refusal is what `close` says. */
@@ -375,7 +377,6 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
   const kinds = new Map(previewed.flatMap((row) => (row.entry.kind ? [[rowKey(row), row.entry.kind] as const] : [])));
   const done = view.stage === "done";
   const results = rowsOf(view.results);
-  const losing = results.filter((row) => wouldLoseWork(row.entry)).length;
   /* Which daemon each agent is on, said only when the batch reaches more than one. */
   const severalDaemons = new Set([...view.groups, ...view.results].map((group) => group.deckId)).size > 1;
   const who = (row: BatchRow, extra?: ReactNode) => (
@@ -429,7 +430,7 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
                     /* Every distinct text is quoted with who wrote it, however long the list (audit K1). */
                     const what = (several: boolean) => (first.entry.prompt
                       ? <><p className="agent-cards-batch-text-source"><GroupSource rows={group} /></p><blockquote className="agent-card-prompt-text agent-cards-batch-prompt" data-testid="agent-cards-batch-prompt" data-batch-text={textIndex.get(groupKey)}><ExactText text={first.entry.prompt} /></blockquote><ExactTextNote text={first.entry.prompt} /></>
-                      : <p className="agent-cards-batch-what">{closeWords(first.entry.kind, label, several)}</p>);
+                      : <p className="agent-cards-batch-what">{closeWords(first.entry.kind, label, several, group.some((row) => inSubstrate(row.deckId)))}</p>);
                     const badge = (row: BatchRow) => row.entry.prompt_source === "agent" && <SourceBadge source="agent" />;
                     /* One agent: its row holds the text, as it always did; the quotation's mark says who wrote it. */
                     if (group.length === 1) {
@@ -509,13 +510,7 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
         </div>
         <footer className="agent-cards-batch-buttons">
           {done
-            ? (
-              <>
-                <button type="button" className={`button ${losing > 0 ? "secondary" : "primary"}`} data-testid="agent-cards-batch-close" disabled={view.stopping} onClick={() => VOICE_ACTIONS.closeCardBatch.run(controls)}>Close</button>
-                {/* PRD #2662 M5b — the agents whose close would lose work, each said above. */}
-                {losing > 0 && <button type="button" className="button danger" data-testid="agent-cards-batch-stop-anyway" disabled={view.stopping} onClick={() => VOICE_ACTIONS.sendCardBatch.run(controls)}>{view.stopping ? "Stopping…" : losing === 1 ? STOP_ANYWAY : `${STOP_ANYWAY} (${losing} agents)`}</button>}
-              </>
-            )
+            ? <button type="button" className="button primary" data-testid="agent-cards-batch-close" onClick={() => VOICE_ACTIONS.closeCardBatch.run(controls)}>Close</button>
             : (
               <>
                 {unseen > 0 && (

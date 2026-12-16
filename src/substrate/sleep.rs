@@ -48,9 +48,8 @@ pub struct Inputs {
     pub input_outstanding: bool,
     /// A `dot-agent-deck` command from the agent still in flight.
     pub open_connections: bool,
-    /// PRD #2662 M5b: its project is being checked out, or its work
-    /// returned.
-    pub work_in_flight: bool,
+    /// PRD #2662 M5b: its project is being checked out.
+    pub checking_out: bool,
 }
 
 /// Why an agent stays awake, for logs and tests.
@@ -72,8 +71,8 @@ pub enum Awake {
     InputOutstanding,
     /// A command from the agent is in flight.
     OpenConnection,
-    /// Its project is being checked out, or its work returned.
-    Work,
+    /// Its project is being checked out.
+    CheckingOut,
     /// A process outside its baseline is alive under the host.
     Processes(Vec<ProcInfo>),
     /// The daemon cannot tell (no answer, an older host, no agent group).
@@ -221,8 +220,8 @@ pub fn may_sleep(inputs: &Inputs) -> Result<(), Awake> {
     if inputs.open_connections {
         return Err(Awake::OpenConnection);
     }
-    if inputs.work_in_flight {
-        return Err(Awake::Work);
+    if inputs.checking_out {
+        return Err(Awake::CheckingOut);
     }
     Ok(())
 }
@@ -468,7 +467,7 @@ mod tests {
             typed_delivery: false,
             input_outstanding: false,
             open_connections: false,
-            work_in_flight: false,
+            checking_out: false,
         }
     }
 
@@ -603,10 +602,10 @@ mod tests {
             ),
             (
                 Inputs {
-                    work_in_flight: true,
+                    checking_out: true,
                     ..quiet_inputs()
                 },
-                Awake::Work,
+                Awake::CheckingOut,
             ),
         ];
         for (inputs, why) in cases {

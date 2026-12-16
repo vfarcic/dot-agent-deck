@@ -10,7 +10,7 @@ import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
 import { VOICE_ACTIONS, type AgentViewTarget, type DashboardScroll, type NewAgentVoice, type NewAgentVoiceChannel, type VoiceActionContext, type VoiceDispatchTarget, type VoiceOverviewChannel } from "../lib/voiceActions";
 import { DECK_STATE_FALLBACK, deckUnavailableReason, isNewAgentShortcut } from "../lib/newAgent";
-import { ConfirmDialog, type ConfirmAgain, type ConfirmState } from "./ConfirmDialog";
+import { ConfirmDialog, type ConfirmState } from "./ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./UpgradeDialog";
 import { UpgradeAllDialog } from "./UpgradeAllDialog";
 import { upgradeAllOffered } from "../lib/upgradeAll";
@@ -22,8 +22,8 @@ import { HostMetricsButton } from "./HostMetricsPanel";
 import { DashboardCounters } from "./DashboardCounters";
 import { chooseHostDeck } from "../lib/hostMetrics";
 import { CONNECT_ANYWAY_BODY, disconnectedDetails, incompatibleRemedy, startDaemonConfirmCopy } from "../lib/connectionRemedy";
-import { StartDaemonError, UnsavedWorkError } from "../lib/actionError";
-import { SAVING_WORK, STOP_ANYWAY, type WorkLine, workLine } from "../lib/agentWork";
+import { StartDaemonError } from "../lib/actionError";
+import { closingDeletes } from "../lib/substrate";
 import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "../lib/stopDaemon";
 import { NewAgentDialog, NO_DIALOG_FOR_DECK, NO_DIALOG_TO_DISCARD, NO_DIRECTORY_BROWSER, NO_NEW_AGENT_DIALOG, NO_NEW_AGENT_FORM, type NewAgentRuntime } from "./NewAgentDialog";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
@@ -100,8 +100,6 @@ export type OverviewAgent = Pick<
   | "placement"
   /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
   | "blockedHosts" | "blockedLine"
-  /* PRD #2662 M5b — the row's saved-work line. */
-  | "workSavedAt" | "workError"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -161,8 +159,6 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.placement ? { placement: agent.placement } : {}),
     ...(agent.blockedHosts ? { blockedHosts: agent.blockedHosts } : {}),
     ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
-    ...(agent.workSavedAt !== undefined ? { workSavedAt: agent.workSavedAt } : {}),
-    ...(agent.workError ? { workError: agent.workError } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -839,10 +835,6 @@ export const BLOCKED_NONE = "No agent on screen has a blocked host.";
 export const BLOCKED_SEVERAL = "More than one agent has a blocked hosts list to show: say which agent.";
 export const BLOCKED_COVERED = "Close the dialog that is open first.";
 
-/** PRD #2662 M5b — what voice says when no agent on screen has work to save, or several do. */
-export const WORK_NONE = "No agent on screen works on a project in Substrate.";
-export const WORK_SEVERAL = "More than one agent works on a project in Substrate: say which agent.";
-
 /**
  * PR #1451 round 3, change 3 — the number each row shows while voice is on,
  * by {@link agentKey}: one sequence across every deck's rows, in the order
@@ -1078,6 +1070,11 @@ export function orchestrationOf(agent: OverviewAgent, deckAgents: readonly Overv
 /** A `stop_orchestration` role: the agent the deck closes, the name its report uses, and the daemon process that listed it. */
 type OrchestrationStopRole = { agentId: string; name: string; incarnation?: string };
 
+/** PRD #2662 — the sentence a close of `agents` in Substrate adds to its question, after a space; nothing for agents that run on their deck's machine. */
+function deletes(agents: readonly Pick<OverviewAgent, "placement">[], team: boolean): string {
+  return agents.some((agent) => agent.placement) ? ` ${closingDeletes(team)}` : "";
+}
+
 /**
  * What closing a whole orchestration stops and how it is worded: the group's
  * own Close and an orchestration role's Close dialog (issue #2436) read the
@@ -1091,71 +1088,8 @@ function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView):
     title,
     roles,
     label: roles.length === 1 ? "Close 1 role" : `Close all ${roles.length} roles`,
-    body: `This stops every role of this orchestration on ${deckName(connection)} — ${count}: ${roles.map((role) => role.name).join(", ")}. Unsaved terminal work in any of them may be interrupted.`,
+    body: `This stops every role of this orchestration on ${deckName(connection)} — ${count}: ${roles.map((role) => role.name).join(", ")}. Unsaved terminal work in any of them may be interrupted.${deletes(group.agents, true)}`,
   };
-}
-
-type CloseAction = Extract<Parameters<DeckRuntimeState["runAction"]>[0], { type: "stop_agent" | "stop_orchestration" }>;
-
-/** PRD #2662 M5b — a close of `agents` brings the work of those in Substrate back first. */
-function savingWork(agents: readonly Pick<OverviewAgent, "placement">[]): { work?: "save" } {
-  return agents.some((agent) => agent.placement) ? { work: "save" } : {};
-}
-
-/**
- * PRD #2662 M5b — send a close, and when it would lose work ask again with
- * what it loses and Stop anyway, as the TUI's close dialog does. Any other
- * refusal is filed by the runtime under its global error, which keeps the
- * agent's view.
- */
-async function closeSavingWork(title: string, action: CloseAction, send: (action: CloseAction) => Promise<void>, agentName?: string): Promise<void | ConfirmAgain> {
-  try {
-    await send(action);
-  } catch (cause) {
-    if (!(cause instanceof UnsavedWorkError)) return;
-    // Stop anyway loses the work of the agents this question names, and no
-    // other's (Qodo, PR #2732): an agent whose work came back keeps saving,
-    // and so does one an earlier round asked about that this one does not
-    // name, which the TUI's close dialog does too. One that already stopped
-    // in that round is not found again, which the crate counts as stopped.
-    const discard = [...new Set(cause.lostBy)];
-    return {
-      again: {
-        title,
-        body: "",
-        losses: lossesOf(cause, action, agentName),
-        label: STOP_ANYWAY,
-        busyLabel: "Stopping…",
-        action: () => closeSavingWork(title, { ...action, work: "discard", discard }, send, agentName),
-      },
-    };
-  }
-}
-
-/**
- * PRD #2662 M5b (Qodo, PR #2732) — each loss of `cause` after the name of the
- * agent it is about, by the id Stop anyway discards it under: the role (or the
- * agent's name) the close knows that id by, else the id itself, with the id
- * beside the name where another agent the question names, or another role of
- * the close, shares it and is not the id itself (reviews R9-3 and R10-2). The
- * TUI's close dialog names them the same way. A crate that names no agent leaves the sentence unlabelled.
- */
-function lossesOf(cause: UnsavedWorkError, action: CloseAction, agentName?: string): { who?: string; lost: string }[] {
-  const named = new Map<string, string>(action.type === "stop_orchestration" ? action.roles.map((role) => [role.agentId, role.name]) : agentName === undefined ? [] : [[action.agentId, agentName]]);
-  const id = (agentId: string) => displayIdentity(agentId, DISPLAY_LIMITS.name, "agent");
-  const names = cause.lost.map((_, index) => {
-    const agentId = cause.lostBy.at(index);
-    return agentId === undefined ? undefined : { agentId, name: named.get(agentId) ?? id(agentId) };
-  });
-  return cause.lost.map((lost, index) => {
-    const one = names[index];
-    if (!one) return { lost };
-    const whoId = id(one.agentId);
-    const shared = names.some((other) => other && other.agentId !== one.agentId && other.name === one.name) || [...named].some(([agentId, name]) => agentId !== one.agentId && name === one.name);
-    // A name that already reads as the agent's id gains nothing from the id
-    // beside it, as in the TUI (review R10-2).
-    return { who: shared && one.name !== whoId ? `${one.name} (${whoId})` : one.name, lost };
-  });
 }
 
 /**
@@ -1177,24 +1111,27 @@ function lossesOf(cause: UnsavedWorkError, action: CloseAction, agentName?: stri
  */
 export function stopAgentConfirmation(agent: OverviewAgent, connection: ConnectionView, runAction: DeckRuntimeState["runAction"], onStopped?: () => void, previewWorktreeClose?: DeckRuntimeState["previewWorktreeClose"], orchestration?: OverviewGroup): ConfirmState {
   const name = stopTargetName(agent);
+  const settle = async (action: Parameters<DeckRuntimeState["runAction"]>[0]) => {
+    try {
+      const result = await runAction(action);
+      if (result.ok) onStopped?.();
+    } catch {
+      // The runtime files the refusal under its global error; keep the agent's view.
+    }
+  };
   const instance = agent.tab.kind === "orchestration" && agent.tab.onDemandInstance === true;
-  const question = instance ? "Close this instance only?" : `Close ${name}?`;
-  // A close of the whole orchestration asks its Stop anyway under the
-  // orchestration's title, not this role's (Qodo, PR #2732).
-  const settle = (action: CloseAction, title = question) => closeSavingWork(title, action, async (sent) => {
-    const result = await runAction(sent);
-    if (result.ok) onStopped?.();
-  }, name);
   const base = {
-    title: question,
+    title: instance ? "Close this instance only?" : `Close ${name}?`,
     label: "Close agent",
-    busyLabel: agent.placement ? SAVING_WORK : "Stopping…",
-    worktreePreview: worktreePreview({ previewWorktreeClose }, agent.daemonId, [agent]),
-    action: ({ keepWorktree }: { keepWorktree: boolean }) => settle({ type: "stop_agent", deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, ...(keepWorktree ? { keepWorktree: true } : {}), ...savingWork([agent]) }),
+    busyLabel: "Stopping…",
+    // PRD #2662: an agent in Substrate works in its sandbox, so there is no worktree to ask about.
+    ...(agent.placement ? {} : { worktreePreview: worktreePreview({ previewWorktreeClose }, agent.daemonId, [agent]) }),
+    action: ({ keepWorktree }: { keepWorktree: boolean }) => settle({ type: "stop_agent", deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, ...(keepWorktree ? { keepWorktree: true } : {}) }),
     // Issue #1958: the dialog offers the box only when the preview names a worktree the deck can keep.
     keepWorktree: true,
   };
   const interrupted = "Unsaved terminal work may be interrupted.";
+  const deletesOne = deletes([agent], false);
   const group = orchestration?.agents.some((member) => agentKey(member) === agentKey(agent)) ? orchestration : undefined;
   if (!group) {
     const roleWarning = instance
@@ -1202,11 +1139,12 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
       : agent.tab.kind === "orchestration"
       ? " This closes only this role, leaving the orchestration one role short. Other roles keep running."
       : "";
-    return { ...base, body: `This sends a stop request to ${name} on ${deckName(connection)}. ${interrupted}${roleWarning}` };
+    return { ...base, body: `This sends a stop request to ${name} on ${deckName(connection)}. ${interrupted}${roleWarning}${deletesOne}` };
   }
   const whole = orchestrationCloseOf(group, connection);
   const count = whole.roles.length === 1 ? "its 1 role" : `all ${whole.roles.length} of its roles`;
   const everyRole = `Close orchestration stops every role of ${whole.title} on ${deckName(connection)} — ${count}: ${whole.roles.map((role) => role.name).join(", ")}.`;
+  const deletesAll = deletes(group.agents, true);
   const orchestrator = agent.tab.kind === "orchestration" && agent.tab.isStartRole;
   const onlyThis = orchestrator
     ? `Close agent stops only ${name}, the orchestrator, leaving the other roles with nothing coordinating them.`
@@ -1215,11 +1153,11 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
     : `Close agent stops only ${name}, leaving ${whole.title} one role short; its other roles keep running.`;
   return {
     ...base,
-    body: orchestrator ? `${everyRole} ${onlyThis} ${interrupted}` : `${onlyThis} ${everyRole} ${interrupted}`,
+    body: orchestrator ? `${everyRole}${deletesAll} ${onlyThis}${deletesOne} ${interrupted}` : `${onlyThis}${deletesOne} ${everyRole}${deletesAll} ${interrupted}`,
     alternative: {
       label: "Close orchestration",
       primary: orchestrator,
-      action: ({ keepWorktree }) => settle({ type: "stop_orchestration", deckId: agent.daemonId, roles: whole.roles, ...(keepWorktree ? { keepWorktree: true } : {}), ...savingWork(group.agents) }, `Close ${whole.title}?`),
+      action: ({ keepWorktree }) => settle({ type: "stop_orchestration", deckId: agent.daemonId, roles: whole.roles, ...(keepWorktree ? { keepWorktree: true } : {}) }),
     },
   };
 }
@@ -1841,19 +1779,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     }
     return allowHost({ ...agentTarget, host }, false);
   }, [allowHost, blockedOpen, openBlockedHosts, runtime.fleet]);
-  /* PRD #2662 M5b — "save the agent's work": the agent named, or the only one
-     on screen that works on a project in Substrate. */
-  const fetchAgentWork = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
-    const fetch = runtime.fetchAgentWork;
-    if (!fetch) return WORK_NONE;
-    const placed = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => one.placement));
-    const named = placed.filter((one) => one.id === target?.agentId && (!target?.deckId || one.daemonId === target.deckId) && sameProcess(one.incarnation, target?.incarnation));
-    const seen = target?.agentId ? named : placed.filter((one) => one.onProject && onScreen.current.has(deckAgentKey(one.daemonId, one.id)));
-    if (seen.length !== 1) return seen.length === 0 ? WORK_NONE : WORK_SEVERAL;
-    const [picked] = seen;
-    const incarnation = target?.incarnation ?? picked.incarnation;
-    return fetch({ deckId: picked.daemonId, agentId: picked.id, ...(incarnation ? { incarnation } : {}) });
-  }, [runtime.fetchAgentWork, runtime.fleet]);
   const blockedVoice = useMemo(() => ({
     allowBlockedHost,
     allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => allowHost(target, true),
@@ -2101,8 +2026,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         openBlockedHosts,
         allowBlockedHost: (target?: Partial<BlockedHostTarget>) => (modalOtherThanVoiceChoiceOpen() && blockedOpen === undefined ? BLOCKED_COVERED : allowBlockedHost(target)),
       } : {}),
-      /* PRD #2662 M5b — saving an agent's work now, which changes nothing the dialogs are about. */
-      ...(runtime.fetchAgentWork && !newAgent ? { fetchAgentWork } : {}),
       ...(blockedOpen !== undefined ? { closeBlockedHosts: blockedVoice.closeBlockedHosts } : {}),
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
@@ -2291,7 +2214,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const shown = cardsOnScreen(deck);
     const deckId = deck.snapshot.connection.deckId;
     if (shown === undefined || deckId === undefined) return undefined;
-    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} blockedOf={(card) => cardBlocked(deck.agents, card.entry, runtime.allowSubstrateHost ? blockedRowContext : undefined)} workOf={(card) => cardWork(deck.agents, card.entry, now)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
+    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} blockedOf={(card) => cardBlocked(deck.agents, card.entry, runtime.allowSubstrateHost ? blockedRowContext : undefined)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
   };
   /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
      each dispatcher's view and, below them, its agents that belong to no
@@ -2696,6 +2619,14 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    */
   const stopControls = useMemo<OverviewStopControls>(() => {
     const deckOf = (deckId: string) => fleet.find((deck) => deck.connection.deckId === deckId);
+    const run = async (action: Parameters<DeckRuntimeState["runAction"]>[0]) => {
+      try {
+        await runtime.runAction(action);
+      } catch {
+        // Filed by the runtime under its global error — with the roles it
+        // could not confirm beside it — which the overview's toast renders.
+      }
+    };
     return {
       stopAgent: (agent) => {
         const deck = deckOf(agent.daemonId);
@@ -2712,10 +2643,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           title: `Close ${title}?`,
           body,
           label,
-          busyLabel: savingWork(group.agents).work ? SAVING_WORK : "Stopping…",
-          worktreePreview: worktreePreview(runtime, deckId, group.agents),
+          busyLabel: "Stopping…",
+          ...(group.agents.some((agent) => agent.placement) ? {} : { worktreePreview: worktreePreview(runtime, deckId, group.agents) }),
           // Issue #1958: the keep goes on every role's stop; the crate fans it out.
-          action: ({ keepWorktree }) => closeSavingWork(`Close ${title}?`, { type: "stop_orchestration", deckId, roles, ...(keepWorktree ? { keepWorktree: true } : {}), ...savingWork(group.agents) }, async (action) => { await runtime.runAction(action); }),
+          action: ({ keepWorktree }) => run({ type: "stop_orchestration", deckId, roles, ...(keepWorktree ? { keepWorktree: true } : {}) }),
           keepWorktree: true,
         });
       },
@@ -3101,7 +3032,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         </section>
       </main>
       {cards.review && <AgentCardReviewDialog review={cards.review} controls={cards.clickControls} />}
-      {cards.batch && <AgentCardBatchDialog view={cards.batch} controls={cards.clickControls} daemonName={batchDaemonName} />}
+      {cards.batch && <AgentCardBatchDialog view={cards.batch} controls={cards.clickControls} daemonName={batchDaemonName} inSubstrate={(deckId) => fleet.some((deck) => deck.connection.deckId === deckId && deck.connection.clusterDeck === true)} />}
       {cardActionsEditor.view && <AgentCardActionsEditor view={cardActionsEditor.view} editor={cardActionsEditor} />}
       {interruptedDialogView}
       {confirm && <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />}
@@ -3224,16 +3155,6 @@ export function cardBlocked(
     target: { deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) },
     ...(controls ? { controls } : {}),
   };
-}
-
-/** PRD #2662 M5b — `entry`'s agent's saved-work line, as its table row shows it. */
-export function cardWork(
-  agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "workSavedAt" | "workError">[],
-  entry: Pick<AgentCardEntry, "agent_id" | "instance_id">,
-  now: number,
-): WorkLine | undefined {
-  const agent = agents.find((candidate) => cardIsAgent(entry, candidate));
-  return agent && workLine(agent, now);
 }
 
 /** One group as the filter leaves it: its matching agents, or a line saying none match. */
@@ -4286,7 +4207,6 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const openPullRequest = useContext(OpenPullRequest);
   const savedTask = useContext(SavedTaskContext);
   const blockedHosts = useContext(BlockedHostsContext);
-  const work = workLine(agent, now);
   /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
   const savedTaskTarget = savedTask?.target(agent);
   const savedTaskState = savedTask ? (savedTask.state(agent) ?? (savedTaskTarget ? { pending: false, sent: false } : undefined)) : undefined;
@@ -4373,8 +4293,6 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
             {agent.blockedLine && (blockedHosts
               ? <button type="button" className="overview-blocked-line button secondary compact" data-testid="overview-blocked-line" onClick={() => VOICE_ACTIONS.openBlockedHosts.run(blockedHosts, { deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) })}>{agent.blockedLine}</button>
               : <span className="overview-blocked-line" data-testid="overview-blocked-line">{agent.blockedLine}</span>)}
-            {/* PRD #2662 M5b — when the agent's work was last saved, or why it is not: the TUI card's line. Display only; voice's fetch_agent_work saves it now. */}
-            {work && <span className={`overview-work-line${work.failed ? " failed" : ""}`} data-testid="overview-work-line" title={work.text}>{work.text}</span>}
             {/*
               PRD #1790 decision D4 — the deck started this unit over after a
               restart and holds its saved task: Send saved task posts it once,

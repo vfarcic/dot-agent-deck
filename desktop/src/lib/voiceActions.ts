@@ -484,12 +484,6 @@ export type VoiceActionContext = {
   allowBlockedHost: (target?: Partial<BlockedHostTarget>) => string | undefined | Promise<string | undefined>;
   /** PRD #2662 M5a — allow `target.host` for every agent on the agent's deck (`network.allow`). */
   allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
-  /**
-   * PRD #2662 M5b — bring the work of agent `target`, which runs in
-   * Substrate, into its deck's repository now; with no agent, of the one on
-   * screen that works on a project there. Answers why it is not all saved.
-   */
-  fetchAgentWork: (target?: Partial<BlockedHostTarget>) => string | undefined | Promise<string | undefined>;
   /** PRD #2662 M5a — close the blocked hosts list. */
   closeBlockedHosts: () => void;
   /**
@@ -1707,18 +1701,6 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* PRD #2662 M5b — the deck saves an agent's work after each turn, so no
-     client has a button for it; voice is this app's `pane work --fetch`. */
-  fetchAgentWork: {
-    label: "Save the work of an agent in Substrate now",
-    voice: true,
-    needs: ["fetchAgentWork"],
-    run: (context: Pick<VoiceActionContext, "fetchAgentWork"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Partial<BlockedHostTarget>) => {
-      const refused = context.fetchAgentWork(target);
-      if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
-      else if (refused !== undefined) context.reportRefused?.(refused);
-    },
-  },
 
   closeBlockedHosts: {
     label: "Close the blocked hosts list",
@@ -3280,7 +3262,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
  * dialog, which lives on that screen because its deck step lists the fleet the
  * overview shows, and — while it is open — closing it (U5).
  */
-export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "moveDeck" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | "openBlockedHosts" | "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts" | "fetchAgentWork" | AgentCardMember>;
+export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "moveDeck" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | "openBlockedHosts" | "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
 type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pressFleetPageAction" | "openFleetPageLink" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;

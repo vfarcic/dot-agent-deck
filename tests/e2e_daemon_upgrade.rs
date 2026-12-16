@@ -756,7 +756,6 @@ fn wire_restart_009_restart_installed_reads_a_confirmation_too_large_for_the_com
                 pane_id: Some(format!("pane-{i}")),
                 cwd: Some(format!("/home/someone/work/repository-{i}/worktree")),
                 comes_back: None,
-                lost_work: None,
             })
             .collect(),
         roles: Vec::new(),

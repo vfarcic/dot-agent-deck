@@ -19,7 +19,6 @@
 //!
 //! [checkout]
 //! max_bundle = "1Gi"
-//! import_memory = "4Gi"
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -40,8 +39,6 @@ pub const DEFAULT_DISK: &str = "20Gi";
 /// PRD #2662 M5b: the default of `checkout.max_bundle`
 /// ([`super::work::DEFAULT_MAX_BUNDLE`]).
 pub const DEFAULT_MAX_BUNDLE: &str = "256Mi";
-/// PRD #2662 M5b (audit A25-2): the default of `checkout.import_memory`.
-pub const DEFAULT_IMPORT_MEMORY: &str = "2Gi";
 
 /// Every key a client may read or set, in the order `substrate show` prints
 /// them.
@@ -59,7 +56,6 @@ pub const KEYS: &[&str] = &[
     "size.memory",
     "size.disk",
     "checkout.max_bundle",
-    "checkout.import_memory",
     "sleep_after",
 ];
 
@@ -113,10 +109,7 @@ pub fn describe(key: &str) -> &'static str {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
         }
         "checkout.max_bundle" => {
-            "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
-        }
-        "checkout.import_memory" => {
-            "The memory at which the deck stops the git processes that read an agent's work back into your repository, counted together on the deck's machine (2Gi), or 0 for no limit; the save is then refused. It is a stop threshold, not a ceiling: git can use more before the deck sees it, more so on a busy machine."
+            "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
         }
         _ => "",
     }
@@ -171,18 +164,14 @@ pub struct SubstrateSettings {
 /// PRD #2662 M5b: the `[checkout]` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckoutSettings {
-    /// The largest bundle of commits sent to an agent, or taken back.
+    /// The largest bundle of commits sent to an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bundle: Option<String>,
-    /// The most memory git may use to read a return back (audit A25-2):
-    /// a size, or `0` for no limit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub import_memory: Option<String>,
 }
 
 impl CheckoutSettings {
     fn is_empty(&self) -> bool {
-        self.max_bundle.is_none() && self.import_memory.is_none()
+        self.max_bundle.is_none()
     }
 }
 
@@ -236,7 +225,6 @@ impl SubstrateSettings {
             "size.disk" => self.size.disk.as_deref(),
             "sleep_after" => self.sleep_after.as_deref(),
             "checkout.max_bundle" => self.checkout.max_bundle.as_deref(),
-            "checkout.import_memory" => self.checkout.import_memory.as_deref(),
             _ => None,
         }
     }
@@ -257,7 +245,6 @@ impl SubstrateSettings {
             "size.disk" => &mut self.size.disk,
             "sleep_after" => &mut self.sleep_after,
             "checkout.max_bundle" => &mut self.checkout.max_bundle,
-            "checkout.import_memory" => &mut self.checkout.import_memory,
             _ => return None,
         })
     }
@@ -288,24 +275,6 @@ impl SubstrateSettings {
             .and_then(|v| parse_bytes(v).ok())
             .and_then(|bytes| u64::try_from(bytes).ok())
             .unwrap_or(super::work::DEFAULT_MAX_BUNDLE)
-    }
-
-    /// PRD #2662 M5b (audit A25-2): `checkout.import_memory` in bytes, its
-    /// default when unset or not a size, and `None` for `0`, no limit.
-    pub fn import_memory(&self) -> Option<u64> {
-        let default = || {
-            parse_bytes(DEFAULT_IMPORT_MEMORY)
-                .ok()
-                .and_then(|bytes| u64::try_from(bytes).ok())
-        };
-        match self.checkout.import_memory.as_deref().map(str::trim) {
-            Some("0") => None,
-            Some(value) => parse_bytes(value)
-                .ok()
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .or_else(default),
-            None => default(),
-        }
     }
 
     /// The required keys that are not set, in [`REQUIRED`]'s order. A key
@@ -535,8 +504,6 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "size.memory" | "size.disk" | "checkout.max_bundle" => {
             parse_bytes(value).map(|_| value.to_string())
         }
-        "checkout.import_memory" if value == "0" => Ok(value.to_string()),
-        "checkout.import_memory" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
     }
@@ -837,7 +804,6 @@ fn default_for(key: &str) -> Option<String> {
         "size.disk" => Some(DEFAULT_DISK.into()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
         "checkout.max_bundle" => Some(DEFAULT_MAX_BUNDLE.into()),
-        "checkout.import_memory" => Some(DEFAULT_IMPORT_MEMORY.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
         "claude_sign_in" => Some(claude_sign_in_word(ClaudeSignIn::ApiKey).into()),
@@ -1515,7 +1481,6 @@ mod credential_settings_tests {
             ("network.allow", "https://docs.example.com"),
             ("size.cpu", "lots"),
             ("size.memory", "lots"),
-            ("checkout.import_memory", "lots"),
             ("network.defaults", "maybe"),
             ("sleep_after", "soonish"),
             ("image", "registry.example/agent:latest"),
@@ -1998,35 +1963,5 @@ mod credential_settings_tests {
             );
         }
         assert!(validate_value("git_token_secret", "dad-secrets/git.hub").is_ok());
-    }
-}
-
-#[cfg(test)]
-mod checkout_settings_tests {
-    use super::*;
-    use spec::spec;
-
-    /// Scenario: The memory git may use to read an agent's work back is a setting clients list and describe. Unset, it is 2 GiB; a size sets it, 0 turns the limit off, and a value that is not a size is refused with why.
-    #[spec("substrate/work/002")]
-    #[test]
-    fn work_002_the_memory_for_reading_work_back_is_a_setting_with_a_default_and_an_off() {
-        assert!(
-            KEYS.contains(&"checkout.import_memory"),
-            "a key clients list"
-        );
-        assert!(!describe("checkout.import_memory").is_empty());
-        let mut settings = SubstrateSettings::default();
-        assert_eq!(settings.import_memory(), Some(2 << 30));
-        settings.apply("checkout.import_memory", "512Mi").unwrap();
-        assert_eq!(settings.import_memory(), Some(512 << 20));
-        settings.apply("checkout.import_memory", "0").unwrap();
-        assert_eq!(settings.import_memory(), None);
-        assert_eq!(settings.get("checkout.import_memory"), Some("0"));
-        let why = settings
-            .apply("checkout.import_memory", "lots")
-            .unwrap_err();
-        assert!(why.contains("not a size"), "{why}");
-        settings.apply("checkout.import_memory", "").unwrap();
-        assert_eq!(settings.import_memory(), Some(2 << 30));
     }
 }

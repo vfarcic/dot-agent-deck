@@ -48,32 +48,9 @@ export class StopRefusedError extends Error {
 }
 
 /**
- * PRD #2662 M5b — a close that would lose work an agent in Substrate did not
- * hand over (`DesktopActionError::UnsavedWork`). Nothing was stopped: the
- * close dialog asks again with these sentences, as the TUI's does.
- */
-export class UnsavedWorkError extends Error {
-  /** What closing loses, a sentence per agent. Never empty. */
-  readonly lost: readonly string[];
-  /** The agent each sentence of {@link lost} is about: what Stop anyway names in its `discard`. */
-  readonly lostBy: readonly string[];
-  /** What else failed in the same close, for the error line; the question is asked all the same. */
-  readonly alsoFailed?: string;
-
-  constructor(lost: readonly string[], lostBy: readonly string[], alsoFailed?: string) {
-    super(lost.join(" "));
-    this.name = "UnsavedWorkError";
-    this.lost = lost;
-    this.lostBy = lostBy;
-    this.alsoFailed = alsoFailed;
-  }
-}
-
-/**
  * What a `desktop_run_action` rejection should be rethrown as: a
  * {@link LaunchCleanupError} for the crate's structured launch failure, a
- * {@link StopRefusedError} for a refused Stop daemon, an
- * {@link UnsavedWorkError} for a close that would lose work, and the rejection
+ * {@link StopRefusedError} for a refused Stop daemon, and the rejection
  * itself, untouched, for everything else — so no existing caller sees a
  * different value than it did before the structured shapes existed.
  */
@@ -83,12 +60,6 @@ export function actionErrorFrom(cause: unknown): unknown {
   if (typeof record.message === "string" && typeof record.summary === "string" && Array.isArray(record.stopHeldBy)) {
     const heldBy = record.stopHeldBy.filter((line): line is string => typeof line === "string");
     return new StopRefusedError(record.message, record.summary, heldBy);
-  }
-  if (Array.isArray(record.unsavedWork)) {
-    const lost = record.unsavedWork.filter((line): line is string => typeof line === "string");
-    const lostBy = Array.isArray(record.lostBy) ? record.lostBy.filter((id): id is string => typeof id === "string") : [];
-    const alsoFailed = typeof record.alsoFailed === "string" && record.alsoFailed.trim() !== "" ? record.alsoFailed : undefined;
-    if (lost.length > 0) return new UnsavedWorkError(lost, lostBy, alsoFailed);
   }
   const stops = record.unconfirmedStops;
   if (typeof record.message !== "string" || !Array.isArray(stops) || stops.length === 0) return cause;

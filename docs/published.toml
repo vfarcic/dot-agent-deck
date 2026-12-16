@@ -165,7 +165,7 @@ description = "Give agents running in Agent Substrate their model and git creden
 [[page]]
 slug = "substrate-work"
 title = "Work on a Project in Agent Substrate"
-description = "How an agent in Agent Substrate works on your project: the checkout it starts in (unpushed commits are sent, uncommitted changes are not, checkout.max_bundle, git_hosts, private repositories), where its commits and uncommitted work come back to in your repository (refs/dot-agent-deck/substrate/<pane>/), the Work saved and Work not saved lines, dot-agent-deck pane work, Stop anyway, and what survives a crash or a daemon restart."
+description = "How an agent in Agent Substrate works on your project: the checkout it starts in (unpushed commits are sent, uncommitted changes are not, checkout.max_bundle, git_hosts, private repositories), and how to keep its work: have it push before you close it, because closing the agent or stopping the daemon deletes its sandbox and everything in it."
 
 [[page]]
 slug = "keyboard-shortcuts"

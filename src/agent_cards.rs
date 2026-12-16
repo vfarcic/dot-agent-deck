@@ -144,10 +144,6 @@ pub const CODE_TEXT_REQUIRED: &str = "text_required";
 pub const CODE_CLIENT_SIDE_ACTION: &str = "client_side_action";
 pub const CODE_DELIVERY_REFUSED: &str = "delivery_refused";
 pub const CODE_CLOSE_FAILED: &str = "close_failed";
-/// PRD #2662 M5b: a close was refused since it would lose an agent's work;
-/// `message` is the sentence that says which, and `stop-agent` with
-/// `discard_work` stops the agent all the same.
-pub const CODE_UNSAVED_WORK: &str = "unsaved_work";
 pub const CODE_NOT_ATTESTED: &str = "not_attested";
 /// The action's definition changed after the card was read (its prompt, its
 /// label, whether it asks for confirmation, or the question it answers), or
@@ -1858,8 +1854,20 @@ fn project_entry(
         }
         (!parts.is_empty()).then(|| format!("Still pending: {}.", parts.join("; ")))
     };
-    actions.push(deck_action("close", "Close", "close", "x", pending.clone()));
-    if facts.has_worktree {
+    // PRD #2662: an agent in Substrate works in its sandbox, which a close
+    // deletes, so it says so and offers no worktree to keep.
+    let in_substrate = record.placement.is_some();
+    let closing = if in_substrate {
+        let deletes = crate::agent_pty::closing_deletes(false);
+        Some(match &pending {
+            Some(pending) => format!("{deletes} {pending}"),
+            None => deletes.to_string(),
+        })
+    } else {
+        pending.clone()
+    };
+    actions.push(deck_action("close", "Close", "close", "x", closing));
+    if facts.has_worktree && !in_substrate {
         actions.push(deck_action(
             "close-keep-worktree",
             "Close, keep worktree",
@@ -4253,8 +4261,7 @@ fn batch_requests(
         .collect()
 }
 
-/// Issue #2399: execute a confirmed batch, its entries in order (closes, which
-/// wait for the agent's work, side by side), each as
+/// Issue #2399: execute a confirmed batch, one entry after another, each as
 /// the single press `invoke_one` performs — the same checks (instance,
 /// card, definition token, admission caps), the same delivery and the same
 /// record on its own card. The user's confirmation of the batch is each
@@ -4293,39 +4300,17 @@ async fn run_batch_entries<I, Fut>(
     I: FnMut(CardActionRequest) -> Fut,
     Fut: std::future::Future<Output = CardActionResult>,
 {
-    use futures_util::StreamExt as _;
     let distinct = distinct_batch_entries(entries);
     let requests = batch_requests(request_id, action_id, &distinct);
-    // PRD #2662 M5b (review R23-7): a close waits for the agent's work to
-    // come back, so closes run side by side, answering in the request's
-    // order; every other action runs one entry after another.
-    let at_once = if matches!(action_id, "close" | "close-keep-worktree") {
-        CLOSES_AT_ONCE
-    } else {
-        1
-    };
-    let targets: Vec<CardBatchEntry> = distinct.into_iter().cloned().collect();
-    let mut answers = futures_util::stream::iter(targets.into_iter().zip(requests))
-        .map(|(target, request): (CardBatchEntry, CardActionRequest)| {
-            let answer = invoke_one(request);
-            async move { (target, answer.await) }
-        })
-        .buffered(at_once);
-    while let Some((target, result)) = answers.next().await {
-        let outcome = execution_outcome(&target, result);
+    for (target, request) in distinct.into_iter().zip(requests) {
+        let result = invoke_one(request).await;
+        let outcome = execution_outcome(target, result);
         outcomes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(outcome);
     }
 }
-
-/// How many closes of one batch run at once: each may wait the whole time a
-/// stop gives an agent's work to come back
-/// (`remote_pty::STOP_LIMIT`, 30 s), and a batch of
-/// [`MAX_BATCH_ENTRIES`] then takes four such waits, inside the three minutes
-/// the desktop waits for a batch.
-const CLOSES_AT_ONCE: usize = 64;
 
 /// What an execution whose run was cut short answers: each entry that
 /// answered before, as it answered, and every other entry
@@ -4764,10 +4749,7 @@ where
                         entry_revision: Some(list.revision),
                     }
                 }
-                Err(message) => match crate::daemon_protocol::unsaved_work_in(&message) {
-                    Some(lost) => CardActionResult::refused(rid, CODE_UNSAVED_WORK, lost),
-                    None => CardActionResult::refused(rid, CODE_CLOSE_FAILED, message),
-                },
+                Err(message) => CardActionResult::refused(rid, CODE_CLOSE_FAILED, message),
             }
         }
         _ => {
@@ -5606,6 +5588,30 @@ mod tests {
             }
         }
         assert!(e.action("close-keep-worktree").is_some());
+    }
+
+    /// Scenario: Two agents are dispatched into worktrees, one of them in Substrate. The local one's card offers to close it and keep its worktree; the other's offers Close only, which says that its sandbox and everything in it will be deleted.
+    #[spec::spec("substrate/work/003")]
+    #[test]
+    fn work_003_a_card_in_substrate_says_what_its_close_deletes() {
+        let catalog = resolve(None);
+        let mut local = facts("1", "p1");
+        local.has_worktree = true;
+        let mut sandboxed = facts("2", "p2");
+        sandboxed.has_worktree = true;
+        sandboxed.record.placement = Some(crate::agent_pty::PlacementView::starting_in_substrate());
+        let entries = project_all(&[local, sandboxed], &HashMap::new(), &catalog, &[], "i");
+        assert!(entries[0].action("close-keep-worktree").is_some());
+        assert_eq!(entries[0].action("close").unwrap().confirm_detail, None);
+        assert!(entries[1].action("close-keep-worktree").is_none());
+        assert_eq!(
+            entries[1]
+                .action("close")
+                .unwrap()
+                .confirm_detail
+                .as_deref(),
+            Some("The agent's sandbox and everything in it will be deleted.")
+        );
     }
 
     /// Issue #2717: a card needs the user only while its agent waits on them
@@ -7932,42 +7938,6 @@ mod tests {
         assert_eq!(result.code.as_deref(), Some(CODE_DAEMON_REPLACED));
     }
 
-    /// Scenario: A person presses Close on a card and the stop is refused since the agent's work did not come back, and then on another press for another reason. The first answer carries its own code and the sentence that says what the close loses, which is what an app asks Stop anyway about; the second stays a failed close.
-    #[spec::spec("substrate/work/003")]
-    #[tokio::test]
-    async fn work_003_a_cards_close_says_the_work_it_would_lose() {
-        let registry = Arc::new(AgentPtyRegistry::new());
-        let state: crate::state::SharedState =
-            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
-        let agent = registry.insert_idle_member_for_test("p1", "team-1", true);
-        let list = refresh(&registry, &state).await;
-        let key = entry_key("p1", &agent);
-        let entry = list.entries.iter().find(|e| e.key == key).unwrap();
-        let action = entry.action("close").unwrap();
-        let lost = "the agent's work since 14:02 is not saved (why)";
-        let unsaved = format!("{}{lost}", crate::daemon_protocol::STOP_ERR_UNSAVED_WORK);
-        for (rid, error, code, says) in [
-            ("close-lost", unsaved, CODE_UNSAVED_WORK, lost),
-            ("close-failed", "why".into(), CODE_CLOSE_FAILED, "why"),
-        ] {
-            let request = CardActionRequest {
-                pane_id: "p1".into(),
-                agent_id: agent.clone(),
-                action_id: "close".into(),
-                action_token: action.token.clone(),
-                instance_id: own_instance_id(),
-                request_id: rid.into(),
-                confirm: true,
-                text: None,
-            };
-            let close = move |_: String, _: bool| async move { Err(error) };
-            let result = invoke(&registry, &state, request, close).await;
-            assert!(result.is_refused(), "{result:?}");
-            assert_eq!(result.code.as_deref(), Some(code));
-            assert_eq!(result.message.as_deref(), Some(says));
-        }
-    }
-
     /// Review B1: a subscription that did not opt in — every subscriber
     /// older than cards, and the TUI — is never sent a card doorbell, which
     /// an older reader would apply to a session as activity; one that opted
@@ -9301,36 +9271,5 @@ mod batch_tests {
         assert_eq!(first.errors, ["new"], "the stale read is not answered");
         let next = store.catalog_from(stamp, || marked(*file.lock().unwrap()));
         assert_eq!(next.errors, ["new"], "nor cached");
-    }
-
-    /// Scenario: Six cards are closed in one batch and each agent's close waits for its work to come back. The closes run side by side, so the batch answers in about the time of one close rather than six, each card's outcome still in the request's order.
-    #[spec::spec("substrate/work/003")]
-    #[tokio::test]
-    async fn work_003_a_batch_of_closes_waits_for_the_agents_work_side_by_side() {
-        let entries: Vec<CardBatchEntry> = (1..=6)
-            .map(|n| CardBatchEntry {
-                action_token: format!("t{n}"),
-                instance_id: INSTANCE.into(),
-                ..target(&format!("p{n}"), &format!("a{n}"))
-            })
-            .collect();
-        let began = tokio::time::Instant::now();
-        let result = execute_batch("batch-close", "close", &entries, |request| async move {
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            CardActionResult {
-                request_id: request.request_id.clone(),
-                outcome: "closed".into(),
-                message_id: None,
-                kept_worktree: None,
-                code: None,
-                message: Some(format!("name-{}", request.pane_id)),
-                entry_revision: Some(1),
-            }
-        })
-        .await;
-        let took = began.elapsed();
-        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
-        let panes: Vec<&str> = result.entries.iter().map(|e| e.pane_id.as_str()).collect();
-        assert_eq!(panes, ["p1", "p2", "p3", "p4", "p5", "p6"]);
     }
 }

@@ -77,7 +77,6 @@ fn close(deck: &TuiDeck, agent: &AgentRecord, receiver: &Receiver) -> serde_json
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { actionLabel, cardPressCancellable, cardTarget, spokenLabelMatch, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, wouldLoseWork, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
+import { actionLabel, cardPressCancellable, cardTarget, spokenLabelMatch, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
 import { boundOpenCards, cardTree, openableReference, pathTo, pruneOpenCards, readOpenCards, writeOpenCards } from "../lib/agentCardsTree";
 import { newCardRequestId } from "../lib/bridge";
 import type { CardReferenceTarget } from "../lib/prBrowser";
@@ -121,8 +121,6 @@ export interface CardBatchView {
   error?: string;
   /** Why the last attempt to close it was refused (it was being sent), shown in the dialog. */
   refusal?: string;
-  /** PRD #2662 M5b — Stop anyway was pressed on the results and is not answered yet. */
-  stopping?: boolean;
 }
 
 /** Issue #2399 — the Cards view's selection: the cards in it by placed key (PR #2491 review: every card's checkbox is always shown, so there is no selecting mode). */
@@ -284,7 +282,7 @@ function sameIncarnation(card: PlacedCard, incarnation: string | undefined): boo
  * pane (PR #2491 decision 2026-11-25), which `openAgent` opens.
  */
 export function useAgentCardsView({ runtime, decks, openAgent, pane, openReference, hiddenByFilter, fleetShown = false }: {
-  runtime: Pick<DeckRuntimeState, "agentCards" | "invokeCardAction" | "invokeCardActionBatch"> & Partial<Pick<DeckRuntimeState, "cancelTypedPress" | "runAction">>;
+  runtime: Pick<DeckRuntimeState, "agentCards" | "invokeCardAction" | "invokeCardActionBatch"> & Partial<Pick<DeckRuntimeState, "cancelTypedPress">>;
   decks: readonly { deckId: string | undefined; connected: boolean }[];
   /** Open a card's agent's pane — on Terminal, or with `cardTab` on its Card tab (where the user asked for the card itself). */
   openAgent: (card: PlacedCard, options?: { cardTab?: boolean; cardSection?: CardTabSection }) => void;
@@ -396,27 +394,6 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     });
   }, [batchFor, placed]);
   const invoke = runtime.invokeCardAction;
-  const runAction = runtime.runAction;
-  /* PRD #2662 M5b — Stop anyway: stop the agent a close was refused for, with
-     the work the person was told it loses. Answers why it did not. */
-  const stopAnyway = useCallback(async (agent: { deckId: string; agentId: string; instanceId: string; keepWorktree: boolean }): Promise<string | undefined> => {
-    if (!runAction) return "this window cannot stop an agent";
-    try {
-      const result = await runAction({
-        type: "stop_agent",
-        deckId: agent.deckId,
-        agentId: agent.agentId,
-        ...(agent.instanceId ? { incarnation: agent.instanceId } : {}),
-        ...(agent.keepWorktree ? { keepWorktree: true } : {}),
-        // The crate loses the work only of an agent `discard` names (Qodo, PR #2732).
-        work: "discard",
-        discard: [agent.agentId],
-      });
-      return result.ok ? undefined : result.message ?? "the deck did not stop it";
-    } catch (cause) {
-      return cause instanceof Error ? cause.message : String(cause);
-    }
-  }, [runAction]);
   const invokeBatch = runtime.invokeCardActionBatch;
   /* Issue #2399 — ask each daemon for its preview of `actionId` on its share
      of `cards` and open the confirmation; it shows what the daemons answered
@@ -612,18 +589,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     },
     confirmCardAction: () => {
       const { review: current, placed: order } = latest.current;
-      if (!current) return;
-      if (current.sent) {
-        const closing = current.reviewed;
-        const loser = order.find((candidate) => placedCardKey(candidate) === current.key);
-        if (!closing || !loser || !wouldLoseWork(closing.result)) return;
-        const run = ++reviewRun.current;
-        const answered = (result: CardResults[string]) => setReview((shown) => (shown?.reviewed && shown.run === run ? { ...shown, reviewed: { ...shown.reviewed, result } } : shown));
-        setReview({ ...current, run, reviewed: { ...closing, result: { outcome: "pending" } } });
-        void stopAnyway({ deckId: loser.deckId, agentId: loser.entry.agent_id, instanceId: loser.entry.instance_id, keepWorktree: closing.action.kind === "close_keep_worktree" })
-          .then((failed) => answered(failed === undefined ? { outcome: "closed", request_id: "" } : { outcome: "failed", message: failed }));
-        return;
-      }
+      if (!current || current.sent) return;
       const card = order.find((candidate) => placedCardKey(candidate) === current.key);
       const actionId = current.actionId;
       const action = card?.entry.actions.find((candidate) => candidate.id === actionId);
@@ -702,29 +668,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     },
     sendCardBatch: () => {
       const current = latest.current.batch;
-      if (!current || batchSending.current) return;
-      if (current.stage === "done") {
-        /* Stop anyway, on every agent whose close was refused since it would lose its work. */
-        if (!current.results.some((group) => group.entries.some(wouldLoseWork))) return;
-        const keeps = new Set(current.groups.flatMap((group) => group.entries.filter((entry) => entry.kind === "close_keep_worktree").map((entry) => `${group.deckId}\u0000${entry.agent_id}`)));
-        const run = ++batchRun.current;
-        batchSending.current = true;
-        setBatch({ ...current, stopping: true });
-        void Promise.all(current.results.map(async (group): Promise<CardBatchGroup> => ({
-          ...group,
-          entries: await Promise.all(group.entries.map(async (entry): Promise<CardBatchOutcome> => {
-            if (!wouldLoseWork(entry)) return entry;
-            const { code: _code, message: _message, ...rest } = entry;
-            const failed = await stopAnyway({ deckId: group.deckId, agentId: entry.agent_id, instanceId: group.instanceId, keepWorktree: keeps.has(`${group.deckId}\u0000${entry.agent_id}`) });
-            return failed === undefined ? { ...rest, outcome: "closed" } : { ...rest, outcome: "failed", message: failed };
-          })),
-        }))).then((results) => {
-          batchSending.current = false;
-          if (batchRun.current === run) setBatch((shown) => shown && { ...shown, stopping: undefined, results, refusal: undefined });
-        });
-        return;
-      }
-      if (current.stage !== "review" || !invokeBatch) return;
+      if (!current || current.stage !== "review" || !invokeBatch || batchSending.current) return;
       const run = ++batchRun.current;
       const confirmed = current.groups
         .map((group) => ({ group, included: group.entries.filter((entry) => entry.outcome === "included") }))
@@ -822,7 +766,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       setNotice(undefined);
       return undefined;
     },
-  }), [cancelTyped, changeOpenCards, find, invokeBatch, openAgent, remember, send, startBatch, stopAnyway]);
+  }), [cancelTyped, changeOpenCards, find, invokeBatch, openAgent, remember, send, startBatch]);
 
   const reviewView = useMemo<CardReviewView | undefined>(() => {
     if (!review || !shown) return undefined;

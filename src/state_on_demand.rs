@@ -1672,17 +1672,6 @@ async fn close_instance(
         state.write().await.unregister_pane(pane_id);
         return Ok(());
     };
-    // PRD #2662 M5b: an instance in Substrate leaves its work in the deck's
-    // repository before its sandbox goes, as `close` has it do, and is not
-    // closed when that work does not come back. Before the hold: it waits for
-    // the agent's host.
-    if let Some(lost) = crate::daemon_protocol::unsaved_work_of(registry, &agent_id).await {
-        return Err(format!(
-            "{lost}. To close it anyway and lose that work, the person can press Stop anyway on \
-             its close question, or run `{} close --pane {pane_id} --force` in their own terminal",
-            crate::platform::paths::binary_name()
-        ));
-    }
     let record = registry.agent_record_any(&agent_id);
     let hold = registry.hold_pane_for_cleanup(pane_id, &agent_id);
     let held_pane = hold.as_ref().map(|hold| hold.pane_id().to_string());

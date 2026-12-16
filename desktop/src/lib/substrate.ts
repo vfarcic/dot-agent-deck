@@ -15,6 +15,11 @@
  * bridge, so the TUI, the CLI and this app say the same thing.
  */
 
+/** What closing one agent in Substrate, or a `team` of them, deletes: the TUI's words (`closing_deletes` in `src/agent_pty.rs`). */
+export function closingDeletes(team: boolean): string {
+  return team ? "The agents' sandboxes and everything in them will be deleted." : "The agent's sandbox and everything in it will be deleted.";
+}
+
 /** Where the value a deck uses for a setting came from. */
 export type SubstrateSource = "set" | "default" | "unset" | "installed";
 
@@ -205,17 +210,16 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
   ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."],
   ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
-  ["checkout.import_memory", false, "2Gi", "The memory at which the deck stops the git processes that read an agent's work back into your repository, counted together on the deck's machine (2Gi), or 0 for no limit; the save is then refused. It is a stop threshold, not a ceiling: git can use more before the deck sees it, more so on a busy machine."],
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "claude_sign_in"]);
+const DEFAULTED = new Set(["size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "claude_sign_in"]);
 
 /** The keys that name a Secret as namespace/secret/key. */
 const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
 
 /** The keys that take a size in bytes. */
-const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle", "checkout.import_memory"]);
+const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle"]);
 
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
@@ -231,7 +235,7 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   // The daemon never repeats a value it refuses (MD1 fix round 3), and neither does the fixture: the person's field shows what they typed.
   if (SIZES.has(key) && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar";
-  if (SIZES.has(key) && Number.parseFloat(value) === 0 && !(key === "checkout.import_memory" && value === "0")) return "it is not a usable size";
+  if (SIZES.has(key) && Number.parseFloat(value) === 0) return "it is not a usable size";
   if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)";
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);

@@ -1317,13 +1317,6 @@ outcome = "dispatch"
 # named: the one on the dashboard that works on a project there. Not yet
 # measured against a live backend.
 [[fixtures]]
-name = "save-the-agents-work"
-utterance = "save the agent's work"
-screen = "overview"
-action = "fetch_agent_work"
-outcome = "dispatch"
-
-[[fixtures]]
 name = "close-counters-hide-stats"
 utterance = "hide the stats"
 screen = "overview"

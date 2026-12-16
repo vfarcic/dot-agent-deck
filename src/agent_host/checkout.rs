@@ -50,7 +50,7 @@ pub type HelperGroup = Arc<AtomicI32>;
 
 /// The folder of `checkout` under the host's work directory; `None` when its
 /// name is not one plain folder name.
-pub(super) fn folder(host: &Host, checkout: &Checkout) -> Option<PathBuf> {
+fn folder(host: &Host, checkout: &Checkout) -> Option<PathBuf> {
     let name = std::path::Path::new(&checkout.name);
     let mut parts = name.components();
     let plain = matches!(parts.next(), Some(std::path::Component::Normal(_)))
@@ -172,16 +172,13 @@ pub(super) fn start(host: &Arc<Host>, spec: StartSpec) {
                 )))
             }
         };
-        if made.is_ok() {
-            host.returns.checked_out(&spec);
-        }
         // Spawning forks and may block: off the executor.
         let _ = tokio::task::spawn_blocking(move || host.agent.prepared(&host, spec, made)).await;
     });
 }
 
 /// Resolve once the preparation is told to stop.
-pub(super) async fn told(mut stopped: watch::Receiver<bool>) {
+async fn told(mut stopped: watch::Receiver<bool>) {
     if stopped.wait_for(|stop| *stop).await.is_err() {
         std::future::pending::<()>().await;
     }
@@ -215,7 +212,7 @@ async fn make(host: &Arc<Host>, spec: &StartSpec, helper: &HelperGroup) -> Resul
         }
         None => std::process::Stdio::null(),
     };
-    let request = Request::Checkout {
+    let request = Request {
         work: host.options.work.clone(),
         checkout: checkout.clone(),
     };
@@ -276,7 +273,7 @@ async fn receive(host: &Arc<Host>, generation: u32, bytes: u64) -> Result<std::f
 /// The git child ([`super::repo`]), leading a process group of its own. It
 /// is reaped only once its output is at its end, so its group is still its
 /// own whenever it is signalled; dropped before that, its group is killed.
-pub(super) struct Helper {
+struct Helper {
     child: tokio::process::Child,
     stderr: tokio::task::JoinHandle<String>,
     group: HelperGroup,
@@ -285,7 +282,7 @@ pub(super) struct Helper {
 impl Helper {
     /// Run `request` as the agent `spec` starts, with that agent's own
     /// environment, and hand back its stdout.
-    pub(super) fn spawn(
+    fn spawn(
         host: &Host,
         spec: &StartSpec,
         request: &Request,
@@ -331,7 +328,7 @@ impl Helper {
 
     /// Wait for it to end, its stdout already read to its end: why it
     /// failed, when it did.
-    pub(super) async fn finish(mut self) -> Result<(), String> {
+    async fn finish(mut self) -> Result<(), String> {
         let why = (&mut self.stderr).await.unwrap_or_default();
         self.group.store(0, Ordering::SeqCst);
         let status = self

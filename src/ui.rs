@@ -2096,8 +2096,6 @@ struct UiState {
     substrate: substrate_view::SubstrateForm,
     /// PRD #2662 M5a: the blocked hosts list, while it is open.
     blocked: Option<blocked_view::BlockedDialog>,
-    /// PRD #2662 M5b: the confirmed close waiting for its agents' work.
-    saving_close: Option<unsaved_view::SavingClose>,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -3154,7 +3152,6 @@ impl UiState {
             stop_refusal: None,
             close_confirm: CloseConfirmState::default(),
             close_confirm_target: None,
-            saving_close: None,
             stop_confirm_selected: 0,
             stop_confirm_agent_count: 0,
             orchestration_tabs: HashMap::new(),
@@ -8438,17 +8435,10 @@ pub struct CloseConfirmState {
     /// tree's state ([`close_preview_for_plan`]). `None` offers Cancel and
     /// Close only, as before.
     pub dispatched_worktree: Option<String>,
-    /// PRD #2662 M5b: what became of the closing agents' work. One that did
-    /// not come back puts what closing loses and [`STOP_ANYWAY`] in the
-    /// dialog.
-    pub work: ClosingWork,
-    /// The worktree choice of the close that waited for the work, which its
-    /// second question does not ask again.
-    pub keep_worktree: bool,
-    /// Who each loss in [`Self::work`] is about, by the id of the agent its
-    /// Stop anyway discards: its role, else its name, else that id (Qodo, PR
-    /// #2732; review R9-1). Filled when the question is armed.
-    pub losers: std::collections::BTreeMap<String, String>,
+    /// PRD #2662: the closing agents run in Substrate, so the dialog says what
+    /// closing deletes ([`crate::agent_pty::closing_deletes`]) and offers no
+    /// worktree choice: both worktree fields are `None`.
+    pub in_substrate: bool,
 }
 
 /// PRD #241 fact-check follow-up: how much a confirmed close destroys, and
@@ -8586,12 +8576,6 @@ fn tab_id_of(tab: &Tab) -> Option<TabId> {
 /// Close label plus `, keep worktree` — the suffix the desktop's close dialogs
 /// use too (CLAUDE.md rule 22).
 fn close_confirm_options(state: &CloseConfirmState) -> Vec<(&'static str, &'static str)> {
-    if matches!(state.work, ClosingWork::Lost(_)) {
-        return vec![
-            ("Cancel", "keep it open"),
-            (STOP_ANYWAY, "stop it and lose that work"),
-        ];
-    }
     let mut options = match state.scope {
         CloseScope::Pane => vec![
             ("Cancel", "keep it open"),
@@ -8693,6 +8677,7 @@ fn arm_close_confirmation(
         scope,
         kept_worktree: preview.kept_worktree,
         dispatched_worktree: preview.dispatched_worktree,
+        in_substrate: preview.in_substrate,
         ..prompt
     };
     ui.close_confirm_target = Some(target);
@@ -8809,17 +8794,6 @@ fn close_plan_pane_ids(plan: &ClosePlan, tab_manager: &TabManager) -> Vec<String
     }
 }
 
-/// Every pane whose agent a confirmed `plan` stops, for its work to be saved
-/// first (PRD #2662 M5b): [`close_plan_pane_ids`], and the pane of an
-/// on-demand instance (issue #929), which that leaves out because it answers
-/// for the worktree the instance shares.
-fn closing_agent_pane_ids(plan: &ClosePlan, tab_manager: &TabManager) -> Vec<String> {
-    match plan {
-        ClosePlan::Instance { pane_id, .. } => vec![pane_id.clone()],
-        _ => close_plan_pane_ids(plan, tab_manager),
-    }
-}
-
 /// What the close preview told the dialog at arm time: the two things
 /// [`CloseConfirmState`] can say about a dispatched worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -8829,6 +8803,8 @@ struct ClosePreview {
     kept_worktree: Option<KeptWorktree>,
     /// Issue #1958: the worktree the close may keep on request.
     dispatched_worktree: Option<String>,
+    /// PRD #2662: [`CloseConfirmState::in_substrate`].
+    in_substrate: bool,
 }
 
 /// Issue #717: ask the daemon whether confirming `plan` would leave a
@@ -8847,8 +8823,25 @@ struct ClosePreview {
 /// against the capabilities of the same daemon process that answered the
 /// preview (its `Hello` on this connection): an older daemon would ignore the
 /// keep and remove a clean worktree, so against it the choice is hidden.
-fn close_preview_for_plan(plan: &ClosePlan, tab_manager: &TabManager) -> ClosePreview {
+///
+/// PRD #2662: an agent in Substrate works in its sandbox, which its close
+/// deletes whole, so there is no worktree to ask about.
+fn close_preview_for_plan(
+    plan: &ClosePlan,
+    tab_manager: &TabManager,
+    snapshot: &AppState,
+) -> ClosePreview {
     let pane_ids = close_plan_pane_ids(plan, tab_manager);
+    let in_substrate = |pane: &String| snapshot.pane_placement(pane).is_some();
+    if match plan {
+        ClosePlan::Instance { pane_id, .. } => in_substrate(pane_id),
+        _ => pane_ids.iter().any(in_substrate),
+    } {
+        return ClosePreview {
+            in_substrate: true,
+            ..ClosePreview::default()
+        };
+    }
     if pane_ids.is_empty() {
         return ClosePreview::default();
     }
@@ -8871,6 +8864,7 @@ fn close_preview_for_plan(plan: &ClosePlan, tab_manager: &TabManager) -> ClosePr
     ClosePreview {
         kept_worktree: preview.kept_worktree,
         dispatched_worktree,
+        in_substrate: false,
     }
 }
 
@@ -13360,31 +13354,15 @@ fn hit_test_card(card_rects: &[(usize, Rect)], col: u16, row: u16) -> Option<usi
 /// — resolves to [`ClosePlan::Tab`] and lands here, so they cannot drift apart
 /// in what they remove or what they report.
 ///
-/// Issue #1958: `how.keep_worktree` asks the daemon, on every role's stop, to keep
+/// Issue #1958: `keep_worktree` asks the daemon, on every role's stop, to keep
 /// the dispatched worktree the tab's roles share.
-///
-/// PRD #2662 M5b: answers what the panes refused for unsaved work would
-/// lose, whatever else failed beside them.
-#[cfg(test)]
 fn close_tab_by_index(
     idx: usize,
     ui: &mut UiState,
     state: &SharedState,
     tab_manager: &mut TabManager,
-    how: crate::pane::CloseHow,
-) -> Vec<unsaved_view::Loss> {
-    close_tab_by_index_each(idx, ui, state, tab_manager, &|_| how.clone())
-}
-
-/// [`close_tab_by_index`], each pane closed as `how` says for it.
-fn close_tab_by_index_each(
-    idx: usize,
-    ui: &mut UiState,
-    state: &SharedState,
-    tab_manager: &mut TabManager,
-    how: &(dyn Fn(&str) -> crate::pane::CloseHow + Sync),
-) -> Vec<unsaved_view::Loss> {
-    let mut lost = Vec::new();
+    keep_worktree: bool,
+) {
     // PRD #1790 Stage 4: which team this tab is, as its panes are saved and
     // as the tab has remembered it, so a carried saved orchestration of it is
     // consumed by the person's close — also by a clean retry after an earlier
@@ -13408,7 +13386,7 @@ fn close_tab_by_index_each(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    match tab_manager.close_tab_each(idx, how) {
+    match tab_manager.close_tab_with(idx, keep_worktree) {
         Ok(outcome) => {
             if outcome.is_clean() {
                 consume_saved_teams_of_closed_tab(ui, &closing_teams);
@@ -13435,33 +13413,9 @@ fn close_tab_by_index_each(
                 ui.pane_declared_agent.remove(id);
             }
             ui.forget_closed_orchestration_tabs(tab_manager);
-            // PRD #2662 M5b: the stops refused for unsaved work, which the
-            // caller asks about, apart from those that failed otherwise,
-            // which the status line reports (Qodo, PR #2732): one failure of
-            // another kind does not hide the question.
-            // Audit AQ-1: each refusal names the agent it was for, which a
-            // Stop anyway is bound to.
-            let refused_by = |id: &str| {
-                outcome
-                    .refused_by
-                    .iter()
-                    .find(|(pane, _)| pane == id)
-                    .map(|(_, agent)| agent)
-            };
-            let (refused, others): (Vec<_>, Vec<_>) = outcome.failed.iter().partition(|(id, e)| {
-                refused_by(id)
-                    .is_some_and(|agent| unsaved_view::refused_for(id, agent, e).is_some())
-            });
-            lost = refused
-                .iter()
-                .filter_map(|(id, e)| unsaved_view::refused_for(id, refused_by(id)?, e))
-                .collect();
             if outcome.is_clean() {
                 ui.status_message = Some(("Closed tab".to_string(), std::time::Instant::now()));
-            } else if others.is_empty() {
-                // Only unsaved work held it up: the dialog asks about it.
             } else if outcome.closed.is_empty()
-                && refused.is_empty()
                 && outcome
                     .failed
                     .iter()
@@ -13475,8 +13429,12 @@ fn close_tab_by_index_each(
                     std::time::Instant::now(),
                 ));
             } else {
-                let first_err = others.first().map(|(_, e)| e.as_str()).unwrap_or("");
-                for (id, e) in &others {
+                let first_err = outcome
+                    .failed
+                    .first()
+                    .map(|(_, e)| e.as_str())
+                    .unwrap_or("");
+                for (id, e) in &outcome.failed {
                     tracing::warn!(
                         pane_id = %id,
                         error = %e,
@@ -13490,7 +13448,7 @@ fn close_tab_by_index_each(
                 // already vanished, leaving the advice to retry with nothing to
                 // retry on. Closing is not transactional, so name both halves:
                 // what went, and what stayed.
-                let failed = others.len();
+                let failed = outcome.failed.len();
                 let closed = outcome.closed.len();
                 ui.status_message = Some((
                     format!(
@@ -13524,7 +13482,6 @@ fn close_tab_by_index_each(
     // PRD #89 M1.2 — closing an orchestration tab (via `[×]` click or the
     // CloseTab action) is a meaningful state change; keep the snapshot fresh.
     ui.mark_session_dirty();
-    lost
 }
 
 /// PRD #92 F1 / PRD #80 M5: finalise Stop — tell the daemon to terminate every
@@ -13877,7 +13834,7 @@ fn dispatch_action(
                 // #1958: and whether it may keep that worktree on request.
                 let preview = plan
                     .as_ref()
-                    .map(|plan| close_preview_for_plan(plan, tab_manager))
+                    .map(|plan| close_preview_for_plan(plan, tab_manager, snapshot))
                     .unwrap_or_default();
                 arm_close_confirmation(ui, prompt, target, scope, preview);
             }
@@ -13895,25 +13852,10 @@ fn dispatch_action(
             // Issue #1958: the keep rides on every stop of this close — only
             // when the dialog was armed with a worktree to keep, so no other
             // door can send a keep the daemon never offered.
-            let asked_to_keep = matches!(action, Action::ConfirmCloseKeepWorktree);
-            if asked_to_keep && ui.close_confirm.dispatched_worktree.is_none() {
+            let keep_worktree = matches!(action, Action::ConfirmCloseKeepWorktree);
+            if keep_worktree && ui.close_confirm.dispatched_worktree.is_none() {
                 return Flow::Continue;
             }
-            let work = std::mem::take(&mut ui.close_confirm.work);
-            let how = crate::pane::CloseHow {
-                keep_worktree: asked_to_keep || ui.close_confirm.keep_worktree,
-                discard: Vec::new(),
-            };
-            // PRD #2662 M5b (Qodo, PR #2732): Stop anyway loses the work of
-            // the agents the dialog named, and no other's; the close's stops
-            // check each agent they reach against them (audit AQ-1), so one
-            // that took over a named pane meanwhile is saved first.
-            let how_for = |pane: &str| crate::pane::CloseHow {
-                discard: work.discards(pane),
-                ..how.clone()
-            };
-            // PRD #2662 M5b: what a stop was refused for, asked about below.
-            let mut lost = Vec::new();
             ui.close_confirm.dispatched_worktree = None;
             // Leaving the modal is unconditional — whether the teardown
             // succeeds or is preserved for retry, the dialog is done. Taking
@@ -13938,35 +13880,6 @@ fn dispatch_action(
             let plan = target
                 .as_ref()
                 .and_then(|target| resolve_close_plan(target, tab_manager, snapshot));
-            // PRD #2662 M5b (Qodo, PR #2732): a close of the whole tab asks
-            // its Stop anyway about the TAB, both after the work is saved and
-            // after a stop is refused for it. Armed from a role's card, the
-            // target is that card, which goes when that role stops while
-            // another role's work is still being saved or its stop is refused
-            // (review R9-2): the question would then be armed against nothing,
-            // and Stop anyway would close nothing.
-            let tab_target = match &plan {
-                Some(ClosePlan::Tab { index }) => tab_manager
-                    .tabs()
-                    .get(*index)
-                    .and_then(tab_id_of)
-                    .map(CloseTarget::Tab),
-                _ => None,
-            };
-            // PRD #2662 M5b: agents in Substrate hand their work over first,
-            // and this close comes back once they have.
-            if work == ClosingWork::Unasked
-                && let (Some(target), Some(plan)) = (&target, &plan)
-                && unsaved_view::save_first(
-                    ui,
-                    snapshot,
-                    &closing_agent_pane_ids(plan, tab_manager),
-                    tab_target.as_ref().unwrap_or(target),
-                    how.keep_worktree,
-                )
-            {
-                return Flow::Continue;
-            }
             let closing_instance = matches!(plan, Some(ClosePlan::Instance { .. }));
             match plan {
                 // PRD #241 review F1: something WAS armed and it no longer
@@ -13988,7 +13901,7 @@ fn dispatch_action(
                 // live in such a tab — which is why the dialog said "this tab
                 // and all its panes" either way.
                 Some(ClosePlan::Tab { index }) => {
-                    lost = close_tab_by_index_each(index, ui, state, tab_manager, &how_for);
+                    close_tab_by_index(index, ui, state, tab_manager, keep_worktree);
                 }
                 // Plain dashboard pane — close just this one and inspect the
                 // result. PRD #92 F4: preserve the card / session on failure so
@@ -14015,7 +13928,12 @@ fn dispatch_action(
                             .map(|card| card.incarnation.clone())
                             .unwrap_or_default(),
                     );
-                    match pane.close_card_how(&card, how_for(&pane_id)) {
+                    let closed = if keep_worktree {
+                        pane.close_card_keeping_worktree(&card)
+                    } else {
+                        pane.close_card(&card)
+                    };
+                    match closed {
                         Ok(()) => {
                             let mut st = state.blocking_write();
                             st.sessions.remove(&session_id);
@@ -14056,9 +13974,6 @@ fn dispatch_action(
                         Err(PaneError::Refused(msg)) => {
                             ui.status_message = Some((msg, std::time::Instant::now()));
                         }
-                        Err(PaneError::UnsavedWork { agent, message }) => {
-                            lost.extend(unsaved_view::refused_for(&pane_id, &agent, &message));
-                        }
                         Err(e) => {
                             tracing::warn!(
                                 pane_id = %pane_id,
@@ -14087,9 +14002,6 @@ fn dispatch_action(
                         ui.selected_index = Some(idx - 1);
                     }
                 }
-            }
-            if let Some(target) = tab_target.or(target).filter(|_| !lost.is_empty()) {
-                unsaved_view::ask_again(ui, snapshot, tab_manager, target, how.keep_worktree, lost);
             }
             // PRD #89 M1.3 — Ctrl+W close-pane is a detach path; flush a fresh
             // snapshot reflecting the surviving workspace (every sub-path above:
@@ -14163,7 +14075,7 @@ fn dispatch_action(
                 let scope = plan.as_ref().map_or(CloseScope::Pane, ClosePlan::scope);
                 let preview = plan
                     .as_ref()
-                    .map(|plan| close_preview_for_plan(plan, tab_manager))
+                    .map(|plan| close_preview_for_plan(plan, tab_manager, snapshot))
                     .unwrap_or_default();
                 arm_close_confirmation(ui, CloseConfirmState::default(), target, scope, preview);
             }
@@ -21963,23 +21875,6 @@ pub fn run_tui(
 
             // Scope sessions to only those visible in the active tab.
             let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
-            // PRD #2662 M5b: a close that waited for its agents' work goes on,
-            // and the next iteration draws what is left.
-            if let Some(action) = unsaved_view::drain(&mut ui, &snapshot, &tab_manager) {
-                let frame_area = terminal.get_frame().area();
-                dispatch_action(
-                    action,
-                    &mut ui,
-                    &*pane,
-                    &state,
-                    &mut tab_manager,
-                    &snapshot,
-                    &filtered,
-                    None,
-                    frame_area,
-                );
-                continue 'outer;
-            }
             let total = filtered.len();
             // PR #2660 fix37: the tab `filtered` was scoped to, so the input
             // burst below stops at an event that switched tabs.
@@ -24708,11 +24603,6 @@ fn render_card_grid(
                     .as_deref()
                     .and_then(|pane_id| placements.and_then(|p| p.pane_blocked_line(pane_id)))
                     .as_deref(),
-                session
-                    .pane_id
-                    .as_deref()
-                    .and_then(|pane_id| placements?.pane_placement(pane_id))
-                    .and_then(|p| p.work_line(u64::try_from(now.timestamp()).unwrap_or(0))),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -28251,7 +28141,7 @@ fn render_close_confirm(
     // Issue #2285: plus one line per worktree inside it that keeps it.
     let kept_lines: u16 = state.kept_worktree.as_ref().map_or(0, |kept| {
         3 + u16::try_from(kept_worktree_nested_lines(kept).len()).unwrap_or(0)
-    });
+    }) + if state.in_substrate { 2 } else { 0 };
     // Saturating rather than `as u16`: the path arrives over the wire, and a
     // wrapping cast would turn an absurd length into a tiny popup instead of a
     // wide one clamped to the terminal.
@@ -28261,14 +28151,15 @@ fn render_close_confirm(
         .map_or(0, |kept| kept.path.chars().count().saturating_add(8))
         .try_into()
         .unwrap_or(u16::MAX);
-    let popup_width = want_width.max(64).min(area.width.saturating_sub(4));
-    // PRD #2662 M5b: and what closing loses.
-    let lost = unsaved_view::lines(
-        &state.work,
-        &state.losers,
-        usize::from(popup_width.saturating_sub(6)),
-    );
-    let kept_lines = kept_lines + u16::try_from(lost.len()).unwrap_or(0);
+    // PRD #2662: the sandbox sentence, whole; the tab's is a little wider.
+    let deletes = state
+        .in_substrate
+        .then(|| crate::agent_pty::closing_deletes(state.scope == CloseScope::Tab));
+    let deletes_width = deletes.map_or(0, |deletes| deletes.len() as u16 + 6);
+    let popup_width = want_width
+        .max(deletes_width)
+        .max(64)
+        .min(area.width.saturating_sub(4));
     // Issue #1958: the keep choice is one more option row, below the first
     // choice, so it grows the popup without moving the choices.
     let options = close_confirm_options(state);
@@ -28316,13 +28207,14 @@ fn render_close_confirm(
         text.push(Line::from(""));
     }
 
-    for line in lost {
+    if let Some(deletes) = deletes {
         text.push(Line::styled(
-            format!("  {line}"),
+            format!("  {deletes}"),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ));
+        text.push(Line::from(""));
     }
 
     // The labels share one column; seven wide, as always, unless a longer
@@ -28369,7 +28261,7 @@ fn render_close_confirm(
     // keyboard hint (same placement as the quit dialog's button row).
     let mut buttons = vec![
         Button::new("Cancel", "", Action::DismissModal, true),
-        Button::new(options[1].0, "", Action::ConfirmCloseSelected, true),
+        Button::new("Close", "", Action::ConfirmCloseSelected, true),
     ];
     if state.dispatched_worktree.is_some() {
         buttons.push(Button::new(
@@ -31893,10 +31785,6 @@ fn render_session_card(
     // refused a host ([`crate::agent_pty::PlacementView::blocked_line`]), the
     // line the desktop's tile shows. Only the live card grid sets it.
     blocked: Option<&str>,
-    // PRD #2662 M5b: `Work saved 2m ago`, or that its latest work is not
-    // ([`crate::agent_pty::PlacementView::work_line`]), the line the
-    // desktop's tile shows. Only the live card grid sets it.
-    work: Option<crate::agent_pty::WorkLine>,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -32331,20 +32219,6 @@ fn render_session_card(
             blocked.to_string(),
             Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
         ));
-    }
-
-    // PRD #2662 M5b: what became of its work. Unsaved work needs the person;
-    // saved work is said where the card has room for more than one row.
-    if !is_placeholder
-        && let Some(work) = work
-        && (work.failed || density != CardDensity::Minimal)
-    {
-        let style = if work.failed {
-            Style::default().fg(palette::status_color(&SessionStatus::Blocked))
-        } else {
-            text_primary()
-        };
-        attention.push((work.text, style));
     }
 
     // Issue #1678: background work the agent left running after its turn
@@ -33662,7 +33536,6 @@ pub fn render_card_with_declared_agent_to_buffer(
                 false,
                 None,
                 None,
-                None,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -33738,7 +33611,6 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
-                    None,
                     None,
                     None,
                 );
@@ -38527,20 +38399,6 @@ mod tests {
         // nothing to ask about rather than a panic.
         assert!(close_plan_pane_ids(&ClosePlan::Tab { index: 0 }, &tm).is_empty());
         assert!(close_plan_pane_ids(&ClosePlan::Tab { index: 99 }, &tm).is_empty());
-    }
-
-    /// Issue #929 and PRD #2662 M5b: closing one on-demand instance previews
-    /// no worktree, since it shares its orchestration's, but its agent's work
-    /// is still saved before it stops.
-    #[test]
-    fn closing_an_instance_saves_its_work_and_previews_no_worktree() {
-        let tabs = TabManager::new(Arc::new(CapturingPaneController::new()));
-        let plan = ClosePlan::Instance {
-            session_id: "s".to_string(),
-            pane_id: "reviewer-pane".to_string(),
-        };
-        assert!(close_plan_pane_ids(&plan, &tabs).is_empty());
-        assert_eq!(closing_agent_pane_ids(&plan, &tabs), ["reviewer-pane"]);
     }
 
     /// Issue #317: build a plain dashboard card — one session owning a pane
@@ -46710,13 +46568,7 @@ mod tests {
         remember_tab_team(&mut ui, &tab_manager, tab_idx);
         ui.held_saved_team_restores = vec![held("Live"), held("Other")];
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
-        close_tab_by_index(
-            tab_idx,
-            &mut ui,
-            &state,
-            &mut tab_manager,
-            crate::pane::CloseHow::default(),
-        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
         assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
         let titles: Vec<_> = ui
             .held_saved_team_restores
@@ -46775,13 +46627,7 @@ mod tests {
             "precondition: the stopped start role's snapshot is gone"
         );
         assert_eq!(tab_manager.tab_count(), 2, "precondition: the tab stays");
-        close_tab_by_index(
-            tab_idx,
-            &mut ui,
-            &state,
-            &mut tab_manager,
-            crate::pane::CloseHow::default(),
-        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
         assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
         let titles: Vec<_> = ui
             .held_saved_team_restores
@@ -47557,7 +47403,6 @@ mod tests {
                         is_orchestrator,
                         None,
                         None,
-                        None,
                     );
                 })
                 .unwrap();
@@ -47672,7 +47517,6 @@ mod tests {
                         None,
                         now,
                         false,
-                        None,
                         None,
                         None,
                     );
@@ -47833,7 +47677,6 @@ mod tests {
                     is_orchestrator,
                     None,
                     None,
-                    None,
                 );
             })
             .unwrap();
@@ -47871,7 +47714,6 @@ mod tests {
                     Utc::now(),
                     false,
                     Some(placement),
-                    None,
                     None,
                 );
             })
@@ -48322,7 +48164,6 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
-                    None,
                     None,
                     None,
                 );
@@ -55915,13 +55756,7 @@ mod tests {
             "the live tab and one held team alike are saved"
         );
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
-        close_tab_by_index(
-            tab_idx,
-            &mut ui,
-            &state,
-            &mut tab_manager,
-            crate::pane::CloseHow::default(),
-        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
         assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
         assert_eq!(
             serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
@@ -56003,13 +55838,7 @@ mod tests {
             "the rebuilt tab and the carried team are both saved"
         );
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
-        close_tab_by_index(
-            tab_idx,
-            &mut ui,
-            &state,
-            &mut tab_manager,
-            crate::pane::CloseHow::default(),
-        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
         assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
         assert_eq!(
             ui.held_saved_team_restores.len(),
@@ -56102,13 +55931,7 @@ mod tests {
             1,
             "with the start role stopped the carried team is still saved"
         );
-        close_tab_by_index(
-            tab_idx,
-            &mut ui,
-            &state,
-            &mut tab_manager,
-            crate::pane::CloseHow::default(),
-        );
+        close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
         assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
         assert_eq!(
             ui.held_saved_team_restores.len(),
@@ -63509,14 +63332,6 @@ mod interrupted_work_view;
 // PRD #2662: the Substrate connection form.
 #[path = "ui_substrate.rs"]
 mod substrate_view;
-
-// PRD #2662 M5b: a close that brings an agent's work back first.
-#[path = "ui_unsaved.rs"]
-mod unsaved_view;
-pub use unsaved_view::{ClosingWork, STOP_ANYWAY};
-#[cfg(test)]
-#[path = "ui_unsaved_tests.rs"]
-mod unsaved_tests;
 
 // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
 #[path = "ui_blocked.rs"]

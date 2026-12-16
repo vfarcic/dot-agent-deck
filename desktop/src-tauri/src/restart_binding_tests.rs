@@ -664,14 +664,7 @@ async fn handshake_013_a_stop_confirmed_after_a_restart_stops_nothing() {
         "the row carries the process that listed it"
     );
     deck.restart_as("b");
-    let stopped = crate::stop_agent_action(
-        &state,
-        &wire,
-        &card.id,
-        &card.incarnation,
-        crate::StopHow::default(),
-    )
-    .await;
+    let stopped = crate::stop_agent_action(&state, &wire, &card.id, &card.incarnation, false).await;
     assert_eq!(
         stopped.err().as_deref(),
         Some(AGENT_GONE_AFTER_RESTART),
@@ -685,15 +678,9 @@ async fn handshake_013_a_stop_confirmed_after_a_restart_stops_nothing() {
     );
 
     let card = listed_row(&deck, &state).await;
-    crate::stop_agent_action(
-        &state,
-        &wire,
-        &card.id,
-        &card.incarnation,
-        crate::StopHow::default(),
-    )
-    .await
-    .expect("control: the restarted deck's own card stops its agent");
+    crate::stop_agent_action(&state, &wire, &card.id, &card.incarnation, false)
+        .await
+        .expect("control: the restarted deck's own card stops its agent");
     assert_eq!(
         deck.received_by("b"),
         vec!["list-agents".to_string(), "stop-agent".to_string()]
@@ -723,8 +710,7 @@ async fn handshake_013_an_orchestration_close_after_a_restart_stops_nothing() {
     assert_eq!(cards.len(), 2, "precondition: two roles were listed");
     let roles: Vec<_> = cards.iter().map(role).collect();
     deck.restart_as("b");
-    let (_, closed) =
-        crate::stop_orchestration_action(&state, &wire, &roles, crate::StopHow::default()).await;
+    let (_, closed) = crate::stop_orchestration_action(&state, &wire, &roles, false).await;
     let failure = closed.expect_err("a stale role's stop is not confirmed");
     assert_eq!(
         failure.unconfirmed_stops,
@@ -741,8 +727,7 @@ async fn handshake_013_an_orchestration_close_after_a_restart_stops_nothing() {
         .await
         .agents;
     let roles: Vec<_> = cards.iter().map(role).collect();
-    let (_, closed) =
-        crate::stop_orchestration_action(&state, &wire, &roles, crate::StopHow::default()).await;
+    let (_, closed) = crate::stop_orchestration_action(&state, &wire, &roles, false).await;
     closed.expect("control: the restarted deck's own role is stopped");
     assert_eq!(
         deck.received_by("b"),
@@ -780,20 +765,13 @@ async fn a_keep_close_on_a_deck_that_cannot_keep_stops_nothing() {
         })
         .collect();
 
-    let stopped = crate::stop_agent_action(
-        &state,
-        &wire,
-        &cards[0].id,
-        &cards[0].incarnation,
-        crate::StopHow::KEEP,
-    )
-    .await;
+    let stopped =
+        crate::stop_agent_action(&state, &wire, &cards[0].id, &cards[0].incarnation, true).await;
     assert_eq!(
         stopped.err().as_deref(),
         Some(dot_agent_deck::daemon_client::KEEP_WORKTREE_UNSUPPORTED)
     );
-    let (_, closed) =
-        crate::stop_orchestration_action(&state, &wire, &roles, crate::StopHow::KEEP).await;
+    let (_, closed) = crate::stop_orchestration_action(&state, &wire, &roles, true).await;
     let failure = closed.expect_err("an orchestration keep close is refused");
     assert_eq!(
         failure.message,
@@ -809,15 +787,9 @@ async fn a_keep_close_on_a_deck_that_cannot_keep_stops_nothing() {
         deck.received_by("a")
     );
 
-    crate::stop_agent_action(
-        &state,
-        &wire,
-        &cards[0].id,
-        &cards[0].incarnation,
-        crate::StopHow::default(),
-    )
-    .await
-    .expect("control: the same close without the keep stops the agent");
+    crate::stop_agent_action(&state, &wire, &cards[0].id, &cards[0].incarnation, false)
+        .await
+        .expect("control: the same close without the keep stops the agent");
     let requests = deck.script.lock().unwrap().stop_requests.clone();
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(requests[0].get("keep_worktree").is_none(), "{requests:?}");
@@ -840,15 +812,9 @@ async fn a_keep_close_sends_the_keep_on_every_stop() {
         .agents;
     assert_eq!(cards.len(), 2, "precondition: two roles were listed");
 
-    crate::stop_agent_action(
-        &state,
-        &wire,
-        &cards[0].id,
-        &cards[0].incarnation,
-        crate::StopHow::KEEP,
-    )
-    .await
-    .expect("the keep stop is served");
+    crate::stop_agent_action(&state, &wire, &cards[0].id, &cards[0].incarnation, true)
+        .await
+        .expect("the keep stop is served");
     let roles: Vec<_> = cards
         .iter()
         .map(|card| crate::dto::StopOrchestrationRole {
@@ -857,8 +823,7 @@ async fn a_keep_close_sends_the_keep_on_every_stop() {
             incarnation: card.incarnation.clone(),
         })
         .collect();
-    let (_, closed) =
-        crate::stop_orchestration_action(&state, &wire, &roles, crate::StopHow::KEEP).await;
+    let (_, closed) = crate::stop_orchestration_action(&state, &wire, &roles, true).await;
     closed.expect("the keep close is served");
 
     let requests = deck.script.lock().unwrap().stop_requests.clone();
@@ -914,8 +879,7 @@ async fn a_keep_close_on_a_deck_that_never_answers_hello_is_refused_in_bound() {
     // is left to wait on.
     tokio::time::pause();
     let started = tokio::time::Instant::now();
-    let (_, closed) =
-        crate::stop_orchestration_action(&state, &wire, &roles, crate::StopHow::KEEP).await;
+    let (_, closed) = crate::stop_orchestration_action(&state, &wire, &roles, true).await;
     let waited = started.elapsed();
     tokio::time::resume();
 

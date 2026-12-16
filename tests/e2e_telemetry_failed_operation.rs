@@ -90,7 +90,6 @@ fn telemetry_otlp_045_failed_claude_call_ends_its_operation() {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
-            discard_work: false,
         },
     )
     .unwrap();

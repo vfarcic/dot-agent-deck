@@ -883,7 +883,7 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * it does not reach the coder. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
  * `tests/e2e_docs_screenshots.rs`); change the two together.
  */
-export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed" | "work";
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed";
 
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
@@ -893,7 +893,6 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "asleep")) return "asleep";
   if (sceneParam("substrate-team", "blocked")) return "blocked";
   if (sceneParam("substrate-team", "missed")) return "missed";
-  if (sceneParam("substrate-team", "work")) return "work";
   return undefined;
 }
 
@@ -938,32 +937,11 @@ function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<Age
   return {};
 }
 
-/**
- * PRD #2662 M5b (audit AQ-5) — in the `work` scene with `close-fails=orchestrator`
- * in the URL, closing the whole team also fails to stop the orchestrator for
- * another reason, in the crate's words (`stop_orchestration_action_each`),
- * beside the reviewer's unsaved work: the rejection's `alsoFailed`.
- */
-export function substrateTeamCloseAlsoFails(roles: readonly { agentId: string; name: string }[]): string | undefined {
-  if (substrateTeamScene() !== "work" || !sceneParam("close-fails", "orchestrator")) return undefined;
-  const failing = roles.find((role) => role.name === "orchestrator");
-  return failing ? `could not confirm stop for 1 of ${roles.length} role(s): ${failing.name} (${failing.agentId}: timed out after 40s)` : undefined;
-}
-
-/** PRD #2662 M5b — the `work` scene: the coder's work was saved after its last turn, and the reviewer's checkout is broken. */
-function substrateTeamWork(scene: SubstrateTeamScene, role: string): Pick<AgentSession, "workSavedAt" | "workError" | "onProject"> {
-  if (scene !== "work") return {};
-  if (role === "coder") return { onProject: true, workSavedAt: Math.floor(Date.now() / 1000) - 150 };
-  if (role === "reviewer") return { onProject: true, workError: "the agent's folder is no longer a git repository" };
-  return {};
-}
-
 /** Each role's badge in the scene. */
 function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string {
   if (scene === "starting") return "Substrate · starting";
   if (scene === "asleep") return role === "reviewer" ? "Substrate · asleep" : "Substrate";
   if (scene === "blocked" || scene === "missed") return substrateTeamBlocked(scene, role).blockedHosts ? "Substrate · blocked" : "Substrate";
-  if (scene === "work") return "Substrate";
   return role === "coder" ? "Substrate · reconnecting" : "Substrate";
 }
 
@@ -990,7 +968,7 @@ function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
       ...(started ? { lastUserPrompt: seat.prompt } : {}),
       tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
     });
-    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), placement, ...substrateTeamBlocked(scene, seat.name), ...substrateTeamWork(scene, seat.name) };
+    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), placement, ...substrateTeamBlocked(scene, seat.name) };
   });
 }
 
@@ -1002,7 +980,7 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
     const idle = substrateTeamRoleIdle(scene, seat.name);
     /* With the link lost, the roles' cards are kept, stopped, as the daemon keeps an ended role's card. */
     const ended = scene === "link-lost";
-    const counts: Record<string, number> = scene === "reconnecting" || scene === "blocked" || scene === "missed" || scene === "work" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
+    const counts: Record<string, number> = scene === "reconnecting" || scene === "blocked" || scene === "missed" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
     return docsCard(seat.id, seat.name, {
       agent_type: started || ended ? seat.agentType : null,
       status: ended ? "stopped" : started && !idle ? "working" : "idle",
@@ -1013,7 +991,7 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
     });
   });
   /* PRD #2662 M5b — the work scene's daemon does batches, so its cards can be closed together. */
-  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true, ...(scene === "work" ? { batch: true } : {}) };
+  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true };
 }
 
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */

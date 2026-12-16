@@ -1950,11 +1950,11 @@ fn on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only() {
     wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
 }
 
-/// Scenario: Open an on_demand orchestration on a cluster deck, on the direct host stand-in, and delegate to reviewer. reviewer-1 must run in Substrate, in its own checkout, with its task in its inbox, as the orchestrator does in its own. With the deck's limit on returned work set to a few bytes, `instance close reviewer-1` is refused, naming what would be lost, and the instance stays open; with the limit raised, it closes and its work is in the project's repository.
+/// Scenario: Open an on_demand orchestration on a cluster deck, on the direct host stand-in, and delegate to reviewer. reviewer-1 must run in Substrate, in its own checkout, with its task in its inbox, as the orchestrator does in its own. `instance close reviewer-1` closes it at once, its sandbox is gone, and nothing of it is in the project's repository.
 #[cfg(target_os = "linux")]
 #[test]
 #[spec("orchestration/on-demand/022")]
-fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_keeps_its_work() {
+fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_it() {
     let deck = launch_with(
         TuiDeck::builder()
             .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
@@ -1989,7 +1989,8 @@ fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_keeps_its_work() {
     for record in [&instance, &actor] {
         assert!(record.placement.is_some(), "runs in Substrate: {record:?}");
     }
-    let made = host_checkout(&deck, &pane).join("made-there");
+    let checkout = host_checkout(&deck, &pane);
+    let made = checkout.join("made-there");
     assert!(
         common::wait_for_path(&made, TIMEOUT),
         "the instance runs in its own checkout: {}",
@@ -1997,41 +1998,15 @@ fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_keeps_its_work() {
     );
     assert!(!deck.workdir().join("made-there").exists());
 
-    let limit = |value: &str| {
-        let set = deck.run_deck_cli(
-            deck.workdir(),
-            &["substrate", "set", "checkout.max_bundle", value],
-        );
-        assert!(set.status.success(), "{set:?}");
-    };
-    limit("10");
-    let refused = cli(&deck, &actor, &["instance", "close", "reviewer-1"]);
-    refused.refuses("a close that loses the instance's work");
-    assert!(
-        refused.output.contains("was not closed")
-            && refused.output.contains("Stop anyway")
-            && refused
-                .output
-                .contains(&format!("close --pane {pane} --force")),
-        "{}",
-        refused.output
-    );
-    assert_live(&deck, "reviewer-1", &instance);
-
-    limit("10000000");
-    cli(&deck, &actor, &["instance", "close", "reviewer-1"])
-        .succeeds("a close whose work came back");
+    let refs = git(&["for-each-ref"]);
+    cli(&deck, &actor, &["instance", "close", "reviewer-1"]).succeeds("instance close");
     assert!(
         !roles(&deck).iter().any(|(name, _)| name == "reviewer-1"),
         "the instance is closed"
     );
-    let kept = git(&[
-        "for-each-ref",
-        "--format=%(refname)",
-        &format!("refs/dot-agent-deck/substrate/{pane}/"),
-    ]);
     assert!(
-        kept.lines().any(|name| !name.ends_with("/claimed")),
-        "its work is in the project's repository: {kept:?}"
+        common::wait_until(TIMEOUT, || !checkout.exists()),
+        "its sandbox is gone"
     );
+    assert_eq!(git(&["for-each-ref"]), refs, "nothing of it is kept");
 }

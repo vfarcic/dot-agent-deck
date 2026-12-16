@@ -252,7 +252,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
                 &AttachRequest::StopAgent {
                     id: self.1.clone(),
                     keep_worktree: false,
-                    discard_work: false,
                 },
             );
         }
