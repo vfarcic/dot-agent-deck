@@ -1016,7 +1016,11 @@ mod tests {
         let host = FakeHost::new()
             .home(r"C:\Users\u")
             .env("SCOOP", r"D:\scoop")
-            .env("ProgramData", r"C:\ProgramData");
+            .env("ProgramData", r"C:\ProgramData")
+            .text(
+                r"C:\Users\u\.config\scoop\config.json",
+                r#"{"global_path": "E:\\scoop-global"}"#,
+            );
         for (exe, global) in [
             (
                 r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck-windows-amd64.exe",
@@ -1028,6 +1032,10 @@ mod tests {
             ),
             (
                 r"C:\ProgramData\scoop\apps\dot-agent-deck\current\dot-agent-deck-windows-amd64.exe",
+                true,
+            ),
+            (
+                r"E:\scoop-global\apps\dot-agent-deck\current\dot-agent-deck-windows-amd64.exe",
                 true,
             ),
         ] {

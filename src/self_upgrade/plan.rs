@@ -1140,6 +1140,43 @@ mod tests {
         }
     }
 
+    /// A global root only Scoop's configuration names gets the `--global`
+    /// commands: without the flag Scoop says the app is not installed.
+    #[test]
+    fn plan_036_a_global_install_known_from_scoops_configuration_is_updated_globally() {
+        let exe = r"E:\sg\apps\dot-agent-deck-beta\0.46.0-beta.1\dot-agent-deck-windows-amd64.exe";
+        let host = crate::self_upgrade::test_host::FakeHost::new()
+            .home(r"C:\Users\u")
+            .text(
+                r"C:\Users\u\.config\scoop\config.json",
+                r#"{"global_path": "E:\\sg"}"#,
+            );
+        // With a receipt, which every Scoop install has.
+        let (manifest, global) =
+            scoop::install_of(std::path::Path::new(exe), &scoop::roots(&host), true).unwrap();
+        let mut found = windows(exe, InstallMethod::Scoop { manifest, global });
+        found.version = "0.46.0-beta.1".into();
+        let releases = Releases {
+            latest: "0.47.0".into(),
+            stable: Some("0.47.0".into()),
+            prerelease: Some("0.47.0-beta.1".into()),
+        };
+        let plan = plan(&found, &releases, &options());
+        assert_eq!(
+            plan.action,
+            PlanAction::ShowCommand {
+                command: "scoop update --global dot-agent-deck-beta".into()
+            }
+        );
+        let text = plan.text();
+        assert!(
+            text.contains(
+                "scoop uninstall --global dot-agent-deck-beta\n  scoop install --global dot-agent-deck"
+            ),
+            "{text}"
+        );
+    }
+
     #[test]
     fn plan_033_scoops_beta_manifest_follows_prereleases_and_shows_the_switch() {
         let mut found = windows(

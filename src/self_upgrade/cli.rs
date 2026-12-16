@@ -216,6 +216,9 @@ impl Host for CliHost {
     fn env(&self, name: &str) -> Option<std::ffi::OsString> {
         self.inner.env(name)
     }
+    fn read_text(&self, path: &Path) -> Option<String> {
+        self.inner.read_text(path)
+    }
     fn is_wsl(&self) -> bool {
         self.inner.is_wsl()
     }

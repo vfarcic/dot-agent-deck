@@ -194,6 +194,12 @@ pub trait Host: Send + Sync {
     fn env(&self, _name: &str) -> Option<std::ffi::OsString> {
         None
     }
+    /// The text of the file `path`, read to find the folders Scoop's own
+    /// configuration names ([`scoop::roots`]). `None` when it cannot be read,
+    /// and for a host that reads no files.
+    fn read_text(&self, _path: &Path) -> Option<String> {
+        None
+    }
     /// Whether this is Linux running under WSL.
     fn is_wsl(&self) -> bool;
     /// Whether the user has cancelled the upgrade. Asked by the install work
@@ -294,6 +300,10 @@ impl Host for SystemHost {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    fn read_text(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
     }
 
     fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
@@ -1595,6 +1605,8 @@ pub(crate) mod test_host {
         pub path: Vec<PathBuf>,
         pub home: Option<PathBuf>,
         pub env: HashMap<String, std::ffi::OsString>,
+        /// What [`Host::read_text`] answers, by path.
+        pub texts: HashMap<PathBuf, String>,
         pub wsl: bool,
         pub answers: HashMap<String, CommandOutput>,
         pub handlers: HashMap<String, Handler>,
@@ -1670,6 +1682,12 @@ pub(crate) mod test_host {
             self
         }
 
+        /// A file at `path` holding `text`.
+        pub fn text(mut self, path: &str, text: &str) -> Self {
+            self.texts.insert(PathBuf::from(path), text.to_string());
+            self
+        }
+
         pub fn home(mut self, dir: &str) -> Self {
             self.home = Some(PathBuf::from(dir));
             self
@@ -1725,6 +1743,10 @@ pub(crate) mod test_host {
     }
 
     impl Host for FakeHost {
+        fn read_text(&self, path: &Path) -> Option<String> {
+            self.texts.get(path).cloned()
+        }
+
         fn run_within(
             &self,
             program: &Path,

@@ -64,7 +64,7 @@ Where there is no desktop app for the platform (Linux arm64, macOS Intel, WSL, W
 The TUI's dialog and `dot-agent-deck upgrade` show these steps for a copy installed with Scoop. Stopping the daemon also stops its agents, so let them finish first ([Interrupted Work → Before you stop, restart or upgrade](interrupted-work.md#before-you-stop-restart-or-upgrade)).
 
 1. Quit the TUI, then run `dot-agent-deck daemon stop`.
-2. Run `scoop update dot-agent-deck`. For a machine-wide install, run `scoop update --global dot-agent-deck` in a terminal opened with **Run as administrator**. If Scoop says the latest version is already installed, run `scoop update` to refresh its buckets, then try again.
+2. Run `scoop update dot-agent-deck`. For a machine-wide install, run `scoop update --global dot-agent-deck` in a terminal opened with **Run as administrator**. The dialog and the command show the form that fits your copy, also when Scoop is set up to install somewhere else. If Scoop says the latest version is already installed, run `scoop update` to refresh its buckets, then try again.
 3. Start the TUI again with `dot-agent-deck`.
 
 ### The old `.exe` after an upgrade on Windows
