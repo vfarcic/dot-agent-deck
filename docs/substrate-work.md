@@ -40,4 +40,6 @@ These delete an agent's sandbox, with everything in it that was not pushed:
 - **Stopping or restarting the deck's daemon**, upgrades included.
 - **Losing the sandbox**: the agent's pane then ends at `Substrate · link lost`, for example because the cluster removed the sandbox.
 
+The deletion can fail, for example while the cluster cannot be reached, and the deck does not tell you. If a sandbox must be gone, check for it with `kubectl` ([What happens to the agent when the deck goes away](substrate.md#sleeping-agents)).
+
 Putting an agent to sleep, restarting its pane and giving a `clear = true` role its next task keep the sandbox and its files.

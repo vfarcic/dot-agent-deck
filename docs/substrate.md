@@ -72,7 +72,7 @@ Every client shows where each value comes from: **installed** (decided when the 
 
 ## The connection check
 
-The deck runs the check and reports each piece on its own line, in the same words in every client. It changes nothing and starts no agent.
+The deck runs the check and reports each piece on its own line, in the same words in every client. It changes no deck setting and starts no agent.
 
 A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, as the desktop app and the TUI do.
 
@@ -108,7 +108,7 @@ A mode such as `schedule` or `dispatcher` works on files of the deck's own machi
 
 On a deck installed in the cluster, every role of an [orchestration](orchestration.md) runs in Substrate, each in a sandbox of its own, the orchestrator included. You change nothing in `.dot-agent-deck.toml`: open the orchestration as on any deck. The roles work as a team does elsewhere: they receive tasks through `delegate`, report with `work-done` and get mail and the doorbell as below, and each [on-demand](orchestration-on-demand.md) instance gets a sandbox too.
 
-**A restarted role keeps its sandbox.** When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there. So is anything else the previous agent left behind, in its work folder or its home folder, including any program it started that outlived it: a restart is not a clean start. For a clean one, stop the agent, which deletes its sandbox, and start the role again, for example with `pane spawn`.
+**A restarted role keeps its sandbox.** When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there. So is anything else the previous agent left behind, in its work folder or its home folder, including any program it started that outlived it: a restart is not a clean start. For a clean one, stop the agent and start the role again, for example with `pane spawn`.
 
 If Substrate cannot start a role, for example because the deck's settings are not complete, the role does not start and the deck says why. When that happens to a `clear = true` role restarted by `delegate`, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Nor does a role start when the orchestration's config cannot be read, or changed since you opened it: open it again.
 
@@ -125,7 +125,7 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 | `Substrate · waking` | The deck is waking the agent. What you type waits and is delivered once it is awake. |
 | `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
 | `Substrate · blocked` | The agent tried to reach a site it may not reach; its card says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
-| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted, or because the sandbox never answered after it was created. The agent ends, the deck deletes the sandbox, and the pane's last line says why; an orchestration role's `Exited` card or row keeps this badge and shows that line. Start a new agent to carry on. |
+| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted, or because the sandbox never answered after it was created. The agent ends, the deck asks the cluster to delete the sandbox, and the pane's last line says why; an orchestration role's `Exited` card or row keeps this badge and shows that line. Start a new agent to carry on. |
 
 **An agent's keys stay in the cluster, not on the deck, and it reaches only the sites it is allowed.** Put each key in a Kubernetes Secret and name it in the deck's settings; the agent gets a placeholder, and Substrate's gateway puts the real key on its requests. A site it may not reach shows on its card as `Blocked: <site>`, with the badge `Substrate · blocked`, and you can allow it from there. [Credentials and Network for Agents in Substrate](substrate-credentials.md) has the steps. Claude Code's card shows its status as a local agent's does.
 
@@ -155,8 +155,10 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
-- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Work on a Project in Agent Substrate](substrate-work.md#keep-the-agents-work)).
-- Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. A sandbox the daemon could not delete within a few seconds, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
+- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Work on a Project in Agent Substrate](substrate-work.md#keep-the-agents-work)). The deck does not tell you when the cluster refused the deletion or could not be reached, and the sandbox then stays.
+- Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. A sandbox the daemon could not delete within a few seconds, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster.
+
+To find sandboxes that stayed, list them with `kubectl ate get actors -a <atespace>`, and delete one with `kubectl ate delete actor <name> -a <atespace>`.
 
 **What does not work in Substrate yet:**
 
