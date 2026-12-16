@@ -6,11 +6,12 @@
 //! crate's build set restores through it, so these tests pin that check.
 //!
 //! They run the script under `bash` with stand-ins on `PATH`: `sudo` runs its
-//! command as is, `apt-get` records that it ran, `apt-cache show <pkg>=<ver>`
+//! command as is, `apt-get` records that it ran and fails an `update` whose
+//! sources include one that is down, `apt-cache show <pkg>=<ver>`
 //! prints the `SHA256:` lines a fixture index holds for that key, and
 //! `dpkg-query` prints the version a fixture says is installed. apt's archive
-//! directory is a temporary one passed in `APT_DEBS_ARCHIVES`. No network, no
-//! root.
+//! directory is a temporary one passed in `APT_DEBS_ARCHIVES`, and its
+//! `sources.list.d` one passed in `APT_SOURCES_PARTS`. No network, no root.
 //!
 //! Linux-only, like `apt_prefetch`: the script's callers are Ubuntu jobs, and
 //! it relies on GNU `sha256sum`, which macOS does not ship.
@@ -30,7 +31,28 @@ fn script() -> PathBuf {
 
 const FAKE_SUDO: &str = "#!/usr/bin/env bash\nexec \"$@\"\n";
 
-const FAKE_APT_GET: &str = "#!/usr/bin/env bash\necho \"$*\" >> \"$FAKE_DIR/apt-get\"\n";
+/// `apt-get`: records its arguments. An `update` reads the source files apt
+/// would (`*.list` and `*.sources`) and, as apt does for a 403, exits 100 when
+/// one of them names a host listed in `$FAKE_DIR/down`.
+const FAKE_APT_GET: &str = r#"#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DIR/apt-get"
+case " $* " in *" update "*) ;; *) exit 0 ;; esac
+shopt -s nullglob
+for source in "$APT_SOURCES_PARTS"/*.list "$APT_SOURCES_PARTS"/*.sources; do
+  while read -r host; do
+    if grep -qF "$host" "$source"; then
+      echo "E: Failed to fetch https://$host/ 403  Forbidden" >&2
+      exit 100
+    fi
+  done < "$FAKE_DIR/down"
+done
+"#;
+
+/// The Ubuntu source file of a GitHub runner image, whose mirror list is a file
+/// of its own, and one of the third-party ones the image adds beside it.
+const UBUNTU_SOURCES: &str = "Types: deb\nURIs: mirror+file:/etc/apt/apt-mirrors.txt\n";
+const MICROSOFT_LIST: &str =
+    "deb [arch=amd64] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n";
 
 /// `apt-cache show <pkg>=<ver>`: every line of `$FAKE_DIR/index` is
 /// `<pkg>=<ver> <sha256> <arch> [<variant>]`, and each one matching the key
@@ -80,9 +102,16 @@ impl Fixture {
             fs::write(&p, body).unwrap();
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        for d in ["cache", "archives"] {
+        for d in ["cache", "archives", "sources"] {
             fs::create_dir(dir.path().join(d)).unwrap();
         }
+        fs::write(dir.path().join("sources/ubuntu.sources"), UBUNTU_SOURCES).unwrap();
+        fs::write(
+            dir.path().join("sources/microsoft-prod.list"),
+            MICROSOFT_LIST,
+        )
+        .unwrap();
+        fs::write(dir.path().join("down"), "").unwrap();
         fs::write(dir.path().join("index"), "").unwrap();
         fs::write(dir.path().join("installed"), "").unwrap();
         Fixture { dir }
@@ -131,6 +160,7 @@ impl Fixture {
             .env("PATH", path)
             .env("FAKE_DIR", self.dir.path())
             .env("APT_DEBS_ARCHIVES", self.path("archives"))
+            .env("APT_SOURCES_PARTS", self.path("sources"))
             .output()
             .expect("bash runs")
     }
@@ -147,6 +177,11 @@ impl Fixture {
 
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Both streams: apt prints its errors on stderr.
+fn output(out: &Output) -> String {
+    format!("{}{}", stdout(out), String::from_utf8_lossy(&out.stderr))
 }
 
 /// Scenario: the cache holds one .deb whose hash the signed index lists, one
@@ -276,5 +311,94 @@ fn apt_debs_cache_007_an_architecture_variant_is_matched_by_its_variant() {
         stdout(&out).contains("Dropped libbb1_2_amd64v3.deb"),
         "{}",
         stdout(&out)
+    );
+}
+
+/// Scenario: `packages.microsoft.com`, which the runner image configures and no
+/// install here uses, answers 403. The restore still succeeds and hands apt the
+/// cached .deb the Ubuntu index lists, and the Microsoft source is set aside on
+/// disk, so an `apt-get update` later in the job (Playwright's `--with-deps`
+/// runs its own) does not read it either (issue #2855).
+#[test]
+fn apt_debs_cache_008_a_source_the_install_does_not_use_may_be_down() {
+    let f = Fixture::new();
+    fs::write(f.path("down"), "packages.microsoft.com\n").unwrap();
+    let hash = f.deb("cache", "libfoo_1.0_amd64.deb", "foo");
+    f.index(&[("libfoo=1.0", &hash, "amd64")]);
+    let out = f.run("restore");
+    assert!(out.status.success(), "{}", output(&out));
+    assert_eq!(f.names("archives"), ["libfoo_1.0_amd64.deb"]);
+    assert_eq!(
+        f.names("sources"),
+        ["microsoft-prod.list.disabled", "ubuntu.sources"]
+    );
+}
+
+/// Scenario: the Ubuntu source itself answers 403. The step fails with apt's own
+/// exit code and error, and no cached .deb reaches apt.
+#[test]
+fn apt_debs_cache_009_a_failed_ubuntu_index_still_fails_the_step() {
+    let f = Fixture::new();
+    fs::write(f.path("down"), "apt-mirrors.txt\n").unwrap();
+    let hash = f.deb("cache", "libfoo_1.0_amd64.deb", "foo");
+    f.index(&[("libfoo=1.0", &hash, "amd64")]);
+    let out = f.run("restore");
+    assert_eq!(out.status.code(), Some(100), "{}", output(&out));
+    assert!(
+        output(&out).contains("E: Failed to fetch"),
+        "{}",
+        output(&out)
+    );
+    assert!(f.names("archives").is_empty());
+}
+
+/// Scenario: an image that keeps its Ubuntu sources somewhere else, so there is
+/// no `ubuntu.sources`. Setting the other files aside could leave apt with no
+/// source at all, and an `update` of nothing succeeds, so every file stays and
+/// the step warns.
+#[test]
+fn apt_debs_cache_010_without_an_ubuntu_source_file_nothing_is_set_aside() {
+    let f = Fixture::new();
+    fs::remove_file(f.path("sources/ubuntu.sources")).unwrap();
+    let out = f.run("restore");
+    assert!(out.status.success(), "{}", output(&out));
+    assert_eq!(f.names("sources"), ["microsoft-prod.list"]);
+    assert!(output(&out).contains("::warning::"), "{}", output(&out));
+}
+
+/// Scenario: read every workflow, action and script under `.github`. An
+/// `apt-get update` outside `apt-update-ubuntu.sh` would read the image's
+/// third-party sources again. `apt-prefetch.sh` is the exception: its refresh
+/// follows its caller's, and a failed one is a warning. gh-aw generates the
+/// `*.lock.yml` files, so they are not read.
+#[test]
+fn apt_debs_cache_011_ci_refreshes_the_index_through_the_one_script() {
+    fn walk(dir: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                walk(&path, found);
+                continue;
+            }
+            let read = [".yml", ".yaml", ".sh"].iter().any(|e| name.ends_with(e));
+            let exempt = ["apt-update-ubuntu.sh", "apt-prefetch.sh"].contains(&name.as_str());
+            if !read || exempt || name.ends_with(".lock.yml") {
+                continue;
+            }
+            for (i, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+                if line.contains("apt-get update") && !line.trim_start().starts_with('#') {
+                    found.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let github = script().parent().and_then(Path::parent).unwrap().to_owned();
+    walk(&github, &mut found);
+    assert!(
+        found.is_empty(),
+        "call .github/scripts/apt-update-ubuntu.sh instead:\n{}",
+        found.join("\n")
     );
 }

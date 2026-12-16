@@ -10,9 +10,10 @@
 #   apt-debs-cache.sh restore <dir>   hand apt the verified .debs in <dir>
 #   apt-debs-cache.sh collect <dir>   rebuild <dir> from what this run installed
 #
-# `restore` runs `apt-get update` first, every time, so the index it checks
-# against is the one apt has just fetched and verified with Ubuntu's archive
-# key, and so the caller has a fresh index for the install that follows.
+# `restore` refreshes the index first, every time, so the one it checks against
+# is the one apt has just fetched and verified with Ubuntu's archive key, and so
+# the caller has a fresh index for the install that follows.
+# `apt-update-ubuntu.sh` does it, and sets the image's other sources aside.
 #
 # Why the check is needed: apt does NOT verify a .deb that is already in its
 # archive directory. It checks the size and hands the file to dpkg. In an
@@ -53,7 +54,7 @@ archives=${APT_DEBS_ARCHIVES:-/var/cache/apt/archives}
 shopt -s nullglob
 
 if [ "$mode" = restore ]; then
-  sudo apt-get update -qq
+  "$(dirname "${BASH_SOURCE[0]}")/apt-update-ubuntu.sh"
   debs=("$dir"/*.deb)
   if [ "${#debs[@]}" -eq 0 ]; then
     echo "No cached .debs: apt fetches every one from the mirror."
