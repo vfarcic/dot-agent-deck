@@ -1382,7 +1382,9 @@ pub const DOT_AGENT_DECK_EXE: &str = "DOT_AGENT_DECK_EXE";
 /// Unlike [`DOT_AGENT_DECK_EXE`], the deck never sets it: it is an operator's
 /// override, read by [`HOOK_BIN_OVERRIDE_PREFIX`] in the Claude
 /// Code, Codex and Devin hook commands, by the OpenCode plugin and by the Pi
-/// extension, which all apply the same absolute-only rule.
+/// extension, which all apply the same absolute-only rule. On Windows no hook
+/// command carries that prefix, and the installed binary applies the rule when
+/// a hook starts it ([`crate::hook_override`]).
 pub const DOT_AGENT_DECK_BIN: &str = "DOT_AGENT_DECK_BIN";
 
 /// What a POSIX-dialect hook command the deck writes opens with (PRD #1497),
@@ -2266,8 +2268,10 @@ fn cmd_quote_if_needed(path: &str) -> String {
 ///   preserve-quotes rule cannot apply, so it strips the leading quote and the
 ///   final quote (`cmd /?`, "old behavior"), handing the parser back exactly
 ///   the line written here.
-/// - **Claude Code** invokes via the platform's native shell too, which is what
-///   `hooks_manage`'s `#[cfg(windows)]` quoter has always been for.
+/// - **Claude Code** does not use this selector, and on Windows needs no
+///   quoting: the deck's entries there name the program and its `args` apart
+///   ([`crate::hooks_manage::EXEC_FORM_MIN_CLAUDE_VERSION`]). A release older
+///   than that gets `hooks_manage`'s own `#[cfg(windows)]` spelling.
 /// - **Devin** never sees this selector: `devin_hooks_manage::install_to` asks
 ///   `agent_hook_config::build_command` for `HookShell::Posix` outright, so
 ///   `windows_host` is not consulted for that writer and its output is

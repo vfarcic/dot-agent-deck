@@ -2614,6 +2614,9 @@ fn main() -> ExitCode {
     match cli.command {
         None => run_dashboard(),
         Some(Commands::Hook { agent }) => {
+            if let Some(code) = dot_agent_deck::hook_override::run_named_binary() {
+                return code;
+            }
             let agent_str = match agent {
                 CliAgent::ClaudeCode => "claude-code",
                 CliAgent::Opencode => "opencode",
@@ -3099,15 +3102,17 @@ fn main() -> ExitCode {
                 adapter_integration,
                 doorbell_only,
                 resumed,
-            } => dot_agent_deck::inbox_cli::wait(
-                &agent,
-                stream,
-                dot_agent_deck::inbox_cli::Receipt {
-                    adapter_integration,
-                    doorbell_only,
-                    resumed,
-                },
-            ),
+            } => dot_agent_deck::hook_override::run_named_binary().unwrap_or_else(|| {
+                dot_agent_deck::inbox_cli::wait(
+                    &agent,
+                    stream,
+                    dot_agent_deck::inbox_cli::Receipt {
+                        adapter_integration,
+                        doorbell_only,
+                        resumed,
+                    },
+                )
+            }),
             InboxAction::Announce { agent } => dot_agent_deck::inbox_cli::announce(&agent),
             InboxAction::Witness { plan } => dot_agent_deck::inbox_witness::run(&plan),
             InboxAction::Publish { topic, body } => {

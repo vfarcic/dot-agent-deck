@@ -120,11 +120,31 @@ pub struct ClaudeHookGates {
     /// The native inbox waiter on `StopFailure` too (issue #2385,
     /// [`CLAUDE_STOP_FAILURE_REWAKE_MIN`]).
     pub stop_failure_rewake: bool,
+    /// Whether the deck's entries name the program and its `args` apart
+    /// ([`EXEC_FORM_MIN_CLAUDE_VERSION`]), rather than as one shell command.
+    pub exec_form: bool,
 }
 
+/// The first Claude Code release that reads a hook's `args` and starts
+/// `command` itself, with no shell ("exec form", PRD #164).
+///
+/// The deck writes that form on Windows only. There Claude Code hands a plain
+/// command string to Git Bash, or to PowerShell when Git Bash isn't installed:
+/// Bash drops the backslashes of an unquoted `C:\…` path, PowerShell prints a
+/// quoted path instead of running it, and no one spelling of a path with a
+/// space works in both. With no shell there is nothing to quote.
+///
+/// Measured on 2026-12-16 with a sandboxed `HOME` and `claude -p`, on a hook
+/// whose path held a space, `$`, `'`, `%` and parentheses: 2.1.139 and 2.1.348
+/// started it with exactly its `args` and the hook JSON on stdin; 2.1.100 and
+/// 2.1.138 ignored `args`, ran `command` alone as a shell line, and still ran
+/// the file's other hooks. So an older release keeps the shell form.
+pub const EXEC_FORM_MIN_CLAUDE_VERSION: (u64, u64, u64) = (2, 1, 139);
+
 impl ClaudeHookGates {
-    /// The gates for a Claude Code reporting `version`; `None` (unknown) opens
-    /// none of them.
+    /// The gates for a Claude Code reporting `version`. `None` (unknown) opens
+    /// no gate on a hook or a waiter; on Windows it does get the exec form,
+    /// since the shell form fails there under Git Bash whatever the version.
     pub fn for_version(version: Option<(u64, u64, u64)>) -> Self {
         Self {
             stop_failure: version.is_some_and(|v| v >= STOP_FAILURE_MIN_CLAUDE_VERSION),
@@ -133,6 +153,7 @@ impl ClaudeHookGates {
                 .is_some_and(|v| v >= POST_TOOL_USE_FAILURE_MIN_CLAUDE_VERSION),
             async_rewake: version.is_some_and(|v| v >= CLAUDE_ASYNC_REWAKE_MIN),
             stop_failure_rewake: version.is_some_and(|v| v >= CLAUDE_STOP_FAILURE_REWAKE_MIN),
+            exec_form: cfg!(windows) && version.is_none_or(|v| v >= EXEC_FORM_MIN_CLAUDE_VERSION),
         }
     }
 
@@ -246,9 +267,10 @@ pub fn claude_waiter_installed() -> bool {
 
 /// [`claude_waiter_installed`] for the settings text `text`.
 fn settings_have_waiter(text: &str) -> bool {
-    let Ok(settings) = serde_json::from_str::<Value>(text) else {
+    let Ok(mut settings) = serde_json::from_str::<Value>(text) else {
         return false;
     };
+    read_exec_form_as_commands(&mut settings);
     settings["hooks"]["SessionStart"]
         .as_array()
         .into_iter()
@@ -599,6 +621,7 @@ fn hook_types_all() -> Vec<&'static str> {
         post_tool_use_failure: true,
         async_rewake: true,
         stop_failure_rewake: true,
+        exec_form: false,
     })
 }
 
@@ -921,6 +944,77 @@ fn hook_command(binary_path: &str) -> String {
     )
 }
 
+/// Every handler object under `settings.hooks.<event>[].hooks[]`.
+fn handlers_mut(settings: &mut Value) -> impl Iterator<Item = &mut Value> {
+    settings
+        .get_mut("hooks")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|hooks| hooks.values_mut())
+        .filter_map(Value::as_array_mut)
+        .flatten()
+        .filter_map(|rule| rule.get_mut("hooks").and_then(Value::as_array_mut))
+        .flatten()
+}
+
+/// The deck command whose words `handler`'s `args` are, or `None` when it has
+/// none or they are somebody else's.
+fn exec_form_suffix(handler: &Value) -> Option<&'static str> {
+    let args = handler.get("args")?.as_array()?;
+    [HOOK_COMMAND_SUFFIX, WAITER_COMMAND_SUFFIX]
+        .into_iter()
+        .find(|suffix| {
+            args.iter()
+                .map(Value::as_str)
+                .eq(suffix.split(' ').map(Some))
+        })
+}
+
+/// Spell each exec-form deck handler's `command` as the one line the rest of
+/// this module parses, `<executable> hook --agent claude-code`, so both forms
+/// go through one set of ownership rules. Its `args` stay, which is how
+/// [`write_exec_form`] knows it again.
+fn read_exec_form_as_commands(settings: &mut Value) {
+    for handler in handlers_mut(settings) {
+        let Some(suffix) = exec_form_suffix(handler) else {
+            continue;
+        };
+        if let Some(exe) = handler.get("command").and_then(Value::as_str) {
+            let line = format!("{} {suffix}", shell_quote_if_needed(exe));
+            handler["command"] = Value::String(line);
+        }
+    }
+}
+
+/// Undo [`read_exec_form_as_commands`], leaving each deck handler in the form
+/// `exec_form` answers for its command line: `Some(true)` is the exec form,
+/// `Some(false)` the shell form, and `None` whichever it was read in.
+fn write_exec_form(settings: &mut Value, exec_form: impl Fn(&str) -> Option<bool>) {
+    for handler in handlers_mut(settings) {
+        let was_exec_form = exec_form_suffix(handler).is_some();
+        let Some(line) = handler.get("command").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((exe, suffix)) = current_format_executable(line)
+            .map(|exe| (exe, HOOK_COMMAND_SUFFIX))
+            .or_else(|| waiter_format_executable(line).map(|exe| (exe, WAITER_COMMAND_SUFFIX)))
+        else {
+            continue;
+        };
+        let exe = unquote_if_needed(exe).into_owned();
+        let exec_form = exec_form(line).unwrap_or(was_exec_form);
+        let Some(handler) = handler.as_object_mut() else {
+            continue;
+        };
+        if exec_form {
+            handler.insert("command".into(), Value::String(exe));
+            handler.insert("args".into(), suffix.split(' ').collect());
+        } else if was_exec_form {
+            handler.remove("args");
+        }
+    }
+}
+
 /// Build a rule object in the new hooks format:
 /// `{ "hooks": [{"type": "command", "command": "..."}] }`
 /// For Notification, adds a matcher for permission_prompt. With `waiter`, the
@@ -1010,12 +1104,8 @@ fn waiter_is_deck_install(command: &str, binary_path: &str) -> bool {
 /// unquoted splits into extra shell tokens and the command no longer parses to
 /// the intended argv.
 ///
-/// Claude Code invokes the hook command line via the platform's native shell —
-/// `cmd.exe` on Windows, a different shell with different quoting rules — so
-/// this is `#[cfg(unix)]` here; see the `#[cfg(windows)]` sibling below. POSIX
-/// single quotes are not a `cmd.exe` quoting mechanism: `cmd.exe` treats `'`
-/// as a literal character, so wrapping a Windows path in single quotes names a
-/// file that does not exist rather than quoting it.
+/// This is `#[cfg(unix)]`; see the `#[cfg(windows)]` sibling below, which is
+/// what Claude Code gets there only before [`EXEC_FORM_MIN_CLAUDE_VERSION`].
 #[cfg(unix)]
 fn shell_quote_if_needed(path: &str) -> String {
     fn is_safe(b: u8) -> bool {
@@ -1033,7 +1123,16 @@ fn shell_quote_if_needed(path: &str) -> String {
 }
 
 /// Double-quote `path` for `cmd.exe` only when it contains a character outside
-/// a conservative safe set; otherwise return it unchanged. `~` is NOT special
+/// a conservative safe set; otherwise return it unchanged.
+///
+/// Claude Code ran Windows hooks in `cmd.exe` until 2.1.47, and no release
+/// since does, so this spelling is written only for a release too old for the
+/// exec form ([`EXEC_FORM_MIN_CLAUDE_VERSION`]), where it works without Git
+/// Bash and with a path that needs no quotes. It is also how this module
+/// spells an exec-form entry while it compares entries, and what it wrote
+/// before the exec form, which an install still has to recognise.
+///
+/// `~` is NOT special
 /// to `cmd.exe` (unlike POSIX, where it triggers home-directory expansion), so
 /// it is in the safe set here — a real Windows temp path such as
 /// `C:\Users\RUNNER~1\...\dot-agent-deck` needs no quoting at all.
@@ -1140,7 +1239,32 @@ fn install_impl_gated(
 /// another live, durable install is kept as the hook type's one entry, rule and
 /// all, and a hook type with none gets that install's command — the policy the
 /// Codex writer documents (PRD #1487).
+///
+/// The entries are read and written in either form; `gates.exec_form` decides
+/// which one this install's own end up in, so an install over the other form
+/// replaces it where it sits.
 fn install_impl_in(
+    settings: &mut Value,
+    binary_path: &str,
+    gates: ClaudeHookGates,
+    mode: crate::agent_hook_config::InstallMode,
+) -> InstallOutcome {
+    let before = settings.clone();
+    read_exec_form_as_commands(settings);
+    let mut outcome = install_commands(settings, binary_path, gates, mode);
+    write_exec_form(settings, |line| {
+        (command_is_deck_install(line, binary_path) || waiter_is_deck_install(line, binary_path))
+            .then_some(gates.exec_form)
+    });
+    // Judged on what the file says, so a change of form alone counts as one.
+    (outcome.skipped, outcome.installed) = hook_types(gates)
+        .into_iter()
+        .partition(|hook_type| before["hooks"][*hook_type] == settings["hooks"][*hook_type]);
+    outcome
+}
+
+/// [`install_impl_in`] with every deck entry spelled as a command line.
+fn install_commands(
     settings: &mut Value,
     binary_path: &str,
     gates: ClaudeHookGates,
@@ -1373,6 +1497,14 @@ struct UninstallOutcome {
 }
 
 fn uninstall_impl(settings: &mut Value) -> UninstallOutcome {
+    read_exec_form_as_commands(settings);
+    let outcome = uninstall_commands(settings);
+    write_exec_form(settings, |_| None);
+    outcome
+}
+
+/// [`uninstall_impl`] with every deck entry spelled as a command line.
+fn uninstall_commands(settings: &mut Value) -> UninstallOutcome {
     let hooks = match settings.get_mut("hooks").and_then(|h| h.as_object_mut()) {
         Some(h) => h,
         None => {
@@ -1677,11 +1809,12 @@ fn configured_pins_in(path: &Path) -> Option<Vec<crate::hook_binary::HookPin>> {
     if path.parent().is_none_or(|p| !p.exists()) {
         return None;
     }
-    let Some(settings) = crate::agent_hook_config::read_json_config(path)? else {
+    let Some(mut settings) = crate::agent_hook_config::read_json_config(path)? else {
         // Confirmed missing: it names nothing, which clears a notice about
         // the binary it used to name (Qodo on #1656).
         return Some(Vec::new());
     };
+    read_exec_form_as_commands(&mut settings);
     Some(
         crate::agent_hook_config::configured_deck_executables(&settings, owned_command_executable)
             .into_iter()
@@ -1856,6 +1989,15 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
     }
     if !skipped.is_empty() {
         println!("Already installed (skipped): {}", skipped.join(", "));
+    }
+    if cfg!(windows) && !gates.exec_form {
+        let (major, minor, patch) = EXEC_FORM_MIN_CLAUDE_VERSION;
+        println!(
+            "Note: `claude --version` reported {}. Before {major}.{minor}.{patch}, Claude Code on \
+             Windows runs hooks in Git Bash, which cannot run the deck's, so its cards may show \
+             no status. Run this again after updating Claude Code.",
+            claude_version.as_deref().unwrap_or("nothing usable")
+        );
     }
     if !gates.async_rewake {
         let (major, minor, patch) = CLAUDE_ASYNC_REWAKE_MIN;
@@ -2452,6 +2594,7 @@ mod tests {
                 post_tool_use_failure: true,
                 async_rewake: false,
                 stop_failure_rewake: false,
+                exec_form: false,
             }
         );
         assert_eq!(
@@ -2462,11 +2605,15 @@ mod tests {
                 post_tool_use_failure: true,
                 async_rewake: false,
                 stop_failure_rewake: false,
+                exec_form: false,
             }
         );
         assert_eq!(
             ClaudeHookGates::for_version(None),
-            ClaudeHookGates::default()
+            ClaudeHookGates {
+                exec_form: cfg!(windows),
+                ..ClaudeHookGates::default()
+            }
         );
 
         let binary = "/opt/deck/dot-agent-deck";
@@ -2564,6 +2711,7 @@ mod tests {
             post_tool_use_failure: false,
             async_rewake: true,
             stop_failure_rewake: true,
+            exec_form: false,
         };
         let old = crate::test_paths::abs("/opt/old/dot-agent-deck");
         let new = crate::test_paths::abs("/opt/new/dot-agent-deck");
@@ -2638,6 +2786,132 @@ mod tests {
         );
     }
 
+    /// Every deck handler in `settings`, as its `command` and its `args`.
+    fn deck_handlers(settings: &Value) -> Vec<(String, Option<Vec<String>>)> {
+        settings["hooks"]
+            .as_object()
+            .into_iter()
+            .flat_map(|hooks| hooks.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|rule| rule["hooks"].as_array())
+            .flatten()
+            .filter(|handler| handler["command"] != "notify-send done")
+            .map(|handler| {
+                let args = handler["args"].as_array().map(|args| {
+                    args.iter()
+                        .map(|arg| arg.as_str().expect("a word").to_string())
+                        .collect()
+                });
+                (handler["command"].as_str().unwrap().to_string(), args)
+            })
+            .collect()
+    }
+
+    fn with_waiter(exec_form: bool) -> ClaudeHookGates {
+        ClaudeHookGates {
+            stop_failure: true,
+            async_rewake: true,
+            stop_failure_rewake: true,
+            exec_form,
+            ..ClaudeHookGates::default()
+        }
+    }
+
+    /// PRD #164: with the exec form, each entry is the program's path exactly
+    /// as it is, unquoted, with the deck's words as its `args`; a repeat
+    /// install changes nothing, and uninstall leaves only the user's hook.
+    #[test]
+    fn the_exec_form_names_the_program_unquoted_and_its_words_apart() {
+        let binary = crate::test_paths::abs("/opt/My 100% $(deck)/it's/dot-agent-deck");
+        let users = serde_json::json!([{"hooks": [
+            {"type": "command", "command": "notify-send done"}
+        ]}]);
+        let mut settings = serde_json::json!({"hooks": {"PreToolUse": users.clone()}});
+        install_impl_gated(&mut settings, &binary, with_waiter(true));
+
+        let words = |line: &str| Some(line.split(' ').map(String::from).collect::<Vec<_>>());
+        let status = (binary.clone(), words("hook --agent claude-code"));
+        let waiter = (binary.clone(), words("inbox wait --agent claude-code"));
+        let handlers = deck_handlers(&settings);
+        assert!(handlers.iter().all(|h| *h == status || *h == waiter));
+        assert_eq!(
+            handlers.iter().filter(|h| **h == waiter).count(),
+            WAITER_HOOK_TYPES.len()
+        );
+        assert!(settings_have_waiter(&settings.to_string()));
+        assert_eq!(settings["hooks"]["PreToolUse"][0], users[0]);
+
+        let once = settings.clone();
+        let again = install_impl_gated(&mut settings, &binary, with_waiter(true));
+        assert_eq!(settings, once);
+        assert!(again.installed.is_empty(), "{:?}", again.installed);
+
+        uninstall_impl(&mut settings);
+        assert_eq!(deck_handlers(&settings), []);
+        assert_eq!(settings["hooks"]["PreToolUse"], users);
+    }
+
+    /// PRD #164: an install replaces entries of the other form where they sit,
+    /// in both directions and from another build, leaving no second entry.
+    #[test]
+    fn an_install_replaces_the_other_form_in_place() {
+        let old = crate::test_paths::abs("/opt/My Old/dot-agent-deck");
+        let new = crate::test_paths::abs("/opt/My Deck/dot-agent-deck");
+        for (from, to) in [(false, true), (true, false), (true, true)] {
+            let mut settings = serde_json::json!({"hooks": {}});
+            install_impl_gated(&mut settings, &old, with_waiter(from));
+            let outcome = install_impl_gated(&mut settings, &new, with_waiter(to));
+            let mut fresh = serde_json::json!({"hooks": {}});
+            install_impl_gated(&mut fresh, &new, with_waiter(to));
+            assert_eq!(settings, fresh, "exec form {from} then {to}");
+            assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+
+            // The form alone, from one and the same build.
+            install_impl_gated(&mut settings, &new, with_waiter(from));
+            let outcome = install_impl_gated(&mut settings, &new, with_waiter(to));
+            assert_eq!(settings, fresh);
+            assert_eq!(outcome.installed.is_empty(), from == to);
+
+            install_impl_gated(&mut settings, &new, with_waiter(from));
+            uninstall_impl(&mut settings);
+            assert_eq!(deck_handlers(&settings), []);
+        }
+    }
+
+    /// A handler of the user's own that carries `args`, even for the deck's
+    /// program, is not the deck's to rewrite or remove.
+    #[test]
+    fn a_users_own_exec_form_hook_is_left_alone() {
+        let binary = crate::test_paths::abs("/opt/My Deck/dot-agent-deck");
+        let users = serde_json::json!([{"hooks": [
+            {"type": "command", "command": "C:/My Tools/lint.exe", "args": ["--fix", "a b"]},
+            {"type": "command", "command": binary, "args": ["status"]},
+            {"type": "command", "command": "C:/x.exe", "args": []}
+        ]}]);
+        let mut settings = serde_json::json!({"hooks": {"PreToolUse": users.clone()}});
+        install_impl_gated(&mut settings, &binary, with_waiter(true));
+        assert_eq!(settings["hooks"]["PreToolUse"][0], users[0]);
+        uninstall_impl(&mut settings);
+        assert_eq!(settings["hooks"]["PreToolUse"], users);
+    }
+
+    #[test]
+    fn the_exec_form_is_for_windows_and_a_claude_code_that_reads_args() {
+        for (version, reads_args) in [
+            (None, true),
+            (Some((2, 1, 138)), false),
+            (Some((2, 1, 139)), true),
+            (Some((3, 0, 0)), true),
+        ] {
+            assert_eq!(
+                ClaudeHookGates::for_version(version).exec_form,
+                cfg!(windows) && reads_args,
+                "{version:?}"
+            );
+        }
+    }
+
     /// A waiter added beside a status handler the deck shares with a user's
     /// hook goes into that shared rule, never into a rule of the user's own
     /// that holds no deck handler.
@@ -2649,6 +2923,7 @@ mod tests {
             post_tool_use_failure: false,
             async_rewake: true,
             stop_failure_rewake: true,
+            exec_form: false,
         };
         let binary = crate::test_paths::abs("/opt/deck/dot-agent-deck");
         let status = hook_command(&binary);

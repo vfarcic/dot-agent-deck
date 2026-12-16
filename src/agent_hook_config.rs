@@ -178,8 +178,9 @@ pub(crate) const BIN_OVERRIDE_PREFIX: &str = crate::platform::paths::HOOK_BIN_OV
 /// install leaves that config, and the deck entries an earlier install wrote
 /// in it, exactly as they were.
 ///
-/// Not applied on Windows: Claude Code and Codex hand the command to `cmd.exe`
-/// there, which uses double quotes and for which `\` is the path separator,
+/// Not applied on Windows, where every path holds a `\`: Claude Code starts the
+/// program itself there ([`crate::hooks_manage::EXEC_FORM_MIN_CLAUDE_VERSION`]),
+/// Codex hands the command to `cmd.exe`, which reads `\` as the path separator,
 /// and the Devin config (always POSIX) is never read on Windows.
 pub(crate) fn ensure_hook_path_is_shell_safe(binary_path: &str) -> io::Result<()> {
     ensure_hook_path_is_shell_safe_for(binary_path, cfg!(windows))
@@ -206,7 +207,8 @@ fn ensure_hook_path_is_shell_safe_for(binary_path: &str, windows_host: bool) -> 
 /// `quoted_exe` (already quoted for the dialect) as the command word of a hook
 /// command that honours [`crate::platform::paths::DOT_AGENT_DECK_BIN`]: wrapped in
 /// [`BIN_OVERRIDE_PREFIX`] for a POSIX shell, unchanged for `cmd.exe`, which
-/// has no such expansion and runs the installed executable as before.
+/// has no such expansion: there the installed executable honours it itself
+/// ([`crate::hook_override`]).
 pub(crate) fn overridable_command_word(quoted_exe: &str, windows_dialect: bool) -> String {
     if windows_dialect {
         quoted_exe.to_string()
