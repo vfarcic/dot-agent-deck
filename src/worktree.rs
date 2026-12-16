@@ -3445,44 +3445,6 @@ mod tests {
                 );
             }
 
-            // TEMPORARY, for one CI run: how this git reads the other values.
-            // `NUL` as a folder in the repository is what a program in it can
-            // make.
-            let nul = PathBuf::from(format!(r"\\?\{}", repo.join("NUL").display()));
-            let made = std::fs::create_dir(&nul);
-            std::fs::write(nul.join(hook), std::fs::read(null.join(hook)).unwrap()).unwrap();
-            eprintln!("PROBE a folder named NUL in the repository: {made:?}");
-            let cmd = crate::platform::exe_lookup::system_program("cmd.exe").unwrap();
-            for (n, value) in ["/dev/null", "NUL", "//./NUL", &cmd.to_string_lossy()]
-                .iter()
-                .enumerate()
-            {
-                let git = |args: &[&str]| {
-                    crate::git_env::fixture_git_with_hooks(&repo, sandbox)
-                        .args(["-c", &format!("core.hooksPath={value}")])
-                        .args(args)
-                        .output()
-                        .unwrap()
-                };
-                let read = git(&["rev-parse", "--git-path", "hooks/post-checkout"]);
-                let branch = format!("p{n}-{hook}");
-                let at = sandbox.join(&branch);
-                let add = git(&[
-                    "worktree",
-                    "add",
-                    "-q",
-                    "-b",
-                    &branch,
-                    &at.to_string_lossy(),
-                ]);
-                eprintln!(
-                    "PROBE {hook} {value}: ran {}; {add:?}; path {read:?}; writer {:?}",
-                    std::fs::remove_file(&marker).is_ok(),
-                    crate::platform::fsperm::untrusted_path_writer(Path::new(value)),
-                );
-            }
-            std::fs::remove_dir_all(&nul).unwrap();
-
             let created = sandbox.join(format!("dispatch-{hook}"));
             let branch = format!("agent/{hook}");
             let outcome =
