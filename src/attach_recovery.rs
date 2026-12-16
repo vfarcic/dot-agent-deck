@@ -900,6 +900,7 @@ mod tests {
         assert!(unlocked().await.unwrap().0.is_ok());
     }
 
+    #[cfg(unix)]
     fn exclusive() -> ExclusiveBind {
         Arc::new(crate::daemon_protocol::bind_endpoint_exclusive)
     }
@@ -1147,6 +1148,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn os_error(code: i32) -> io::Error {
         io::Error::from_raw_os_error(code)
     }

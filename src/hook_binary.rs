@@ -421,6 +421,7 @@ thread_local! {
 /// the test reads a decision about an unprobeable pin. The probe itself is
 /// covered by the tests that run it.
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) fn with_probe_answers<R>(
     answers: impl IntoIterator<Item = (PathBuf, Result<String, String>)>,
     f: impl FnOnce() -> R,

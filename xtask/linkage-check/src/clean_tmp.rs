@@ -325,6 +325,8 @@ struct ScanRoot {
     /// the "everything under it is ours by construction" argument rests on, and
     /// therefore the one that has to be *proved* private before this command
     /// deletes anything under it. See [`private_root_verdict`].
+    // Only the Unix ownership checks read it; Windows has no private parent.
+    #[cfg_attr(not(unix), allow(dead_code))]
     private: bool,
 }
 
@@ -363,6 +365,8 @@ fn private_parent() -> PathBuf {
 /// exported — run it where the run that leaked them ran, or name the directory
 /// with `--root`.
 fn standard_roots() -> Vec<ScanRoot> {
+    // Only the Unix arm below adds to it.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut roots = vec![
         // The historical root: where every leftover from before issue #322
         // sits, and where the harness still lands when no private parent is
@@ -1595,8 +1599,10 @@ mod tests {
 
     /// A probe that answers per PID, for tests that need a reapable root and a
     /// kept root side by side in one directory.
+    #[cfg(unix)]
     struct DeadPids(Vec<i32>);
 
+    #[cfg(unix)]
     impl ProcessProbe for DeadPids {
         fn is_alive(&self, pid: i32) -> Option<bool> {
             Some(!self.0.contains(&pid))
@@ -1613,6 +1619,7 @@ mod tests {
     /// creation time of "just now" whatever this sets. That is precisely why no
     /// behavioural test can catch a reinstated start-time comparison, and why
     /// the guard is `source_has_no_pid_recycling_machinery` instead.
+    #[cfg(unix)]
     fn set_mtime(dir: &Path, when: SystemTime) {
         let handle = std::fs::File::open(dir).expect("open dir");
         handle
@@ -1623,6 +1630,7 @@ mod tests {
     /// A file of `len` apparent bytes that occupies (almost) no blocks, so a
     /// test can build an exabyte-scale tree in milliseconds — the same trick
     /// available to any local user with write access to `/tmp`.
+    #[cfg(unix)]
     fn sparse_file(path: &Path, len: u64) {
         std::fs::File::create(path)
             .expect("create sparse file")
@@ -1645,6 +1653,7 @@ mod tests {
     /// run in CI. `/dev/shm` is tried first because it is a tmpfs on every
     /// normal Linux regardless of what `/tmp` is mounted on; the default temp
     /// dir covers macOS, where APFS is already large enough.
+    #[cfg(unix)]
     fn sparse_capable_tempdir(len: u64) -> Option<tempfile::TempDir> {
         let mut bases: Vec<PathBuf> = Vec::new();
         let shm = PathBuf::from("/dev/shm");

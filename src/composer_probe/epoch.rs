@@ -2668,6 +2668,7 @@ impl GenerationInput {
     /// test about something other than how a box is observed: a ring's
     /// ticket, framing or ordering on a generation with no observer.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn observe_empty_for_test(&self) {
         let mut state = self.state.lock_recovering();
         state.epoch.observed = state.epoch.epoch;

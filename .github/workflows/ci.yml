@@ -948,7 +948,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
       # The Pi extension's Node suites run from the fast tier
@@ -1079,7 +1079,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
       # The Pi extension's Node suites in the lib tier, as in `test`.
@@ -1240,7 +1240,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
       # The same Linux deps `clippy` installs, for the same reason: the archive
@@ -1313,7 +1313,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
       # The desktop crate's test binaries link these libraries at run time.
@@ -1622,6 +1622,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
       - name: Type-check the workspace for Windows from Linux
+        env:
+          # Issue #2850: fail on a compiler warning, as `build-windows` does.
+          CARGO_BUILD_WARNINGS: deny
         run: |
           set -euo pipefail
           # Resolve the toolchain directory instead of trusting the script's
@@ -1737,13 +1740,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
+      # Issue #2850: `CARGO_BUILD_WARNINGS=deny` (cargo's `build.warnings`) here
+      # and on the nextest step fails the job on a compiler warning in a
+      # workspace crate, so the count stays at zero. `cargo build` and the
+      # nextest step compile what clippy below does not: the test targets and
+      # the workspace members, where about 150 warnings had gathered. Not
+      # `RUSTFLAGS=-D warnings`, which replaces every `rustflags` in
+      # `.cargo/config.toml` and rebuilds the dependencies. On the steps and not
+      # in the job's `env:`, because `rust-cache` hashes the job's `CARGO*`
+      # variables into its cache key. `windows-cross-check` above sets it too,
+      # so a new warning shows there first. The macOS
+      # jobs do not set it while their test link prints the `__eh_frame` note
+      # (#2847), which cargo counts as a warning.
       - run: cargo build
+        env:
+          CARGO_BUILD_WARNINGS: deny
       # Match the Linux `build` job's clippy invocation (no --all-targets) so a
-      # test-only lint can't fail Windows-only and be unreproducible on the
-      # Linux pre-push gate (PRD #42 review S1).
+      # clippy lint in a test can't fail Windows-only and be unreproducible on
+      # the Linux pre-push gate (PRD #42 review S1).
       - run: cargo clippy -- -D warnings
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
@@ -1763,6 +1780,7 @@ jobs:
       # `#[cfg(unix)]`; the rest are in-memory or tempdir-based.
       - run: cargo nextest run --workspace
         env:
+          CARGO_BUILD_WARNINGS: deny  # see the `cargo build` step above
           # PRD #164: lets `src/platform/second_account.rs` create (and delete)
           # an ordinary local account for the tests about what another user of
           # the machine can do. It also refuses to outside a GitHub-hosted
@@ -1945,13 +1963,13 @@ jobs:
       # failure fails the job.
       - id: nextest
         continue-on-error: true
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
       - if: steps.nextest.outcome == 'failure'
         run: sleep 60
       - if: steps.nextest.outcome == 'failure'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-nextest@0.9.151
       # `--workspace` (issue #489), for the reason spelled out on the

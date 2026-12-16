@@ -4410,6 +4410,7 @@ mod tests {
         assert!(!plain_shell_for(Some("nu"), ""));
     }
 
+    #[cfg(unix)]
     fn running(dir: &Path) -> AutoRestore {
         let auto = AutoRestore::default();
         {

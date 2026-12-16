@@ -1907,6 +1907,7 @@ pub(crate) mod tests {
     const AGENT: &str = "agent-a";
     /// The sender the gate's own tests ask for: Claude Code's, whose support
     /// `one_shot_receipts` alone answers.
+    #[cfg(unix)]
     const CLAUDE: InboxOneShotSender = InboxOneShotSender::ClaudeHooks;
     const ID1: &str = "m-k3xzq2ab-0f3c9a71d2e4b850";
     const ID2: &str = "m-k3xzq2ab-1111111111111111";

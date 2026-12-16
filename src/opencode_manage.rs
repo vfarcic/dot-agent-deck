@@ -7011,6 +7011,7 @@ exit 0
             .is_ok()
     }
 
+    #[cfg(unix)]
     fn node_available() -> bool {
         std::process::Command::new("node")
             .arg("--version")
@@ -7020,6 +7021,7 @@ exit 0
 
     /// The fake OpenCode TUI API the TUI plugin is driven with: a route, a
     /// dialog flag and a session client the driver controls.
+    #[cfg(unix)]
     const FAKE_TUI_API_JS: &str = r#"const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const prompts = [];
 const navigations = [];
@@ -11948,6 +11950,7 @@ await wait(1500);
     /// `tool.hook`, `session.hook`, `session.get`/`prompt` and
     /// `permission.reply`. `body` runs after `setup` with `emit(type, data)`,
     /// `hooks` (the registered callbacks), `prompts`, `replies` and `cleanup`.
+    #[cfg(unix)]
     const FAKE_V2_CTX_JS: &str = r#"const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const queue = [];
 let wake;

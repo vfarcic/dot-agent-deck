@@ -455,6 +455,7 @@ impl InboxHub {
     /// Test seam: record units that ended, each indexed to one generation,
     /// then evict past the bound, as a section that writes unit entries does.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn insert_ended_units_for_test(
         &self,
         view: &dyn RecordView,
@@ -654,6 +655,7 @@ impl InboxHub {
 
     /// Test probe: the publication on `pane_id`, if any.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn publication_on(&self, pane_id: &str) -> Option<Publication> {
         self.lock()
             .guarded_read(|reports| {
@@ -680,11 +682,13 @@ pub(crate) mod seams {
 
     /// Run `hook` inside the next `replacement_publish` section, between the
     /// compare-and-set and the index.
+    #[cfg(unix)]
     pub(crate) fn on_next_publish(hook: impl FnOnce() + Send + 'static) {
         *PUBLISH.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
     }
 
     /// Run `hook` inside the next `replacement_abort` section.
+    #[cfg(unix)]
     pub(crate) fn on_next_abort(hook: impl FnOnce() + Send + 'static) {
         *ABORT.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
     }
@@ -700,6 +704,7 @@ pub(crate) mod seams {
     static REGISTRATION: Mutex<Option<Hook>> = Mutex::new(None);
 
     /// Run `hook` inside the next unit route registration's section.
+    #[cfg(unix)]
     pub(crate) fn on_next_registration(hook: impl FnOnce() + Send + 'static) {
         *REGISTRATION.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
     }

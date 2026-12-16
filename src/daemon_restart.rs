@@ -758,12 +758,14 @@ impl RestartControl {
 
     /// Arm a one-shot pause before the next acceptance is written (test only).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_before_accepting(&self) -> RestartCheckpoint {
         self.pause_at(RestartPause::BeforeAccepting)
     }
 
     /// Arm a one-shot pause at `at` (test only).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_at(&self, at: RestartPause) -> RestartCheckpoint {
         let checkpoint = RestartCheckpoint::default();
         *self.checkpoint.lock().unwrap() = Some((at, checkpoint.clone()));
@@ -772,6 +774,7 @@ impl RestartControl {
 
     /// Whether a restart handler holds the reservation (test only).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn handler_busy(&self) -> bool {
         self.reservation.try_lock().is_err()
     }
