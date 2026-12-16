@@ -367,6 +367,14 @@ pub(crate) mod fixture {
         Arc::new(deck)
     }
 
+    /// The deck whose files are in `dir` as they stand, with its router at
+    /// `address`.
+    pub(crate) fn with_router(dir: &Path, address: &str) -> Arc<ClusterDeck> {
+        let mut deck = ClusterDeck::load(dir).unwrap();
+        deck.install.router = address.to_string();
+        Arc::new(deck)
+    }
+
     /// A deck for a test that reads none of its files.
     pub(crate) fn without_files() -> Arc<ClusterDeck> {
         Arc::new(ClusterDeck {

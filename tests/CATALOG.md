@@ -21577,6 +21577,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the 5 s `SIGNAL_ACK_TIMEOUT` itself, the unbounded connect and write before the wait, or `send_lines_and_drain`, which reads through the same `read_until_closed_within`.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/018 — A rotated router certificate or CA is used by the next dial.
+- **Layer:** fast unit (`src/substrate/actors.rs`), the deck's mounted files in a temporary directory and a TLS listener on loopback that asks for a client certificate.
+- **Agent:** none; certificates made for the test.
+- **Asserts:** a dial with a CA that did not sign the router fails as an unknown issuer, and one with an expired router certificate is refused; each works on the first dial after the mounted file is replaced. A certificate replaced after a dial that worked is the one the next dial presents.
+- **Does not assert:** the kubelet replacing the files of a real pod.
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.

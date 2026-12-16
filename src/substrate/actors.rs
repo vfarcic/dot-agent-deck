@@ -25,12 +25,14 @@
 //! - **The transport**: [`SubstrateTransport`] creates the actor in its
 //!   `prepare` step (so the pane starts at once, its badge reading
 //!   `starting`) and dials the agent host through the router's CONNECT
-//!   tunnel, with the deck's router identity, refreshed before it expires.
+//!   tunnel, with the deck's router identity and Substrate's CA, both read
+//!   again for each dial, so a certificate the kubelet replaced is used by the
+//!   next one.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::ateapi_v1 as api;
 use super::cluster_deck::ClusterDeck;
@@ -70,11 +72,6 @@ pub const TRUST_BUNDLES: &[&str] = &["egress-mitm.ate.dev", "system-roots.ate.de
 /// use builds the template's golden snapshot, which took 16–25 s in the
 /// spike; the bound leaves room for a slow pull.
 pub const RUNNING_LIMIT: Duration = Duration::from_secs(300);
-
-/// How long a router identity is used before its file is read again. The
-/// cluster issues them for up to a day, and the kubelet replaces the file
-/// well before one expires.
-pub const IDENTITY_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// How long deleting an actor may take when its pane ends.
 pub const DELETE_LIMIT: Duration = Duration::from_secs(15);
@@ -627,17 +624,15 @@ pub struct SubstrateTransport {
     actor: String,
     /// Whether the start made the actor, once it was asked to.
     made: tokio::sync::OnceCell<Result<(), String>>,
-    /// The router's TLS configuration with the deck's identity, and when its
-    /// files were read.
-    identity: tokio::sync::Mutex<Option<(Arc<rustls::ClientConfig>, Instant)>>,
+    /// The router's TLS configuration for the next dial, with the deck's
+    /// identity and Substrate's CA as `before_dial` read them. Used by that
+    /// dial alone.
+    next_dial: Mutex<Option<Arc<rustls::ClientConfig>>>,
     /// Whether the actor was asked for: until then there is nothing to
     /// delete, and the cleanup does not reach the cluster.
     attempted: Arc<AtomicBool>,
     /// The key the daemon attaches with; the actor's name commits to it.
     session_key: String,
-    /// Set when the router refused the identity a dial used: the next
-    /// [`LinkTransport::before_dial`] gets a fresh one.
-    fresh_identity: AtomicBool,
     /// How long the cleanup's delete may take: [`DELETE_LIMIT`], shortened
     /// by the unit tests.
     delete_limit: Duration,
@@ -669,10 +664,9 @@ impl SubstrateTransport {
             conn: Arc::new(Connection::new(&plan)),
             actor,
             made: tokio::sync::OnceCell::new(),
-            identity: tokio::sync::Mutex::new(None),
+            next_dial: Mutex::new(None),
             attempted: Arc::new(AtomicBool::new(false)),
             session_key,
-            fresh_identity: AtomicBool::new(false),
             delete_limit: DELETE_LIMIT,
             network: Mutex::new(plan.settings.network.clone()),
             access: Mutex::new(super::credentials::Access::with(
@@ -755,22 +749,6 @@ impl SubstrateTransport {
             Some(made) => made.clone().map(|()| &*self.conn),
             None => Err("the agent's actor is not made yet".to_string()),
         }
-    }
-
-    /// The router's TLS configuration with a router identity that is not
-    /// about to expire; `fresh` forces a new one.
-    async fn tls(&self, fresh: bool) -> Result<Arc<rustls::ClientConfig>, String> {
-        let mut held = self.identity.lock().await;
-        if let Some((config, at)) = held.as_ref()
-            && !fresh
-            && at.elapsed() < IDENTITY_REFRESH
-        {
-            return Ok(Arc::clone(config));
-        }
-        let identity = self.conn.router_identity().await?;
-        let config = Arc::new(router::tls_config(&self.conn.ca().await?, Some(&identity))?);
-        *held = Some((Arc::clone(&config), Instant::now()));
-        Ok(config)
     }
 }
 
@@ -963,18 +941,16 @@ impl LinkTransport for SubstrateTransport {
         })
     }
 
-    /// The router identity, read again once it is [`IDENTITY_REFRESH`] old or
-    /// the router refused it, outside the dial's own limit.
+    /// The router identity and Substrate's CA, read outside the dial's own
+    /// limit. Read for every dial and kept for none: the kubelet replaces
+    /// both files, and a connection made from older ones could present an
+    /// expired certificate or distrust a router with a new one.
     fn before_dial(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             self.made()?;
-            // Cleared only once a fresh identity is in hand: an attempt cut
-            // short meanwhile leaves the next one asking for a fresh one too.
-            let fresh = self.fresh_identity.load(Ordering::SeqCst);
-            self.tls(fresh).await?;
-            if fresh {
-                self.fresh_identity.store(false, Ordering::SeqCst);
-            }
+            let identity = self.conn.router_identity().await?;
+            let config = router::tls_config(&self.conn.ca().await?, Some(&identity))?;
+            *self.next_dial.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(config));
             Ok(())
         })
     }
@@ -982,16 +958,15 @@ impl LinkTransport for SubstrateTransport {
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>> {
         Box::pin(async move {
             let conn = self.made().map_err(io::Error::other)?;
-            // The identity `before_dial` got; never read here, inside the
-            // dial's short limit.
+            // What `before_dial` read; never read here, inside the dial's
+            // short limit.
             let config = self
-                .identity
+                .next_dial
                 .lock()
-                .await
-                .as_ref()
-                .map(|(config, _)| Arc::clone(config))
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
                 .ok_or_else(|| io::Error::other("no router identity yet"))?;
-            match router::connect_actor(
+            let stream = router::connect_actor(
                 &conn.resolved.router,
                 &router::router_server_name(),
                 config,
@@ -999,17 +974,8 @@ impl LinkTransport for SubstrateTransport {
                 &self.actor,
                 HOST_PORT,
             )
-            .await
-            {
-                Ok(stream) => Ok(Box::new(stream) as Box<dyn LinkIo>),
-                Err(e) => {
-                    // The next attempt's `before_dial` asks for a fresh one.
-                    if router::refused_identity(&e) {
-                        self.fresh_identity.store(true, Ordering::SeqCst);
-                    }
-                    Err(e)
-                }
-            }
+            .await?;
+            Ok(Box::new(stream) as Box<dyn LinkIo>)
         })
     }
 
@@ -1020,6 +986,8 @@ impl LinkTransport for SubstrateTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::super::cluster_deck::fixture;
     use super::*;
 
@@ -1751,5 +1719,136 @@ mod tests {
         );
         *transport.access.lock().unwrap() = transport.access_of(&change);
         assert_eq!(rules(&PolicyChange::default()), after);
+    }
+
+    /// A certificate authority of a test's own.
+    type TestCa = rcgen::CertifiedIssuer<'static, rcgen::KeyPair>;
+
+    fn test_key() -> rcgen::KeyPair {
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap()
+    }
+
+    fn test_ca() -> TestCa {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        // A name of its own, so a certificate of another is an unknown
+        // issuer's rather than a bad signature of this one's.
+        let name = crate::agent_link::random_hex(8).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        rcgen::CertifiedIssuer::self_signed(params, test_key()).unwrap()
+    }
+
+    /// A certificate `ca` signed for `name`, expired when `expired`, with its
+    /// key.
+    fn issued(ca: &TestCa, name: &str, expired: bool) -> (Vec<u8>, rcgen::KeyPair) {
+        let key = test_key();
+        let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap();
+        if expired {
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        let cert = params.signed_by(&key, ca).unwrap();
+        (cert.der().to_vec(), key)
+    }
+
+    fn test_pem(label: &str, der: &[u8]) -> String {
+        let body = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+    }
+
+    /// A stand-in for Substrate's router: TLS 1.3 with the certificate `ca`
+    /// signed, a client certificate `clients` signed required, and `200` to a
+    /// `CONNECT`. It sends each client certificate it took.
+    async fn router_standing_in(
+        ca: &TestCa,
+        clients: &TestCa,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(clients.as_ref().der().clone()).unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::clone(&provider),
+        )
+        .build()
+        .unwrap();
+        let (cert, key) = issued(ca, &router::router_server_name(), false);
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![CertificateDer::from(cert)],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    continue;
+                };
+                let leaf = tls.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+                let _ = tx.send(leaf);
+                let mut buf = [0u8; 1024];
+                let _ = tls.read(&mut buf).await;
+                let _ = tls.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            }
+        });
+        (address, rx)
+    }
+
+    /// Scenario: The router's certificate authority and the deck's router certificate are replaced in the deck's mounted files while the deck runs. The next dial presents the new certificate; one the router refused as expired, and a router the old authority did not sign, are each reached on the first dial after the files are replaced.
+    #[spec::spec("substrate/host/018")]
+    #[tokio::test]
+    async fn host_018_a_rotated_router_certificate_or_ca_is_used_by_the_next_dial() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        fixture::files_in(dir.path());
+        let (old_ca, ca, clients) = (test_ca(), test_ca(), test_ca());
+        let mount = |name: &str, content: String| {
+            std::fs::write(dir.path().join(name), content).unwrap();
+        };
+        let mount_ca = |ca: &TestCa| {
+            mount(
+                "substrate-ca.crt",
+                test_pem("CERTIFICATE", ca.as_ref().der()),
+            );
+        };
+        let mount_identity = |expired: bool| {
+            let (cert, key) = issued(&clients, "deck.test", expired);
+            mount(
+                "router-identity.pem",
+                test_pem("PRIVATE KEY", &key.serialize_der()) + &test_pem("CERTIFICATE", &cert),
+            );
+            cert
+        };
+        let (address, mut presented) = router_standing_in(&ca, &clients).await;
+        mount_ca(&old_ca);
+        mount_identity(true);
+        let deck = fixture::with_router(dir.path(), &address);
+        let transport = transport_reading(TokenRead::new("/none".into()), deck);
+        let dial = async || {
+            transport.before_dial().await?;
+            transport.dial().await.map(drop).map_err(|e| e.to_string())
+        };
+
+        let untrusted = dial()
+            .await
+            .expect_err("the old CA did not sign the router");
+        assert!(untrusted.contains("UnknownIssuer"), "{untrusted}");
+        mount_ca(&ca);
+        let expired = dial().await.expect_err("the deck's certificate is expired");
+        assert!(!expired.contains("UnknownIssuer"), "{expired}");
+        for _ in 0..2 {
+            let cert = mount_identity(false);
+            dial().await.expect("the replaced certificate is accepted");
+            assert_eq!(presented.recv().await.unwrap(), cert);
+        }
     }
 }

@@ -135,8 +135,8 @@ const WAKE_QUESTION_LIMIT: Duration = Duration::from_secs(5);
 /// Shortened for the unit tests, which wait it out.
 #[cfg(test)]
 const WAKE_QUESTION_LIMIT: Duration = Duration::from_millis(500);
-/// How long a transport's [`LinkTransport::before_dial`] may take: room for
-/// a router identity's issuance (30 s) and its request's delete (10 s).
+/// How long a transport's [`LinkTransport::before_dial`] may take. Reading
+/// mounted files is quick; this bounds one that hangs.
 const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long a session keeps trying to reach its host before the first
@@ -2201,8 +2201,8 @@ impl Core {
 
     /// One attempt: what the transport needs before its dial, within
     /// [`BEFORE_DIAL_LIMIT`], then the dial, the upgrade and the greeting,
-    /// within [`CONNECT_LIMIT`]. A slow identity issuance is not cut short by
-    /// the dial's shorter limit.
+    /// within [`CONNECT_LIMIT`]. The first is not cut short by the dial's
+    /// shorter limit.
     async fn attempt(
         &self,
     ) -> Result<

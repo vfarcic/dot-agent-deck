@@ -257,16 +257,6 @@ pub async fn connect_actor(
     }
 }
 
-/// Whether a failed [`connect_actor`] looks like the router refusing the
-/// identity, which a fresh identity may cure.
-pub fn refused_identity(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::PermissionDenied
-        || matches!(
-            classify_tls_error(&error.to_string()),
-            RouterProbe::IdentityRefused(_)
-        )
-}
-
 /// Whether `buf` holds a whole HTTP response head and, when it declares a
 /// length, its body.
 fn response_complete(buf: &[u8]) -> bool {
