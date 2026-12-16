@@ -92,6 +92,24 @@ pub(crate) fn clean(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
+/// `url` as an address the deck's Kubernetes token may be sent to: HTTPS, with
+/// a host, and no user, password, query or fragment. Why it is refused never
+/// repeats it, since what is refused may hold a credential.
+pub fn server_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| "it is not a URL: give it as https://host:port".to_string())?;
+    if parsed.scheme() != "https" || !parsed.has_host() {
+        return Err("give it as https://host:port".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("it must not hold a user or a password".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("it must not hold a query or a fragment".into());
+    }
+    Ok(parsed)
+}
+
 /// A client for the Kubernetes API the deck runs in.
 pub struct KubeClient {
     http: reqwest::Client,
@@ -100,11 +118,18 @@ pub struct KubeClient {
 }
 
 impl KubeClient {
-    /// A client for `server` that trusts `ca_pem` and presents `token`.
-    pub fn new(server: String, ca_pem: &[u8], token: String) -> Result<Self, String> {
+    /// A client for `server` ([`server_url`]) that trusts `ca_pem` and
+    /// presents `token`, over HTTPS alone.
+    pub fn new(server: &str, ca_pem: &[u8], token: String) -> Result<Self, String> {
+        let server =
+            server_url(server).map_err(|why| format!("the Kubernetes API's URL: {why}"))?;
+        let server = server.as_str().trim_end_matches('/').to_string();
         let ca = reqwest::Certificate::from_pem_bundle(ca_pem)
             .map_err(|_| "the Kubernetes API's CA is not a PEM certificate".to_string())?;
-        Self::with(reqwest::Client::builder().tls_certs_only(ca), server, token)
+        let http = reqwest::Client::builder()
+            .tls_certs_only(ca)
+            .https_only(true);
+        Self::with(http, server, token)
     }
 
     fn with(http: reqwest::ClientBuilder, server: String, token: String) -> Result<Self, String> {

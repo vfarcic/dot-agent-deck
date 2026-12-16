@@ -78,7 +78,8 @@ pub struct Install {
     pub router: String,
     /// The atespace that holds this deck's agents.
     pub atespace: String,
-    /// The Kubernetes API's URL.
+    /// The Kubernetes API's URL: HTTPS, with no credential in it
+    /// ([`kube::server_url`]).
     #[serde(default = "in_cluster_kubernetes")]
     pub kubernetes_api: String,
 }
@@ -126,6 +127,10 @@ impl ClusterDeck {
             ("control_api", validate_address(&install.control_api)),
             ("router", validate_address(&install.router)),
             ("atespace", validate_atespace(&install.atespace)),
+            (
+                "kubernetes_api",
+                kube::server_url(&install.kubernetes_api).map(|_| ()),
+            ),
         ] {
             checked.map_err(|why| format!("{}: {key}: {why}", path.display()))?;
         }
@@ -206,7 +211,7 @@ impl ClusterDeck {
         })
         .await
         .map_err(|_| "reading the deck's Kubernetes token did not finish".to_string())??;
-        KubeClient::new(self.install.kubernetes_api.clone(), &ca, token)
+        KubeClient::new(&self.install.kubernetes_api, &ca, token)
     }
 }
 
@@ -501,5 +506,54 @@ mod tests {
             why.contains("install.toml") && why.contains("atespace"),
             "{why}"
         );
+    }
+
+    /// Scenario: The install file names a Kubernetes API that is not an HTTPS address with a host alone: plain HTTP, another scheme, no host, a user and password, a query, a fragment, or text that is no URL. The deck is refused at load, naming the file and the key, and so is the client that would carry the token; neither repeats the password. HTTPS addresses, with a port, an IPv6 host or a path, pass.
+    #[test]
+    fn a_kubernetes_api_the_token_must_not_go_to_is_refused() {
+        let dir = files();
+        let path = dir.path().join(INSTALL_FILE);
+        let install = |url: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    "control_api = \"a:1\"\nrouter = \"r:1\"\natespace = \"deck-1\"\nkubernetes_api = {url}\n"
+                ),
+            )
+            .unwrap();
+            ClusterDeck::load(dir.path())
+        };
+        let ca = std::fs::read(dir.path().join(KUBERNETES_CA_FILE)).unwrap();
+        let client = |url: &str| KubeClient::new(url, &ca, "t".into()).map(|_| ());
+        for url in [
+            "http://kubernetes.default.svc",
+            "ftp://kubernetes.default.svc",
+            "https://",
+            "https://me:hunter2@k.example.com",
+            "https://hunter2@k.example.com",
+            "https://k.example.com?token=hunter2",
+            "https://k.example.com#hunter2",
+            "me:hunter2@k.example.com:6443",
+        ] {
+            let why = install(&format!("\"{url}\"")).expect_err(url);
+            assert!(
+                why.contains("install.toml") && why.contains("kubernetes_api"),
+                "{url}: {why}"
+            );
+            assert!(!why.contains("hunter2"), "{url}: {why}");
+            let why = client(url).expect_err(url);
+            assert!(!why.contains("hunter2"), "{url}: {why}");
+        }
+        let unquoted = install("https://me:hunter2@k.example.com").unwrap_err();
+        assert!(!unquoted.contains("hunter2"), "{unquoted}");
+        for url in [
+            "https://kubernetes.default.svc",
+            "https://10.0.0.1:6443",
+            "https://[fd00::1]:6443",
+            "https://rancher.example.com/k8s/clusters/c-1",
+        ] {
+            install(&format!("\"{url}\"")).expect(url);
+            client(url).expect(url);
+        }
     }
 }
