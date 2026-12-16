@@ -7258,6 +7258,18 @@ fn serves_tokenless_orchestration_for_test() -> bool {
             .is_some_and(|v| v == "1")
 }
 
+/// PRD #2662: whether `request` is about Substrate alone, so only a deck
+/// installed in a cluster serves it.
+fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
+    matches!(
+        request,
+        AttachRequest::GetSubstrateSettings
+            | AttachRequest::SetSubstrateSetting { .. }
+            | AttachRequest::AllowSubstrateHost { .. }
+            | AttachRequest::TestSubstrateConnection
+    )
+}
+
 /// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.
 async fn allow_substrate_host(
     registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
@@ -8803,6 +8815,15 @@ async fn handle_connection(
         } else if !access.reaches_handler() {
             return refuse_agent_caller(stream, &conn, &name()).await;
         }
+    }
+
+    // PRD #2662: refused here for all of them, before any handler looks at a
+    // file or an agent. A client asks only a deck that advertises
+    // `CAP_CLUSTER_DECK`; a raw request gets the same answer.
+    if needs_a_cluster_deck(&req) && !registry.deck_kind().is_cluster() {
+        let refused = crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER;
+        write_resp(&mut stream, &AttachResponse::err(refused)).await?;
+        return Ok(());
     }
 
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
@@ -14567,6 +14588,55 @@ mod tests {
         })
         .await;
         registry.shutdown_all();
+    }
+
+    /// Scenario: a deck on a machine is sent each Substrate request as raw frames, with no capability check before them: read the settings, change one, test the connection, and allow a site for one agent, for the whole deck, and with a site that is no host name. Each is answered that agents run in Substrate only on a deck installed in the cluster, and no settings file appears. (Audit 5 of the removal.)
+    #[spec("substrate/placement/014")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn placement_014_a_machine_deck_refuses_every_raw_substrate_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let settings = dir.path().join("settings").join("substrate.toml");
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.deck_network().use_settings_path(settings.clone());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        let allow = |scope: &str, host: &str| {
+            serde_json::json!({
+                "op": "allow-substrate-host", "id": "a", "host": host, "scope": scope,
+            })
+        };
+        for request in [
+            serde_json::json!({"op": "get-substrate-settings"}),
+            serde_json::json!({
+                "op": "set-substrate-setting", "key": "network.allow", "value": "x.example.com",
+            }),
+            serde_json::json!({"op": "test-substrate-connection"}),
+            allow("agent", "x.example.com"),
+            allow("deck", "x.example.com"),
+            allow("deck", "no host"),
+        ] {
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(
+                reply["error"],
+                crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER,
+                "{request}"
+            );
+        }
+        assert!(!settings.parent().unwrap().exists(), "nothing was written");
+        server.abort();
     }
 
     /// Scenario: an agent in Substrate is still starting (its host is not ready yet) when a person allows `k.example.com` for it; the allow answers that it is still being allowed. The pane is closed before the host is ready. The allow goes with the pane: nothing writes the agent's policy afterwards, even once the start would have finished, and a later change for it answers that its pane closed. (Review R14-1, audit A13-1.)

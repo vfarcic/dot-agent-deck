@@ -21645,6 +21645,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a restart of a running agent, which starts on the host its predecessor ran on (`substrate/placement/002`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/placement/014 — A deck on a machine refuses every Substrate request, whoever sends it.
+- **Layer:** fast unit (`src/daemon_protocol.rs`), raw request frames on the attach socket.
+- **Agent:** one registered agent, which is not in Substrate.
+- **Asserts:** reading the settings, setting one, the connection check, and allowing a site for the deck and for an agent are each answered with the same refusal, that this works only on a deck in a cluster, and no settings directory is created.
+- **Does not assert:** what each client shows on such a deck (`substrate/tui/001`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
