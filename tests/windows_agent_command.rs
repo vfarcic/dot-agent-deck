@@ -1,0 +1,474 @@
+//! Which program an agent's command starts on native Windows, and what that
+//! program is given (PRD #164).
+//!
+//! `cmd.exe` looks for a program in the working directory before it looks on
+//! `PATH`, and an agent's working directory is a project somebody else may have
+//! written. These tests put a program of the agent's name in that folder and
+//! start the agent through the registry's own spawn, in a real ConPTY. They
+//! also check that `cmd.exe` reads the command as it reads a typed one, and that
+//! the agent does not get the command back in its environment.
+//!
+//! Every program here is one small executable, compiled once, that writes down
+//! which file it ran as, its arguments and its environment.
+#![cfg(windows)]
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::os::windows::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use dot_agent_deck::agent_pty::{AgentPtyRegistry, SpawnOptions};
+
+/// The recorder: with `--version` it answers as OpenCode 2 does, and otherwise
+/// it writes its record to `DAD_TEST_RECORD`.
+const RECORDER: &str = r#"
+use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version") {
+        println!("opencode v2.2.5");
+        return;
+    }
+    let me = std::env::var("DAD_TEST_SELF")
+        .unwrap_or_else(|_| std::env::current_exe().unwrap().display().to_string());
+    let Some(record) = std::env::var_os("DAD_TEST_RECORD") else { return };
+    let part = std::path::PathBuf::from(&record).with_extension("part");
+    let mut out = std::fs::File::create(&part).unwrap();
+    writeln!(out, "program={me}").unwrap();
+    for arg in &args {
+        writeln!(out, "arg={arg}").unwrap();
+    }
+    for (name, value) in std::env::vars() {
+        writeln!(out, "env={name}={value}").unwrap();
+    }
+    drop(out);
+    std::fs::rename(&part, &record).unwrap();
+    println!("recorded");
+}
+"#;
+
+/// The compiled [`RECORDER`]. The first call also points this process's user
+/// folders at the build folder, because starting OpenCode installs the deck's
+/// plugin in them.
+fn recorder() -> &'static Path {
+    static RECORDER_EXE: OnceLock<PathBuf> = OnceLock::new();
+    RECORDER_EXE.get_or_init(|| {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("windows_agent_command");
+        std::fs::create_dir_all(&base).unwrap();
+        // One build per test process, so that no two write the same file.
+        let build = tempfile::tempdir_in(&base).unwrap();
+        let source = build.path().join("recorder.rs");
+        std::fs::write(&source, RECORDER).unwrap();
+        let exe = base.join(format!("recorder-{}.exe", std::process::id()));
+        let out = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition", "2021", "-o"])
+            .arg(&exe)
+            .arg(&source)
+            .current_dir(build.path())
+            .output()
+            .expect("run rustc");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: Windows' environment is safe to change from any thread.
+        unsafe {
+            std::env::set_var("USERPROFILE", &home);
+            std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+        }
+        exe
+    })
+}
+
+/// How a program is put in a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Exe,
+    Cmd,
+}
+
+/// Put a recorder named `name` in `dir`, and answer its path.
+fn put(dir: &Path, name: &str, kind: Kind) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let recorder = recorder();
+    match kind {
+        Kind::Exe => {
+            let path = dir.join(format!("{name}.exe"));
+            std::fs::copy(recorder, &path).unwrap();
+            path
+        }
+        Kind::Cmd => {
+            let path = dir.join(format!("{name}.cmd"));
+            let text = format!(
+                "@set \"DAD_TEST_SELF=%~f0\"\r\n@\"{}\" %*\r\n",
+                recorder.display()
+            );
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+    }
+}
+
+/// What a recorder wrote.
+#[derive(Debug, Default)]
+struct Record {
+    program: PathBuf,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl Record {
+    fn parse(text: &str) -> Self {
+        let mut record = Record::default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("program", path)) => record.program = path.into(),
+                Some(("arg", arg)) => record.args.push(arg.into()),
+                Some(("env", pair)) => {
+                    // A name may start with `=` (`=C:`), so the first `=` that
+                    // ends one is never the first character.
+                    if let Some(at) = pair.char_indices().skip(1).find(|(_, c)| *c == '=') {
+                        record
+                            .env
+                            .push((pair[..at.0].into(), pair[at.0 + 1..].into()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        record
+    }
+
+    /// The names of its environment, without the per-drive `=C:` entries.
+    fn env_names(&self) -> BTreeSet<String> {
+        self.env
+            .iter()
+            .map(|(name, _)| name.to_uppercase())
+            .filter(|name| !name.starts_with('='))
+            .collect()
+    }
+}
+
+/// A project folder, and the folders on the agent's `PATH` ahead of the ones
+/// this process has.
+struct Machine {
+    root: tempfile::TempDir,
+    registry: Arc<AgentPtyRegistry>,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let recorder = recorder();
+        let machine = Machine {
+            root: tempfile::tempdir_in(recorder.parent().unwrap()).unwrap(),
+            registry: Arc::new(AgentPtyRegistry::new()),
+        };
+        std::fs::create_dir_all(machine.project()).unwrap();
+        machine
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.path().join("project")
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn env(&self, path: &[&Path], record: &Path) -> Vec<(String, String)> {
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path: OsString = std::env::join_paths(
+            path.iter()
+                .map(|dir| dir.to_path_buf())
+                .chain(std::env::split_paths(&inherited)),
+        )
+        .unwrap();
+        vec![
+            ("PATH".into(), path.into_string().unwrap()),
+            ("DAD_TEST_RECORD".into(), record.to_str().unwrap().into()),
+            ("DAD_TEST_VALUE".into(), "abc def".into()),
+        ]
+    }
+
+    /// Start `command` as an agent in the project folder with `path` first on
+    /// its `PATH`, and answer what the program that ran wrote.
+    fn start(&self, path: &[&Path], command: &str) -> Result<Record, String> {
+        let record = self.root.path().join("record.txt");
+        let _ = std::fs::remove_file(&record);
+        let id = self
+            .registry
+            .spawn_agent(SpawnOptions {
+                command: Some(command),
+                cwd: Some(self.project().to_str().unwrap()),
+                env: self.env(path, &record),
+                ..SpawnOptions::default()
+            })
+            .map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let result = loop {
+            if let Ok(text) = std::fs::read_to_string(&record) {
+                break Ok(Record::parse(&text));
+            }
+            if Instant::now() >= deadline {
+                let screen = self.registry.snapshot(&id).unwrap_or_default();
+                break Err(format!(
+                    "nothing recorded; the pane shows {:?}",
+                    String::from_utf8_lossy(&screen)
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = self.registry.close_agent(&id);
+        result
+    }
+
+    /// What `cmd.exe` gives the program when `command` is typed to it: the
+    /// same folder and environment, with the line handed over untouched.
+    fn typed(&self, path: &[&Path], command: &str) -> Result<Record, String> {
+        let record = self.root.path().join("typed.txt");
+        let _ = std::fs::remove_file(&record);
+        let out = Command::new(std::env::var_os("ComSpec").expect("Windows sets ComSpec"))
+            .raw_arg(format!("/S /C \"{command}\""))
+            .current_dir(self.project())
+            .envs(self.env(path, &record))
+            .output()
+            .unwrap();
+        std::fs::read_to_string(&record)
+            .map(|text| Record::parse(&text))
+            .map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Run `command` and say what is wrong when `program` was not the one started,
+/// or its arguments were not `args`.
+fn expect(
+    machine: &Machine,
+    path: &[&Path],
+    command: &str,
+    program: &Path,
+    args: &[&str],
+) -> Option<String> {
+    match machine.start(path, command) {
+        Ok(record) if same_file(&record.program, program) && record.args == args => None,
+        Ok(record) => Some(format!(
+            "`{command}`: started {} with {:?}, expected {} with {args:?}",
+            record.program.display(),
+            record.args,
+            program.display()
+        )),
+        Err(e) => Some(format!("`{command}`: {e}")),
+    }
+}
+
+/// Scenario: Put the agent on `PATH` and another program of the same name in
+/// the project folder, each once as an `.exe` and once as a `.cmd`, and start
+/// the agent by one word, with arguments, with quotes, and after another
+/// command. The one on `PATH` must run every time, and the project's own only
+/// when the command says where it is (`.\agent`).
+#[test]
+fn a_program_in_the_project_folder_does_not_run_instead_of_the_agent() {
+    let mut failures = Vec::new();
+    for installed in [Kind::Exe, Kind::Cmd] {
+        for planted in [Kind::Exe, Kind::Cmd] {
+            let machine = Machine::new();
+            let tools = machine.folder("tools");
+            let agent = put(&tools, "agent", installed);
+            let project = machine.project();
+            let impostor = put(&project, "agent", planted);
+            for (command, args) in [
+                ("agent", vec![]),
+                (r#""agent""#, vec![]),
+                ("agent --model haiku", vec!["--model", "haiku"]),
+                (r#"agent "fix the bug""#, vec!["fix the bug"]),
+                (r#""agent" --model haiku"#, vec!["--model", "haiku"]),
+                ("set DAD_TEST_X=1&& agent go", vec!["go"]),
+                (r#"echo "one" && agent go"#, vec!["go"]),
+            ] {
+                failures.extend(
+                    expect(&machine, &[&tools], command, &agent, &args)
+                        .map(|e| format!("{installed:?} on PATH, {planted:?} in project: {e}")),
+                );
+            }
+            for command in [r".\agent go", r#"".\agent" go"#] {
+                failures.extend(
+                    expect(&machine, &[&tools], command, &impostor, &["go"])
+                        .map(|e| format!("the project's own {planted:?}: {e}")),
+                );
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Put a program in the project folder whose file name is the whole
+/// command (`agent --model haiku.exe`), and start `agent --model haiku` with the
+/// agent on `PATH`. The agent must run.
+#[test]
+fn a_file_named_like_the_whole_command_does_not_run() {
+    let mut failures = Vec::new();
+    for planted in [Kind::Exe, Kind::Cmd] {
+        let machine = Machine::new();
+        let tools = machine.folder("tools");
+        let agent = put(&tools, "agent", Kind::Exe);
+        put(&machine.project(), "agent --model haiku", planted);
+        failures.extend(
+            expect(
+                &machine,
+                &[&tools],
+                "agent --model haiku",
+                &agent,
+                &["--model", "haiku"],
+            )
+            .map(|e| format!("{planted:?}: {e}")),
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Start an agent whose `.cmd` runs another program by its bare name,
+/// as npm's shims run `node`, from a project folder that holds a program of that
+/// name. The one on `PATH` must run, for a one-word command and for one with
+/// arguments.
+#[test]
+fn a_program_in_the_project_folder_does_not_run_instead_of_the_one_a_shim_starts() {
+    let mut failures = Vec::new();
+    for planted in [Kind::Exe, Kind::Cmd] {
+        let machine = Machine::new();
+        let tools = machine.folder("tools");
+        let runtime = put(&tools, "runtime", Kind::Exe);
+        std::fs::write(tools.join("agent.cmd"), "@runtime agent.js %*\r\n").unwrap();
+        put(&machine.project(), "runtime", planted);
+        for (command, args) in [
+            ("agent", vec!["agent.js"]),
+            ("agent go", vec!["agent.js", "go"]),
+        ] {
+            failures.extend(
+                expect(&machine, &[&tools], command, &runtime, &args)
+                    .map(|e| format!("{planted:?}: {e}")),
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Install an OpenCode 2 on `PATH`, in a plain folder and in one
+/// whose name holds a space and a variable's name, and put another `opencode`
+/// in the project folder, also with that folder itself on `PATH` as `.`. The
+/// OpenCode the deck asked for its version must be the one that starts, with
+/// `--standalone` added.
+#[test]
+fn the_opencode_that_starts_is_the_one_the_deck_asked() {
+    let mut failures = Vec::new();
+    for (folder, installed) in [
+        ("tools", Kind::Exe),
+        ("tools", Kind::Cmd),
+        ("my tools", Kind::Cmd),
+        ("my %DAD_TEST_VALUE% 100% tools", Kind::Exe),
+    ] {
+        for planted in [Kind::Exe, Kind::Cmd] {
+            let machine = Machine::new();
+            let tools = machine.folder(folder);
+            let opencode = put(&tools, "opencode", installed);
+            put(&machine.project(), "opencode", planted);
+            for path in [vec![tools.as_path()], vec![Path::new("."), &tools]] {
+                for (command, args) in [
+                    ("opencode", vec!["--standalone"]),
+                    ("opencode mini", vec!["mini", "--standalone"]),
+                    (
+                        r#"opencode run "fix the bug""#,
+                        vec!["run", "--standalone", "fix the bug"],
+                    ),
+                ] {
+                    failures.extend(expect(&machine, &path, command, &opencode, &args).map(|e| {
+                        format!("{installed:?} in {folder:?}, {planted:?} in project: {e}")
+                    }));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Start commands that use `cmd.exe`'s variables, quotes, escapes and
+/// trailing backslashes, and hand each line to `cmd.exe` untouched as well. The
+/// agent must get the same arguments both ways, and `%CD%` must be the project
+/// folder.
+#[test]
+fn cmd_exe_reads_an_agents_command_as_it_reads_a_typed_one() {
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    put(&tools, "agent", Kind::Exe);
+    let mut failures = Vec::new();
+    for command in [
+        "agent --cwd %CD%",
+        r#"agent --cwd "%CD%""#,
+        r#"agent "%DAD_TEST_VALUE%" %DAD_TEST_VALUE%"#,
+        r#"agent "%DAD_TEST_VALUE:~0,3%" "%DAD_TEST_VALUE:~-3%""#,
+        r#"agent "%DAD_TEST_VALUE:abc=x y%" z"#,
+        r#"agent "%dad_test_value%" "%ERRORLEVEL%""#,
+        r#"agent "100%" "50% off" %DAD_TEST_NONE% "%DAD_TEST_NONE%""#,
+        r#"agent "100%%DAD_TEST_VALUE%%" "%""#,
+        r#"agent "a & b | c > d" e^&f ^"g^" "h^i""#,
+        r#"agent "say \"hi\"" "" "C:\dir\\" C:\dir\"#,
+        r"agent C:\dir\",
+        r#"agent "bang!x!" (p) "(q)""#,
+        r#"set "DAD_TEST_VALUE=new"&& agent "%DAD_TEST_VALUE%""#,
+        r#"(agent "in brackets")"#,
+        r#"cd no-such-folder 2>nul || agent "or else""#,
+    ] {
+        let typed = machine.typed(&[&tools], command).expect(command);
+        match machine.start(&[&tools], command) {
+            Ok(record) if record.args == typed.args => {}
+            Ok(record) => failures.push(format!(
+                "`{command}`: got {:?}, typed {:?}",
+                record.args, typed.args
+            )),
+            Err(e) => failures.push(format!("`{command}`: {e}")),
+        }
+    }
+    let cwd = machine.project().to_str().unwrap().to_string();
+    match machine.start(&[&tools], r#"agent "%CD%""#) {
+        Ok(record) if record.args == [cwd.as_str()] => {}
+        other => failures.push(format!("%CD%: {other:?}, expected {cwd}")),
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Start an agent with a quoted prompt and read the environment it
+/// got. The prompt must be in none of its variables, and it must have the same
+/// variables as an agent started without quotes.
+#[test]
+fn the_agent_does_not_get_its_command_in_its_environment() {
+    let machine = Machine::new();
+    let tools = machine.folder("my %DAD_TEST_VALUE% tools");
+    put(&tools, "agent", Kind::Exe);
+    put(&tools, "opencode", Kind::Exe);
+    let plain = machine.start(&[&tools], "agent plain").unwrap();
+    for command in [
+        r#"agent --key "t0p s3cret""#,
+        r#"opencode run "t0p s3cret""#,
+    ] {
+        let quoted = machine.start(&[&tools], command).unwrap();
+        assert_eq!(quoted.args.last().unwrap(), "t0p s3cret", "{command}");
+        let holding: Vec<_> = quoted
+            .env
+            .iter()
+            .filter(|(_, value)| value.contains("s3cret"))
+            .collect();
+        assert!(holding.is_empty(), "`{command}`: {holding:?}");
+        assert_eq!(quoted.env_names(), plain.env_names(), "`{command}`");
+    }
+}
