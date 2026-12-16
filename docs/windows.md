@@ -62,7 +62,7 @@ None of these has been tried on a Windows desktop yet. "Should" means the deck i
 
 | Agent | Starts | Shows its status on the card |
 |---|---|---|
-| Claude Code | Should | **Not when Git for Windows is installed.** Without it, should, unless the path to `dot-agent-deck.exe` contains a space |
+| Claude Code | Should | Should, with Claude Code 2.1.139 or newer |
 | OpenCode | Should | Should |
 | Pi | Should | Only after you [set `PI_CODING_AGENT_DIR`](#pi-on-native-windows) |
 | Codex | **No** | No |
@@ -71,13 +71,13 @@ None of these has been tried on a Windows desktop yet. "Should" means the deck i
 
 An agent without status still has its card and its pane, and you can work with it there. The card does not tell you when the agent is working, waiting for you or finished.
 
-- **Claude Code**: with Git for Windows installed, Claude Code runs its hooks in Git Bash, which cannot run the command the deck writes for Windows, so no status reaches the deck. If you need Claude Code's status, use WSL.
+- **Claude Code**: `claude --version` shows which one you have. If it is older than 2.1.139, update it and run `dot-agent-deck hooks install --agent claude-code` once.
 - **Codex**: its pane ends with ``Error: `dot-agent-deck wrap` is not supported on this platform yet.`` Use WSL.
 - **Devin and Antigravity**: the deck does not install their hooks on Windows.
 
-### An agent installed with npm does not start
+### An agent does not start
 
-If you installed an agent with npm, its one-word name may not start it from the deck. Give the deck the command `cmd /c opencode` (or `cmd /c pi`, `cmd /c claude`) instead of `opencode`. If that agent then shows no status, run `dot-agent-deck hooks install --agent opencode` once (Pi needs no hooks).
+Give the deck the name you type in a terminal, such as `claude` or `opencode`; that works for an agent you installed with npm too. If the deck says that the command `was not found`, the agent is not in a folder on your `Path`, or its installer put only a script there that Windows cannot run. Install the agent, or give the deck the full path to its `.exe` or `.cmd`. After you change `Path`, restart the daemon from a new terminal with `dot-agent-deck daemon restart`.
 
 ### Pi on native Windows
 
@@ -106,7 +106,7 @@ From native Windows you can work with a deck on a Linux or macOS machine. `dot-a
 
 ## What behaves differently on native Windows
 
-- **Commands run in `cmd.exe`.** When an agent's command has more than one word, `cmd.exe` on the daemon's machine runs it (or the shell `%COMSPEC%` names), not PowerShell. PowerShell aliases, functions and `$env:` variables do not work in it.
+- **Commands run in `cmd.exe`.** When an agent's command has more than one word, `cmd.exe` on the daemon's machine runs it (or the shell `%COMSPEC%` names), not PowerShell. PowerShell aliases, functions and `$env:` variables do not work in it. Put a path or an argument that contains spaces in double quotes.
 - **Stopping an agent is abrupt.** The deck asks the agent to stop first, but the request often cannot reach it on Windows, so after about three seconds the deck ends it and what it started. Let an agent finish saving before you close it.
 - **A process can outlive its agent.** A process the agent starts in its very first moments can keep running after you close the agent. End it in Task Manager.
 - **Copying.** Text you select in the TUI goes to the Windows clipboard. Over `dot-agent-deck connect` it reaches your clipboard only through the terminal, so use Windows Terminal; the older console window may ignore it.
