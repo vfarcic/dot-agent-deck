@@ -40,7 +40,7 @@ sudo loginctl enable-linger "$USER"
 ## What the service changes
 
 - **The idle shutdown is off.** The daemon keeps running with no agents and no clients.
-- **A crash or a kill starts it again**, about two seconds later on Linux. The agents stop, and the new daemon brings back the ones it can, with their conversations where it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)); the rest stay listed in Interrupted work. If it crashes again within five minutes of bringing agents back, the next start brings nothing back.
+- **A crash or a kill starts it again**, about two seconds later on Linux. The agents stop. On Linux and macOS the new daemon brings back the ones it can, with their conversations where it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)); the rest stay listed in Interrupted work. If it crashes again within five minutes of bringing agents back, the next start brings nothing back. On Windows no agent comes back: start them again yourself.
 - **An upgrade restarts it on the new release.** After `remote upgrade`, the desktop app's **Upgrade**, or a local upgrade that restarts the daemon, the service manager starts the new daemon. That needs the build at the service's path to be the new version; when it is not (for example a desktop app newer than the CLI beside it), the app starts its own daemon and leaves the service stopped. To hand it back, once no agents need that daemon, run `dot-agent-deck daemon stop`, then `systemctl --user start dot-agent-deck.service`.
 - **`daemon stop` and the TUI's Stop stop it until you start it again**: at your next login (or boot, with lingering), or with `systemctl --user start dot-agent-deck.service`. Opening the TUI or pressing **Start daemon** in the desktop app meanwhile starts a separate daemon; stop that one before starting the service.
 - **Each agent gets its own cgroup (Linux)**, so the [resource collector](telemetry-resources.md#count-detached-work-exactly-linux) counts everything an agent starts. If the service was set up by an older release, run `daemon install` again, then `systemctl --user restart dot-agent-deck.service` once its agents' work is done (the restart stops them). In a unit of your own, add `Delegate=yes` under `[Service]`.
@@ -79,7 +79,7 @@ The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent
 
 ## Windows
 
-The service is a Task Scheduler task. It runs as you, without administrator rights, and starts when you log in. Its name is `dot-agent-deck-daemon-` and your account's ID, so it stays the same if your user name changes. Install prints the name, in something like:
+This is part of the native Windows **preview**; see [Windows](windows.md) for what else works there. The service is a Task Scheduler task. It runs as you, without administrator rights, and starts when you log in. Its name is `dot-agent-deck-daemon-` and your account's ID, so it stays the same if your user name changes. Install prints the name, in something like:
 
 ```
 registered task dot-agent-deck-daemon-S-1-5-21-1004336348-1177238915-682003330-1001 from C:\Users\you\AppData\Local\dot-agent-deck\daemon-task.xml (runs C:\Users\you\.local\bin\dot-agent-deck.exe daemon supervise at logon)
@@ -91,7 +91,7 @@ Use that name wherever this page says `<task name>`.
 The XML file in that line is a copy of the task definition for you to read; Task Scheduler keeps its own. The daemon's output goes to `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. Starting at logon has not been tested on a Windows machine yet; if the service misbehaves, check `schtasks /Query /TN <task name> /V /FO LIST` and that log, and please report it.
 
 - **It starts at logon, not at boot**, and stops when you log off. An unattended machine needs automatic sign-in to come back after a reboot.
-- **A crash or a kill starts it again** about two seconds later, and an upgrade restarts it on the new release, as on Linux. Battery power, idle time and running for days do not stop it.
+- **A crash or a kill starts it again** about two seconds later, and an upgrade restarts it on the new release, as on Linux. Either way the agents it ran are gone, and the new daemon does not bring them back, so let them finish before you upgrade. Battery power, idle time and running for days do not stop it.
 - **`daemon stop` stops it until your next logon**, also with `--force`, or until you run `schtasks /Run /TN <task name>`.
 - **Keep the deck on a local disk, where only you and administrators can change files**, such as a folder in your user profile or a Scoop install without `--global`. The task runs the deck as you at every logon, so `daemon install` refuses a copy someone else could replace: one another account on the computer can change, one on a network path or a mapped network drive, and one on a disk without file permissions, such as a FAT or exFAT USB drive.
 - **A console window can appear for a moment** when the task starts at logon.
