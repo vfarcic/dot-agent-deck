@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use super::ateapi_v1 as api;
 use super::check::CheckEnv;
 use super::cluster::{self, RouterIdentity};
+use super::cluster_deck::ClusterDeck;
 use super::control::Control;
 use super::credentials::Credential;
 use super::kube::{self, KubeClient};
@@ -334,9 +335,16 @@ impl Plan {
 /// resolved.
 pub struct Connection {
     pub resolved: Resolved,
-    kube: KubeClient,
-    ca: Vec<u8>,
+    access: Access,
     token_file: Option<TokenRead>,
+}
+
+/// What a [`Connection`] reaches the cluster with.
+enum Access {
+    /// The kubeconfig's client, and Substrate's CA read through it.
+    Kubeconfig { kube: KubeClient, ca: Vec<u8> },
+    /// The files the pod of a deck installed in its cluster mounts.
+    Installed(Arc<ClusterDeck>),
 }
 
 /// How long a caller waits for the control API token's file (review R10-1).
@@ -434,6 +442,13 @@ impl Connection {
     pub async fn open(plan: &Plan) -> Result<Self, String> {
         let resolved =
             super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref());
+        if let Some(deck) = &plan.env.cluster {
+            return Ok(Self {
+                resolved,
+                token_file: Some(TokenRead::new(deck.control_api_token_file())),
+                access: Access::Installed(Arc::clone(deck)),
+            });
+        }
         let paths = kube::kubeconfig_paths(
             resolved.kubeconfig.as_deref(),
             plan.env.kubeconfig_env.as_deref(),
@@ -457,9 +472,22 @@ impl Connection {
         Ok(Self {
             token_file: resolved.token_file.clone().map(TokenRead::new),
             resolved,
-            kube,
-            ca,
+            access: Access::Kubeconfig { kube, ca },
         })
+    }
+
+    /// Substrate's CA: on a deck installed in its cluster read again each
+    /// time, since the kubelet replaces the file when the CA rotates.
+    async fn ca(&self) -> Result<Vec<u8>, String> {
+        match &self.access {
+            Access::Kubeconfig { ca, .. } => Ok(ca.clone()),
+            Access::Installed(deck) => {
+                let deck = Arc::clone(deck);
+                super::check::off_runtime(move || deck.substrate_ca())
+                    .await
+                    .unwrap_or_else(|stalled| Err(stalled.reason("Substrate's CA")))
+            }
+        }
     }
 
     /// A control API client, with a token read from the token file or
@@ -489,29 +517,45 @@ impl Connection {
             .control_api
             .as_deref()
             .ok_or("control_api is not set")?;
-        let token = match &self.token_file {
-            Some(file) => {
+        let token = match (&self.token_file, &self.access) {
+            (None, Access::Installed(deck)) => {
+                return Err(format!(
+                    "{} is not read",
+                    deck.control_api_token_file().display()
+                ));
+            }
+            (Some(file), _) => {
                 let bytes = match wait {
                     TokenWait::Limited => file.read().await?,
                     TokenWait::CallersDeadline => file.read_unbounded().await?,
                 };
                 String::from_utf8_lossy(&bytes).trim().to_string()
             }
-            None => cluster::mint_control_api_token(&self.kube)
+            (None, Access::Kubeconfig { kube, .. }) => cluster::mint_control_api_token(kube)
                 .await
                 .map_err(|e| format!("no control API token could be minted: {e}"))?,
         };
-        Control::connect(address, &self.ca, &token)
+        Control::connect(address, &self.ca().await?, &token)
             .await
             .map_err(|e| e.to_string())
     }
 
     /// A fresh router identity.
     pub async fn router_identity(&self) -> Result<RouterIdentity, String> {
-        cluster::request_router_identity(&self.kube, IDENTITY_TIMEOUT)
-            .await
-            .result
-            .map_err(|e| super::check::identity_failure(&e).message)
+        match &self.access {
+            Access::Kubeconfig { kube, .. } => {
+                cluster::request_router_identity(kube, IDENTITY_TIMEOUT)
+                    .await
+                    .result
+                    .map_err(|e| super::check::identity_failure(&e).message)
+            }
+            Access::Installed(deck) => {
+                let deck = Arc::clone(deck);
+                super::check::off_runtime(move || deck.router_identity())
+                    .await
+                    .unwrap_or_else(|stalled| Err(stalled.reason("the router identity")))
+            }
+        }
     }
 }
 
@@ -856,7 +900,10 @@ impl SubstrateTransport {
             return Ok(Arc::clone(config));
         }
         let identity = ready.conn.router_identity().await?;
-        let config = Arc::new(super::router::tls_config(&ready.conn.ca, Some(&identity))?);
+        let config = Arc::new(super::router::tls_config(
+            &ready.conn.ca().await?,
+            Some(&identity),
+        )?);
         *held = Some((Arc::clone(&config), Instant::now()));
         Ok(config)
     }
@@ -1285,8 +1332,10 @@ mod tests {
                 memory_bytes: 1 << 30,
                 disk_bytes: 1 << 30,
             },
-            kube,
-            ca: Vec::new(),
+            access: Access::Kubeconfig {
+                kube,
+                ca: Vec::new(),
+            },
             token_file: Some(token),
         });
         let transport = SubstrateTransport::new(Plan {
@@ -1298,6 +1347,7 @@ mod tests {
             env: CheckEnv {
                 home: None,
                 kubeconfig_env: None,
+                cluster: None,
             },
             pane: "1".into(),
             credentials: Vec::new(),
@@ -1620,6 +1670,7 @@ mod tests {
             env: CheckEnv {
                 home: Some(dir.path().to_path_buf()),
                 kubeconfig_env: None,
+                cluster: None,
             },
             pane: "1".into(),
             credentials: Vec::new(),
@@ -1675,6 +1726,7 @@ mod tests {
                 env: CheckEnv {
                     home: None,
                     kubeconfig_env: None,
+                    cluster: None,
                 },
                 pane: pane.into(),
                 credentials: Vec::new(),
@@ -1787,6 +1839,7 @@ mod tests {
             env: CheckEnv {
                 home: None,
                 kubeconfig_env: None,
+                cluster: None,
             },
             pane: "1".into(),
             credentials: Vec::new(),
@@ -1845,6 +1898,7 @@ mod tests {
             env: CheckEnv {
                 home: None,
                 kubeconfig_env: None,
+                cluster: None,
             },
             pane: "1".into(),
             credentials: Vec::new(),
@@ -1929,6 +1983,7 @@ mod tests {
             env: CheckEnv {
                 home: None,
                 kubeconfig_env: None,
+                cluster: None,
             },
             pane: "1".into(),
             role_network: Vec::new(),

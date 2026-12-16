@@ -13,12 +13,16 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/substrate_kind.rs"]
+#[allow(dead_code)]
+mod substrate_kind;
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 
 use std::path::{Path, PathBuf};
 
 use spec::spec;
+use substrate_kind::kind_cluster;
 
 /// A KinD test that cannot run here prints `SKIP:` and returns; under
 /// `DOT_AGENT_DECK_REQUIRE_REAL_E2E` it fails as unverified instead, so a run
@@ -149,61 +153,6 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     }
 }
 
-/// The developer cluster's details, from the env file
-/// `scripts/substrate-kind.sh up` writes beside the kubeconfig.
-struct KindCluster {
-    kubeconfig: PathBuf,
-    context: String,
-    control_api: String,
-    router: String,
-    atespace: String,
-}
-
-fn kind_cluster() -> Option<KindCluster> {
-    let given = PathBuf::from(std::env::var("DAD_SUBSTRATE_KIND_KUBECONFIG").ok()?);
-    // A relative path names the same file as the absolute one the env file
-    // records: compare the two canonically, falling back to the text.
-    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    };
-    let kubeconfig = given.canonicalize().unwrap_or(given);
-    let dir = kubeconfig.parent()?;
-    let env_file = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("substrate-kind-") && n.ends_with(".env"))
-        })
-        .find(|p| {
-            read_env(p).iter().any(|(k, v)| {
-                k == "DAD_SUBSTRATE_KIND_KUBECONFIG" && same(Path::new(v), &kubeconfig)
-            })
-        })?;
-    let vars = read_env(&env_file);
-    let get = |key: &str| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    Some(KindCluster {
-        context: get("DAD_SUBSTRATE_KIND_CONTEXT")?,
-        control_api: get("DAD_SUBSTRATE_KIND_CONTROL_API")?,
-        router: get("DAD_SUBSTRATE_KIND_ROUTER")?,
-        atespace: get("DAD_SUBSTRATE_KIND_ATESPACE")?,
-        kubeconfig,
-    })
-}
-
-fn read_env(path: &Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect()
-}
-
 fn text(out: &std::process::Output) -> String {
     format!(
         "exit {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -213,13 +162,14 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
-/// Scenario: start an isolated daemon, read its empty Substrate settings,
-/// point it at the KinD cluster with `substrate set` (addresses, kubeconfig,
-/// context, the test atespace, an image), then run `substrate test --json`:
-/// every piece passes, the router's reach, the credentials (none named) and
-/// the snapshot note are reported as information, and the settings file
-/// holds no key material; the same router probe without
-/// a client certificate is refused. Prints SKIP without the cluster.
+/// Scenario: start the daemon of a deck installed in the KinD cluster, with
+/// the files its pod would mount. `substrate show` gives where Substrate is
+/// and the atespace as installed, and a set of one is refused. With an image
+/// set, `substrate test --json` passes every piece; the router's reach, the
+/// credentials (none named) and the snapshot note are reported as
+/// information, and neither the report nor the settings file holds key
+/// material. The same router probe without a client certificate is refused.
+/// Prints SKIP without the cluster.
 #[spec("substrate/check/003")]
 #[test]
 fn check_003_substrate_test_passes_every_piece_against_kind() {
@@ -231,7 +181,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
             "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
         );
     };
-    let daemon = common::spawn_daemon_serve(None, "0");
+    let daemon = common::spawn_cluster_daemon_serve(&[cluster.deck_env()]);
     let cwd = daemon.home.clone();
     let cli = |args: &[&str]| daemon.run_deck_cli(&cwd, args);
 
@@ -240,14 +190,28 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
     let view: serde_json::Value =
         serde_json::from_slice(&shown.stdout).expect("show --json is JSON");
     let file = PathBuf::from(view["file"].as_str().expect("the settings file is named"));
-    let control = view["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["key"] == "control_api")
-        .unwrap();
-    assert_eq!(control["source"], "unset", "{view:#}");
-    assert_eq!(control["required"], true);
+    for (key, installed) in [
+        ("control_api", &cluster.control_api),
+        ("router", &cluster.router),
+        ("atespace", &cluster.atespace),
+    ] {
+        let entry = view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["key"] == key)
+            .unwrap();
+        assert_eq!(entry["source"], "installed", "{view:#}");
+        assert_eq!(entry["value"], installed.as_str());
+        let refused = cli(&["substrate", "set", key, installed]);
+        assert_eq!(refused.status.code(), Some(1), "{key}: {}", text(&refused));
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains(dot_agent_deck::substrate::cluster_deck::FIXED_AT_INSTALL),
+            "{}",
+            text(&refused)
+        );
+    }
 
     let refused = cli(&["substrate", "set", "colour", "blue"]);
     assert_eq!(
@@ -258,22 +222,10 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
     );
     assert!(String::from_utf8_lossy(&refused.stderr).contains("unknown Substrate setting"));
 
-    let kubeconfig = cluster.kubeconfig.to_string_lossy().into_owned();
-    for (key, value) in [
-        ("control_api", cluster.control_api.as_str()),
-        ("router", cluster.router.as_str()),
-        ("kubeconfig", kubeconfig.as_str()),
-        ("context", cluster.context.as_str()),
-        ("atespace", cluster.atespace.as_str()),
-        // Pinned by digest, as the setting requires; the check pulls nothing.
-        (
-            "image",
-            "localhost:5001/dot-agent-deck-agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
-        ),
-    ] {
-        let set = cli(&["substrate", "set", key, value]);
-        assert!(set.status.success(), "set {key}: {}", text(&set));
-    }
+    // Pinned by digest, as the setting requires; the check pulls nothing.
+    let image = "localhost:5001/dot-agent-deck-agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
+    let set = cli(&["substrate", "set", "image", image]);
+    assert!(set.status.success(), "set image: {}", text(&set));
 
     let tested = cli(&["substrate", "test", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&tested.stdout)
@@ -285,8 +237,6 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
         ids,
         [
             "settings",
-            "kubeconfig",
-            "cluster",
             "control_api",
             "atespace",
             "credentials",
@@ -337,10 +287,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
             );
         }
     }
-    assert!(
-        stored.contains(&kubeconfig),
-        "the kubeconfig is stored as a path: {stored}"
-    );
+    assert!(stored.contains(image), "{stored}");
 
     // The human form names each piece.
     let human = cli(&["substrate", "test"]);
@@ -355,13 +302,12 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
 
     // The router's pass depends on the identity: the same probe with no
     // client certificate is refused, and reads as a refused identity.
-    use dot_agent_deck::substrate::{cluster as ate, kube, router};
+    use dot_agent_deck::substrate::{cluster as ate, cluster_deck::ClusterDeck, router};
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let anonymous = runtime.block_on(async {
-        let cfg =
-            kube::load_kubeconfig(&cluster.kubeconfig, Some(&cluster.context)).expect("kubeconfig");
-        let client = kube::KubeClient::connect(&cfg).await.expect("cluster");
-        let ca = ate::serving_ca(&client).await.expect("the serving CA");
+        let ca = ClusterDeck::load(cluster.deck_dir())
+            .and_then(|deck| deck.substrate_ca())
+            .expect("the serving CA");
         let config =
             router::tls_config(&ca, None).expect("a TLS config without a client certificate");
         router::probe(

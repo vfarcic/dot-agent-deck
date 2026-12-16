@@ -962,6 +962,9 @@ pub enum SettingSource {
     Default,
     /// Not stored, and there is no default.
     Unset,
+    /// Fixed when the deck was installed in its cluster
+    /// ([`super::cluster_deck`]); a set refuses it.
+    Installed,
 }
 
 /// One key as a client shows it.
@@ -2248,6 +2251,7 @@ mod credential_settings_tests {
         let env = super::super::check::CheckEnv {
             home: Some(dir.path().to_path_buf()),
             kubeconfig_env: None,
+            cluster: None,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2367,6 +2371,7 @@ mod credential_settings_tests {
         let env = super::super::check::CheckEnv {
             home: Some(dir.path().to_path_buf()),
             kubeconfig_env: None,
+            cluster: None,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -101,6 +101,7 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
             (SettingSource::Default, false, _) => "  (default, decided when connecting)".into(),
             (SettingSource::Unset, _, true) => "  (not set; required)".into(),
             (SettingSource::Unset, _, false) => "  (not set)".into(),
+            (SettingSource::Installed, _, _) => "  (fixed when the deck was installed)".into(),
         };
         text.push_str(&format!(
             "  {:width$}  {value}{note}\n",

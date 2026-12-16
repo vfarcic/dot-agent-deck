@@ -10079,6 +10079,8 @@ pub struct AgentPtyRegistry {
     /// PRD #2662 M5a (audit A11-2, A11-3): the order changes to the deck's
     /// network reach the agents in Substrate in.
     deck_network: crate::substrate::deck_network::DeckNetwork,
+    /// PRD #2662: where this deck is installed, and so where its agents run.
+    deck_kind: crate::substrate::cluster_deck::DeckKind,
     /// PRD #1790 stage 3: the panes a restore is waiting on, each with the
     /// first attested session its agent reported: `(agent id, session)`.
     /// Keyed by the pane id the restore mints before it spawns, so a hook
@@ -12808,6 +12810,13 @@ impl crate::state::AgentOwnership for AgentPtyRegistry {
 }
 
 impl AgentPtyRegistry {
+    /// The registry of a deck of this kind, which it keeps for its life.
+    pub fn for_deck(kind: crate::substrate::cluster_deck::DeckKind) -> Self {
+        let mut registry = Self::new();
+        registry.deck_kind = kind;
+        registry
+    }
+
     pub fn new() -> Self {
         Self {
             inner: crate::lock_rank::RankedMutex::new(RegistryInner {
@@ -12858,6 +12867,7 @@ impl AgentPtyRegistry {
             admission_frozen: AtomicUsize::new(0),
             role_start_pacer: crate::role_start_pacing::RoleStartPacer::default(),
             deck_network: crate::substrate::deck_network::DeckNetwork::default(),
+            deck_kind: crate::substrate::cluster_deck::DeckKind::Machine,
             restore_watches: Mutex::new(HashMap::new()),
             pane_input: Arc::new(Mutex::new(PaneInputState::default())),
             held_display: Arc::new(Notify::new()),
@@ -16713,6 +16723,11 @@ impl AgentPtyRegistry {
     /// [`crate::substrate::deck_network`].
     pub fn deck_network(&self) -> &crate::substrate::deck_network::DeckNetwork {
         &self.deck_network
+    }
+
+    /// PRD #2662: where this deck is installed. Fixed when its daemon started.
+    pub fn deck_kind(&self) -> &crate::substrate::cluster_deck::DeckKind {
+        &self.deck_kind
     }
 
     /// Spawn a new agent and return its registry id.

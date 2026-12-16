@@ -1477,6 +1477,12 @@ pub const CAP_SUBSTRATE_ROLE_PLACEMENT: &str = "substrate-role-placement";
 /// lists: deck-wide, not Substrate-only.
 pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 
+/// Capability string for PRD #2662: this deck is installed in a cluster that
+/// runs Agent Substrate, and its agents run there. Not on
+/// [`DAEMON_CAPABILITIES`], because what is true of one deck's daemon is not
+/// true of the build: [`AttachResponse::for_deck`] adds it.
+pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
+
 /// Capability string for PRD #2662 M5a's network: the daemon fills
 /// [`crate::agent_pty::PlacementView::blocked`] and answers
 /// [`AttachRequest::AllowSubstrateHost`]. A client sends the request only to
@@ -6173,6 +6179,15 @@ impl AttachResponse {
         self
     }
 
+    /// PRD #2662: advertise [`CAP_CLUSTER_DECK`] for a deck installed in its
+    /// cluster, beside what [`Self::with_capabilities`] advertised.
+    pub fn for_deck(mut self, kind: &crate::substrate::cluster_deck::DeckKind) -> Self {
+        if let Some(capabilities) = self.capabilities.as_mut().filter(|_| kind.is_cluster()) {
+            capabilities.push(CAP_CLUSTER_DECK.to_string());
+        }
+        self
+    }
+
     /// PRD #1487: name this daemon process on a handshake reply
     /// ([`Self::instance_id`]). Only the live daemon's `Hello` handler calls
     /// it. A process with no identity, which the daemon refuses to start as
@@ -7542,14 +7557,16 @@ fn serves_tokenless_orchestration_for_test() -> bool {
 
 /// PRD #2662 M2: why the deck's Substrate settings cannot start an agent, or
 /// `None` when they can. The e2e direct provisioner needs no settings.
-async fn substrate_settings_refusal() -> Option<String> {
+async fn substrate_settings_refusal(registry: &AgentPtyRegistry) -> Option<String> {
     #[cfg(all(unix, feature = "e2e"))]
     if crate::agent_link::direct::enabled() {
         return None;
     }
     let path = crate::substrate::settings::settings_path();
     match tokio::task::spawn_blocking(move || crate::substrate::settings::load_from(&path)).await {
-        Ok(Ok(settings)) => crate::substrate::placement::settings_refusal(&settings),
+        Ok(Ok(settings)) => {
+            crate::substrate::placement::settings_refusal(&registry.deck_kind().settings(settings))
+        }
         Ok(Err(reason)) => Some(format!(
             "the Substrate settings could not be read: {reason}. Nothing was started."
         )),
@@ -7831,6 +7848,7 @@ fn substrate_placement_blocking(
                         "the Substrate settings could not be read: {reason}. Nothing was started."
                     )
                 })?;
+        let settings = registry.deck_kind().settings(settings);
         let deck_revision = registry
             .deck_network()
             .observe(deck_revision, &settings.network);
@@ -7852,7 +7870,7 @@ fn substrate_placement_blocking(
         let plan = actors::Plan {
             settings,
             deck_id: registry.inbox().deck().to_string(),
-            env: crate::substrate::check::CheckEnv::from_process(),
+            env: crate::substrate::check::CheckEnv::for_deck(registry.deck_kind()),
             pane,
             credentials,
             role_network: role_network.to_vec(),
@@ -7948,6 +7966,10 @@ fn edit_substrate_setting(
     registry: &AgentPtyRegistry,
     edit: &crate::substrate::settings::SubstrateSettingEdit,
 ) -> Result<(), String> {
+    use crate::substrate::cluster_deck::{FIXED_AT_INSTALL, INSTALL_KEYS};
+    if registry.deck_kind().is_cluster() && INSTALL_KEYS.contains(&edit.key.as_str()) {
+        return Err(format!("{} {FIXED_AT_INSTALL}", edit.key));
+    }
     registry.deck_network().edit(
         edit,
         |candidate| {
@@ -8003,6 +8025,7 @@ async fn set_substrate_cluster(
     });
     let home = env.home.clone();
     let deck = registry.inbox().deck().to_string();
+    let kind = registry.deck_kind().clone();
     let saving = Arc::clone(registry);
     tokio::task::spawn_blocking(move || {
         saving
@@ -8023,7 +8046,7 @@ async fn set_substrate_cluster(
                 |_| Ok(()),
                 |_, _| {},
             )
-            .map(|()| substrate_settings_view(&deck))
+            .map(|()| substrate_settings_view(&deck, &kind))
     })
     .await
     .map_err(|_| "the Substrate settings were not saved".to_string())?
@@ -8203,7 +8226,8 @@ async fn allow_on_deck(
         }
     }
     let deck = registry.inbox().deck().to_string();
-    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
+    let kind = registry.deck_kind().clone();
+    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck, &kind))
         .await
         .ok();
     let mut problems = Vec::new();
@@ -9411,14 +9435,21 @@ static SUBSTRATE_DISCOVERIES: tokio::sync::Semaphore = tokio::sync::Semaphore::c
 /// PRD #2662: the daemon's Substrate settings as a client sees them, for the
 /// deck `deck`. A file that cannot be read answers the empty settings with
 /// the reason among its problems.
-fn substrate_settings_view(deck: &str) -> crate::substrate::settings::SubstrateSettingsView {
+fn substrate_settings_view(
+    deck: &str,
+    kind: &crate::substrate::cluster_deck::DeckKind,
+) -> crate::substrate::settings::SubstrateSettingsView {
     use crate::substrate::settings;
     let path = settings::settings_path();
     let (stored, problems) = match settings::load_from(&path) {
         Ok(stored) => (stored, Vec::new()),
         Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
     };
-    settings::view(&stored, &path, deck, problems)
+    let mut view = settings::view(&kind.settings(stored), &path, deck, problems);
+    if let Some(cluster) = kind.cluster() {
+        cluster.show(&mut view);
+    }
+    view
 }
 
 /// PRD #1886 (design 3.2): refuse a request from an agent caller with
@@ -10592,7 +10623,7 @@ async fn handle_connection(
                 let refused = if is_role {
                     match crate::substrate::placement::refusal(has_mode, false, false) {
                         Some(why) => Some(why.to_string()),
-                        None => substrate_settings_refusal().await,
+                        None => substrate_settings_refusal(&registry).await,
                     }
                     .map(|why| {
                         format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")
@@ -10604,7 +10635,7 @@ async fn handle_connection(
                         prepared_token.is_some(),
                     ) {
                         Some(why) => Some(why.to_string()),
-                        None => substrate_settings_refusal().await,
+                        None => substrate_settings_refusal(&registry).await,
                     }
                 };
                 if let Some(why) = refused {
@@ -11737,7 +11768,8 @@ async fn handle_connection(
                 return Ok(());
             }
             let deck = registry.inbox().deck().to_string();
-            let resp = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
+            let kind = registry.deck_kind().clone();
+            let resp = tokio::task::spawn_blocking(move || substrate_settings_view(&deck, &kind))
                 .await
                 .map(|view| AttachResponse {
                     substrate_settings: Some(view),
@@ -11756,10 +11788,12 @@ async fn handle_connection(
                 #[cfg(feature = "e2e")]
                 crate::substrate::test_hooks::set_barrier().await;
                 let deck = registry.inbox().deck().to_string();
+                let kind = registry.deck_kind().clone();
                 let edit = crate::substrate::settings::SubstrateSettingEdit { key, value };
                 let saving = Arc::clone(&registry);
                 let result = tokio::task::spawn_blocking(move || {
-                    edit_substrate_setting(&saving, &edit).map(|()| substrate_settings_view(&deck))
+                    edit_substrate_setting(&saving, &edit)
+                        .map(|()| substrate_settings_view(&deck, &kind))
                 })
                 .await;
                 match result {
@@ -11811,7 +11845,10 @@ async fn handle_connection(
                         let report = match fixture {
                             Some(report) => report,
                             None => {
-                                let env = crate::substrate::check::CheckEnv::from_process();
+                                let env = crate::substrate::check::CheckEnv::for_deck(
+                                    registry.deck_kind(),
+                                );
+                                let settings = registry.deck_kind().settings(settings);
                                 crate::substrate::check::run(&settings, &deck, &env).await
                             }
                         };
@@ -12072,6 +12109,7 @@ async fn handle_connection(
             // successor from it.
             let mut resp = AttachResponse::hello(advertised_protocol_version())
                 .with_capabilities()
+                .for_deck(registry.deck_kind())
                 .with_instance_id();
             // PRD #1666 S3: the deck token every inbox address and message id
             // carries.
@@ -12491,9 +12529,10 @@ async fn handle_connection(
         // read is blocking file I/O, so it runs in the same bounded pool as the
         // listing (audit A4), with the same `busy` refusal when that is full.
         AttachRequest::NewAgentOptions {} => {
-            let resp = match crate::new_agent_options::run_new_agent_query(
-                crate::new_agent_options::for_this_daemon,
-            )
+            let deck = registry.deck_kind().clone();
+            let resp = match crate::new_agent_options::run_new_agent_query(move || {
+                crate::new_agent_options::for_this_daemon(&deck)
+            })
             .await
             {
                 Ok(mut options) => {

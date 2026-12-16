@@ -540,9 +540,20 @@ pub struct TuiDeckBuilder {
     keep_startup_hook_install: bool,
     skip_trust_preapproval: bool,
     trusted_projects: Vec<PathBuf>,
+    cluster_daemon: bool,
 }
 
 impl TuiDeckBuilder {
+    /// PRD #2662: start `daemon serve --cluster` at this deck's sockets before
+    /// the TUI, which then attaches to it instead of starting a daemon of its
+    /// own, as a TUI does to a deck installed in a cluster. A `with_env` names
+    /// the directory that stands in for the pod's mounts.
+    #[allow(dead_code)]
+    pub fn with_cluster_daemon(mut self) -> Self {
+        self.cluster_daemon = true;
+        self
+    }
+
     /// Override an environment variable for the spawned binary. Tests
     /// use this when their behaviour-under-test demands a different
     /// value than Decision 20's pinned default (e.g. `NO_COLOR=1`).
@@ -1101,6 +1112,7 @@ impl TuiDeck {
             keep_startup_hook_install: false,
             skip_trust_preapproval: false,
             trusted_projects: Vec::new(),
+            cluster_daemon: false,
         }
     }
 
@@ -1578,6 +1590,9 @@ impl TuiDeck {
             .unwrap_or_else(|| home.clone());
         for (k, v) in &final_env {
             cmd.env(k, v);
+        }
+        if builder.cluster_daemon {
+            start_cluster_daemon(&deck_binary, &launch_dir, &final_env);
         }
 
         let child = pair.slave.spawn_command(cmd).expect("spawn dot-agent-deck");
@@ -3083,6 +3098,42 @@ impl TuiDeck {
             outcome => eprintln!("[tui-harness] sandbox daemon at {socket:?}: {outcome:?}"),
         }
     }
+}
+
+/// [`TuiDeckBuilder::with_cluster_daemon`]: start the daemon the TUI will find
+/// at its attach socket, detached as one the TUI starts is, with its output in
+/// the same log. The deck's teardown stops it by that socket.
+fn start_cluster_daemon(bin: &Path, cwd: &Path, env: &HashMap<String, String>) {
+    let var = |name: &str| PathBuf::from(env.get(name).expect("the harness pins it"));
+    let state = var("DOT_AGENT_DECK_STATE_DIR");
+    std::fs::create_dir_all(&state).expect("create the daemon's state dir");
+    let log = std::fs::File::create(state.join("daemon.log")).expect("create the daemon's log");
+    let mut command = std::process::Command::new(bin);
+    command
+        .args(["daemon", "serve", "--cluster"])
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().expect("share the daemon's log"))
+        .stderr(log);
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().expect("spawn `daemon serve --cluster`");
+    let attach = var("DOT_AGENT_DECK_ATTACH_SOCKET");
+    let deadline = Instant::now() + load_scaled(DAEMON_START_POLL_TIMEOUT);
+    while std::os::unix::net::UnixStream::connect(&attach).is_err() {
+        assert!(
+            Instant::now() < deadline && matches!(child.try_wait(), Ok(None)),
+            "the cluster daemon did not come up; its log:\n{}",
+            std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Reaped when it exits, so the teardown sees it gone.
+    std::thread::spawn(move || child.wait());
 }
 
 /// What [`stop_fixture_daemon`] did.
@@ -12561,7 +12612,22 @@ pub fn spawn_daemon_serve_with_env(
     idle_shutdown_secs: &str,
     extra_env: &[(&str, &str)],
 ) -> DaemonProc {
-    spawn_daemon_serve_inner(initial_schedules_toml, idle_shutdown_secs, extra_env, true)
+    spawn_daemon_serve_inner(
+        initial_schedules_toml,
+        idle_shutdown_secs,
+        extra_env,
+        &[],
+        true,
+    )
+}
+
+/// PRD #2662: [`spawn_daemon_serve_with_env`] for a deck installed in a
+/// cluster, `daemon serve --cluster`. `extra_env` names the directory that
+/// stands in for its pod's mounts.
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn spawn_cluster_daemon_serve(extra_env: &[(&str, &str)]) -> DaemonProc {
+    spawn_daemon_serve_inner(None, "0", extra_env, &["--cluster"], true)
 }
 
 /// PRD #1885: [`spawn_daemon_serve_with_env`] WITHOUT its default
@@ -12574,7 +12640,13 @@ pub fn spawn_daemon_serve_untrusted(
     idle_shutdown_secs: &str,
     extra_env: &[(&str, &str)],
 ) -> DaemonProc {
-    spawn_daemon_serve_inner(initial_schedules_toml, idle_shutdown_secs, extra_env, false)
+    spawn_daemon_serve_inner(
+        initial_schedules_toml,
+        idle_shutdown_secs,
+        extra_env,
+        &[],
+        false,
+    )
 }
 
 /// The `working_dir` of every `[[scheduled_tasks]]` in `toml` that holds a
@@ -12599,6 +12671,7 @@ fn spawn_daemon_serve_inner(
     initial_schedules_toml: Option<&str>,
     idle_shutdown_secs: &str,
     extra_env: &[(&str, &str)],
+    serve_args: &[&str],
     preapprove: bool,
 ) -> DaemonProc {
     let tempdir = race_safe_tempdir();
@@ -12718,7 +12791,7 @@ fn spawn_daemon_serve_inner(
     }
 
     let mut cmd = std::process::Command::new(bin);
-    cmd.arg("daemon").arg("serve");
+    cmd.arg("daemon").arg("serve").args(serve_args);
     cmd.env_clear();
     for (k, v) in &env {
         cmd.env(k, v);

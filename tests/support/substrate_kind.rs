@@ -8,9 +8,14 @@ use std::path::{Path, PathBuf};
 pub struct KindCluster {
     pub kubeconfig: PathBuf,
     pub context: String,
+    #[allow(dead_code)]
     pub control_api: String,
+    #[allow(dead_code)]
     pub router: String,
+    #[allow(dead_code)]
     pub atespace: String,
+    name: String,
+    deck_dir: std::sync::OnceLock<PathBuf>,
     /// The deck's agent image (`scripts/substrate-kind.sh image`).
     pub image: Option<String>,
     /// The env file itself; only the live test reads it back.
@@ -49,6 +54,8 @@ pub fn kind_cluster() -> Option<KindCluster> {
         control_api: get("DAD_SUBSTRATE_KIND_CONTROL_API")?,
         router: get("DAD_SUBSTRATE_KIND_ROUTER")?,
         atespace: get("DAD_SUBSTRATE_KIND_ATESPACE")?,
+        name: get("DAD_SUBSTRATE_KIND_CLUSTER")?,
+        deck_dir: std::sync::OnceLock::new(),
         image: get("DAD_SUBSTRATE_KIND_IMAGE"),
         kubeconfig,
         env_file,
@@ -66,37 +73,64 @@ pub fn read_env(path: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The settings that point a daemon at the cluster and the agent image,
-/// sized within the KinD WorkerPool's per-worker ceiling (2 CPU, 3Gi).
-pub fn settings(cluster: &KindCluster, image: &str) -> Vec<(&'static str, String)> {
+/// The settings that run the agent image, sized within the KinD WorkerPool's
+/// per-worker ceiling (2 CPU, 3Gi). Where Substrate is comes from the deck's
+/// own files ([`KindCluster::deck_dir`]).
+pub fn settings(image: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("control_api", cluster.control_api.clone()),
-        ("router", cluster.router.clone()),
-        (
-            "kubeconfig",
-            cluster.kubeconfig.to_string_lossy().into_owned(),
-        ),
-        ("context", cluster.context.clone()),
-        ("atespace", cluster.atespace.clone()),
         ("image", image.to_string()),
         ("size.cpu", "1".to_string()),
         ("size.memory", "2Gi".to_string()),
     ]
 }
 
+impl KindCluster {
+    /// The files a deck installed in this cluster gets from its pod's mounts,
+    /// written by `scripts/substrate-kind.sh cluster-dir` on first use, so each
+    /// test's tokens and certificate are its own and fresh.
+    pub fn deck_dir(&self) -> &Path {
+        self.deck_dir.get_or_init(|| {
+            let dir = crate::common::harness_temp_root().join("cluster-deck");
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh");
+            let out = std::process::Command::new(script)
+                .arg("cluster-dir")
+                .arg(&dir)
+                .env("DAD_SUBSTRATE_KIND_DIR", self.kubeconfig.parent().unwrap())
+                .env("DAD_SUBSTRATE_KIND_CLUSTER", &self.name)
+                .output()
+                .expect("run scripts/substrate-kind.sh");
+            assert!(
+                out.status.success(),
+                "scripts/substrate-kind.sh cluster-dir: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            dir
+        })
+    }
+
+    /// The variable that points `daemon serve --cluster` at [`Self::deck_dir`].
+    pub fn deck_env(&self) -> (&'static str, &str) {
+        (
+            dot_agent_deck::substrate::cluster_deck::CLUSTER_DIR_ENV,
+            self.deck_dir().to_str().expect("a UTF-8 temp path"),
+        )
+    }
+}
+
 /// The actor's state in the cluster, read the way the daemon reads it:
 /// `Some(state)` while it exists, `None` once it is gone.
 pub async fn actor_state(cluster: &KindCluster, actor: &str) -> Option<i32> {
-    use dot_agent_deck::substrate::{cluster as ate, control, kube};
-    let cfg =
-        kube::load_kubeconfig(&cluster.kubeconfig, Some(&cluster.context)).expect("kubeconfig");
-    let client = kube::KubeClient::connect(&cfg).await.expect("cluster");
-    let ca = ate::serving_ca(&client).await.expect("the serving CA");
-    let token = ate::mint_control_api_token(&client).await.expect("a token");
-    let mut api = control::Control::connect(&cluster.control_api, &ca, &token)
-        .await
-        .expect("the control API");
-    match api.actor_state(&cluster.atespace, actor).await {
+    use dot_agent_deck::substrate::{cluster_deck::ClusterDeck, control};
+    let deck = ClusterDeck::load(cluster.deck_dir()).expect("the cluster deck's files");
+    let install = deck.install();
+    let mut api = control::Control::connect(
+        &install.control_api,
+        &deck.substrate_ca().expect("the CA"),
+        &deck.control_api_token().expect("a token"),
+    )
+    .await
+    .expect("the control API");
+    match api.actor_state(&install.atespace, actor).await {
         Ok((state, _)) => Some(state),
         Err(control::ControlError::NotFound(_)) => None,
         Err(e) => panic!("reading actor {actor}: {e}"),

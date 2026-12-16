@@ -418,10 +418,18 @@ pub fn spawn_daemon_serve_detached_with_exe(state_dir: &Path, exe: &Path) -> std
 /// replaces, which exits by design; inherited, it shuts the successor down
 /// about a second after the old daemon is gone. The test max-lifetime backstop
 /// is still inherited.
-pub fn spawn_restart_successor(state_dir: &Path, exe: &Path) -> std::io::Result<u32> {
+///
+/// PRD #2662: `in_cluster` when this deck is installed in its cluster, whose
+/// successor is started with `--cluster` too, never as a machine deck.
+pub fn spawn_restart_successor(
+    state_dir: &Path,
+    exe: &Path,
+    in_cluster: bool,
+) -> std::io::Result<u32> {
     crate::platform::detach::spawn_daemon_serve_detached_without_env(
         state_dir,
         exe,
+        if in_cluster { &["--cluster"] } else { &[] },
         &[crate::agent_pty::DOT_AGENT_DECK_EXIT_WHEN_ORPHANED],
     )
 }

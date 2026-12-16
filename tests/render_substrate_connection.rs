@@ -84,6 +84,7 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
             SettingSource::Set => "set",
             SettingSource::Default => "default",
             SettingSource::Unset => "unset",
+            SettingSource::Installed => "installed",
         };
         assert!(
             line.split(|c: char| !c.is_ascii_alphanumeric())

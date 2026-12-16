@@ -228,9 +228,10 @@ pub struct AgentOption {
 /// same file whenever it starts, so a cache here would be the one reader that
 /// could go stale. Read with [`DashboardConfig::load_bounded`], so a FIFO or an
 /// oversized file at the config path cannot hold the thread or its memory.
-pub fn for_this_daemon() -> NewAgentOptions {
+pub fn for_this_daemon(deck: &crate::substrate::cluster_deck::DeckKind) -> NewAgentOptions {
     let mut options = compose(&DashboardConfig::load_bounded());
-    (options.substrate, options.substrate_setup) = crate::substrate::placement::offer_or_setup();
+    (options.substrate, options.substrate_setup) =
+        crate::substrate::placement::offer_or_setup(deck);
     options
 }
 

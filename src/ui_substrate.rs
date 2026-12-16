@@ -1231,6 +1231,7 @@ fn source_words(source: SettingSource, required: bool) -> &'static str {
         (SettingSource::Default, _) => "default",
         (SettingSource::Unset, true) => "unset, required",
         (SettingSource::Unset, false) => "unset",
+        (SettingSource::Installed, _) => "installed",
     }
 }
 

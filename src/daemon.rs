@@ -559,6 +559,13 @@ impl Daemon {
         }
     }
 
+    /// PRD #2662: the daemon of a deck of this kind. Called before anything
+    /// holds the registry, which this replaces.
+    pub fn with_deck_kind(mut self, kind: crate::substrate::cluster_deck::DeckKind) -> Self {
+        self.pty_registry = Arc::new(AgentPtyRegistry::for_deck(kind));
+        self
+    }
+
     /// PRD #93 M1.2 fluent override of the idle-shutdown window. Pass
     /// `None` to disable; pass `Some(dur)` to override the env-derived
     /// default. Useful for tests that want a short window without setting
@@ -1458,6 +1465,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // between now and the end of the successor work must still claim its stop
     // before the plan is decided, and a second one must still force-exit. It is
     // aborted once that work is done, below.
+    let deck_in_cluster = pty_registry.deck_kind().is_cluster();
     drop(pty_registry);
 
     // PRD #1487: an accepted `restart-daemon` in `Installed` mode left its
@@ -1500,10 +1508,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             let control = restart_control.clone();
             let spawning = target.clone();
             let successor_state_dir = daemon_state_dir.clone();
+            let in_cluster = deck_in_cluster;
             let outcome = tokio::task::spawn_blocking(move || {
                 let check = control.recheck_successor(&spawning)?;
-                let spawned =
-                    crate::daemon_attach::spawn_restart_successor(&successor_state_dir, &spawning);
+                let spawned = crate::daemon_attach::spawn_restart_successor(
+                    &successor_state_dir,
+                    &spawning,
+                    in_cluster,
+                );
                 Ok::<_, String>((check, spawned))
             })
             .await

@@ -41,14 +41,16 @@ dot-agent-deck substrate set image "$DAD_SUBSTRATE_KIND_IMAGE"
 dot-agent-deck substrate test
 ```
 
-The KinD-backed test, `substrate/check/003` (`tests/e2e_substrate_check.rs`), does the same against an isolated daemon. It runs only when `DAD_SUBSTRATE_KIND_KUBECONFIG` names the cluster's kubeconfig, and prints `SKIP:` otherwise, or fails as unverified when `DOT_AGENT_DECK_REQUIRE_REAL_E2E` is set, as `substrate/kind/001`–`004` do:
+The KinD-backed tests run the daemon as a deck installed in the cluster instead. A deck's pod mounts what the deck reaches the cluster with (`src/substrate/cluster_deck.rs`), and `scripts/substrate-kind.sh cluster-dir <dir>` writes the same files into a directory: where Substrate is, its CA, a control API token, a router certificate and a Kubernetes token with its CA. Each test writes a directory of its own and starts `daemon serve --cluster` with `DOT_AGENT_DECK_E2E_CLUSTER_DIR` naming it. Only an `e2e` build reads that variable; a shipped build reads the pod's fixed path, `/run/dot-agent-deck/cluster`. The tokens last two hours and the certificate a day, so a directory is not kept between runs.
+
+`substrate/check/003` (`tests/e2e_substrate_check.rs`) runs the connection check that way. The KinD tests run only when `DAD_SUBSTRATE_KIND_KUBECONFIG` names the cluster's kubeconfig, and print `SKIP:` otherwise, or fail as unverified when `DOT_AGENT_DECK_REQUIRE_REAL_E2E` is set:
 
 ```sh
 DAD_SUBSTRATE_KIND_KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-2662" \
   cargo test-e2e check_003_substrate_test_passes_every_piece_against_kind
 ```
 
-Two more KinD tests run an agent in an actor, from the image `up` built:
+More KinD tests run an agent in an actor, from the image `up` built:
 
 - `substrate/kind/001` (`tests/e2e_substrate_kind.rs`, lane 1): a shell agent, reached through the router, echoes a typed line, and stopping it deletes its actor. It prints `SKIP:` without the cluster or without `DAD_SUBSTRATE_KIND_IMAGE` in the env file.
 - `substrate/kind/004` (`tests/e2e_substrate_kind.rs`, lane 1, PRD #2662 M5a): credentials and network in a real actor, with no real credential. It needs `secret --dummy` and `stub` first. The daemon it starts carries `DOT_AGENT_DECK_E2E_CREDENTIAL_STUB` (e2e builds only), which gives each credential host's egress rule a cleartext twin on the stub's Service for that host (`api-anthropic-com.dad-stub.svc.cluster.local` and so on), so the stub's log shows what the gateway injected; the test reads it with the cluster's `kubectl`. The same variable sends the agent's project clone to the stub (PRD #2662 M5b): `https://github.com/<path>` becomes `http://github-com.<stub>/<path>`, with git's placeholder header set for that address too, and the stub serves a one-commit repository at `fixture.git` over smart HTTP, only to a request that carries the dummy git credential. After a change to the stub, run `stub` again: it replaces the running one.

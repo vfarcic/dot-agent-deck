@@ -55,7 +55,7 @@ fn skip_kind(why: &str) {
     eprintln!("SKIP: [e2e] {why}");
 }
 
-/// Scenario: point an isolated daemon at the KinD cluster and the deck's agent image with `substrate set`, then start a shell agent with Run in: Substrate. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
+/// Scenario: run a daemon as a deck installed in the KinD cluster, set to the deck's agent image, then start a shell agent with Run in: Substrate. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
 #[spec("substrate/kind/001")]
 #[test]
 fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
@@ -79,11 +79,12 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     let log = DaemonLog::new("kind-001");
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.push(cluster.deck_env());
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"));
-    let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+    let daemon = common::spawn_cluster_daemon_serve(&env);
     let events = daemon.subscribe_events();
     let cwd = daemon.home.clone();
-    for (key, value) in settings(&cluster, &image) {
+    for (key, value) in settings(&image) {
         let set = daemon.run_deck_cli(&cwd, &["substrate", "set", key, &value]);
         assert!(set.status.success(), "set {key}: {}", text(&set));
     }
@@ -238,12 +239,13 @@ fn kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes() {
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.extend([
+        cluster.deck_env(),
         ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"),
         ("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500"),
         ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
     ]);
-    let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
-    for (key, value) in settings(&cluster, &image) {
+    let daemon = common::spawn_cluster_daemon_serve(&env);
+    for (key, value) in settings(&image) {
         let set = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, &value]);
         assert!(set.status.success(), "set {key}: {}", text(&set));
     }
@@ -423,9 +425,11 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
     for (key, value) in log.env() {
         builder = builder.with_env(key, value);
     }
+    let (dir, at) = cluster.deck_env();
+    builder = builder.with_env(dir, at).with_cluster_daemon();
     let deck = builder.launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
-    for (key, value) in settings(&cluster, &image) {
+    for (key, value) in settings(&image) {
         let set = deck.run_deck_cli(deck.workdir(), &["substrate", "set", key, &value]);
         assert!(set.status.success(), "set {key}: {}", text(&set));
     }
@@ -688,14 +692,15 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
     let log = DaemonLog::new("kind-004");
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.push(cluster.deck_env());
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"));
     env.push((
         dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV,
         stub.as_str(),
     ));
-    let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+    let daemon = common::spawn_cluster_daemon_serve(&env);
     let cwd = daemon.home.clone();
-    let mut set: Vec<(&str, String)> = settings(&cluster, &image);
+    let mut set: Vec<(&str, String)> = settings(&image);
     set.extend([
         ("anthropic_key_secret", format!("{secret}/anthropic")),
         ("openai_key_secret", format!("{secret}/openai")),
@@ -1064,14 +1069,15 @@ fn kind_005_claude_code_signs_in_with_a_subscription_token() {
     let log = DaemonLog::new("kind-005");
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.push(cluster.deck_env());
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600"));
     env.push((
         dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV,
         stub.as_str(),
     ));
-    let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+    let daemon = common::spawn_cluster_daemon_serve(&env);
     let cwd = daemon.home.clone();
-    let mut set: Vec<(&str, String)> = settings(&cluster, &image);
+    let mut set: Vec<(&str, String)> = settings(&image);
     set.extend([
         ("anthropic_key_secret", format!("{secret}/anthropic")),
         ("claude_token_secret", format!("{secret}/claude-token")),

@@ -64,7 +64,7 @@ pub const NOT_ON_THIS_PLATFORM: &str = "this deck's daemon cannot run agents in 
 
 /// Whether the deck can offer "Run in: Substrate" now. Blocking: it reads the
 /// settings file, so the dispatch runs it on the new-agent query pool.
-pub fn offer() -> Option<SubstrateOffer> {
+pub fn offer(deck: &super::cluster_deck::DeckKind) -> Option<SubstrateOffer> {
     if !cfg!(unix) {
         return None;
     }
@@ -78,21 +78,23 @@ pub fn offer() -> Option<SubstrateOffer> {
             default_runs_in: Some(super::settings::default_runs_in(&settings)),
         });
     }
-    offer_for(&loaded.ok()?)
+    offer_for(&deck.settings(loaded.ok()?))
 }
 
 /// PRD #2662 M5c: the deck's offer and, when it cannot offer Substrate on a
 /// daemon that can run Substrate agents, why ([`SetupState`]). Exactly one is
 /// `Some` on Unix; both are `None` elsewhere. Blocking, like [`offer`].
-pub fn offer_or_setup() -> (Option<SubstrateOffer>, Option<SetupState>) {
+pub fn offer_or_setup(
+    deck: &super::cluster_deck::DeckKind,
+) -> (Option<SubstrateOffer>, Option<SetupState>) {
     if !cfg!(unix) {
         return (None, None);
     }
-    match offer() {
+    match offer(deck) {
         Some(offer) => (Some(offer), None),
         None => {
             let state = match super::settings::load_from(&super::settings::settings_path()) {
-                Ok(settings) => setup_state(&settings),
+                Ok(settings) => setup_state(&deck.settings(settings)),
                 // A file the daemon cannot read: the guide still opens, and
                 // the settings form names the problem.
                 Err(why) => Some(SetupState::Incomplete { missing: vec![why] }),

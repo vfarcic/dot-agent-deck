@@ -7,6 +7,7 @@
 # Usage: scripts/substrate-kind.sh up|down [--purge]|status|env|claim|atespace <name>
 #                                   |image|workerpool|secret [--dummy]
 #                                   |secret-delete [--dummy]|stub|stub-delete
+#                                   |cluster-dir <dir>
 #
 #   up        create the cluster (unless this script created it already),
 #             install Substrate with its own installer, build the gVisor worker
@@ -50,6 +51,18 @@
 #             (api-anthropic-com, api-openai-com, github-com, api-github-com),
 #             run from the agent image; its DNS suffix goes in the env file
 #             (DAD_SUBSTRATE_KIND_STUB). stub-delete removes it
+#   cluster-dir <dir>
+#             write into <dir> the files a deck installed in the cluster gets
+#             from its pod's mounts (src/substrate/cluster_deck.rs): where
+#             Substrate is, Substrate's CA, a control API token, a router
+#             certificate, and a Kubernetes token with its CA. A daemon of an
+#             e2e build started with `--cluster` reads them from there
+#             (DOT_AGENT_DECK_E2E_CLUSTER_DIR), so the KinD tests run cluster
+#             mode outside a pod, each with a directory of its own. The
+#             tokens last two hours and the certificate a day. They stand for
+#             this development cluster's ate-client and atenet-client service
+#             accounts; ate-client is also let read the credential provider's
+#             policy
 #   secret-delete [--dummy]
 #             delete that Secret (with --dummy, the dummy one), the atespace's grant and the namespace
 #             again — only what secret created, and the grant only while
@@ -832,6 +845,105 @@ delete_owned_secret() {
   rm -f "${body}"
 }
 
+# Let the ate-client service account read the one ConfigMap a cluster deck's
+# readiness check reads, as the deck's chart lets the deck's own account.
+grant_policy_read() {
+  kc apply -f - >/dev/null <<EOF_RBAC
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dad-deck-policy-read
+  namespace: ate-system
+  labels: {${OWNER_LABEL}: ${OWNER_VALUE}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames: [${POLICY_CONFIGMAP}]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dad-deck-policy-read
+  namespace: ate-system
+  labels: {${OWNER_LABEL}: ${OWNER_VALUE}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dad-deck-policy-read}
+subjects:
+- {kind: ServiceAccount, name: ate-client, namespace: ate-system}
+EOF_RBAC
+}
+
+new_uuid() { cat /proc/sys/kernel/random/uuid; }
+
+# A router certificate from Substrate's podidentity signer for the
+# atenet-client service account, written to $1 as a podCertificate volume
+# writes one: the private key, then the chain. The request names a pod that
+# does not exist, which the development cluster's admin may ask for; a deck's
+# pod gets its own certificate from the kubelet and asks for nothing.
+write_router_identity() {
+  local out="$1" name="dad-cluster-dir-$$-${RANDOM}" csr chain="" condition try
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${out}" 2>/dev/null
+  csr="$(openssl req -new -key "${out}" -subj / -outform DER | base64 | tr -d '\n')"
+  kc create -f - >/dev/null <<EOF_PCR
+apiVersion: certificates.k8s.io/v1
+kind: PodCertificateRequest
+metadata:
+  name: ${name}
+  namespace: ate-system
+  labels: {${OWNER_LABEL}: ${OWNER_VALUE}}
+spec:
+  signerName: podidentity.podcert.ate.dev/identity
+  podName: ${name}
+  podUID: $(new_uuid)
+  serviceAccountName: atenet-client
+  serviceAccountUID: $(new_uuid)
+  nodeName: ${name}
+  nodeUID: $(new_uuid)
+  maxExpirationSeconds: 86400
+  stubPKCS10Request: ${csr}
+EOF_PCR
+  for try in $(seq 1 60); do
+    chain="$(kc -n ate-system get podcertificaterequest "${name}" -o 'jsonpath={.status.certificateChain}')" || chain=""
+    [[ -n "${chain}" ]] && break
+    sleep 0.5
+  done
+  condition="$(kc -n ate-system get podcertificaterequest "${name}" -o 'jsonpath={.status.conditions[*].type}' 2>/dev/null || true)"
+  kc -n ate-system delete podcertificaterequest "${name}" --wait=false >/dev/null || true
+  [[ -n "${chain}" ]] || die "Substrate's signer issued no router certificate within 30s (conditions: ${condition:-none})"
+  printf '%s\n' "${chain}" >>"${out}"
+}
+
+cmd_cluster_dir() {
+  local out="$1" server tmp
+  require_owned_cluster "read credentials from"
+  command -v openssl >/dev/null 2>&1 || die "openssl is required and not on PATH"
+  [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"
+  mkdir -p "${out}"
+  chmod 700 "${out}"
+  tmp="$(mktemp -d "${out}/.new-XXXXXX")"
+  umask 077
+  grant_policy_read
+  server="$(kc config view --minify -o 'jsonpath={.clusters[0].cluster.server}')"
+  cat >"${tmp}/install.toml" <<EOF_INSTALL
+control_api = "$(sed -n 's/^DAD_SUBSTRATE_KIND_CONTROL_API=//p' "${ENV_FILE}")"
+router = "$(sed -n 's/^DAD_SUBSTRATE_KIND_ROUTER=//p' "${ENV_FILE}")"
+atespace = "$(sed -n 's/^DAD_SUBSTRATE_KIND_ATESPACE=//p' "${ENV_FILE}")"
+kubernetes_api = "${server}"
+EOF_INSTALL
+  kc get clustertrustbundles -l podcert.ate.dev/canarying=live \
+    -o 'jsonpath={range .items[?(@.spec.signerName=="servicedns.podcert.ate.dev/identity")]}{.spec.trustBundle}{"\n"}{end}' \
+    >"${tmp}/substrate-ca.crt"
+  [[ -s "${tmp}/substrate-ca.crt" ]] || die "the cluster publishes no CA for Substrate's serving certificates"
+  kc -n ate-system create token ate-client --audience=api.ate-system.svc --duration=2h >"${tmp}/control-api-token"
+  kc -n ate-system create token ate-client --duration=2h >"${tmp}/kubernetes-token"
+  kc config view --minify --raw -o 'jsonpath={.clusters[0].cluster.certificate-authority-data}' |
+    base64 -d >"${tmp}/kubernetes-ca.crt"
+  write_router_identity "${tmp}/router-identity.pem"
+  mv -f "${tmp}"/* "${out}/"
+  rmdir "${tmp}"
+  log "wrote a cluster deck's files to ${out}"
+}
+
 # Delete namespace $1 when this script created it and nothing else is in it;
 # otherwise say what keeps it.
 delete_owned_namespace() {
@@ -1146,7 +1258,11 @@ case "${1:-}" in
     if [[ "$1" == secret ]]; then cmd_secret; else cmd_secret_delete; fi
     ;;
   stub) cmd_stub ;;
+  cluster-dir)
+    [[ -n "${2:-}" ]] || die "usage: $0 cluster-dir <dir>"
+    cmd_cluster_dir "$2"
+    ;;
   stub-delete) cmd_stub_delete ;;
   -h | --help | help) sed -n '2,/^# docs\/develop/p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete" ;;
+  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete|cluster-dir <dir>" ;;
 esac

@@ -54,6 +54,7 @@ use tokio::sync::Semaphore;
 use serde::{Deserialize, Serialize};
 
 use super::cluster::{self, IdentityError, NotDeleted};
+use super::cluster_deck::ClusterDeck;
 use super::control::{Control, ControlError};
 use super::kube::{self, KubeClient, KubeError};
 use super::router::{self, RouterProbe};
@@ -899,6 +900,10 @@ async fn read_grant(kube: &KubeClient, atespace: &str) -> GrantFinding {
 pub struct CheckEnv {
     pub home: Option<PathBuf>,
     pub kubeconfig_env: Option<String>,
+    /// On a deck installed in its cluster, the installation: what the check
+    /// and the agents' actors reach the cluster with, in place of a
+    /// kubeconfig.
+    pub cluster: Option<Arc<ClusterDeck>>,
 }
 
 impl CheckEnv {
@@ -909,6 +914,15 @@ impl CheckEnv {
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from),
             kubeconfig_env: std::env::var("KUBECONFIG").ok(),
+            cluster: None,
+        }
+    }
+
+    /// The environment of the daemon of a deck of this kind.
+    pub fn for_deck(kind: &super::cluster_deck::DeckKind) -> Self {
+        Self {
+            cluster: kind.cluster().cloned(),
+            ..Self::from_process()
         }
     }
 }
@@ -954,7 +968,7 @@ async fn run_within(
     {
         return;
     }
-    out_of_time(budget, pieces);
+    out_of_time(budget, env.cluster.is_some(), pieces);
     if let Some(name) = outstanding.name() {
         note_unconfirmed_delete(pieces, &name);
     }
@@ -988,8 +1002,9 @@ pub fn note_unconfirmed_delete(pieces: &mut [CheckPiece], name: &str) {
     );
 }
 
-/// `pieces` completed after the check ran out of `budget`.
-pub fn out_of_time(budget: Duration, pieces: &mut Vec<CheckPiece>) {
+/// `pieces` completed after the check ran out of `budget`; `installed` on a
+/// deck in its cluster, whose check reads no kubeconfig.
+pub fn out_of_time(budget: Duration, installed: bool, pieces: &mut Vec<CheckPiece>) {
     use PieceId::*;
     let mut first = true;
     for id in [
@@ -1000,7 +1015,7 @@ pub fn out_of_time(budget: Duration, pieces: &mut Vec<CheckPiece>) {
         RouterIdentity,
         Router,
     ] {
-        if pieces.iter().any(|p| p.id == id) {
+        if pieces.iter().any(|p| p.id == id) || (installed && matches!(id, Kubeconfig | Cluster)) {
             continue;
         }
         pieces.push(if first {
@@ -1093,6 +1108,9 @@ async fn run_connection(
     pieces: &mut Vec<CheckPiece>,
 ) {
     use PieceId::*;
+    if let Some(deck) = &env.cluster {
+        return run_installed(r, deck, grant, pieces).await;
+    }
     // Kubeconfig.
     let paths = kube::kubeconfig_paths(
         r.kubeconfig.as_deref(),
@@ -1230,6 +1248,102 @@ async fn run_connection(
     }
 }
 
+/// The connection pieces of a deck installed in its cluster, which reads the
+/// CA, its control API token and its router identity from the files the pod
+/// mounts. The Kubernetes API is asked only for the credential provider's
+/// grant, so its not answering fails none of them.
+async fn run_installed(
+    r: &Resolved,
+    deck: &Arc<ClusterDeck>,
+    grant: &std::sync::Mutex<GrantFinding>,
+    pieces: &mut Vec<CheckPiece>,
+) {
+    use PieceId::*;
+    let found = match deck.kubernetes().await {
+        Ok(kube) => read_grant(&kube, &r.atespace).await,
+        Err(why) => GrantFinding::Unreadable(format!(
+            "{}/{NAMESPACE_POLICY} could not be read: {why}",
+            cluster::SYSTEM_NAMESPACE
+        )),
+    };
+    *grant.lock().unwrap_or_else(|e| e.into_inner()) = found;
+    let files = {
+        let deck = Arc::clone(deck);
+        off_runtime(move || {
+            (
+                deck.substrate_ca(),
+                deck.control_api_token(),
+                deck.router_identity(),
+            )
+        })
+        .await
+        .unwrap_or_else(|stalled| {
+            let why = stalled.reason("the deck's mounted files");
+            (Err(why.clone()), Err(why.clone()), Err(why))
+        })
+    };
+    let (ca, token, identity) = files;
+    match (&ca, &token) {
+        (Ok(ca), Ok(token)) => {
+            let principal = token_subject(token).unwrap_or_else(|| "the deck's token".into());
+            let address = &deck.install().control_api;
+            control_answers(r, address, ca, token, &principal, false, pieces).await;
+        }
+        (Err(why), _) | (_, Err(why)) => {
+            pieces.push(CheckPiece::fail(
+                ControlApi,
+                format!("{why}."),
+                MOUNT_REMEDY,
+            ));
+            skip_rest(
+                pieces,
+                &[Atespace],
+                "Not checked: the control API is not reachable.",
+            );
+        }
+    }
+    pieces.push(match &identity {
+        Ok(_) => CheckPiece::pass(
+            RouterIdentity,
+            "The deck has its router certificate.".to_string(),
+        ),
+        Err(why) => CheckPiece::fail(RouterIdentity, format!("{why}."), MOUNT_REMEDY),
+    });
+    pieces.push(match (&identity, &ca, &r.router) {
+        (_, _, None) => CheckPiece::skipped(Router, "Not checked: router is not set."),
+        (Err(_), _, _) => CheckPiece::skipped(Router, "Not checked: there is no router identity."),
+        (_, Err(_), _) => CheckPiece::skipped(
+            Router,
+            "Not checked: the cluster's CA for Substrate could not be read.",
+        ),
+        (Ok(id), Ok(ca), Some(address)) => match router::tls_config(ca, Some(id)) {
+            Ok(config) => router_piece(
+                address,
+                &router::probe(address, &cluster::router_server_name(), config, &r.atespace).await,
+            ),
+            Err(m) => router_piece(address, &RouterProbe::Tls(m)),
+        },
+    });
+}
+
+/// Who the service account token `token` says it is (its `sub`), for the
+/// report's sentences only: nothing is decided from it, and the token itself
+/// is not repeated. `None` for a token that says nothing readable.
+fn token_subject(token: &str) -> Option<String> {
+    let claims = token.split('.').nth(1)?;
+    let claims = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        claims.as_bytes(),
+    )
+    .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+    let subject = kube::clean(claims["sub"].as_str()?, 200);
+    (!subject.is_empty()).then_some(subject)
+}
+
+/// What to do about a file the pod should have mounted.
+const MOUNT_REMEDY: &str = "The deck's pod mounts this file: check the pod's volumes and its events (kubectl describe pod), then test again.";
+
 async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut Vec<CheckPiece>) {
     use PieceId::*;
     let Some(address) = &r.control_api else {
@@ -1296,7 +1410,31 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
             }
         },
     };
-    let mut control = match Control::connect(address, ca, &token).await {
+    control_answers(
+        r,
+        address,
+        ca,
+        &token,
+        &principal,
+        r.token_file.is_none(),
+        pieces,
+    )
+    .await;
+}
+
+/// The control API's and the atespace's pieces, from what the control API at
+/// `address` answers to `token`. `minted` when the check minted it.
+async fn control_answers(
+    r: &Resolved,
+    address: &str,
+    ca: &[u8],
+    token: &str,
+    principal: &str,
+    minted: bool,
+    pieces: &mut Vec<CheckPiece>,
+) {
+    use PieceId::*;
+    let mut control = match Control::connect(address, ca, token).await {
         Ok(c) => c,
         Err(e) => {
             pieces.push(control_failure(&e, address));
@@ -1308,7 +1446,7 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
         }
     };
     let atespace = control.get_atespace(&r.atespace).await;
-    let (piece, skipped) = control_verdict(&atespace, address, &principal, r.token_file.is_none());
+    let (piece, skipped) = control_verdict(&atespace, address, principal, minted);
     pieces.push(piece);
     if let Some(skipped) = skipped {
         pieces.push(skipped);
@@ -1324,7 +1462,7 @@ async fn control_pieces(r: &Resolved, kube: &KubeClient, ca: &[u8], pieces: &mut
             },
         },
     };
-    pieces.push(atespace_piece(&r.atespace, &principal, &finding));
+    pieces.push(atespace_piece(&r.atespace, principal, &finding));
 }
 
 #[cfg(test)]
@@ -1363,6 +1501,7 @@ mod tests {
         CheckEnv {
             home: None,
             kubeconfig_env,
+            cluster: None,
         }
     }
 
@@ -1573,7 +1712,7 @@ mod tests {
             CheckPiece::pass(PieceId::ControlApi, "ok"),
             CheckPiece::pass(PieceId::Atespace, "ok"),
         ];
-        out_of_time(CHECK_BUDGET, &mut pieces);
+        out_of_time(CHECK_BUDGET, false, &mut pieces);
         note_unconfirmed_delete(&mut pieces, "dot-agent-deck-0123456789abcdef");
         let piece = pieces
             .iter()
@@ -1617,7 +1756,7 @@ mod tests {
             CheckPiece::pass(PieceId::Atespace, "ok"),
             identity_piece(Duration::from_millis(40), Some(&left)),
         ];
-        out_of_time(CHECK_BUDGET, &mut pieces);
+        out_of_time(CHECK_BUDGET, false, &mut pieces);
         note_unconfirmed_delete(&mut pieces, name);
         let piece = pieces
             .iter()

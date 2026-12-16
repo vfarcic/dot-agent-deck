@@ -803,7 +803,12 @@ enum DaemonCmd {
     /// internally by lazy-spawn-on-attach (PRD #76, M4.3) and by callers
     /// that want a long-lived daemon to outlive the spawning shell. Not
     /// part of the everyday user surface.
-    Serve,
+    Serve {
+        /// Run as a deck installed in a cluster that runs Agent Substrate:
+        /// what its pod runs, reading the files the pod mounts.
+        #[arg(long, hide = true)]
+        cluster: bool,
+    },
     /// Print the binary's attach-protocol version as JSON. Used by the
     /// laptop-side `connect` flow (PRD #76 M2.21) to detect wire-format skew
     /// across an ssh hop without spawning the remote daemon: the protocol
@@ -3776,7 +3781,17 @@ fn main() -> ExitCode {
             }
         },
         Some(Commands::Daemon { cmd }) => match cmd {
-            DaemonCmd::Serve => {
+            DaemonCmd::Serve { cluster } => {
+                // PRD #2662: before any other work, so a cluster deck missing a
+                // file says so at once and starts nothing.
+                let deck_kind =
+                    match dot_agent_deck::substrate::cluster_deck::DeckKind::at_start(cluster) {
+                        Ok(kind) => kind,
+                        Err(why) => {
+                            eprintln!("Daemon error: {why}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
                 // PRD #170 M1.2: capture the login-shell PATH and apply it to
                 // the daemon's OWN environment HERE — in the synchronous `main`
                 // dispatch, BEFORE `run_daemon_serve_cli` builds its tokio
@@ -3856,7 +3871,7 @@ fn main() -> ExitCode {
                     elapsed_ms = pre_bind_started.elapsed().as_millis() as u64,
                     "daemon serve: pre-bind work done, starting the server"
                 );
-                run_daemon_serve_cli(hook_binaries)
+                run_daemon_serve_cli(hook_binaries, deck_kind)
             }
             DaemonCmd::Hello => run_daemon_hello_cli(),
             DaemonCmd::Stop { force } => run_daemon_stop_cli(force),
@@ -6188,6 +6203,7 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
 #[tokio::main]
 async fn run_daemon_serve_cli(
     hook_binaries: dot_agent_deck::hook_binary::HookBinaryState,
+    deck_kind: dot_agent_deck::substrate::cluster_deck::DeckKind,
 ) -> ExitCode {
     // NOTE: logging is initialized by the `DaemonCmd::Serve` dispatch arm in
     // `main`, before the login-shell PATH capture and before this runtime is
@@ -6254,6 +6270,7 @@ async fn run_daemon_serve_cli(
     dot_agent_deck::opencode_manage::note_own_executable();
     let refresh_state = state.clone();
     let daemon = Daemon::with_attach(state, attach_path.clone())
+        .with_deck_kind(deck_kind)
         .with_restart_control(restart_control.clone());
     // Issue #1637: re-read the agents' hook configs periodically, so a notice
     // about an older copy the hooks are still set up to call stays, and one

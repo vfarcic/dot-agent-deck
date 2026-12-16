@@ -10,13 +10,13 @@
  * name).
  *
  * The words — each setting's description, the source words `set` / `default` /
- * `unset`, the check's piece labels, marks and verdict, and the sentence for a
+ * `unset` / `installed`, the check's piece labels, marks and verdict, and the sentence for a
  * daemon that predates the settings — all come from the daemon or the Rust
  * bridge, so the TUI, the CLI and this app say the same thing.
  */
 
 /** Where the value a deck uses for a setting came from. */
-export type SubstrateSource = "set" | "default" | "unset";
+export type SubstrateSource = "set" | "default" | "unset" | "installed";
 
 /**
  * PRD #2662 M5c — the step of the **Set up Substrate…** guide that asks for a
@@ -153,7 +153,7 @@ export function substrateDeckChoices(fleet: readonly { id?: string; label: strin
   return [choices[selected], ...choices.slice(0, selected), ...choices.slice(selected + 1)];
 }
 
-const SOURCES: readonly SubstrateSource[] = ["set", "default", "unset"];
+const SOURCES: readonly SubstrateSource[] = ["set", "default", "unset", "installed"];
 const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info"];
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

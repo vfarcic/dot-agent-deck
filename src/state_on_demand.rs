@@ -2235,8 +2235,8 @@ mod tests {
 
     /// PRD #2662 M3: an instance of a role whose `runs_in` is Substrate, which
     /// the deck cannot start there, is refused, naming `runs_in`, and no agent
-    /// starts on this machine instead. The refusal used is the one that reads
-    /// no Substrate settings: a variable the role may not pass on.
+    /// starts on this machine instead. Which refusal comes first depends on
+    /// whether the machine has Substrate settings; either will do.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_instance_substrate_cannot_place_is_refused_and_not_started_here() {
@@ -2272,8 +2272,7 @@ mod tests {
         let refused = refused.expect_err("the instance is refused");
         assert!(
             refused.contains("failed to start `reviewer-1`")
-                && refused.contains("runs_in = \"substrate\"")
-                && refused.contains("GITHUB_TOKEN"),
+                && refused.contains("runs_in = \"substrate\""),
             "{refused}"
         );
         assert!(live.is_empty(), "nothing started here: {live:?}");

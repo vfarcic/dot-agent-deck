@@ -21421,8 +21421,8 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/003 — `substrate test` passes every piece against the KinD Substrate cluster.
 - **Layer:** L2 CLI against a real daemon, lane 1 (`tests/e2e_substrate_check.rs`); needs the cluster from `scripts/substrate-kind.sh up`, named by `DAD_SUBSTRATE_KIND_KUBECONFIG`, and prints `SKIP:` and returns without it (so CI, which has no cluster, passes it without running it).
 - **Agent:** none.
-- **Asserts:** against an isolated daemon, `substrate show` reports the unset required settings; `substrate set` stores the cluster's control API and router addresses, kubeconfig, context, the KinD atespace and an image; `substrate test --json` exits 0 with every piece `pass` (and `router_scope`, `snapshots` and, with no credential Secret named, `credentials` `info`), the control API authenticating as the minted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
-- **Does not assert:** a cluster other than KinD, an exec-plugin kubeconfig, a token file, starting any actor (M2), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
+- **Asserts:** against the daemon of a deck installed in the cluster (`daemon serve --cluster`, with the files `scripts/substrate-kind.sh cluster-dir` writes), `substrate show` gives the control API, the router and the atespace as installed and a set of one is refused; with an image set, `substrate test --json` exits 0 with every piece `pass` (and `router_scope`, `snapshots` and, with no credential Secret named, `credentials` `info`) and no kubeconfig or cluster piece, the control API authenticating as the mounted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
+- **Does not assert:** a cluster other than KinD, a real pod's mounts and their rotation, starting any actor (`substrate/kind/001`), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
 - **Platform coverage:** linux (a developer's machine with the KinD cluster).
 
 ##### substrate/check/004 — An agent's pane cannot test, change or read the deck's Substrate connection.
@@ -21445,6 +21445,15 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** with no credential Secret named the Credentials line is a note saying so; with the Anthropic key and the git token named it names each setting, its Secret's place and the agents it serves, and no setting that is unset; a namespace policy granting the atespace their namespace passes, one granting it nothing fails naming the namespace and the ConfigMap with the restart, and an unread policy or a check that never reached the cluster is a note saying the deck cannot tell; the namespace policy's YAML is read for the atespace's `allowedNamespaces`, and an unparsable one is refused; the snapshot note is information pointing at `dot-agent-deck docs substrate-credentials`; a report holding a piece id this build does not know decodes, the piece read as `unknown` and ordered after the known ones, with the rest intact.
 - **Does not assert:** a real cluster's namespace policy (`substrate/check/003` runs with no Secret named), or a client's rendering (each client shows the piece's label and the daemon's sentence, as for every piece).
 - **Platform coverage:** mac+linux.
+
+#### substrate/deck
+
+##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** `daemon serve --cluster` with a directory holding only the install file exits without success, prints the path of the first missing file and that the deck was not started, and leaves no attach socket, so it never serves as a machine deck instead.
+- **Does not assert:** each file in turn (`cluster_deck`'s unit tests do), or the fixed path of a shipped build (`tests/cluster_deck.rs`).
+- **Platform coverage:** linux, mac.
 
 #### substrate/stream
 
@@ -22162,7 +22171,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.
 - **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the KinD cluster (`DAD_SUBSTRATE_KIND_KUBECONFIG`) or its agent image, as in CI.
 - **Agent:** shell, in an actor from the deck's agent image on the KinD cluster `scripts/substrate-kind.sh up` creates.
-- **Asserts:** a daemon with complete settings offers Substrate; a start with Run in: Substrate creates the template and actor, the agent's first line and a typed line come back through the router, a status hook the agent sends with the image's `dot-agent-deck hook` passes the hook client's peer check against the host's socket inside the gVisor sandbox and is relayed into the daemon, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
+- **Asserts:** the daemon of a deck installed in the cluster offers Substrate; a start with Run in: Substrate creates the template and actor, the agent's first line and a typed line come back through the router, a status hook the agent sends with the image's `dot-agent-deck hook` passes the hook client's peer check against the host's socket inside the gVisor sandbox and is relayed into the daemon, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
 - **Does not assert:** a real agent or the Anthropic key's route (`substrate/live/001`), either client's form (`substrate/pane/001`), reconnecting across a cut (`substrate/host/003`), or a cluster other than KinD.
 - **Platform coverage:** linux (Docker Engine; the script refuses Docker Desktop).
 

@@ -1062,6 +1062,7 @@ mod tests {
         let env = super::super::check::CheckEnv {
             home: Some(dir.path().to_path_buf()),
             kubeconfig_env: Some(fallback.display().to_string()),
+            cluster: None,
         };
         let pair = |kubeconfig: Option<&str>, context: &str| {
             cluster_pair_in_effect(

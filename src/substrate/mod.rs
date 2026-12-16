@@ -24,6 +24,7 @@ pub mod ateapi_v1;
 pub mod check;
 pub mod cli;
 pub mod cluster;
+pub mod cluster_deck;
 pub mod control;
 pub mod credentials;
 pub mod deck_network;
