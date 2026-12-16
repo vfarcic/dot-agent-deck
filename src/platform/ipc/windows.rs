@@ -370,6 +370,10 @@ fn create_secured_instance(name: &std::ffi::OsStr, first: bool) -> io::Result<Na
             .create_with_security_attributes_raw(name, (&raw mut attrs).cast::<std::ffi::c_void>())
     };
     drop(descriptor);
+    #[cfg(test)]
+    if created.is_ok() {
+        *instances_created().entry(name.to_owned()).or_default() += 1;
+    }
 
     created.map_err(|err| {
         if first && err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
@@ -385,6 +389,17 @@ fn create_secured_instance(name: &std::ffi::OsStr, first: bool) -> io::Result<Na
             err
         }
     })
+}
+
+/// Test seam: how many instances of each pipe [`create_secured_instance`] has
+/// created in this process, so a test can tell that a listener has put the
+/// next one in place.
+#[cfg(test)]
+fn instances_created()
+-> std::sync::MutexGuard<'static, std::collections::BTreeMap<std::ffi::OsString, u32>> {
+    static CREATED: Mutex<std::collections::BTreeMap<std::ffi::OsString, u32>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    CREATED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Run the client-side owner-SID check on a freshly-opened pipe handle, turning a
@@ -921,11 +936,21 @@ mod tests {
         }
     }
 
+    /// How many instances of `pipe` the deck has created in this process.
+    fn created(pipe: &Path) -> u32 {
+        instances_created()
+            .get(pipe.as_os_str())
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// PRD #164: with the daemon running, its user opens each of its three
     /// pipes and an ordinary second account is refused on every one: by the
     /// deck's own client, for reading, writing and permissions taken alone,
     /// and as another server of the same pipe. Both the instance the daemon
-    /// created first and the one that replaces it after a client are tried.
+    /// created first and the one that replaces it after a client are tried:
+    /// the second round starts once the daemon has created that replacement,
+    /// by when the first instance is the client's and no longer listening.
     #[test]
     fn another_user_cannot_open_a_running_daemons_pipes_second_account() {
         let Some(other) = crate::platform::second_account::SecondAccount::create() else {
@@ -993,7 +1018,8 @@ mod tests {
             // The second account waits for the pipe, so the instance it is
             // refused on is the one the daemon created at startup.
             other.run(|| wait_until_served(pipe, &serving));
-            for instance in ["first", "replacement"] {
+            for (instance, number) in [("first", 1), ("replacement", 2)] {
+                assert_eq!(created(pipe), number, "{name} pipe, {instance} instance");
                 let what = |action: &str| {
                     format!("second account, {name} pipe, {instance} instance, {action}")
                 };
@@ -1011,12 +1037,26 @@ mod tests {
                         create_instance(pipe, false).map(drop)
                     }),
                 );
+                assert_eq!(
+                    created(pipe),
+                    number,
+                    "{name} pipe: the {instance} instance was still the one listening"
+                );
                 // The daemon's own user opens it, which makes the daemon
                 // replace the instance.
                 IpcClient::connect(pipe).unwrap_or_else(|err| {
                     panic!("the daemon's own user, {name} pipe, {instance} instance: {err}")
                 });
                 eprintln!("the daemon's own user, {name} pipe, {instance} instance: opened");
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while created(pipe) == number {
+                    assert!(!serving.is_finished(), "the daemon stopped");
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{name} pipe: the {instance} instance was not replaced"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             create_instance(pipe, false)
                 .map(drop)
