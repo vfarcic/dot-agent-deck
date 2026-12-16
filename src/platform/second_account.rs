@@ -5,6 +5,12 @@
 //! runner, a machine thrown away after the job, and only where `ci.yml` asks
 //! for it. Anywhere else [`SecondAccount::create`] answers `None` and the test
 //! prints that it was skipped.
+//!
+//! That guard reads environment variables anyone can set. It keeps the tests
+//! from creating an account on a developer's machine by accident; it is not a
+//! security boundary. The account's password goes to `net.exe` on its command
+//! line, where other processes can read it. That is accepted: the account
+//! exists for the length of one test, on a machine nobody else uses.
 
 use std::process::Command;
 
