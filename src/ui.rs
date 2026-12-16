@@ -50880,7 +50880,7 @@ mod tests {
     }
 
     /// Scenario: the New agent form is open on a deck installed in a cluster, before the deck has said what an agent would not get of the project. When the note arrives, long or short, the form, its fields, chips and buttons stay where they were, and the whole note is readable at 80 columns. On a deck on a machine the form has no space for a note.
-    #[spec::spec("substrate/work/007")]
+    #[spec("substrate/work/007")]
     #[test]
     fn work_007_a_late_project_note_does_not_move_the_new_agent_form() {
         let open = || {

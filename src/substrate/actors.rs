@@ -986,6 +986,7 @@ impl LinkTransport for SubstrateTransport {
 
 #[cfg(test)]
 mod tests {
+    use spec::spec;
     use std::time::Instant;
 
     use super::super::cluster_deck::fixture;
@@ -1805,7 +1806,7 @@ mod tests {
     }
 
     /// Scenario: The router's certificate authority and the deck's router certificate are replaced in the deck's mounted files while the deck runs. The next dial presents the new certificate; one the router refused as expired, and a router the old authority did not sign, are each reached on the first dial after the files are replaced.
-    #[spec::spec("substrate/host/018")]
+    #[spec("substrate/host/018")]
     #[tokio::test]
     async fn host_018_a_rotated_router_certificate_or_ca_is_used_by_the_next_dial() {
         let dir = crate::test_temp::tempdir().unwrap();
