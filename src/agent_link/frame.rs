@@ -12,13 +12,10 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-/// The link protocol version this build speaks. Separate from the
-/// TUI↔daemon `PROTOCOL_VERSION`: an agent image's deck need not be the
-/// daemon's build, only speak an overlapping link version.
+/// The link protocol version this build speaks; a peer that speaks another is
+/// refused. Separate from the TUI↔daemon `PROTOCOL_VERSION`: an agent image's
+/// deck need not be the daemon's build, only speak this link version.
 pub const LINK_VERSION: u32 = 1;
-
-/// The oldest link version this build still speaks.
-pub const MIN_LINK_VERSION: u32 = 1;
 
 /// The largest frame either side accepts, header included. `OUT` and `IN`
 /// chunks are far smaller; this bounds a hostile or broken peer.
@@ -426,7 +423,6 @@ pub enum HostState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub link: u32,
-    pub min_link: u32,
     pub host_version: String,
     /// Random per host process: a different one means the host restarted
     /// and its logs are new.
@@ -447,7 +443,6 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attach {
     pub link: u32,
-    pub min_link: u32,
     pub daemon_version: String,
     /// The session key, hex: the first attach claims the host with it, and
     /// every later one must present the same.
@@ -675,12 +670,6 @@ pub enum FrameError {
     Truncated(u8),
     #[error("frame type {ty} has a bad body: {why}")]
     BadBody { ty: u8, why: String },
-}
-
-/// Whether this build and a peer that speaks `theirs_min..=theirs` share a
-/// link version.
-pub fn shares_a_version(theirs: u32, theirs_min: u32) -> bool {
-    LINK_VERSION.min(theirs) >= MIN_LINK_VERSION.max(theirs_min)
 }
 
 impl Frame {
@@ -973,7 +962,6 @@ mod tests {
         vec![
             Frame::Hello(Hello {
                 link: 1,
-                min_link: 1,
                 host_version: "1.2.3".into(),
                 boot_id: "b".into(),
                 state: HostState::Running,
@@ -984,7 +972,6 @@ mod tests {
             }),
             Frame::Attach(Attach {
                 link: 1,
-                min_link: 1,
                 daemon_version: "1.2.3".into(),
                 session_key: "ab".repeat(32),
                 out_acked: 7,
@@ -1272,14 +1259,6 @@ mod tests {
             Frame::decode(&big),
             Err(FrameError::TooLarge(MAX_FRAME_BYTES + 1))
         );
-    }
-
-    /// Two ranges share a version exactly when they overlap.
-    #[test]
-    fn a_version_is_shared_only_where_the_ranges_overlap() {
-        assert!(shares_a_version(LINK_VERSION, MIN_LINK_VERSION));
-        assert!(shares_a_version(LINK_VERSION + 2, LINK_VERSION));
-        assert!(!shares_a_version(LINK_VERSION + 2, LINK_VERSION + 1));
     }
 
     /// The largest hook a relayed connection may carry still fits in one

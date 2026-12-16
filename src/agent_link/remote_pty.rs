@@ -58,10 +58,7 @@ use portable_pty::{ExitStatus, PtySize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
-use super::frame::{
-    Attach, Event, Frame, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced, StartSpec,
-    shares_a_version,
-};
+use super::frame::{Attach, Event, Frame, LINK_VERSION, LinkError, Sequenced, StartSpec};
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
 use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
@@ -2244,7 +2241,6 @@ impl Core {
             &mut ws,
             &Frame::Attach(Attach {
                 link: LINK_VERSION,
-                min_link: MIN_LINK_VERSION,
                 daemon_version: env!("DAD_VERSION").to_string(),
                 session_key: self.session_key.clone(),
                 out_acked: self.end.applied(),
@@ -2254,11 +2250,8 @@ impl Core {
         .map_err(|e| ConnectError::Retry(format!("{e:?}")))?;
         match session::recv(&mut ws).await {
             Ok(Frame::Hello(hello)) => {
-                if !shares_a_version(hello.link, hello.min_link) {
-                    return Err(ConnectError::Fatal(incompatible(
-                        hello.min_link,
-                        hello.link,
-                    )));
+                if hello.link != LINK_VERSION {
+                    return Err(ConnectError::Fatal(incompatible(hello.link)));
                 }
                 self.greeted.store(true, Ordering::SeqCst);
                 self.end.wake_input_waiters();
@@ -2517,9 +2510,9 @@ fn hook_end(conn: u32) -> Frame {
     }
 }
 
-fn incompatible(min: u32, max: u32) -> String {
+fn incompatible(theirs: u32) -> String {
     format!(
-        "the agent image's dot-agent-deck speaks link protocol {min}..={max}; this daemon needs {MIN_LINK_VERSION}..={LINK_VERSION}: rebuild the image"
+        "the agent image's dot-agent-deck speaks link protocol {theirs}; this daemon needs {LINK_VERSION}: rebuild the image"
     )
 }
 

@@ -21760,7 +21760,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Platform coverage:** mac+linux.
 
 ##### substrate/mail/016 — A receipt record published just before the agent exits goes to the deck ahead of the exit.
-- **Layer:** L1/fast unit (`src/agent_host/agent.rs`), a `Host` on link version 4 with a generation's spool open, the test publishing as the agent's receiver (`inbox_oneshot::open_pinned`), then the waiter thread's `report_exit` on a blocking thread.
+- **Layer:** L1/fast unit (`src/agent_host/agent.rs`), a `Host` with a generation's spool open, the test publishing as the agent's receiver (`inbox_oneshot::open_pinned`), then the waiter thread's `report_exit` on a blocking thread.
 - **Agent:** none.
 - **Asserts:** with no periodic flush and no hook connection after the record, the host's log holds the `MAIL {record}` before the generation's `EVENT {exited}` (review Q7).
 - **Does not assert:** the daemon reading the two in that order (its consumer applies sequenced frames in order), a drain that runs past `EXIT_DRAIN`, or a record published after the agent exited.

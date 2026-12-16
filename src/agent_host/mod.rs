@@ -47,8 +47,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 
 use crate::agent_link::frame::{
-    Attach, Frame, Hello, HostState, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced,
-    shares_a_version,
+    Attach, Frame, Hello, HostState, LINK_VERSION, LinkError, Sequenced,
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
@@ -355,7 +354,6 @@ impl Host {
         let (out_head, out_tail) = self.link.out_range();
         let hello = Hello {
             link: LINK_VERSION,
-            min_link: MIN_LINK_VERSION,
             host_version: env!("DAD_VERSION").to_string(),
             boot_id: self.boot_id(),
             state,
@@ -423,15 +421,15 @@ impl Host {
             .clone()
     }
 
-    /// Whether `attach` may attach: a link version both speak, and the
+    /// Whether `attach` may attach: this link version, and the
     /// session key that claimed the host (the first attach claims it).
     fn admit(&self, attach: &Attach) -> Result<(), (&'static str, String)> {
-        if !shares_a_version(attach.link, attach.min_link) {
+        if attach.link != LINK_VERSION {
             return Err((
                 LinkError::INCOMPATIBLE,
                 format!(
-                    "this agent host speaks link protocol {MIN_LINK_VERSION}..={LINK_VERSION}; the daemon speaks {}..={}",
-                    attach.min_link, attach.link
+                    "this agent host speaks link protocol {LINK_VERSION}; the daemon speaks {}",
+                    attach.link
                 ),
             ));
         }
@@ -1072,10 +1070,9 @@ mod tests {
         }
     }
 
-    fn attach(key: &str, link: u32, min_link: u32) -> Attach {
+    fn attach(key: &str, link: u32) -> Attach {
         Attach {
             link,
-            min_link,
             daemon_version: "t".into(),
             session_key: key.into(),
             out_acked: 0,
@@ -1083,24 +1080,26 @@ mod tests {
     }
 
     /// The first attach claims the host; a later one must present the same
-    /// key, and a version with no overlap is refused before the key counts.
+    /// key, and another link version is refused before the key counts.
     #[test]
     fn the_first_attach_claims_the_host() {
         let (host, _rx) = Host::new(options());
         let a = "a".repeat(64);
         let b = "b".repeat(64);
-        assert_eq!(host.admit(&attach(&a, 1, 1)), Ok(()));
-        assert_eq!(host.admit(&attach(&a, 1, 1)), Ok(()));
+        assert_eq!(host.admit(&attach(&a, LINK_VERSION)), Ok(()));
+        assert_eq!(host.admit(&attach(&a, LINK_VERSION)), Ok(()));
         assert_eq!(
-            host.admit(&attach(&b, 1, 1)).unwrap_err().0,
+            host.admit(&attach(&b, LINK_VERSION)).unwrap_err().0,
             LinkError::UNAUTHORIZED
         );
+        for other in [LINK_VERSION - 1, LINK_VERSION + 1] {
+            assert_eq!(
+                host.admit(&attach(&a, other)).unwrap_err().0,
+                LinkError::INCOMPATIBLE
+            );
+        }
         assert_eq!(
-            host.admit(&attach(&a, 9, 9)).unwrap_err().0,
-            LinkError::INCOMPATIBLE
-        );
-        assert_eq!(
-            host.admit(&attach("short", 1, 1)).unwrap_err().0,
+            host.admit(&attach("short", LINK_VERSION)).unwrap_err().0,
             LinkError::UNAUTHORIZED
         );
     }
@@ -1133,7 +1132,7 @@ mod tests {
         let first_host = Arc::clone(&host);
         let first =
             tokio::spawn(async move { first_host.serve_admitted_link(host_end, None).await });
-        session::send(&mut daemon, &Frame::Attach(attach(&key, 1, 1)))
+        session::send(&mut daemon, &Frame::Attach(attach(&key, LINK_VERSION)))
             .await
             .unwrap();
         assert!(matches!(
@@ -1149,7 +1148,7 @@ mod tests {
         assert!(host.attached(), "the first connection attached");
 
         let (mut gone, host_end) = ws_pair().await;
-        session::send(&mut gone, &Frame::Attach(attach(&key, 1, 1)))
+        session::send(&mut gone, &Frame::Attach(attach(&key, LINK_VERSION)))
             .await
             .unwrap();
         drop(gone);

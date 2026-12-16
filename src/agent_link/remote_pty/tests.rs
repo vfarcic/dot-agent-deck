@@ -1559,7 +1559,6 @@ fn serve_incompatible_host() -> (
                     };
                     let hello = Frame::Hello(Hello {
                         link: LINK_VERSION + 1,
-                        min_link: LINK_VERSION + 1,
                         host_version: "other".into(),
                         boot_id: "other-boot".into(),
                         state: HostState::Empty,

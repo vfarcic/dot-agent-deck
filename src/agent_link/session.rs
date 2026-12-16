@@ -702,9 +702,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_link::frame::{
-        Attach, Event, Hello, HostState, LINK_VERSION, MIN_LINK_VERSION,
-    };
+    use crate::agent_link::frame::{Attach, Event, Hello, HostState, LINK_VERSION};
     use crate::agent_link::transport::Metered;
     use spec::spec;
     use tokio_tungstenite::tungstenite::protocol::Role;
@@ -733,7 +731,6 @@ mod tests {
             daemon_ws,
             &Frame::Attach(Attach {
                 link: LINK_VERSION,
-                min_link: MIN_LINK_VERSION,
                 daemon_version: "test".into(),
                 session_key: "00".repeat(32),
                 out_acked: daemon.applied(),
@@ -749,7 +746,6 @@ mod tests {
             host_ws,
             &Frame::Hello(Hello {
                 link: LINK_VERSION,
-                min_link: MIN_LINK_VERSION,
                 host_version: "test".into(),
                 boot_id: "boot".into(),
                 state: HostState::Running,

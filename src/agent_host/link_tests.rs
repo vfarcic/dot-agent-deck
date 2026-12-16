@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 
 use super::{HostOptions, LISTEN_ADDR_FILE, Listen};
 use crate::agent_link::frame::{
-    Attach, Event, Frame, HostState, LINK_VERSION, LinkError, ListStamp, MIN_LINK_VERSION,
-    NetAllow, Sequenced, StartSpec,
+    Attach, Event, Frame, HostState, LINK_VERSION, LinkError, ListStamp, NetAllow, Sequenced,
+    StartSpec,
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
@@ -82,7 +82,6 @@ async fn attach(
         &mut ws,
         &Frame::Attach(Attach {
             link: LINK_VERSION,
-            min_link: MIN_LINK_VERSION,
             daemon_version: "test".into(),
             session_key: key.into(),
             out_acked,
