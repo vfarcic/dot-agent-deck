@@ -1093,6 +1093,12 @@ fn refuse(out: &mut CloseTarget, reason: CloseRefusalReason, message: String) {
     out.message = Some(message);
 }
 
+/// The longest a close by name waits for a dispatch of that name to record its
+/// unit. The rest of a dispatch's start is usually short once an agent is
+/// listed; one that takes longer (a team with slow roles) is refused as still
+/// starting, and the same command works a moment later.
+const STARTING_UNIT_WAIT: Duration = Duration::from_secs(10);
+
 /// Handle one `CloseAgents` request. Never fails as a request: every refusal
 /// and failure is in the report.
 #[allow(clippy::too_many_arguments)]
@@ -1158,6 +1164,13 @@ pub async fn handle_close_agents(
             return report;
         }
     };
+    // A dispatched agent is listed before its unit is recorded, so a unit can
+    // be named while its dispatch is still starting it.
+    if let CloseSelector::Units(units) = &selector {
+        registry
+            .wait_for_starting_units(&units.names, &caller, STARTING_UNIT_WAIT)
+            .await;
+    }
     // One budget for the whole report, charged as each nested entry is built
     // (auditor SF2).
     let mut budget = ReportBudget::new();
@@ -2965,6 +2978,169 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("restarted")
+        );
+        deck.shutdown().await;
+    }
+
+    /// Start a single-agent dispatch of `name` by `dispatcher` and hold it
+    /// where its agent is listed and its unit is not recorded yet. Returns the
+    /// unit's agent id, what releases the dispatch, and its answer.
+    async fn dispatch_held_before_its_unit_is_recorded(
+        deck: &Deck,
+        name: &str,
+        dispatcher: (&str, &str),
+    ) -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<Result<Option<String>, crate::spawn::SpawnError>>,
+    ) {
+        struct SilentNotifier;
+        impl crate::scheduler::Notifier for SilentNotifier {
+            fn notify(&self, _event: crate::scheduler::NotifyEvent) {}
+        }
+        let before: HashSet<String> = deck
+            .registry
+            .agent_records()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let (reached, release) = deck.registry.pause_at_for_test("dispatch-publication");
+        let dir = deck.dir.path().to_path_buf();
+        let req = crate::spawn::SpawnRequest {
+            work_id: None,
+            task_name: format!("dispatch-{name}"),
+            working_dir: dir.to_string_lossy().into_owned(),
+            command: Some("sleep 30".to_string()),
+            prompt: "the unit's task".to_string(),
+            resolved_target: Some(crate::spawn::SpawnTarget::SingleAgent {
+                command: Some("sleep 30".to_string()),
+                inherited: None,
+            }),
+            compose_orchestrator_context: None,
+            seed_reason: None,
+        };
+        let origin = crate::dispatched_units::UnitOrigin {
+            name: name.to_string(),
+            worktree: dir.join(format!("wt-{name}")),
+            branch: format!("agent/dispatch-{name}"),
+            clone_dir: dir,
+            existing_dir: false,
+            dispatcher: Dispatcher {
+                pane_id: dispatcher.0.to_string(),
+                agent_id: dispatcher.1.to_string(),
+            },
+        };
+        let caller = crate::dispatch_return::DispatchCaller {
+            pane_id: dispatcher.0.to_string(),
+            agent_id: dispatcher.1.to_string(),
+            unit_name: name.to_string(),
+        };
+        let (registry, state, event_tx) = (
+            deck.registry.clone(),
+            deck.state.clone(),
+            deck.event_tx.clone(),
+        );
+        let dispatch = tokio::spawn(async move {
+            crate::spawn::spawn_dispatched_unit(
+                req,
+                &registry,
+                &SilentNotifier,
+                Some(&event_tx),
+                true,
+                Some(&state),
+                origin,
+                caller,
+            )
+            .await
+            .map(|handle| handle.unit_id)
+        });
+        reached.await.expect("the dispatch reaches the pause");
+        let agent = deck
+            .registry
+            .agent_records()
+            .into_iter()
+            .map(|r| r.id)
+            .find(|id| !before.contains(id))
+            .expect("the unit's agent is already listed");
+        (agent, release, dispatch)
+    }
+
+    /// Scenario: a dispatched agent is listed, and its dispatcher, then a
+    /// person, closes the unit by name before the dispatch has recorded it.
+    /// The close waits for the record and answers `not-reported`, as it does a
+    /// moment later, and the unit keeps running.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_by_name_waits_for_a_unit_still_being_recorded() {
+        let deck = Deck::new().await;
+        let disp = deck.start("disp", "sleep 30", None).await;
+        for (name, as_agent) in [("by-agent", true), ("by-person", false)] {
+            let (agent, release, dispatch) =
+                dispatch_held_before_its_unit_is_recorded(&deck, name, ("disp", &disp)).await;
+            let client = deck.other_client();
+            let claim = as_agent.then(|| deck.claim("disp", &disp));
+            let close = tokio::spawn(async move {
+                client
+                    .close_agents(by_name(name), claim, false, false, false)
+                    .await
+                    .expect("a report")
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(
+                !close.is_finished(),
+                "{name}: the close answered before the unit was recorded: {:?}",
+                close.await
+            );
+            let _ = release.send(());
+            dispatch.await.unwrap().expect("the dispatch succeeds");
+            let report = close.await.unwrap();
+            assert_eq!(
+                report.targets[0].reason,
+                Some(CloseRefusalReason::NotReported),
+                "{name}: {:?}",
+                report.targets[0]
+            );
+            assert!(deck.live(&agent), "{name}: a refused close stops nothing");
+        }
+        deck.shutdown().await;
+    }
+
+    /// Scenario: a close by name is waiting for a unit being recorded when the
+    /// dispatch fails, its agent having been stopped. The close answers
+    /// `unknown-unit` then, not after its whole wait. A wait that does run out
+    /// returns while the dispatch is still held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_by_name_stops_waiting_when_the_dispatch_fails() {
+        let deck = Deck::new().await;
+        let disp = deck.start("disp", "sleep 30", None).await;
+        let (agent, release, dispatch) =
+            dispatch_held_before_its_unit_is_recorded(&deck, "failing", ("disp", &disp)).await;
+        let names = ["failing".to_string()];
+        deck.registry
+            .wait_for_starting_units(&names, &Caller::Person, Duration::from_millis(50))
+            .await;
+        assert!(
+            deck.registry
+                .dispatched_units()
+                .is_starting("failing", &Caller::Person),
+            "control: the wait ran out with the dispatch still starting"
+        );
+        let client = deck.other_client();
+        let close = tokio::spawn(async move {
+            client
+                .close_agents(by_name("failing"), None, false, false, false)
+                .await
+                .expect("a report")
+        });
+        deck.registry.close_agent(&agent).expect("stop the agent");
+        let _ = release.send(());
+        assert!(dispatch.await.unwrap().is_err(), "the dispatch fails");
+        let report = tokio::time::timeout(STARTING_UNIT_WAIT / 2, close)
+            .await
+            .expect("the close answers as soon as the dispatch fails")
+            .unwrap();
+        assert_eq!(
+            report.targets[0].reason,
+            Some(CloseRefusalReason::UnknownUnit)
         );
         deck.shutdown().await;
     }

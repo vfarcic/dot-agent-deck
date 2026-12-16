@@ -10063,6 +10063,9 @@ pub struct AgentPtyRegistry {
         { crate::lock_rank::LEAF },
         crate::dispatched_units::DispatchedUnits,
     >,
+    /// Wakes [`Self::wait_for_starting_units`] when a dispatch has recorded
+    /// its unit or failed ([`UnitStart`]).
+    unit_starts_settled: Notify,
     /// PRD #1590: where an answer to a follow-up goes. See
     /// [`crate::unit_follow_up`]. A leaf: never held with
     /// `dispatched_units`.
@@ -12759,6 +12762,7 @@ impl AgentPtyRegistry {
             dispatched_units: crate::lock_rank::RankedMutex::new(
                 crate::dispatched_units::DispatchedUnits::default(),
             ),
+            unit_starts_settled: Notify::new(),
             reply_routes: crate::lock_rank::RankedMutex::new(
                 crate::unit_follow_up::ReplyRoutes::default(),
             ),
@@ -24482,6 +24486,48 @@ impl AgentPtyRegistry {
         self.dispatched_units.lock_recovering()
     }
 
+    /// A dispatch of `name` is about to start its agents: until the returned
+    /// guard drops, a close that names it waits
+    /// ([`Self::wait_for_starting_units`]).
+    pub(crate) fn begin_unit_start(
+        self: &Arc<Self>,
+        name: &str,
+        dispatcher: &crate::dispatched_units::Dispatcher,
+    ) -> UnitStart {
+        let token = self.dispatched_units().begin_start(name, dispatcher);
+        UnitStart {
+            registry: Arc::clone(self),
+            token,
+        }
+    }
+
+    /// Wait, at most `limit`, until no dispatch that `caller` may name by one
+    /// of `names` is between starting its agents and recording its unit. A
+    /// dispatched agent is listed as soon as it runs, so somebody can name the
+    /// unit before its record exists.
+    pub(crate) async fn wait_for_starting_units(
+        &self,
+        names: &[String],
+        caller: &crate::dispatched_units::Caller,
+        limit: Duration,
+    ) {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            // Enabled before the check, so a start that settles between the
+            // two still wakes it.
+            let settled = self.unit_starts_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            let starting = {
+                let units = self.dispatched_units();
+                names.iter().any(|name| units.is_starting(name, caller))
+            };
+            if !starting || tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// PRD #1589 D5: a unit's natural EOF. Called from the PTY-EOF path for
     /// the agent that just exited. A single unit whose agent this is becomes
     /// `Exited`; an orchestration unit does once every record of its instance
@@ -25336,6 +25382,28 @@ impl AgentPtyRegistry {
             facts.unit = Some(unit_id.to_string());
         }
         true
+    }
+}
+
+/// A dispatch between starting its agents and recording its unit
+/// ([`AgentPtyRegistry::begin_unit_start`]). Dropped once the unit is
+/// recorded, or when the dispatch fails or unwinds.
+#[must_use = "dropping it ends the start"]
+pub(crate) struct UnitStart {
+    registry: Arc<AgentPtyRegistry>,
+    token: u64,
+}
+
+impl Drop for UnitStart {
+    fn drop(&mut self) {
+        if let Some(mut units) = self
+            .registry
+            .dispatched_units
+            .lock_in_drop(crate::lock_rank::OnPoison::Recover)
+        {
+            units.end_start(self.token);
+        }
+        self.registry.unit_starts_settled.notify_waiters();
     }
 }
 

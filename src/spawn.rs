@@ -785,6 +785,11 @@ async fn spawn_with_unit(
 ) -> Result<SpawnHandle, SpawnError> {
     // Issue #2835: the caller the unit will name as its dispatcher.
     let dispatcher = unit.as_ref().map(|(origin, _)| origin.dispatcher.clone());
+    // Held until the unit is recorded or this returns: its agents are listed
+    // before that, and a close that names the unit meanwhile waits for it.
+    let unit_start = unit
+        .as_ref()
+        .map(|(origin, _)| registry.begin_unit_start(&origin.name, &origin.dispatcher));
     // PRD #1666 part 3, round 5 (plan D7): a dispatch is the `Some(unit)`
     // argument; every other caller started its orchestration directly.
     let unit_origin = if unit.is_some() {
@@ -990,6 +995,7 @@ async fn spawn_with_unit(
                 publication,
                 req.work_id.as_ref(),
             );
+            drop(unit_start);
             drop(publish_guard);
             // PRD #1889: the unit's `opened`, with the guard released and
             // before its task is delivered.
@@ -1521,6 +1527,7 @@ async fn spawn_with_unit(
                 publication,
                 req.work_id.as_ref(),
             );
+            drop(unit_start);
             drop(publish_guard);
             // PRD #1889: as for a single unit, above.
             if let Some(work) = &req.work_id {
