@@ -2198,6 +2198,48 @@ mod tests {
         assert_eq!(started.as_deref(), Ok("reviewer-3"));
     }
 
+    /// PRD #2662: an instance a cluster deck cannot place in Substrate, here
+    /// for want of an agent image, is refused with the reason, and no agent
+    /// starts on the deck's own machine instead.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_instance_substrate_cannot_place_is_refused_and_not_started_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(16);
+        let a = identity("a");
+        state.write().await.register_orchestration_role(
+            "p0",
+            "orchestrator",
+            true,
+            a.clone(),
+            None,
+        );
+        let declared = names(&["reviewer"]);
+        let reserved = HashSet::new();
+        let seat = InstanceSeat {
+            orchestrator_pane: "p0",
+            identity: &a,
+            cwd: "/",
+            display_title: None,
+            names: &declared,
+            reserved: &reserved,
+        };
+        let plan = reviewer_plan("sleep 30");
+        let refused = start_instance(&plan, &seat, &state, &registry, &event_tx).await;
+        let live = registry.live_pane_agents();
+        for (_, agent) in &live {
+            let _ = registry.close_agent(agent);
+        }
+        let refused = refused.expect_err("the instance is refused");
+        assert!(
+            refused.contains("failed to start `reviewer-1`") && refused.contains("set image"),
+            "{refused}"
+        );
+        assert!(live.is_empty(), "nothing started here: {live:?}");
+    }
+
     /// Audit A2: when the instance's number cannot be kept on disk, the start
     /// is refused with the file and the OS error named, and no agent is
     /// started.
