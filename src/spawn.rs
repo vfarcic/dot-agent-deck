@@ -268,8 +268,6 @@ pub struct RoleSpawn {
     /// — the parity `orchestration/dispatch/003` pins for `clear = true`
     /// respawns, which read the spawn-time identity this value becomes.
     pub agent_type: Option<AgentType>,
-    /// PRD #2662 M3: where the role runs, from its `runs_in`.
-    pub runs_in: crate::daemon_protocol::RunsIn,
     /// PRD #2662 M5a (audit A10-1): the role's `network`, from the same
     /// configuration, which for a dispatch is the one approved in the
     /// caller's checkout: the spawn builds the agent's network from it and
@@ -504,7 +502,6 @@ fn roles_of(orch: &crate::project_config::OrchestrationConfig) -> Vec<RoleSpawn>
             command: r.command.clone(),
             is_start_role: i == orch_idx,
             agent_type: r.resolved_agent_type(),
-            runs_in: r.runs_in,
             network: r.network.clone(),
             env_passthrough: r.env_passthrough.clone(),
         })
@@ -3246,7 +3243,6 @@ mod tests {
                 role_name: "worker".into(),
                 command: "sh".into(),
                 is_start_role: false,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             },
@@ -3256,7 +3252,6 @@ mod tests {
                 role_name: "orchestrator".into(),
                 command: "cat".into(),
                 is_start_role: false,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             },
@@ -3277,7 +3272,6 @@ mod tests {
                 role_name: "orchestrator".into(),
                 command: "sh".into(),
                 is_start_role: false,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             },
@@ -3287,7 +3281,6 @@ mod tests {
                 role_name: "lead".into(),
                 command: "cat".into(),
                 is_start_role: true,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             },
@@ -3304,7 +3297,6 @@ mod tests {
                 role_name: "lead".into(),
                 command: "sh".into(),
                 is_start_role: false,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             },
@@ -3314,7 +3306,6 @@ mod tests {
                 role_name: "boss".into(),
                 command: "cat".into(),
                 is_start_role: true,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             },
@@ -3327,7 +3318,6 @@ mod tests {
             role_name: "solo".into(),
             command: "sh".into(),
             is_start_role: false,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         }];
@@ -3394,7 +3384,6 @@ mod tests {
             role_name: name.to_string(),
             command: command.to_string(),
             is_start_role: idx == 0,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -3422,7 +3411,6 @@ mod tests {
                         description: None,
                         prompt_template: None,
                         clear: true,
-                        runs_in: Default::default(),
                         network: Vec::new(),
                         env_passthrough: Vec::new(),
                     }],
@@ -3489,7 +3477,6 @@ mod tests {
             role_name: name.to_string(),
             command: "sleep 30".to_string(),
             is_start_role: idx == 0,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -3514,7 +3501,6 @@ mod tests {
                         description: None,
                         prompt_template: None,
                         clear: false,
-                        runs_in: Default::default(),
                         network: Vec::new(),
                         env_passthrough: Vec::new(),
                     }],
@@ -3705,7 +3691,6 @@ mod tests {
             role_name: name.to_string(),
             command: command.to_string(),
             is_start_role: idx == 0,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -3735,7 +3720,6 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
-                            runs_in: Default::default(),
                             network: Vec::new(),
                             env_passthrough: Vec::new(),
                         }],
@@ -4047,7 +4031,6 @@ mod tests {
             description: Some("Does the work".to_string()),
             prompt_template: tpl,
             clear: false,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -4066,7 +4049,6 @@ mod tests {
                         role_name: "orchestrator".to_string(),
                         command: "/bin/sh".to_string(),
                         is_start_role: true,
-                        runs_in: Default::default(),
                         network: Vec::new(),
                         env_passthrough: Vec::new(),
                     },
@@ -4076,7 +4058,6 @@ mod tests {
                         role_name: "worker".to_string(),
                         command: "/bin/sh".to_string(),
                         is_start_role: false,
-                        runs_in: Default::default(),
                         network: Vec::new(),
                         env_passthrough: Vec::new(),
                     },
@@ -5544,7 +5525,7 @@ mod tests {
     #[test]
     fn net_009_each_role_to_spawn_carries_its_approved_network() {
         let config: crate::project_config::ProjectConfig = toml::from_str(
-            "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='cat'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\nnetwork=['approved.example.com']\n",
+            "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='cat'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nnetwork=['approved.example.com']\n",
         )
         .unwrap();
         let roles = roles_of(&config.orchestrations[0]);

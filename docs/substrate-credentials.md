@@ -14,7 +14,7 @@ DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate 
 
 The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies the next time an agent starts, a restarted role included. A role restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
 
-Nothing else from the deck's machine is sent along: an agent in Substrate, a role that moves there included, does not get your environment variables unless its role names them ([Give a role an environment variable](#give-a-role-an-environment-variable)).
+Nothing else from the deck's machine is sent along: an agent in Substrate, an orchestration role included, does not get your environment variables unless its role names them ([Give a role an environment variable](#give-a-role-an-environment-variable)).
 
 The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
 
@@ -73,7 +73,6 @@ An agent in Substrate starts with the variables the deck and the sandbox set for
 [[orchestrations.roles]]
 name = "coder"
 command = "claude"
-runs_in = "substrate"
 env_passthrough = ["RUST_LOG", "AWS_REGION"]
 ```
 
@@ -119,7 +118,6 @@ To give one orchestration role more, add `network` to the role in `.dot-agent-de
 [[orchestrations.roles]]
 name = "coder"
 command = "claude"
-runs_in = "substrate"
 network = ["docs.rs", "*.crates.io"]
 ```
 

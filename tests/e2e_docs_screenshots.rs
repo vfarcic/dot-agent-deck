@@ -4946,8 +4946,8 @@ fn substrate_team_working(deck: &TuiDeck, role: &str) {
 
 /// Start [`SUBSTRATE_TEAM_CONFIG`]'s team from the New agent form, as a user
 /// does, on a deck whose direct test host stands in for Substrate.
-/// `hold_first_attach` keeps each Substrate role's host refusing the deck
-/// from the start, so those roles never connect.
+/// `hold_first_attach` keeps each role's host refusing the deck from the
+/// start, so the roles never connect.
 fn substrate_team(hold_first_attach: bool) -> TuiDeck {
     substrate_team_with(hold_first_attach, false)
 }
@@ -5091,19 +5091,18 @@ fn wears_mark(card: &[String], badge: &str) -> bool {
     shown && (badge.contains('·') || !card.iter().any(|row| row.contains("Substrate ·")))
 }
 
-/// Whether the team's cards read `orchestrator` with a plain Substrate mark
-/// and `coder` and `reviewer` with the given badges.
-fn substrate_team_cards(grid: &str, coder: &str, reviewer: &str) -> bool {
-    wears_mark(&substrate_team_card(grid, "orchestrator"), "Substrate")
+/// Whether the team's cards read `orchestrator`, `coder` and `reviewer` with
+/// the given badges.
+fn substrate_team_cards(grid: &str, orchestrator: &str, coder: &str, reviewer: &str) -> bool {
+    wears_mark(&substrate_team_card(grid, "orchestrator"), orchestrator)
         && wears_mark(&substrate_team_card(grid, "coder"), coder)
         && wears_mark(&substrate_team_card(grid, "reviewer"), reviewer)
 }
 
-/// Scenario: Start a team whose `orchestrator` runs on this machine and
-/// whose `coder` and `reviewer` run in Substrate, cut the coder's link to its
-/// sandbox and hold it down, and focus the coder's pane. Capture the
-/// orchestrator's card with no mark, the reviewer's card saying Substrate,
-/// and the coder's card and pane border saying `Substrate · reconnecting`.
+/// Scenario: Start a team on a deck whose agents run in Substrate, cut the
+/// coder's link to its sandbox and hold it down, and focus the coder's pane.
+/// Capture the orchestrator's and the reviewer's cards saying Substrate, and
+/// the coder's card and pane border saying `Substrate · reconnecting`.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_team() {
@@ -5121,7 +5120,7 @@ fn docs_screenshot_substrate_team() {
     )
     .expect("cut the coder's link");
     capture(&deck, "substrate-team", |grid| {
-        substrate_team_cards(grid, "Substrate · reconnecting", "Substrate")
+        substrate_team_cards(grid, "Substrate", "Substrate · reconnecting", "Substrate")
             && common::role_pane_border_title(grid, "coder").as_deref()
                 == Some("coder · Substrate · reconnecting")
             && grid.contains("Implementing the checkout retry")
@@ -5131,21 +5130,22 @@ fn docs_screenshot_substrate_team() {
 }
 
 /// Scenario: Start the same team on a deck whose Substrate sandboxes do not
-/// answer yet, and focus the coder's pane. Capture both Substrate roles'
-/// cards and the coder's pane border saying `Substrate · starting`, beside
-/// the local orchestrator at work.
+/// answer yet, and focus the coder's pane. Capture the three roles' cards and
+/// the coder's pane border saying `Substrate · starting`.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_team_starting() {
     html_dir();
     let deck = substrate_team(true);
-    deck.wait_for_string("Planning the checkout retry");
-    substrate_team_working(&deck, "orchestrator");
     focus_substrate_role(&deck, "coder");
     capture(&deck, "substrate-team-starting", |grid| {
-        substrate_team_cards(grid, "Substrate · starting", "Substrate · starting")
-            && common::role_pane_border_title(grid, "coder").as_deref()
-                == Some("coder · Substrate · starting")
+        substrate_team_cards(
+            grid,
+            "Substrate · starting",
+            "Substrate · starting",
+            "Substrate · starting",
+        ) && common::role_pane_border_title(grid, "coder").as_deref()
+            == Some("coder · Substrate · starting")
     });
 }
 
@@ -5168,24 +5168,21 @@ fn substrate_role_lost(grid: &str, role: &str) -> bool {
 
 /// Scenario: Start the same team on a deck whose Substrate sandboxes never
 /// answer, and wait until the deck gives up reaching them. Capture what the
-/// user sees then: the local orchestrator still at work, and both Substrate
-/// roles' cards ended, each marked `Substrate · link lost` and saying its
-/// sandbox could not be reached.
+/// user sees then: the three roles' cards ended, each marked
+/// `Substrate · link lost` and saying its sandbox could not be reached.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_team_link_lost() {
     html_dir();
     let deck = substrate_team(true);
-    deck.wait_for_string("Planning the checkout retry");
-    substrate_team_working(&deck, "orchestrator");
     let lost = |grid: &str| {
-        substrate_role_lost(grid, "coder")
-            && substrate_role_lost(grid, "reviewer")
-            && grid.contains("Planning the checkout retry")
+        SUBSTRATE_TEAM_ROLES
+            .iter()
+            .all(|(role, _, _, _)| substrate_role_lost(grid, role))
     };
     assert!(
         deck.wait_for_grid_predicate_within(SUBSTRATE_FIRST_ATTACH_WAIT, lost),
-        "the deck did not give up on the Substrate roles:\n{}",
+        "the deck did not give up on the team's roles:\n{}",
         deck.snapshot_grid()
     );
     capture(&deck, "substrate-team-link-lost", lost);
@@ -5232,7 +5229,7 @@ fn substrate_team_idle(deck: &TuiDeck, role: &str) {
 /// open, and the reviewer idle at its prompt with nobody viewing it. Capture
 /// the reviewer's card once the deck has put it to sleep, reading
 /// `Substrate · asleep`, beside the coder's card and pane border saying
-/// `Substrate` and the local orchestrator with no mark.
+/// `Substrate` and the orchestrator's card saying the same.
 // Linux only: the stand-in host that sleeps reads `/proc`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -5246,7 +5243,7 @@ fn docs_screenshot_substrate_team_asleep() {
     deck.wait_for_string("Implementing the checkout retry");
     substrate_team_idle(&deck, "reviewer");
     let asleep = |grid: &str| {
-        substrate_team_cards(grid, "Substrate", "Substrate · asleep")
+        substrate_team_cards(grid, "Substrate", "Substrate", "Substrate · asleep")
             && common::role_pane_border_title(grid, "coder").as_deref() == Some("coder · Substrate")
             && grid.contains("Implementing the checkout retry")
     };
@@ -5390,7 +5387,7 @@ fn docs_screenshot_substrate_blocked() {
     let deck = substrate_network_team(None);
     substrate_coder_blocked(&deck);
     capture(&deck, "substrate-blocked", |grid| {
-        substrate_team_cards(grid, "Substrate · blocked", "Substrate")
+        substrate_team_cards(grid, "Substrate", "Substrate · blocked", "Substrate")
             && grid.contains("Blocked: docs.rs (+1 more)")
             && grid.contains("Implementing the checkout retry")
             && !grid.contains("COMMAND MODE")
@@ -5599,7 +5596,7 @@ fn docs_screenshot_substrate_network_not_updated() {
     html_dir();
     let deck = substrate_coder_not_updated();
     capture(&deck, "substrate-network-not-updated", |grid| {
-        substrate_team_cards(grid, "Substrate", "Substrate")
+        substrate_team_cards(grid, "Substrate", "Substrate", "Substrate")
             && substrate_team_card(grid, "coder")
                 .iter()
                 .any(|row| row.contains("Network not updated"))

@@ -1444,29 +1444,6 @@ pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 /// the three arms is `#[cfg]`-gated.
 pub const CAP_SUBSTRATE_SETTINGS: &str = "substrate-settings";
 
-/// Capability string for PRD #2662 M2's Substrate agents: the daemon accepts
-/// `StartAgent.runs_in` ([`RunsIn`]), answers
-/// [`crate::new_agent_options::NewAgentOptions::substrate`], and fills
-/// [`crate::agent_pty::AgentRecord::placement`]. A client sends `runs_in`
-/// only to a daemon that named this on the same connection's `Hello`, so an
-/// older daemon is never asked to start an agent in Substrate and silently
-/// starts it locally instead. Unix only: the remote backend is `cfg(unix)`.
-pub const CAP_SUBSTRATE_AGENTS: &str = "substrate-agents";
-
-/// Capability string for PRD #2662 M3's role placement: the daemon places an
-/// orchestration role by the `runs_in` its config gives it, and accepts the
-/// client's expected placement as `StartAgent.runs_in` /
-/// `StartPreparedAgent.runs_in` on a role start, refusing one the config does
-/// not agree with. A client sends a role's placement only to a daemon whose
-/// `Hello` named this, on that `Hello`'s own connection when the daemon keeps
-/// it open (`hello-follow-on`) and on a new one when it does not, and refuses
-/// to start a role configured for Substrate on a daemon that did not name
-/// it (review N-R2-1): an older daemon ignores
-/// `runs_in` in the config and would start the role on its own machine. No
-/// [`PROTOCOL_VERSION`] bump: an additive capability and optional fields.
-/// Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
-pub const CAP_SUBSTRATE_ROLE_PLACEMENT: &str = "substrate-role-placement";
-
 /// Capability string for PRD #2662 M4's viewing signal: the daemon reads
 /// `AttachStream.shown` and answers [`AttachRequest::SetViewerShown`], and
 /// lets an agent in Substrate sleep only while no client shows its pane. A
@@ -1487,8 +1464,8 @@ pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
 /// [`crate::agent_pty::PlacementView::blocked`] and answers
 /// [`AttachRequest::AllowSubstrateHost`]. A client sends the request only to
 /// a daemon whose `Hello` named this, so no [`PROTOCOL_VERSION`] bump: an
-/// older daemon is sent nothing, and the client offers no allow. Unix only,
-/// beside [`CAP_SUBSTRATE_AGENTS`].
+/// older daemon is sent nothing, and the client offers no allow. Unix only:
+/// the remote backend is `cfg(unix)`.
 pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 
 /// Capability string for PRD #2662 M5b's work: the daemon brings back the
@@ -1496,7 +1473,8 @@ pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 /// [`crate::agent_pty::PlacementView::work_saved_at`], answers
 /// [`AttachRequest::FetchAgentWork`], and reads `StopAgent.discard_work` and
 /// `ListDirectories.project`. A client sends each only to a daemon whose
-/// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
+/// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only, beside
+/// [`CAP_SUBSTRATE_NETWORK`].
 pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
 
 /// PRD #2662 M5b: how a stop refused because the agent's last work did not
@@ -1554,38 +1532,6 @@ pub enum AllowScope {
     Agent,
     /// Every agent on the deck, now and later (`network.allow`).
     Deck,
-}
-
-/// The sentence both clients refuse a Substrate role's start with when the
-/// daemon does not advertise [`CAP_SUBSTRATE_ROLE_PLACEMENT`].
-pub const ROLE_PLACEMENT_DAEMON_TOO_OLD: &str = "this deck's daemon is too old to run roles in \
-     Substrate; upgrade it (dot-agent-deck daemon restart on this version), then start the \
-     orchestration again. Nothing was started.";
-
-/// PRD #2662 M2: where an agent runs, as `StartAgent.runs_in` names it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RunsIn {
-    /// On the daemon's machine, as every agent ran before.
-    #[default]
-    Local,
-    /// In an actor of the deck's Substrate cluster.
-    Substrate,
-}
-
-impl RunsIn {
-    /// Whether this is [`RunsIn::Local`] (for `skip_serializing_if`).
-    pub fn is_local(&self) -> bool {
-        *self == RunsIn::Local
-    }
-
-    /// The word both clients show for it.
-    pub fn label(self) -> &'static str {
-        match self {
-            RunsIn::Local => "Local",
-            RunsIn::Substrate => "Substrate",
-        }
-    }
 }
 
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
@@ -1827,7 +1773,7 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated. PRD #2662 M2's [`CAP_SUBSTRATE_AGENTS`] is on the
+/// arms is `#[cfg]`-gated. PRD #2662 M5a's [`CAP_SUBSTRATE_NETWORK`] is on the
 /// Unix list only: the remote backend is `cfg(unix)`. Issue #929's
 /// [`CAP_ON_DEMAND_ORCHESTRATION`] is on both lists: the delegate path that
 /// starts an instance is not `#[cfg]`-gated.
@@ -1885,8 +1831,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
     CAP_SUBSTRATE_SETTINGS,
-    CAP_SUBSTRATE_AGENTS,
-    CAP_SUBSTRATE_ROLE_PLACEMENT,
     CAP_VIEWER_SHOWN,
     CAP_SUBSTRATE_NETWORK,
     CAP_SUBSTRATE_WORK,
@@ -2981,31 +2925,6 @@ pub enum AttachRequest {
         /// field, omitted when `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_snapshot: bool,
-        /// PRD #2662 M2: where the agent runs. Without an orchestration
-        /// membership it is the New agent form's choice: `None` and
-        /// [`RunsIn::Local`] start the agent on the daemon's machine,
-        /// [`RunsIn::Substrate`] in an actor of the deck's Substrate cluster,
-        /// reached over the agent link (`docs/develop/agent-link.md`);
-        /// refused, with nothing started, when the deck's Substrate settings
-        /// are incomplete, on a platform without the remote backend, or
-        /// combined with `authoring_kind`.
-        ///
-        /// PRD #2662 M3: with an orchestration membership the role is placed
-        /// by its config's `runs_in`, and this is the client's expected
-        /// placement: the daemon refuses a start whose config places the role
-        /// elsewhere, or whose placement it cannot read.
-        ///
-        /// **Withheld unless the daemon advertises the capability on the
-        /// start's own connection** ([`CAP_SUBSTRATE_AGENTS`] for a form
-        /// start, by [`crate::daemon_client::DaemonClient::start_placed_form_agent`];
-        /// [`CAP_SUBSTRATE_ROLE_PLACEMENT`] for a role start, by
-        /// [`crate::daemon_client::DaemonClient::start_placed_role_agent`]): an
-        /// older daemon drops the unknown key, so it would start the agent
-        /// **locally and report success**. No `PROTOCOL_VERSION` bump: an
-        /// additive optional field, sent only to a daemon that named the
-        /// capability.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        runs_in: Option<RunsIn>,
     },
     StopAgent {
         id: String,
@@ -3711,17 +3630,6 @@ pub enum AttachRequest {
         /// default shell.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         use_configured_command: bool,
-        /// PRD #2662 M3: where the client expects the role to run, from the
-        /// preparation's [`crate::event::ProjectRole::runs_in`]. The daemon
-        /// places the role by the config its preparation check reads, and
-        /// refuses the start, with nothing started, when that is not this.
-        ///
-        /// **Withheld unless the daemon advertises
-        /// [`CAP_SUBSTRATE_ROLE_PLACEMENT`]**, by
-        /// [`crate::daemon_client::DaemonClient::start_prepared_role_placed`].
-        /// No `PROTOCOL_VERSION` bump: an additive optional field.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        runs_in: Option<RunsIn>,
     },
     /// PRD #1105 (focus-driven sizing): "the client `client_id` has just gained
     /// focus".
@@ -6083,13 +5991,7 @@ impl AttachResponse {
     /// CLI probe and the plain [`Self::hello`] constructor leave the field
     /// `None`, which a client reads as "withhold" — see [`Self::capabilities`].
     pub fn with_capabilities(mut self) -> Self {
-        let advertised = DAEMON_CAPABILITIES.iter().map(|c| c.to_string());
-        #[cfg(feature = "e2e")]
-        let advertised = {
-            let withheld = e2e_withheld_capabilities();
-            advertised.filter(move |c| !withheld.contains(c))
-        };
-        self.capabilities = Some(advertised.collect());
+        self.capabilities = Some(DAEMON_CAPABILITIES.iter().map(|c| c.to_string()).collect());
         self
     }
 
@@ -7537,24 +7439,6 @@ fn configured_role_access(
         network: role.network.clone(),
         env_passthrough: role.env_passthrough.clone(),
     })
-}
-
-/// Test seam, e2e builds only: the capabilities named, comma-separated, in
-/// `DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES` are left out of the daemon's
-/// `Hello`, so a test can stand this daemon in for an older one that does not
-/// advertise them (`substrate/placement/006`).
-#[cfg(feature = "e2e")]
-fn e2e_withheld_capabilities() -> Vec<String> {
-    std::env::var("DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES")
-        .map(|names| {
-            names
-                .split(',')
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.
@@ -9262,7 +9146,6 @@ async fn handle_connection(
             agent_type,
             seed,
             use_configured_command,
-            runs_in,
         } => {
             // Refused where `PrepareOrchestration` is refused, and for its reason
             // rather than a reason of its own: no preparation can exist on this
@@ -9331,9 +9214,6 @@ async fn handle_connection(
                     // never records the deck's last command.
                     remember_command: false,
                     from_snapshot: false,
-                    // PRD #2662 M3: the role's expected placement, held to
-                    // the verified config's in the arm below.
-                    runs_in,
                 },
                 Some(prep_token),
                 use_configured_command,
@@ -9710,7 +9590,6 @@ async fn handle_connection(
             client_seeded_kind,
             remember_command,
             from_snapshot,
-            runs_in,
         } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("start-agent");
@@ -10111,19 +9990,6 @@ async fn handle_connection(
                         "start-agent: authoring_kind and client_seeded_kind are mutually \
                          exclusive; nothing was started",
                     ),
-                )
-                .await?;
-                return Ok(());
-            }
-            // PRD #2662: where an agent runs is the deck's, not the start's, so
-            // a client that asks a machine deck for Substrate is refused.
-            if runs_in == Some(RunsIn::Substrate) && !registry.deck_kind().is_cluster() {
-                write_resp(
-                    &mut stream,
-                    &AttachResponse::start_refused(format!(
-                        "start-agent: {}. Nothing was started.",
-                        crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER
-                    )),
                 )
                 .await?;
                 return Ok(());
@@ -15500,7 +15366,6 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             }],
@@ -17567,7 +17432,6 @@ mod tests {
     #[test]
     fn request_serde_round_trip() {
         let req = AttachRequest::StartAgent {
-            runs_in: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -17607,7 +17471,6 @@ mod tests {
         // that doesn't carry `display_name`, and the field must not be
         // present in JSON when it's None.
         let req = AttachRequest::StartAgent {
-            runs_in: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -17650,7 +17513,6 @@ mod tests {
         // PRD #76 M2.12: tab_membership round-trips through the wire format
         // and survives `serde_json::from_str` on a foreign client.
         let req = AttachRequest::StartAgent {
-            runs_in: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -17689,7 +17551,6 @@ mod tests {
     #[test]
     fn start_agent_with_orchestration_tab_membership_round_trip() {
         let req = AttachRequest::StartAgent {
-            runs_in: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -20014,7 +19875,6 @@ mod tests {
         assert_eq!(CAP_AUTHORING_KIND, "authoring-kind");
 
         let start = |authoring_kind| AttachRequest::StartAgent {
-            runs_in: None,
             command: Some("claude".into()),
             cwd: Some("/srv/repo".into()),
             rows: 24,
@@ -20106,7 +19966,6 @@ mod tests {
             agent_type: None,
             seed: None,
             use_configured_command,
-            runs_in: None,
         };
         let plain = serde_json::to_value(start(false)).unwrap();
         assert!(
@@ -20266,7 +20125,6 @@ mod tests {
             roles: vec![crate::event::ProjectRole {
                 name: "orchestrator".into(),
                 start: true,
-                runs_in: Default::default(),
             }],
             prompt:
                 "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md \

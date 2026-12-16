@@ -724,7 +724,6 @@ impl RemoteLaunch {
         let on_project = work.is_some();
         let work = work.unwrap_or_default();
         crate::agent_pty::PlacementView {
-            runs_in: crate::daemon_protocol::RunsIn::Substrate,
             atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
             actor: self.actor.as_ref().map(|(_, n)| n.clone()),
             link: self.link_state().view(),

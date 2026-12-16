@@ -288,7 +288,6 @@ fn work_003_a_tab_whose_role_is_refused_after_the_save_asks_again() {
         description: None,
         prompt_template: None,
         clear: false,
-        runs_in: Default::default(),
         network: Vec::new(),
         env_passthrough: Vec::new(),
     };
@@ -341,7 +340,6 @@ fn two_roles(panes: &Arc<WorkingPanes>) -> TabManager {
         description: None,
         prompt_template: None,
         clear: false,
-        runs_in: Default::default(),
         network: Vec::new(),
         env_passthrough: Vec::new(),
     };
@@ -536,7 +534,6 @@ fn work_003_roles_that_share_a_name_are_told_apart_by_their_agent() {
         description: None,
         prompt_template: None,
         clear: false,
-        runs_in: Default::default(),
         network: Vec::new(),
         env_passthrough: Vec::new(),
     };
@@ -618,7 +615,6 @@ fn work_003_a_team_close_from_a_roles_card_still_asks_after_that_role_stops() {
 /// Where an agent in Substrate runs, as the deck reports it.
 fn in_substrate() -> crate::agent_pty::PlacementView {
     crate::agent_pty::PlacementView {
-        runs_in: crate::daemon_protocol::RunsIn::Substrate,
         atespace: None,
         actor: None,
         link: crate::agent_pty::LinkView::Connected,
@@ -812,7 +808,6 @@ fn work_003_a_loss_whose_role_shares_its_name_with_another_role_names_its_agent(
         description: None,
         prompt_template: None,
         clear: false,
-        runs_in: Default::default(),
         network: Vec::new(),
         env_passthrough: Vec::new(),
     };

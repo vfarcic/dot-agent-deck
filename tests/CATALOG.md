@@ -548,11 +548,11 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** the y/N question on a terminal (the `trust_cli` unit tests own it); the list line's exact layout.
 - **Platform coverage:** mac+linux.
 
-##### config-trust/cli/002 — Editing a role's command or placement reads as `changed`.
+##### config-trust/cli/002 — Changing one character of a role's command reads as `changed`.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_config_trust.rs`).
 - **Agent:** none.
-- **Asserts:** after an approval, a one-character command edit or changing the worker's `runs_in` from the default local to Substrate makes `list` show `changed`; explicit local and restoring the text show `current` again.
-- **Does not assert:** which other keys void an approval (unit tests own the remaining field list).
+- **Asserts:** after an approval, a one-character edit to a role `command` makes `list` show `changed`; restoring the text shows `current` again.
+- **Does not assert:** which other keys void an approval (unit tests own the field list).
 - **Platform coverage:** mac+linux.
 
 ##### config-trust/cli/003 — `trust revoke` removes an approval and fails when there is nothing to revoke.
@@ -7251,17 +7251,17 @@ note).
 - **Does not assert:** the highlight and click rects of a chip on a wrapped row (covered by `ui::tests::new_pane_form_wrapped_mode_chips_keep_highlight_and_click_targets`); the live binary at 80 columns (covered by `prompt/new-pane/009`); behaviour on a terminal too short for the form (covered by `render/layout/005`).
 - **Platform coverage:** mac+linux+windows.
 
-##### render/layout/008 — In an orchestration tab with a Substrate worker beside a local orchestrator, the worker's sidebar card and pane border carry its Substrate mark and the orchestrator's card carries none (PRD #2662 M3).
+##### render/layout/008 — In a cluster deck's orchestration tab, each role's sidebar card, and the focused role's pane border, carry the role's own Substrate mark (PRD #2662 M3).
 - **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`, the orchestration frame seam with a placement per role, recorded as a daemon notice records it; no PTY, no subprocess). Structural assertions first, an `insta` snapshot of the connected frame after them.
-- **Agent:** none (two synthetic role panes, `orchestrator` local and `worker` in Substrate and focused, at 180x30).
-- **Asserts:** for each state of the worker's link, the worker's pane border title reads exactly `worker · ` and its mark (`Substrate · starting`, `Substrate`, `Substrate · reconnecting`, `Substrate · link lost`), the worker's sidebar card shows the same mark after its name, and the orchestrator's card shows no `Substrate`.
+- **Agent:** none (two synthetic role panes, both in Substrate, `worker` focused, at 180x30).
+- **Asserts:** for each state of the worker's link, the worker's pane border title reads exactly `worker · ` and its mark (`Substrate · starting`, `Substrate`, `Substrate · reconnecting`, `Substrate · link lost`), the worker's sidebar card shows the same mark after its name, and the orchestrator's card, whose link is up, shows a plain `Substrate`.
 - **Does not assert:** the live TUI through a clear restart (covered by the PTY-attached `substrate/pane/001`); the desktop's Table and Cards marks (`substrate/pane/001`'s desktop half); a card too narrow for its name and mark on one line (`render/layout/009`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### render/layout/009 — A Substrate role's card too narrow for its name and its mark on one line keeps both whole, the mark on a row of its own (PRD #2662 M3).
 - **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`; no PTY, no subprocess). Structural assertions first, an `insta` snapshot after them.
-- **Agent:** none (two synthetic role panes at 150x30: `reviewer` in Substrate, reconnecting, as card 1, selected (`▸ `) and focused; `orchestrator` local).
-- **Asserts:** the reviewer's card title keeps `▸ 1 ClaudeCode · reviewer` and its status whole, its `Substrate · reconnecting` mark is drawn whole with no ellipsis inside the card, and the orchestrator's card carries no mark.
+- **Agent:** none (two synthetic role panes at 150x30: `reviewer` in Substrate, reconnecting, as card 1, selected (`▸ `) and focused; `orchestrator` in Substrate, connected).
+- **Asserts:** the reviewer's card title keeps `▸ 1 ClaudeCode · reviewer` and its status whole, its `Substrate · reconnecting` mark is drawn whole with no ellipsis inside the card, and the orchestrator's card carries a plain `Substrate`.
 - **Companion unit tests:** `ui::tests::a_substrate_card_with_no_row_to_spare_cuts_the_name_before_the_mark` (a Minimal card whose one row a reason holds keeps the mark in its title, its state word whole, and cuts the role name; the Normal card gives the mark a row), and the ended card's `ui::tests::an_ended_substrate_role_card_says_its_link_was_lost`, `…_that_ended_otherwise_reads_substrate` and `a_cramped_ended_substrate_card_cuts_the_name_before_the_mark`.
 - **Does not assert:** the live TUI (covered by `substrate/pane/001` and `substrate/pane/002`); the desktop's Cards view (`desktop/agent-cards/147`).
 - **Platform coverage:** mac+linux+windows.
@@ -19982,7 +19982,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/agent-cards/147 — A long Substrate mark on a card stays whole, on a line of its own when the status line cannot hold it.
 - **Test:** Playwright `desktop/agent-cards/147 — …` in `desktop/e2e/agent-cards-tree.spec.ts` (375 and 1440 px), against the fixture's `substrate-team=reconnecting` scene, chromium and webkit.
 - **Layer:** desktop browser (production build, `vite preview`).
-- **Asserts:** in the mixed team's Cards view, with the orchestrator's tree open, the coder's card draws its status whole and uncut, its `Substrate · reconnecting` mark has width, is drawn whole with nothing cut (no ellipsis), and lies inside the card's status line, which wraps it onto a line of its own when it does not fit beside the kind and the status; the line's accessible name says it runs in `Substrate · reconnecting`, and the page never scrolls sideways (PRD #2662 M3: the mark first ran past the card's edge, then ended in an ellipsis that hid its state word).
+- **Asserts:** in the cluster deck's team's Cards view, with the orchestrator's tree open, the coder's card draws its status whole and uncut, its `Substrate · reconnecting` mark has width, is drawn whole with nothing cut (no ellipsis), and lies inside the card's status line, which wraps it onto a line of its own when it does not fit beside the kind and the status; the line's accessible name says it runs in `Substrate · reconnecting`, and the page never scrolls sideways (PRD #2662 M3: the mark first ran past the card's edge, then ended in an ellipsis that hid its state word).
 - **Does not assert:** other widths; a card narrower than the mark itself, where the mark is cut with an ellipsis; the Table view, whose row has room for the mark.
 
 ##### desktop/agent-cards/111 — The top bar's ⋯ holds Needs you only, a chip turns it off, and the Cards toolbar row is gone.
@@ -21617,13 +21617,6 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 #### substrate/placement
 
-##### substrate/placement/001 — Role placement defaults to local, survives inheritance and rejects unknown values.
-- **Layer:** L2 target, config integration (`tests/e2e_control_plane.rs`), lane 1.
-- **Agent:** none.
-- **Asserts:** parsed local defaults equal explicit local, Substrate remains distinct for either role, extends inherits omitted placement and permits an explicit local override; an unknown value produces a clear error naming both accepted choices.
-- **Does not assert:** actual actor startup or approval persistence (`config-trust/cli/002` covers approval).
-- **Platform coverage:** mac+linux.
-
 ##### substrate/placement/002 — A team on a cluster deck reports tasks and clears in the same actor.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python team on direct hosts; no model, credential or cluster.
@@ -21638,32 +21631,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** real Substrate routing (`substrate/kind/001`), or either client's rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
-##### substrate/placement/004 — A deck on a machine runs its agents there, and refuses a start that asks for Substrate.
+##### substrate/placement/004 — A deck on a machine runs its agents there.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python roles; no model, credential or cluster.
-- **Asserts:** a person's start of each role of a team and of a plain agent runs on the deck's machine, and a start asking for Substrate is refused with "Agents run in Substrate only on a deck installed in the cluster" and adds no agent.
+- **Asserts:** a person's start of each role of a team and of a plain agent runs on the deck's machine.
 - **Does not assert:** the other Substrate requests of such a deck.
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/005 — Both clients send a role's placement only to a daemon that places roles, and never a Substrate role to one that cannot.
-- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`).
-- **Agent:** none.
-- **Asserts:** for the TUI's role start and the desktop's prepared role start, a daemon whose Hello lacks `substrate-role-placement` is sent nothing but Hello for a Substrate role, which fails with the "too old to run roles in Substrate; upgrade it" sentence, and is sent a local role's start with no placement; a daemon that names it is sent each role's placement as the expected one.
-- **Does not assert:** a real older daemon binary (the `cross-version` job), or either client's rendering of the refusal.
-- **Platform coverage:** mac+linux.
-
-
-##### substrate/placement/006 — The TUI refuses an orchestration with a Substrate role on an old daemon before any role starts.
-- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_tui.rs`), the real binary attached through the vt100 harness.
-- **Agent:** none (`sh` and `cat` role commands; the fixture `substrate-role-old-daemon`).
-- **Asserts:** with the daemon's `substrate-role-placement` withheld (`DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES`, e2e builds only), opening the mixed orchestration from the new-agent form shows "too old to run roles in Substrate … upgrade it" on screen and no "roles started"; the local start role's sentinel file is never written and the daemon holds no agent.
-- **Does not assert:** a real released daemon (the seam withholds the capability from a current one), or the desktop's refusal (`substrate/placement/007`).
-- **Platform coverage:** mac+linux.
-##### substrate/placement/007 — The desktop's prepared role start is checked on its own connection, and refused where no placement is known.
-- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`).
-- **Agent:** none.
-- **Asserts:** against a daemon naming `substrate-agents` but not `substrate-role-placement`, a prepared start of a local role and of a Substrate role each fail with the "too old to run roles in Substrate; upgrade it" sentence and only Hello reaches the daemon; against one that names it, the start goes on the same connection as one Hello, with the role's placement.
-- **Does not assert:** a daemon without `hello-follow-on` (the fallback asks on a connection of its own, as before), or the desktop's launch-level check (`substrate/placement/009`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/placement/008 — A role start its config does not declare is refused on a cluster deck.
@@ -21671,34 +21643,6 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** a role the config declares, and an on-demand instance of one, read what the role says; a config that declares no such orchestration or role, a name that is no instance of a role, and a config that does not parse are each an error naming what is missing; a directory with no config and a membership naming no directory give the role nothing.
 - **Does not assert:** the prepared start's verified snapshot (`substrate/net/009`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/009 — The desktop refuses an orchestration launch whose roles' placement it cannot hold.
-- **Layer:** L1/fast unit (`src/daemon_client.rs`'s `launch_placement_refusal`), and the desktop app's own launch (`start_orchestration_action` in `desktop/src-tauri/src/daemon_bridge.rs`'s tests) against a real in-process daemon reached through a relay that leaves `substrate-role-placement` out of its Hello.
-- **Agent:** none (`sh` stand-ins as the roles' commands).
-- **Asserts:** a daemon naming `substrate-role-placement` is not refused; one naming only `substrate-agents` is refused with the upgrade sentence; one naming neither (it predates Substrate) is not refused, since the app reads no project config itself. Through the withholding relay, the desktop's launch of an approved orchestration fails with "too old to run roles in Substrate", no `prepare-orchestration` or start reaches the daemon, and it holds no agent; through a relay that withholds nothing, the same launch starts.
-- **Does not assert:** a real released daemon (the relay stands in for one), or a daemon that names neither capability (the documented gap in `docs/substrate.md`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/010 — A prepared role start on a daemon without the prepared-role verb is unsupported.
-- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`).
-- **Agent:** none.
-- **Asserts:** through the protocol gate, against a daemon whose Hello names neither `prepared-role-command` nor `hello-follow-on`, `start_prepared_role_placed` answers unsupported rather than an error, and only Hello reaches the daemon.
-- **Does not assert:** a daemon that names `prepared-role-command` without `hello-follow-on` (the start then goes on a connection of its own, which the gate refuses), or the placement checks (`substrate/placement/007`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/011 — A daemon that places roles but closes its Hello's connection still gets the role.
-- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`), a client without the protocol gate; the fake closes the `Hello`'s connection when its capabilities lack `hello-follow-on`, as a real daemon does.
-- **Agent:** none.
-- **Asserts:** for the TUI's role start and the desktop's prepared role start, a daemon naming `substrate-role-placement` without `hello-follow-on` is sent each role's start, local and Substrate, with its placement as the expected one, on a connection of its own; a daemon naming neither still refuses a Substrate role with the "too old to run roles in Substrate; upgrade it" sentence and is sent nothing but `Hello` (review Q11).
-- **Does not assert:** a gated or bound client, which sends no request to a daemon that does not keep a `Hello`'s connection open whatever it asks (`protocol_hello`), or a real daemon (every build that names role placement also names `hello-follow-on`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/placement/012 — A local role on a daemon that predates role placement starts on its Hello's connection.
-- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`), a client with the protocol gate and one without; the fake names `hello-follow-on` and `prepared-role-command` but not `substrate-role-placement`, and keeps the `Hello`'s connection open.
-- **Agent:** none.
-- **Asserts:** the TUI's role start (`start_placed_role_agent`) of a local role reaches the fake on one connection, `Hello` then `start-agent`, with no placement sent, for both clients (review R4-5).
-- **Does not assert:** the desktop's prepared role start (`start_prepared_role_placed`, which already reused the connection), a Substrate role on that daemon (`substrate/placement/005`), or a real daemon.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/placement/013 — Restarting a role a cluster deck cannot place runs nothing on the deck's machine.
@@ -21712,21 +21656,21 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** synthetic Python worker placed by runs_in on a direct agent host; real inbox wait/fetch children, with a fixture proxy pausing actual receipt traffic.
+- **Agent:** synthetic Python worker on a direct agent host; real inbox wait/fetch children, with a fixture proxy pausing actual receipt traffic.
 - **Asserts:** losing a grant before it reaches the waiter prints no task and leaves it Fetched rather than Acknowledged, for both a local worker and a Substrate one with its link cut at that boundary. After reconnect, Idle and the normal receipt hold, a fresh waiter gets one complete copy; submitting that block acknowledges it, and a later fetch prints no second copy. The two issued attempts are counted separately from the one body actually handed over. Losing the socket control after fetch output still permits recovery of the host's durable commit without a second delivery.
 - **Does not assert:** real Substrate routing, KinD filesystem isolation, a cut in the middle of a terminal write, or the timed delivery-uncertain card transition.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/mail/002 — Long tasks and actor task-file reports arrive as readable content.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** synthetic Python local orchestrator and runs_in-placed direct-host worker; no credentials or cluster.
-- **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose complete content is readable by the local orchestrator.
+- **Agent:** synthetic Python orchestrator and worker on direct agent hosts; no credentials or cluster.
+- **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose complete content is readable by the orchestrator.
 - **Does not assert:** a real remote filesystem namespace, checkout transfer, or a real model reading the content.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/mail/003 — A task too long for a Substrate agent's waiter names a whole copy in the agent's own home.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** synthetic Python worker placed by runs_in on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
+- **Agent:** synthetic Python worker on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
 - **Asserts:** a delegated task of about 22,000 characters, past the 9,000-character waiter hand-over, arrives as a block that does not carry its end and does not name the deck's project path, and names a file under the agent host's home that already holds the whole task when the block is printed.
 - **Does not assert:** a message longer than the link holds at once (the block then says how much did not fit), the copies' removal past the newest 64, a real Substrate actor's filesystem, or a real model opening the file.
 - **Platform coverage:** mac+linux.
@@ -21845,7 +21789,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 ##### substrate/mail/020 — A long `delegate --addendum` to a Substrate worker's waiter names a whole copy in the agent's own home.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** synthetic Python worker placed by runs_in on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
+- **Agent:** synthetic Python worker on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
 - **Asserts:** after the waiter takes a short task and is armed again, the orchestrator's real `delegate --addendum` with about 24,000 characters exits 0 and posts a message of its own; the waiter's block for it does not carry the addendum's end and does not name the deck's project path, and names a file under the agent host's home that already holds the whole addendum, with its "This adds to task <id>" opener, when the block is printed (issue #1784's addendum over PRD #2662's copy hold).
 - **Does not assert:** a pushed (non-waiter) hand-over, a fetch, a `clear = true` worker, or a real model reading the file.
 - **Platform coverage:** mac+linux.
@@ -21854,21 +21798,21 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** none (the e2e stand-in profile's Python editor, placed by runs_in on a direct agent host; the host's `e2e-mode-delay-ms` file holds each answer to the deck's mode question).
+- **Agent:** none (the e2e stand-in profile's Python editor on a direct agent host; the host's `e2e-mode-delay-ms` file holds each answer to the deck's mode question).
 - **Asserts:** with every answer held past the 1.25 s bound, measured from when the daemon asked, an Idle editor with queued mail receives no bytes and the task stays Queued; once the host answers promptly, exactly one doorbell line for the task arrives.
 - **Does not assert:** a real Substrate actor's clock or router latency, or the card's clause.
 - **Platform coverage:** linux (the host reads `/proc` and its PTY master).
 
 ##### substrate/doorbell/002 — A cooked, echoing terminal keeps the doorbell shut, local and in Substrate.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** none (the e2e stand-in editor, local and runs_in-placed on a direct agent host; the test sets `ICANON` and `ECHO` on its terminal).
+- **Agent:** none (the e2e stand-in editor, on the deck's machine and on a direct agent host; the test sets `ICANON` and `ECHO` on its terminal).
 - **Asserts:** with the editor's terminal cooked and echoing, an Idle editor with queued mail receives no doorbell and no task body, and the task stays Queued, for the local editor (read from the deck's PTY master) and the Substrate one (read by the agent host from its PTY master).
 - **Does not assert:** a real agent switching modes, or the doorbell resuming once the terminal is raw again.
 - **Platform coverage:** linux.
 
 ##### substrate/doorbell/003 — A link cut before the agent host confirms the doorbell's keystrokes neither retypes nor delivers.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
-- **Agent:** none (the e2e stand-in editor placed by runs_in on a direct agent host; the host's `e2e-hold-input-done` file lets it write keystrokes while holding back its report that it did, and its `e2e-drop-link` file cuts the link).
+- **Agent:** none (the e2e stand-in editor on a direct agent host; the host's `e2e-hold-input-done` file lets it write keystrokes while holding back its report that it did, and its `e2e-drop-link` file cuts the link).
 - **Asserts:** once the doorbell line has shown in the editor for 600 ms (past the 150 ms after which an attempt that trusted the write alone presses Enter), the link is cut before the host reports the write; after the attempt's deadline, the link and the report are released, and the editor has received the line once and no Enter, the deck types no second doorbell, and the task stays Queued. The editor showing the line is what would let an attempt that trusted the write alone go on to press Enter.
 - **Does not assert:** a cut in the middle of a line (the host writes a line in one piece), the card's uncertain-input wording, or a later ring once a person clears the line.
 - **Platform coverage:** linux.
@@ -21889,14 +21833,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 #### substrate/pane
 
-##### substrate/pane/001 — The TUI chooses Substrate, shows the running pane and its placement/status, and closes its agent.
+##### substrate/pane/001 — The TUI starts an agent on a cluster deck, shows the running pane and its placement/status, and closes its agent.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
 - **Agent:** shell stand-in emitting the real agent-event CLI hook.
 - **Asserts:** on a deck whose agents run in Substrate, Ctrl+n and Space open the new-agent form, and Enter after typing the command starts the agent through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
 - **Team variant:** `pane_001_every_role_is_marked_on_its_card_and_pane_after_clear` in `tests/e2e_control_plane.rs` attaches the PTY/vt100 TUI to a team on a cluster deck and checks Substrate on each role's own card and focused pane. After clear, the replacement's own ready sentinel is visible in the pane and both checks still hold.
-- **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark after clear` in `AgentOverviewStop.test.tsx` covers a mixed team's table, the local unmarked orchestrator and a replaced worker, using supplied desktop agent snapshots.
-- **Desktop Table/Cards parity:** `substrate/pane/001: %s shows a mixed team's worker placement after clear` in `OverviewCards.test.tsx` supplies identical mixed-team agent/card snapshots to both selectable views and requires Substrate on the worker's own surface before and after a replacement, with the local orchestrator as the unmarked control in both views.
-- **Does not assert:** the desktop form, the desktop's daemon-to-snapshot placement mapping or clear command, real Substrate provisioning or a real agent. The L1 whole-orchestration seam accepts role names but no placement state, so it cannot snapshot a mixed team's placement badges.
+- **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear` in `AgentOverviewStop.test.tsx` covers a team's table and a replaced worker, using supplied desktop agent snapshots.
+- **Desktop Table/Cards parity:** `substrate/pane/001: %s shows each role's placement, the worker's after clear too` in `OverviewCards.test.tsx` supplies identical agent/card snapshots of a team to both selectable views and requires Substrate on each role's own surface, the worker's before and after a replacement.
+- **Does not assert:** the desktop form, the desktop's daemon-to-snapshot placement mapping or clear command, real Substrate provisioning or a real agent.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/pane/002 — A Substrate role whose link the deck loses for good ends with its card marked `Substrate · link lost`, in both clients (PRD #2662 M3).

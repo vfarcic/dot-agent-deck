@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::LinkView;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
-use dot_agent_deck::daemon_protocol::RunsIn;
 use spec::spec;
 use substrate_kind::*;
 
@@ -156,7 +155,6 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
         .placement
         .clone()
         .expect("the record has a placement");
-    assert_eq!(placement.runs_in, RunsIn::Substrate);
     assert_eq!(placement.link, LinkView::Connected, "{placement:?}");
     assert_eq!(
         placement.atespace.as_deref(),

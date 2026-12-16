@@ -4,7 +4,7 @@ expression: grid
 ---
  orchestration                                                                                                                                                                      
  dot-agent-deck — 2 agent(s)                                 ┏worker · Substrate━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┏ ▸ 1 ClaudeCode · orchestrator ━━━━━━━━━━━━━━━━━━━━ ● Idle ┓┃                                                                                                                     ┃
+┏ ▸ 1 ClaudeCode · orchestrator  Substrate ━━━━━━━━━ ● Idle ┓┃                                                                                                                     ┃
 ┃Dir:  —                                                    ┃┃                                                                                                                     ┃
 ┃                                                           ┃┃                                                                                                                     ┃
 ┃                                                           ┃┃                                                                                                                     ┃

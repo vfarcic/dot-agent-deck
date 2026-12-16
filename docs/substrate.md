@@ -116,22 +116,15 @@ Start an agent on a deck installed in the cluster as you would on any deck, from
 
 A mode such as `schedule` or `dispatcher` works on files of the deck's own machine, so a deck in a cluster refuses to start one and says so. Choose **No mode** instead.
 
-## Run an orchestration role in Substrate
+## Run an orchestration in Substrate
 
-To run a role of an orchestration in Substrate, add `runs_in = "substrate"` to that role in the project's `.dot-agent-deck.toml`. Roles without it run on the deck's machine, so one team can mix local and Substrate roles, and any role can run in Substrate, the orchestrator included:
-
-```toml
-[[orchestrations.roles]]
-name = "coder"
-command = "claude"
-runs_in = "substrate"
-```
-
-The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, with `pane spawn` or `pane restart`, and for each [on-demand](orchestration-on-demand.md) instance, which gets a sandbox of its own. It works in the team as a local role does: it receives tasks through `delegate`, reports with `work-done`, gets mail and the doorbell as below, and, when it is the orchestrator, delegates to the other roles wherever they run. It carries the same badge as any agent in Substrate (below), and keeps it when a fresh agent replaces it; the team's local roles carry none.
+On a deck installed in the cluster, every role of an [orchestration](orchestration.md) runs in Substrate, each in a sandbox of its own, the orchestrator included. You change nothing in `.dot-agent-deck.toml`: open the orchestration as on any deck. The roles work as a team does elsewhere: they receive tasks through `delegate`, report with `work-done` and get mail and the doorbell as below, and each [on-demand](orchestration-on-demand.md) instance gets a sandbox too.
 
 **A restarted role keeps its sandbox.** When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there. So is anything else the previous agent left behind, in its work folder or its home folder, including any program it started that outlived it: a restart is not a clean start. For a clean one, stop the agent, which deletes its sandbox, and start the role again, for example with `pane spawn`.
 
-If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it does not start on the deck's machine instead. Nor does it start when the orchestration's config cannot be read, or changed since you opened it: open it again. A daemon too old to run roles in Substrate is covered in [When the daemon is too old](#when-the-daemon-is-too-old). This also covers a `clear = true` role restarted by `delegate`: if Substrate cannot start it, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
+If Substrate cannot start a role, for example because the deck's settings are not complete, the role does not start and the deck says why. When that happens to a `clear = true` role restarted by `delegate`, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Nor does a role start when the orchestration's config cannot be read, or changed since you opened it: open it again.
+
+## What an agent's badge says
 
 The agent's card, its row in the desktop app's Table view and its pane carry a badge that says where it runs, in both clients. An orchestration role that has ended keeps its badge in those places while it shows as `Exited`: `Substrate · link lost` when it ended because the deck lost its connection to the sandbox, plain `Substrate` otherwise.
 
@@ -197,5 +190,3 @@ To reach agents through Substrate's router, the deck obtains a router identity f
 ## When the daemon is too old
 
 A deck whose daemon predates these settings cannot store them. The desktop app and the TUI say "This deck's daemon is too old for Substrate", and the CLI exits with code 2. Restart the daemon on the current version (`dot-agent-deck daemon restart`, or **Upgrade** on a remote deck in the desktop app; see [Upgrading](upgrading.md)), then open the form again.
-
-On a daemon too old to run roles in Substrate, the TUI refuses to open an orchestration with a role with `runs_in = "substrate"`, saying "this deck's daemon is too old to run roles in Substrate; upgrade it", and starts none of its roles. The desktop app shows the same words and starts nothing for any orchestration on a daemon that can run agents in Substrate but not roles.

@@ -75,9 +75,7 @@ pub fn placement_at_end(
     view: Option<crate::agent_pty::PlacementView>,
 ) -> Option<crate::agent_pty::PlacementView> {
     use crate::agent_pty::LinkView;
-    let view = view.filter(|view| !view.runs_in.is_local())?;
-    Some(crate::agent_pty::PlacementView {
-        runs_in: view.runs_in,
+    view.map(|view| crate::agent_pty::PlacementView {
         atespace: None,
         actor: None,
         link: if view.link == LinkView::Failed {
@@ -288,7 +286,6 @@ mod tests {
     fn an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link() {
         use crate::agent_pty::{LinkView, PlacementView};
         let substrate = |link| PlacementView {
-            runs_in: crate::daemon_protocol::RunsIn::Substrate,
             atespace: Some("team".into()),
             actor: Some("coder-actor".into()),
             link,
@@ -319,11 +316,6 @@ mod tests {
         let kept = placement_at_end(Some(substrate(LinkView::Failed))).unwrap();
         assert_eq!((kept.atespace, kept.actor), (None, None));
         assert_eq!(placement_at_end(None), None);
-        let local = PlacementView {
-            runs_in: crate::daemon_protocol::RunsIn::Local,
-            ..substrate(LinkView::Connected)
-        };
-        assert_eq!(placement_at_end(Some(local)), None);
     }
 
     /// PRD #2662 M3: the ended role's placement rides the record additively:

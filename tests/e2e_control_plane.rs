@@ -228,7 +228,7 @@ impl Plane {
     /// That `record`'s agent runs where this deck runs its agents.
     fn assert_place(&self, record: &Value) {
         if self.cluster {
-            assert_eq!(record["placement"]["runs_in"], "substrate", "{record}");
+            assert!(record["placement"]["link"].is_string(), "{record}");
         } else {
             assert!(record["placement"].is_null(), "{record}");
         }
@@ -954,60 +954,6 @@ fn pane_messages(plane: &Plane, pane: &str) -> Vec<Value> {
         .clone()
 }
 
-/// Scenario: Parse role placement as local by default or explicitly, and as Substrate for either role, then inherit and override it through extends. The resolved configuration must retain placement rather than silently treating every role as local.
-#[spec("substrate/placement/001")]
-#[test]
-fn placement_001_roles_keep_default_explicit_and_inherited_placement() {
-    let parse = |placement: &str| {
-        toml::from_str::<dot_agent_deck::project_config::ProjectConfig>(&format!(
-            "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='orchestrator'\ncommand='cat'\nstart=true\n{placement}\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\n{placement}\n"
-        )).expect("valid role configuration").orchestrations.remove(0).roles
-    };
-    let default = parse("");
-    let local = parse("runs_in='local'");
-    let remote = parse("runs_in='substrate'");
-    assert_eq!(default, local, "an omitted runs_in must mean local");
-    for (local, remote) in local.iter().zip(&remote) {
-        assert_ne!(
-            local, remote,
-            "runs_in must survive parsing for role {} instead of silently running it locally",
-            local.name
-        );
-    }
-    let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\n";
-    let inherited: dot_agent_deck::project_config::ProjectConfig = toml::from_str(&format!(
-        "{base}[[orchestrations]]\nname='inherited'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\ndescription='inherited placement'\n[[orchestrations]]\nname='overridden'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\nruns_in='local'\n"
-    )).unwrap();
-    let mut expected_remote = remote[1].clone();
-    expected_remote.description = Some("inherited placement".into());
-    assert_eq!(
-        inherited.orchestrations[1].roles[0], expected_remote,
-        "a patch that omits runs_in must inherit it"
-    );
-    assert_eq!(
-        inherited.orchestrations[2].roles[0], local[1],
-        "an explicit local patch must override the parent's Substrate placement"
-    );
-}
-
-/// Scenario: Load a project role whose runs_in misspells Substrate. Configuration loading must fail with an explanation naming the bad value and the accepted local and Substrate choices.
-#[spec("substrate/placement/001")]
-#[test]
-fn placement_001_unknown_role_placement_is_a_clear_config_error() {
-    let result = toml::from_str::<dot_agent_deck::project_config::ProjectConfig>(
-        "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substarte'\n",
-    );
-    let error = result
-        .expect_err("unknown runs_in must not silently launch a local role")
-        .to_string();
-    for word in ["substarte", "local", "substrate"] {
-        assert!(
-            error.contains(word),
-            "configuration error must name {word}: {error}"
-        );
-    }
-}
-
 /// Scenario: On a cluster deck, an orchestrator spawns a worker, delegates a task and receives its work-done report. A second delegation to the clear=true worker must start a new generation in the same actor, preserving a file on its durable volume and delivering a second report.
 #[spec("substrate/placement/002")]
 #[test]
@@ -1536,7 +1482,6 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
         .as_array()
         .and_then(|roles| roles.iter().find(|role| role["pane_id"] == "worker"))
         .unwrap_or_else(|| panic!("the daemon lists the worker as ended: {listing}"));
-    assert_eq!(worker["placement"]["runs_in"], "substrate", "{worker}");
     assert_eq!(worker["placement"]["link"], "failed", "{worker}");
 }
 
@@ -1907,7 +1852,7 @@ fn mail_002_long_task_is_content_or_an_actor_local_copy() {
     }
 }
 
-/// Scenario: A Substrate worker writes a long report into a task file in its own home, then passes that file to work-done for a delegated task. The local orchestrator must receive all the report content, inline or in a readable daemon-local copy, without needing a path inside the actor.
+/// Scenario: A Substrate worker writes a long report into a task file in its own home, then passes that file to work-done for a delegated task. The orchestrator must receive all the report content, inline or in a readable daemon-local copy, without needing a path inside the actor.
 #[spec("substrate/mail/002")]
 #[test]
 fn mail_002_actor_task_file_returns_the_complete_long_report() {
@@ -1943,7 +1888,7 @@ fn mail_002_actor_task_file_returns_the_complete_long_report() {
         let host = mail_host(&plane);
         assert!(
             !saved.starts_with(host),
-            "the local orchestrator cannot read an actor path: {report}"
+            "the orchestrator cannot read the worker's actor path: {report}"
         );
         assert!(
             std::fs::read_to_string(&saved).unwrap().contains(&body),
@@ -2101,7 +2046,7 @@ fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
         .find(|r| r["id"] == pane.agent)
         .unwrap();
     if placement == "substrate" {
-        assert_eq!(worker["placement"]["runs_in"], "substrate", "{worker}");
+        assert!(worker["placement"]["link"].is_string(), "{worker}");
     }
     (daemon, pane)
 }
@@ -2363,23 +2308,13 @@ fn placement_003_a_start_the_cluster_cannot_take_is_refused_and_never_runs_on_th
     std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// Scenario: On a deck on this machine a person starts a role and a plain agent, and both run here. The same start asking for Substrate is refused, saying that agents run in Substrate only on a deck installed in the cluster, and starts nothing.
+/// Scenario: On a deck on this machine a person starts a role and a plain agent, and both run here.
 #[spec("substrate/placement/004")]
 #[test]
-fn placement_004_a_machine_deck_runs_its_agents_here_and_refuses_substrate() {
+fn placement_004_a_machine_deck_runs_its_agents_here() {
     let plane = Plane::new();
     placed_team(&plane);
     plane.placed("plain", None);
-    let refused = plane.person(json!({"op":"start-agent", "command":plane.command,
-        "cwd":plane.repo, "rows":50, "cols":220, "runs_in":"substrate",
-        "env":[["DOT_AGENT_DECK_PANE_ID","asked"]]}));
-    assert_ne!(refused["ok"], true, "{refused}");
-    assert!(
-        refused
-            .to_string()
-            .contains("Agents run in Substrate only on a deck installed in the cluster"),
-        "{refused}"
-    );
     assert_eq!(plane.records().len(), 3);
 }
 
@@ -3751,8 +3686,8 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
         .into_iter()
         .find(|r| r["pane_id_env"] == "kind-substrate-shell")
         .expect("the Substrate pane is listed");
-    assert_eq!(
-        placed["placement"]["runs_in"], "substrate",
+    assert!(
+        placed["placement"]["link"].is_string(),
         "the control must really run on the agent host: {placed}"
     );
     assert_ne!(

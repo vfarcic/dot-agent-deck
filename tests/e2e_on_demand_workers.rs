@@ -141,7 +141,6 @@ fn open_prepared_orchestration_named(deck: &TuiDeck, identity: &str) -> AgentRec
                 agent_type: None,
                 seed: None,
                 use_configured_command: true,
-                runs_in: None,
             },
         )
         .expect("start the prepared role through the daemon");
@@ -225,10 +224,13 @@ fn host_checkout(deck: &TuiDeck, pane: &str) -> std::path::PathBuf {
     let pointer = deck.workdir().join(format!("state/sd/{pane}.current"));
     assert!(common::wait_for_path(&pointer, TIMEOUT), "host pointer");
     let host = std::path::PathBuf::from(std::fs::read_to_string(&pointer).unwrap().trim());
+    // The checkout is made under a hidden name and renamed into place.
     let checkout = || {
         std::fs::read_dir(host.join("work"))
             .ok()?
-            .find_map(|dir| Some(dir.ok()?.path()))
+            .filter_map(Result::ok)
+            .find(|dir| !dir.file_name().to_string_lossy().starts_with('.'))
+            .map(|dir| dir.path())
     };
     assert!(
         common::wait_until(TIMEOUT, || checkout().is_some()),

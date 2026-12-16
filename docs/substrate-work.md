@@ -6,7 +6,7 @@ This works the same for every agent.
 
 ## What the agent starts with
 
-The agent starts in `/deck/work/<project>` in its sandbox: a checkout of the commit your directory is on, on the same branch. When you choose a subdirectory of the repository, the agent starts in that subdirectory. An orchestration role with `runs_in = "substrate"` gets a checkout of the orchestration's project in the same way, and keeps it when the role restarts.
+The agent starts in `/deck/work/<project>` in its sandbox: a checkout of the commit your directory is on, on the same branch. When you choose a subdirectory of the repository, the agent starts in that subdirectory. An orchestration role gets a checkout of the orchestration's project in the same way, and keeps it when the role restarts.
 
 - **Commits you have not pushed** are sent along.
 - **Uncommitted changes are not.** They stay on the deck's machine, and the form says so: `Uncommitted changes stay on this machine (3 files)`. Commit what the agent needs before you start it.

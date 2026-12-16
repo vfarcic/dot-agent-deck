@@ -3858,7 +3858,7 @@ class FixtureDeckBridge implements DeckBridge {
   private sceneCards(): AgentCardsSnapshot | null {
     const scene = new URLSearchParams(window.location.search).get("cards");
     if (this.fixtureState !== "docs") return null;
-    /* PRD #2662 M3: the mixed team's scenes carry their own cards. */
+    /* PRD #2662 M3: the cluster deck's team scenes carry their own cards. */
     const substrateTeam = substrateTeamScene();
     if (substrateTeam) return substrateTeamCards(substrateTeam);
     if (scene === "1") return docsAgentCards();

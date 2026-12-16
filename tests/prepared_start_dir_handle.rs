@@ -154,14 +154,14 @@ fn a_directory_replaced_before_the_open_is_still_refused_as_replaced() {
     }
 }
 
-/// Scenario: the desktop prepares an orchestration whose start role runs in Substrate with `network = ["approved.example.com"]`, and the project's config is then edited to name a broader list (PRD #2662 M5a, audit A10-1). The verified start answers the role's network from the configuration that passed the staleness and trust checks, and the edit made after the check does not reach it, so the agent's policy is never built from a second read of the file.
+/// Scenario: the desktop prepares an orchestration whose start role names `network = ["approved.example.com"]`, and the project's config is then edited to name a broader list (PRD #2662 M5a, audit A10-1). The verified start answers the role's network from the configuration that passed the staleness and trust checks, and the edit made after the check does not reach it, so the agent's policy is never built from a second read of the file.
 #[spec("substrate/net/009")]
 #[test]
 fn net_009_a_prepared_start_carries_the_role_network_it_verified() {
     let dir = test_temp::tempdir().expect("mint the project sandbox");
     let approved = LAUNCHABLE_PROJECT.replace(
         "start = true\n",
-        "start = true\nruns_in = \"substrate\"\nnetwork = [\"approved.example.com\"]\n",
+        "start = true\nnetwork = [\"approved.example.com\"]\n",
     );
     assert!(approved.contains("approved.example.com"), "{approved}");
     std::fs::write(dir.path().join(".dot-agent-deck.toml"), &approved)

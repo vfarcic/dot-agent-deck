@@ -131,34 +131,34 @@ afterEach(() => {
   act(() => setDashboardFilter(clearDashboardFilter()));
 });
 
-/// Scenario: Show the same mixed orchestration in Table and Cards, with its worker running in Substrate and its orchestrator local. The worker's own surface says Substrate in either view and keeps the mark when clear replaces it; the local orchestrator stays unmarked.
-it.each(["table", "cards"] as const)("substrate/pane/001: %s shows a mixed team's worker placement after clear", (mode) => {
-  const mixed = (workerId: string): DeckRuntimeState => {
+/// Scenario: Show a cluster deck's orchestration in Table and Cards. The orchestrator's and the worker's own surfaces say Substrate in either view, and the worker's keeps the mark when clear replaces it.
+it.each(["table", "cards"] as const)("substrate/pane/001: %s shows each role's placement, the worker's after clear too", (mode) => {
+  const team = (workerId: string): DeckRuntimeState => {
     const agents = [["8", "orchestrator"], [workerId, "worker"]].map(([id, name], index) => ({
       ...createFixtureStartedAgent({ id, daemonId: FIXTURE_DAEMON_ID, displayName: name, command: "claude", cwd: "/w" }),
       paneId: `pane-${id}`,
       incarnation: INSTANCE,
-      tab: { kind: "orchestration" as const, orchestrationId: "mixed-placement", name: "mixed", roleName: name, roleIndex: index, isStartRole: index === 0 },
-      ...(index === 1 ? { placement: "Substrate" } : {}),
+      tab: { kind: "orchestration" as const, orchestrationId: "placed-team", name: "team", roleName: name, roleIndex: index, isStartRole: index === 0 },
+      placement: "Substrate",
     }));
     const decks = [{ ...fleet()[0], agents }];
     const entries = agents.map((agent, index) => entry(agent.id, index === 0 ? "orchestrator" : "worker", {
-      group: { id: "mixed-placement", kind: "orchestration", label: "mixed" },
-      relations: { orchestration: { id: "mixed-placement", label: "mixed", role: index === 0 ? "orchestrator" : "worker", is_orchestrator: index === 0 } },
+      group: { id: "placed-team", kind: "orchestration", label: "team" },
+      relations: { orchestration: { id: "placed-team", label: "team", role: index === 0 ? "orchestrator" : "worker", is_orchestrator: index === 0 } },
     }));
     return runtime({ fleet: decks, snapshot: decks[0], agentCards: { [FIXTURE_DAEMON_ID]: snapshot(entries) } });
   };
-  const view = render(<AgentOverview runtime={mixed("7")} onNavigate={vi.fn()} />);
+  const view = render(<AgentOverview runtime={team("7")} onNavigate={vi.fn()} />);
   fireEvent.click(screen.getByTestId(`overview-mode-${mode}`));
   const surface = (id: string, name: string) => mode === "cards"
     ? screen.getByRole("article", { name })
     : screen.getByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_DAEMON_ID, id })}`);
   const check = (workerId: string) => {
-    expect(surface("8", "orchestrator")).not.toHaveTextContent("Substrate");
+    expect(surface("8", "orchestrator")).toHaveTextContent("Substrate");
     expect(surface(workerId, "worker")).toHaveTextContent("Substrate");
   };
   check("7");
-  view.rerender(<AgentOverview runtime={mixed("10")} onNavigate={vi.fn()} />);
+  view.rerender(<AgentOverview runtime={team("10")} onNavigate={vi.fn()} />);
   check("10");
 });
 

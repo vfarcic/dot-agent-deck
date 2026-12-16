@@ -111,9 +111,7 @@ pub(super) fn save_first(
     let agents: Vec<(String, String, DiscardConsent)> = panes
         .iter()
         .filter_map(|pane| Some((pane, snapshot.pane_placements.get(pane)?)))
-        .filter(|(_, (_, placement))| {
-            !placement.runs_in.is_local() && placement.link != LinkView::Failed
-        })
+        .filter(|(_, (_, placement))| placement.link != LinkView::Failed)
         .map(|(pane, (agent, _))| {
             let consent = consent_for(snapshot, pane, agent);
             (pane.clone(), agent.clone(), consent)

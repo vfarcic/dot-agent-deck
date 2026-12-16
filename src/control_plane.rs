@@ -745,7 +745,7 @@ mod tests {
             "authoring_kind": "dispatcher",
             "project_config_exists": true,
             "restore_warning": "careful",
-            "placement": {"runs_in":"substrate","atespace":"deck-space-7",
+            "placement": {"atespace":"deck-space-7",
                 "actor":"actor-seven","link":"connected"},
         }))
         .unwrap()

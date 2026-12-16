@@ -373,7 +373,6 @@ mod tests {
 
     fn placement(hosts: &[&str]) -> crate::agent_pty::PlacementView {
         crate::agent_pty::PlacementView {
-            runs_in: crate::daemon_protocol::RunsIn::Substrate,
             atespace: None,
             actor: None,
             link: crate::agent_pty::LinkView::Connected,

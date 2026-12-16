@@ -59,22 +59,22 @@ function runtime(runAction: DeckRuntimeState["runAction"], fleet: DeckFleet = fl
 const row = (deckId: string, agentId: string) => screen.getByTestId(`overview-agent-${agentKey({ daemonId: deckId, id: agentId })}`);
 const confirmation = () => screen.queryByRole("alertdialog");
 
-/// Scenario: A mixed orchestration's table shows Substrate beside its worker and no placement mark beside its local orchestrator. After a clear replaces the worker, the replacement keeps the same mark while the orchestrator stays local.
-it("substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark after clear", () => {
-  const mixed = (workerId: string): DeckFleet => createFixtureFleet("fleet").map((deck) => ({
+/// Scenario: A cluster deck's orchestration shows Substrate beside its orchestrator and its worker in the table. After a clear replaces the worker, the replacement keeps the same mark.
+it("substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear", () => {
+  const placed = (workerId: string): DeckFleet => createFixtureFleet("fleet").map((deck) => ({
     ...deck,
     agents: deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID
-      ? [role(FIXTURE_REMOTE_DAEMON_ID, "41", "orchestrator", 0), { ...role(FIXTURE_REMOTE_DAEMON_ID, workerId, "worker", 1), placement: "Substrate" }]
+      ? [{ ...role(FIXTURE_REMOTE_DAEMON_ID, "41", "orchestrator", 0), placement: "Substrate" }, { ...role(FIXTURE_REMOTE_DAEMON_ID, workerId, "worker", 1), placement: "Substrate" }]
       : [],
   }));
-  const view = render(<AgentOverview runtime={runtime(vi.fn(), mixed("42"))} onNavigate={vi.fn()} />);
+  const view = render(<AgentOverview runtime={runtime(vi.fn(), placed("42"))} onNavigate={vi.fn()} />);
   const check = (workerId: string) => {
     expect(within(row(FIXTURE_REMOTE_DAEMON_ID, workerId)).getByText("Substrate")).toBeVisible();
-    expect(row(FIXTURE_REMOTE_DAEMON_ID, "41")).not.toHaveTextContent("Substrate");
-    expect(screen.getAllByText("Substrate")).toHaveLength(1);
+    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, "41")).getByText("Substrate")).toBeVisible();
+    expect(screen.getAllByText("Substrate")).toHaveLength(2);
   };
   check("42");
-  view.rerender(<AgentOverview runtime={runtime(vi.fn(), mixed("43"))} onNavigate={vi.fn()} />);
+  view.rerender(<AgentOverview runtime={runtime(vi.fn(), placed("43"))} onNavigate={vi.fn()} />);
   expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "42" })}`)).toBeNull();
   check("43");
 });

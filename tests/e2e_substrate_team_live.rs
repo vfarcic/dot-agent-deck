@@ -1,6 +1,6 @@
 #![cfg(all(feature = "e2e", feature = "e2e-live", unix))]
 
-//! Real interactive Haiku in a mixed team, with local direct-link provisioning.
+//! Real interactive Haiku in a cluster deck's team, its agents on direct agent hosts.
 
 dot_agent_deck_test_harness::link!();
 
@@ -20,11 +20,11 @@ const TURN: Duration = Duration::from_secs(180);
 /// Scenario: Attach the TUI to a cluster deck's team, a shell orchestrator and a worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel, read its content during the turn, and receive work-done with a descriptive summary rather than the file's nonce; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
 #[spec("substrate/live/002")]
 #[test]
-fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
+fn live_002_team_direct_host_haiku_delegate_and_work_done() {
     haiku_delegate(false);
 }
 
-/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel, whose content is read during the turn, and report correlated work-done with a descriptive summary rather than the file's nonce. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
+/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. The orchestrator delegates a directive that wakes Haiku to write a unique sentinel, whose content is read during the turn, and report correlated work-done with a descriptive summary rather than the file's nonce. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
 // Linux only, as `tests/e2e_substrate_sleep.rs` is: the stand-in host
 // reads its process table from `/proc`.
 #[cfg(target_os = "linux")]

@@ -21569,7 +21569,6 @@ mod tests {
                 // No `start = true` anywhere — the shape that used to leave
                 // the orchestration with no registered orchestrator at all.
                 is_start_role: false,
-                runs_in: Default::default(),
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             })

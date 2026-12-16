@@ -169,7 +169,6 @@ pub(super) async fn dispatch_orchestration(
         role_name: role.to_string(),
         command: "cat".to_string(),
         is_start_role: idx == 0,
-        runs_in: Default::default(),
         network: Vec::new(),
         env_passthrough: Vec::new(),
     };
@@ -194,7 +193,6 @@ pub(super) async fn dispatch_orchestration(
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 }],

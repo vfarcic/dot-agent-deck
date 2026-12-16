@@ -31,7 +31,7 @@
 //! 90%-of-terminal cap.
 //!
 //! The fifth (`render/layout/008`, PRD #2662 M3) renders an orchestration tab
-//! whose worker runs in Substrate beside a local orchestrator, through
+//! whose roles run in Substrate, through
 //! `render_orchestration_frame_with_placements_to_buffer`, and pins the
 //! worker's Substrate mark on its sidebar card and its pane border, and its
 //! absence on the orchestrator's.
@@ -311,18 +311,21 @@ fn layout_007_new_pane_mode_chips_wrap_instead_of_clipping() {
     insta::assert_snapshot!("layout_007_new_pane_mode_chips_wrapped", text);
 }
 
-/// Scenario: Render an orchestration tab whose `orchestrator` runs locally and
-/// whose `worker` runs in Substrate, with the worker focused, once for each state
-/// of its link. The worker's sidebar card and its pane border say `Substrate`,
-/// with `starting`, `reconnecting` or `link lost` after it while its link is not
-/// up, and the local orchestrator's card carries no mark.
+/// Scenario: Render a cluster deck's orchestration tab with the `worker`
+/// focused, once for each state of the worker's link. The worker's sidebar card
+/// and its pane border say `Substrate`, with `starting`, `reconnecting` or
+/// `link lost` after it while its link is not up, and the orchestrator's card,
+/// whose link is up, says `Substrate`.
 #[spec("render/layout/008")]
 #[test]
-fn layout_008_a_substrate_role_is_marked_beside_a_local_orchestrator() {
+fn layout_008_each_role_in_substrate_carries_its_own_mark() {
     const ROLES: [&str; 2] = ["orchestrator", "worker"];
     let with_link = |link: LinkView| {
         let placements = [
-            None,
+            Some(PlacementView {
+                link: LinkView::Connected,
+                ..PlacementView::starting_in_substrate()
+            }),
             Some(PlacementView {
                 link,
                 ..PlacementView::starting_in_substrate()
@@ -370,8 +373,8 @@ fn layout_008_a_substrate_role_is_marked_beside_a_local_orchestrator() {
         );
         let orchestrator = card_line(&grid, "orchestrator");
         assert!(
-            !orchestrator.is_empty() && !orchestrator.contains("Substrate"),
-            "the local orchestrator's card carries no Substrate mark: {orchestrator:?}\n{grid}"
+            orchestrator.contains("Substrate") && !orchestrator.contains("Substrate ·"),
+            "the orchestrator's card carries its own plain Substrate mark: {orchestrator:?}\n{grid}"
         );
         let worker = card_line(&grid, "worker");
         assert!(
@@ -379,7 +382,7 @@ fn layout_008_a_substrate_role_is_marked_beside_a_local_orchestrator() {
             "the Substrate worker's sidebar card carries {badge:?} after its name: {worker:?}\n{grid}"
         );
         if link == LinkView::Connected {
-            insta::assert_snapshot!("layout_008_substrate_worker_local_orchestrator", grid);
+            insta::assert_snapshot!("layout_008_substrate_team", grid);
         }
     }
 }
@@ -389,7 +392,7 @@ fn layout_008_a_substrate_role_is_marked_beside_a_local_orchestrator() {
 /// reconnecting, cannot show its name and its mark beside its status on one
 /// line. The title keeps the agent type and role name whole, the mark
 /// `Substrate · reconnecting` takes a row of its own in the card, whole, and
-/// the local orchestrator's card stays unmarked.
+/// the orchestrator's card says `Substrate`.
 #[spec("render/layout/009")]
 #[test]
 fn layout_009_a_cramped_substrate_card_keeps_its_name_and_its_mark_whole() {
@@ -399,7 +402,10 @@ fn layout_009_a_cramped_substrate_card_keeps_its_name_and_its_mark_whole() {
             link: LinkView::Reconnecting,
             ..PlacementView::starting_in_substrate()
         }),
-        None,
+        Some(PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::starting_in_substrate()
+        }),
     ];
     let grid = joined_rows(&render_orchestration_frame_with_placements_to_buffer(
         &ROLES,
@@ -450,8 +456,9 @@ fn layout_009_a_cramped_substrate_card_keeps_its_name_and_its_mark_whole() {
         .take_while(|row| !row.contains('┛') && !row.contains('┘'))
         .collect();
     assert!(
-        !orchestrator.is_empty() && orchestrator.iter().all(|row| !row.contains("Substrate")),
-        "the local orchestrator's card carries no mark: {orchestrator:?}\n{grid}"
+        orchestrator.iter().any(|row| row.contains("Substrate"))
+            && orchestrator.iter().all(|row| !row.contains("Substrate ·")),
+        "the orchestrator's card carries its own plain Substrate mark: {orchestrator:?}\n{grid}"
     );
     insta::assert_snapshot!("layout_009_cramped_substrate_card", grid);
 }

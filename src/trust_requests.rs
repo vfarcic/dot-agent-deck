@@ -819,7 +819,6 @@ mod tests {
                 clear: false,
                 description: None,
                 prompt_template: None,
-                runs_in: None,
                 network: Vec::new(),
                 env_passthrough: Vec::new(),
             }],

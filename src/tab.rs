@@ -748,28 +748,6 @@ impl TabManager {
         // cross-delivers delegate/work-done between the two tabs (issue #140).
         let orchestration_id = crate::agent_pty::mint_orchestration_id();
 
-        // PRD #2662 M3 (review SF2): a daemon that cannot place a Substrate
-        // role is found out before any role starts, so a refusal means
-        // nothing ran (`ROLE_PLACEMENT_DAEMON_TOO_OLD` says so); each role's
-        // own start still checks its own connection.
-        let starting_placements: Vec<crate::daemon_protocol::RunsIn> = config
-            .roles
-            .iter()
-            .enumerate()
-            .filter(|(role_index, _)| {
-                // Issue #929: an `on_demand` worker starts later, when the
-                // daemon is handed a task for it, so this is the one place
-                // that can refuse a daemon that would run it on its own machine.
-                *role_index == orch_idx
-                    || config.on_demand
-                    || start_roles
-                        .is_none_or(|start| start.get(*role_index).copied().unwrap_or(true))
-            })
-            .map(|(_, role)| role.runs_in)
-            .collect();
-        self.pane_controller
-            .preflight_role_placement(&starting_placements)?;
-
         // PRD #76 M2.12: tag each role pane with its orchestration tab
         // membership so the daemon-side registry can echo it back via
         // `list_agents` and the TUI rebuilds the orchestration tab on
@@ -795,11 +773,6 @@ impl TabManager {
                 continue;
             }
             let opts = AgentSpawnOptions {
-                // PRD #2662 M3: the role's placement, sent as the start's
-                // expected one (`DaemonClient::start_placed_role_agent`), so
-                // a daemon too old to place roles is never sent a Substrate
-                // role it would start on its own machine (review B4).
-                runs_in: Some(role.runs_in),
                 display_name: Some(role.name.as_str()),
                 tab_membership: Some(TabMembership::Orchestration {
                     name: resolved_name.clone(),
@@ -1836,8 +1809,6 @@ mod tests {
         /// Whether a call [`Self::fail_from`] fails reports that its start
         /// may have run ([`PaneError::MayHaveStarted`]).
         fail_may_have_started: Mutex<bool>,
-        /// The places each `preflight_role_placement` call asked about.
-        preflights: Mutex<Vec<Vec<crate::daemon_protocol::RunsIn>>>,
     }
 
     impl MockPaneController {
@@ -1850,7 +1821,6 @@ mod tests {
                 seeds: Mutex::new(Vec::new()),
                 fail_from: Mutex::new(None),
                 fail_may_have_started: Mutex::new(false),
-                preflights: Mutex::new(Vec::new()),
             }
         }
 
@@ -1864,16 +1834,6 @@ mod tests {
     }
 
     impl PaneController for MockPaneController {
-        fn preflight_role_placement(
-            &self,
-            runs_in: &[crate::daemon_protocol::RunsIn],
-        ) -> Result<(), PaneError> {
-            self.preflights.lock().unwrap().push(runs_in.to_vec());
-            Ok(())
-        }
-        fn require_on_demand_orchestration(&self, _on_demand: bool) -> Result<(), String> {
-            Ok(())
-        }
         fn create_pane(
             &self,
             _command: Option<&str>,
@@ -1965,7 +1925,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 },
@@ -1977,40 +1936,10 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 },
             ],
-        }
-    }
-
-    /// PRD #2662 M3 and issue #929: opening an on-demand orchestration asks
-    /// whether the daemon can place every role, its worker included, although
-    /// that worker starts only on a delegate and the restored snapshot did not
-    /// record it running: the daemon starts it without asking this client. An
-    /// ordinary one asks only about the roles it starts.
-    #[test]
-    fn an_on_demand_open_checks_the_placement_of_workers_it_does_not_start() {
-        use crate::daemon_protocol::RunsIn::{Local, Substrate};
-        for (on_demand, asked) in [(true, vec![Local, Substrate]), (false, vec![Local])] {
-            let panes = Arc::new(MockPaneController::new());
-            let mut tabs = TabManager::new(panes.clone());
-            let mut config = orch_config("team");
-            config.on_demand = on_demand;
-            config.roles[1].runs_in = Substrate;
-            tabs.open_orchestration_tab_restoring(
-                &config,
-                "/work",
-                None,
-                None,
-                (24, 80),
-                None,
-                &[true, false],
-            )
-            .expect("opens");
-            assert_eq!(*panes.preflights.lock().unwrap(), [asked]);
-            assert_eq!(panes.memberships.lock().unwrap().len(), 1);
         }
     }
 
@@ -2030,7 +1959,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -2119,7 +2047,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -2174,7 +2101,6 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         };
@@ -2923,7 +2849,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 },
@@ -2935,7 +2860,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 },
@@ -2947,7 +2871,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 },
@@ -2959,7 +2882,6 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
-                    runs_in: Default::default(),
                     network: Vec::new(),
                     env_passthrough: Vec::new(),
                 },

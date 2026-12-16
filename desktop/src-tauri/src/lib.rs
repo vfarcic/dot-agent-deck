@@ -269,17 +269,13 @@ trait OrchestrationDaemon {
     fn bounds_preparation(&self) -> bool;
 
     /// PRD #1223 M6: start one prepared role with the command its project
-    /// config gives it, on the deck — `DaemonClient::start_prepared_role_placed`,
+    /// config gives it, on the deck — `DaemonClient::start_prepared_role`,
     /// which withholds (`Unsupported`, nothing sent) from a deck that does not
-    /// advertise `prepared-role-command`. PRD #2662 M3: `runs_in` is the
-    /// placement the preparation reported for the role, sent as the start's
-    /// expected one; a Substrate role is refused, with nothing sent, by a deck
-    /// that cannot place roles.
+    /// advertise `prepared-role-command`.
     async fn start_configured_role(
         &self,
         options: StartAgentOptions,
         prep_token: &str,
-        runs_in: dot_agent_deck::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, RoleStartFailure>;
     /// The agent type the deck recorded for `agent_id` at spawn — for a
     /// configured role, the role's resolved type. `None` when it recorded none.
@@ -337,9 +333,8 @@ impl OrchestrationDaemon for DaemonClient {
         &self,
         options: StartAgentOptions,
         prep_token: &str,
-        runs_in: dot_agent_deck::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, RoleStartFailure> {
-        self.start_prepared_role_placed(options, prep_token, runs_in)
+        self.start_prepared_role(options, prep_token)
             .await
             .map_err(RoleStartFailure::from_client)
     }
@@ -1109,11 +1104,9 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
         // library's fresh handshake and the start reply — is one bounded
         // operation, so a deck that never answers role N cannot hold roles
         // 1..N-1 running behind it.
-        let (error, uncertain) = match bounded_role_start(daemon.start_configured_role(
-            options,
-            &prepared.token,
-            role.runs_in,
-        ))
+        let (error, uncertain) = match bounded_role_start(
+            daemon.start_configured_role(options, &prepared.token),
+        )
         .await
         {
             Ok(GatedQuery::Answered(agent_id)) => {
@@ -7652,18 +7645,6 @@ async fn start_orchestration_on(
     ensure_daemon_can_prepare(daemon.client.cached_capabilities().as_ref())?;
     ensure_one_orchestration_of_that_name(&daemon, &path, &orchestration).await?;
     let launch_client = bind_launch(&daemon.client).await?;
-    // PRD #2662 M3 (re-audit H1): before anything is prepared or started, on
-    // the capabilities the launch's own handshake just read.
-    let capabilities = crate::daemon_bridge::bounded_reply(
-        "the capability handshake",
-        launch_client.capabilities(),
-    )
-    .await?;
-    // PRD #2662 M3 (re-audit H1): refuse before anything is prepared when
-    // this daemon cannot say where the roles run (`substrate/placement/009`).
-    if let Some(why) = dot_agent_deck::daemon_client::launch_placement_refusal(&capabilities) {
-        return Err(why.to_string().into());
-    }
     let prepared = prepare_orchestration_launch(
         &launch_client,
         &orchestration,
@@ -12221,7 +12202,6 @@ mod tests {
             &self,
             options: StartAgentOptions,
             prep_token: &str,
-            _runs_in: dot_agent_deck::daemon_protocol::RunsIn,
         ) -> Result<GatedQuery<String>, RoleStartFailure> {
             if self.configured_unsupported.load(Ordering::SeqCst) {
                 return Ok(GatedQuery::Unsupported);
@@ -12307,7 +12287,6 @@ mod tests {
         ProjectRole {
             name: name.into(),
             start,
-            runs_in: Default::default(),
         }
     }
 
@@ -13451,27 +13430,17 @@ command = "configured-planner"
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
             .expect("restate 0o600 on the socket inode");
-        // `start_prepared_role` re-handshakes before every start, and sends
-        // the start on the hello's own connection when the hello asked to keep
-        // it open (`hello-follow-on`, which this deck advertises, so it honours
-        // it as the daemon does: PRD #2662 M3, review NN1). So the script is:
-        // hello, the start that is dropped, hello, the start that is refused.
+        // Each call opens its own short-lived connection, and
+        // `start_prepared_role` re-handshakes before every start — so the
+        // script is: hello, the start that is dropped, hello, the start that is
+        // refused.
         let deck = tokio::spawn(async move {
             let mut answered_starts = 0usize;
-            let mut kept: Option<(
-                tokio::net::unix::OwnedReadHalf,
-                tokio::net::unix::OwnedWriteHalf,
-            )> = None;
             loop {
-                let (mut reader, mut writer) = match kept.take() {
-                    Some(halves) => halves,
-                    None => {
-                        let Ok((stream, _peer)) = listener.accept().await else {
-                            return;
-                        };
-                        stream.into_split()
-                    }
+                let Ok((stream, _peer)) = listener.accept().await else {
+                    return;
                 };
+                let (mut reader, mut writer) = stream.into_split();
                 let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                     continue;
                 };
@@ -13487,9 +13456,6 @@ command = "configured-planner"
                     );
                     let encoded = serde_json::to_vec(&reply).expect("serialize the hello");
                     let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
-                    if request["follow_on"] == true {
-                        kept = Some((reader, writer));
-                    }
                     continue;
                 }
                 answered_starts += 1;
@@ -13518,22 +13484,14 @@ command = "configured-planner"
             seed: None,
         };
 
-        let dropped = OrchestrationDaemon::start_configured_role(
-            &client,
-            options(),
-            "prep-token-1",
-            Default::default(),
-        )
-        .await
-        .expect_err("a dropped connection is a failed start");
-        let answered = OrchestrationDaemon::start_configured_role(
-            &client,
-            options(),
-            "prep-token-1",
-            Default::default(),
-        )
-        .await
-        .expect_err("the deck refused this one");
+        let dropped =
+            OrchestrationDaemon::start_configured_role(&client, options(), "prep-token-1")
+                .await
+                .expect_err("a dropped connection is a failed start");
+        let answered =
+            OrchestrationDaemon::start_configured_role(&client, options(), "prep-token-1")
+                .await
+                .expect_err("the deck refused this one");
         deck.abort();
 
         assert!(
@@ -13557,89 +13515,6 @@ command = "configured-planner"
             answered.message.contains("builder refused"),
             "{}",
             answered.message
-        );
-    }
-
-    /// Scenario (PRD #2662 M5b, review RQ2-3): a person is asked about agent
-    /// 1's unsaved work, and while the question is open agent 1 ends and agent
-    /// 2 takes over its pane. Stop anyway reaches a scripted deck as one stop
-    /// of agent 1, discarding its work, which the deck answers "not found":
-    /// the close counts agent 1 as stopped, and agent 2, which nobody was
-    /// asked about, is sent nothing at all, so its work is kept.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn work_003_stop_anyway_never_reaches_an_agent_that_replaced_the_one_asked_about() {
-        use dot_agent_deck::daemon_protocol::{
-            AttachResponse, CAP_HELLO_FOLLOW_ON, CAP_SUBSTRATE_WORK, KIND_REQ, KIND_RESP,
-            PROTOCOL_VERSION, read_frame, write_frame,
-        };
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("a scratch dir for the socket");
-        let socket = dir.path().join("s");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
-        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
-        let recorded = heard.clone();
-        let deck = tokio::spawn(async move {
-            let mut kept: Option<(
-                tokio::net::unix::OwnedReadHalf,
-                tokio::net::unix::OwnedWriteHalf,
-            )> = None;
-            loop {
-                let (mut reader, mut writer) = match kept.take() {
-                    Some(halves) => halves,
-                    None => {
-                        let Ok((stream, _peer)) = listener.accept().await else {
-                            return;
-                        };
-                        stream.into_split()
-                    }
-                };
-                let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
-                    continue;
-                };
-                let request: serde_json::Value =
-                    serde_json::from_slice(&payload).unwrap_or_default();
-                if request["op"] == "hello" {
-                    let mut reply = AttachResponse::hello(PROTOCOL_VERSION);
-                    reply.capabilities = Some(vec![
-                        CAP_SUBSTRATE_WORK.to_string(),
-                        CAP_HELLO_FOLLOW_ON.to_string(),
-                    ]);
-                    let encoded = serde_json::to_vec(&reply).expect("serialize the hello");
-                    let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
-                    if request["follow_on"] == true {
-                        kept = Some((reader, writer));
-                    }
-                    continue;
-                }
-                recorded.lock().unwrap().push(request.clone());
-                // Agent 1 ended while the person was asked; agent 2 now runs
-                // in its pane, and a stop of it would succeed.
-                let reply = if request["op"] == "stop-agent" && request["id"] == "1" {
-                    AttachResponse::err("Agent 1 not found")
-                } else {
-                    AttachResponse::err("unexpected request")
-                };
-                let encoded = serde_json::to_vec(&reply).expect("serialize the reply");
-                let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
-            }
-        });
-
-        let client = DaemonClient::new(socket);
-        let discard = vec!["1".to_string()];
-        let how = StopHow::new(false, crate::dto::ClosingWork::Discard, &discard, "1");
-        let stopped = how.stop(&client, "1").await;
-        deck.abort();
-
-        stopped.expect("an agent that ended while the person was asked counts as stopped");
-        let heard = heard.lock().unwrap().clone();
-        assert_eq!(
-            heard,
-            vec![serde_json::json!({"op": "stop-agent", "id": "1", "discard_work": true})],
-            "one stop, of the agent the person was asked about, and nothing for its replacement"
         );
     }
 

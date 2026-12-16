@@ -14,8 +14,8 @@
 //! One orchestration of one project. It records, for every resolved role (after
 //! `extends`), the exact text of each field that is executed or handed to an
 //! agent ([`ApprovedRole`]): `name`, `command`, `agent`, `start`, `clear`,
-//! `description`, `prompt_template` and, for a role placed in Substrate,
-//! `runs_in` and its `network`. One character of any of them changing
+//! `description`, `prompt_template` and, for a role that names any, its
+//! `network`. One character of any of them changing
 //! voids the approval; a comment, an unrelated key (`subscribe`,
 //! `take_offers`, `worker_response_timeout_minutes`, …) or a *different*
 //! orchestration changing does not, because none of those reach this record.
@@ -98,14 +98,6 @@ pub struct ApprovedRole {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_template: Option<String>,
-    /// PRD #2662 M3: `Some("substrate")` for a role that runs in Substrate,
-    /// `None` for a local one, whether its `runs_in` says `"local"` or is left
-    /// out. Recorded only when it differs from the default, so an approval
-    /// given before the key existed still matches every local role, and moving
-    /// a role into Substrate (its agent's machine, network and credentials)
-    /// asks for approval again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runs_in: Option<String>,
     /// PRD #2662 M5a: the hosts the role's agent may reach in Substrate
     /// beside the deck's list. Recorded only when the role names any, so an
     /// approval given before the key existed still matches, and a change to
@@ -130,10 +122,6 @@ impl ApprovedRole {
             clear: role.clear,
             description: role.description.clone(),
             prompt_template: role.prompt_template.clone(),
-            runs_in: match role.runs_in {
-                crate::daemon_protocol::RunsIn::Local => None,
-                crate::daemon_protocol::RunsIn::Substrate => Some("substrate".to_string()),
-            },
             network: role.network.clone(),
             env_passthrough: role.env_passthrough.clone(),
         }
@@ -1662,7 +1650,6 @@ prompt_template = "Be brief."
             clear: true,
             description: None,
             prompt_template: None,
-            runs_in: None,
             network: Vec::new(),
             env_passthrough: Vec::new(),
         }];
@@ -1699,7 +1686,7 @@ mod role_network_tests {
     #[spec("substrate/net/006")]
     #[test]
     fn net_006_a_role_network_parses_inherits_and_needs_approval() {
-        let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\nnetwork=['Docs.Example.com', '*.internal.example.com', 'docs.example.com']\n";
+        let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nnetwork=['Docs.Example.com', '*.internal.example.com', 'docs.example.com']\n";
         let parsed = roles(&format!(
             "{base}[[orchestrations]]\nname='inherited'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\ndescription='x'\n[[orchestrations]]\nname='overridden'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\nnetwork=['pypi.example.net']\n"
         ));
@@ -1758,7 +1745,7 @@ mod role_network_tests {
     #[spec("substrate/creds/006")]
     #[test]
     fn creds_006_a_roles_passthrough_parses_inherits_and_needs_approval() {
-        let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\nenv_passthrough=['RUST_LOG', 'TEAM_REGION', 'RUST_LOG']\n";
+        let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nenv_passthrough=['RUST_LOG', 'TEAM_REGION', 'RUST_LOG']\n";
         let parsed = roles(&format!(
             "{base}[[orchestrations]]\nname='inherited'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\ndescription='x'\n[[orchestrations]]\nname='overridden'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\nenv_passthrough=['RUST_LOG']\n"
         ));

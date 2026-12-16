@@ -779,7 +779,6 @@ mod tests {
             description: Some(format!("{name} description")),
             prompt_template: Some(format!("{name} prompt")),
             clear: false,
-            runs_in: Default::default(),
             network: Vec::new(),
             env_passthrough: Vec::new(),
         }

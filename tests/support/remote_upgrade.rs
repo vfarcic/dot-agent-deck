@@ -289,7 +289,6 @@ impl Remote {
             let response = common::attach_request_on(
                 &self.attach,
                 &AttachRequest::StartAgent {
-                    runs_in: None,
                     command: Some(format!("/bin/sh {}", quoted(&agent))),
                     cwd: Some(cwd.clone()),
                     rows: 24,

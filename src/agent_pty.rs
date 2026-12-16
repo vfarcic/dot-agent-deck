@@ -5176,17 +5176,10 @@ impl crate::hook_provenance::HookTokenDirectory for AgentPtyRegistry {
     }
 }
 
-/// PRD #2662 M2: where a remote agent runs and how its link stands, as both
-/// clients show it ([`AgentRecord::placement`], [`PlacementNotice`]).
+/// PRD #2662 M2: an agent that runs in Substrate and how its link stands, as
+/// both clients show it ([`AgentRecord::placement`], [`PlacementNotice`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlacementView {
-    /// Where the agent runs. [`crate::daemon_protocol::RunsIn`] has no
-    /// catch-all variant on purpose (a start naming an unknown place is
-    /// refused), so a client of this build fails to read a record naming a
-    /// place it does not know: before a daemon reports a second remote place,
-    /// give this field a display type of its own with a `#[serde(other)]`
-    /// variant, as [`LinkView`] has.
-    pub runs_in: crate::daemon_protocol::RunsIn,
     /// The atespace of the agent's actor; `None` off a cluster (the e2e
     /// direct host).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5304,7 +5297,6 @@ impl PlacementView {
     /// between its start and the daemon's first placement notice.
     pub fn starting_in_substrate() -> Self {
         Self {
-            runs_in: crate::daemon_protocol::RunsIn::Substrate,
             atespace: None,
             actor: None,
             link: LinkView::Starting,
@@ -5323,12 +5315,12 @@ impl PlacementView {
     /// `Substrate · wake failed`.
     pub fn badge(&self) -> String {
         match self.link.word() {
-            Some(word) => format!("{} · {word}", self.runs_in.label()),
+            Some(word) => format!("Substrate · {word}"),
             // PRD #2662 M5a: a connected agent whose network refused a host.
             None if self.blocked.as_ref().is_some_and(|b| !b.is_empty()) => {
-                format!("{} · blocked", self.runs_in.label())
+                "Substrate · blocked".to_string()
             }
-            None => self.runs_in.label().to_string(),
+            None => "Substrate".to_string(),
         }
     }
 }
@@ -43953,7 +43945,6 @@ mod sleep_view_tests {
     #[derive(Debug, serde::Deserialize)]
     #[allow(dead_code)]
     struct OlderPlacementView {
-        runs_in: crate::daemon_protocol::RunsIn,
         link: OlderLinkView,
     }
 
