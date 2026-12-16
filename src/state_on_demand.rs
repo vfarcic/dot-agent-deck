@@ -191,7 +191,9 @@ struct InstanceNumbersFile {
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct RememberedNumbers {
-    /// When a number of it was last written, in ms since the Unix epoch.
+    /// When a number of it was last written, in ms since the Unix epoch, or
+    /// just after the file's latest other write where the clock does not say
+    /// later: what orchestrations are forgotten oldest first by.
     touched_ms: u64,
     /// The last number handed out, by declared role.
     roles: HashMap<String, u32>,
@@ -322,7 +324,11 @@ fn remember_number_within(
     let mut file =
         read_instance_numbers_within(state_dir, budget.bytes).map_err(std::io::Error::other)?;
     file.v = INSTANCE_NUMBERS_VERSION;
+    // Later than every write the file holds: two writes in one millisecond, or
+    // a clock set back, would otherwise leave which is oldest to map order.
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+    let latest = file.orchestrations.values().map(|r| r.touched_ms).max();
+    let now = latest.map_or(now, |latest| now.max(latest.saturating_add(1)));
     let remembered = file
         .orchestrations
         .entry(orchestration_id.to_string())
@@ -2072,6 +2078,31 @@ mod tests {
             BOUND + 1,
             "nothing is forgotten while which orchestrations are open is unknown"
         );
+    }
+
+    /// The order orchestrations are forgotten in is the order they were
+    /// written in, not what the clock read: an earlier write stamped later
+    /// than the clock reads now (the clock was set back) still goes first.
+    #[test]
+    fn the_pruning_forgets_by_write_order_when_the_clock_does_not_advance() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let write = |tab: &str| {
+            remember_number_within(dir, tab, "reviewer", 1, no_open(), by_count(2)).unwrap()
+        };
+        write("tab-first");
+        let mut file = read_instance_numbers(dir).unwrap();
+        file.orchestrations.get_mut("tab-first").unwrap().touched_ms += 3_600_000;
+        std::fs::write(
+            dir.join(INSTANCE_NUMBERS_FILE),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+        write("tab-second");
+        write("tab-third");
+        assert_eq!(remembered_number(dir, "tab-first", "reviewer"), Ok(0));
+        assert_eq!(remembered_number(dir, "tab-second", "reviewer"), Ok(1));
+        assert_eq!(remembered_number(dir, "tab-third", "reviewer"), Ok(1));
     }
 
     /// Audit A2: writers running at once lose no number and never lower
