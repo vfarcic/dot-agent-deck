@@ -198,7 +198,6 @@ pub(crate) fn fixture_git(dir: &Path, sandbox_root: &Path) -> Command {
 /// control that proves a planted hook is armed before a test shows the deck's
 /// own commands do not run it; never for building a fixture.
 #[cfg(test)]
-#[cfg(unix)]
 pub(crate) fn fixture_git_with_hooks(dir: &Path, sandbox_root: &Path) -> Command {
     let mut cmd = scrubbed();
     cmd.current_dir(dir);
