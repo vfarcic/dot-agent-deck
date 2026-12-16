@@ -415,6 +415,7 @@ pub(crate) mod tests {
 
     /// The values of the attributes in `container`'s `field`, as text: a
     /// string as itself, a bool or an int in decimal.
+    #[cfg(unix)]
     fn kv_values(container: &[u8], field: u32) -> Vec<String> {
         sub(container, field)
             .into_iter()
@@ -430,6 +431,7 @@ pub(crate) mod tests {
 
     /// Every attribute value in a protobuf request — resource, span and span
     /// event — as text, decoded rather than searched for in the bytes.
+    #[cfg(unix)]
     pub(crate) fn protobuf_values(body: &[u8]) -> Vec<String> {
         let mut values = Vec::new();
         for rs in sub(body, 1) {
@@ -449,6 +451,7 @@ pub(crate) mod tests {
     }
 
     /// The same for an OTLP/JSON request.
+    #[cfg(unix)]
     pub(crate) fn json_values(body: &[u8]) -> Vec<String> {
         fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
             match v {

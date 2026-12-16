@@ -681,6 +681,7 @@ impl SystemSshExecutor {
     /// Run `program` instead of `ssh` — a test's stand-in for a misbehaving
     /// remote. Everything else about the executor stays as built.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn with_program(mut self, program: impl Into<std::ffi::OsString>) -> Self {
         self.program = program.into();
         self

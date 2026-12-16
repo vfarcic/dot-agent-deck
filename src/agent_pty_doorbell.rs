@@ -1622,6 +1622,7 @@ impl AgentPtyRegistry {
     /// hub write, or let them go. Answers whether one has reached the hold
     /// since it was set.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn hold_publisher_write(&self, held: bool) {
         let (gate, reached) = &*self.publisher_write_gate;
         let mut gate = gate.lock().unwrap();
@@ -1642,6 +1643,7 @@ impl AgentPtyRegistry {
 
     /// Test seam: whether a re-projection waits at the write hold.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn publisher_write_reached(&self) -> bool {
         self.publisher_write_gate.1.load(Ordering::SeqCst)
     }
@@ -1658,6 +1660,7 @@ impl AgentPtyRegistry {
     /// Test seam: run `seam` once, in the next ring, after its ledger drained
     /// and before admission reads the ledger.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn set_ring_admission_seam(&self, seam: impl FnOnce() + Send + 'static) {
         *self.ring_admission_seam.lock().unwrap() = Some(Box::new(seam));
     }
@@ -1673,6 +1676,7 @@ impl AgentPtyRegistry {
     /// Test seam: give every typed generation the first-ring settle window
     /// `settle`, or its release's again with `None`.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn set_doorbell_settle_for_test(&self, settle: Option<Duration>) {
         *self.doorbell_settle_for_test.lock().unwrap() = settle;
     }
@@ -1680,6 +1684,7 @@ impl AgentPtyRegistry {
     /// Test seam: close the publisher's gate (`true`) so its runs wait, or
     /// open it.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn hold_publisher(&self, held: bool) {
         let mut gate = self.publisher_gate.lock().unwrap();
         match (held, gate.as_ref()) {

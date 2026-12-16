@@ -73,7 +73,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 
 use dot_agent_deck::daemon_client::{Endpoint, EndpointIdentity};
 use tokio::sync::Mutex as AsyncMutex;
@@ -623,6 +625,7 @@ impl EndpointTunnels {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) async fn retain(&self, live: &HashSet<EndpointIdentity>) {
         self.retain_unless(live, || false).await;
     }

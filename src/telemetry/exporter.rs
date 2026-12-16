@@ -297,6 +297,7 @@ impl LeaseSlot {
 
     /// The lease held, if any.
     #[cfg(test)]
+    #[cfg(unix)]
     fn with_held<T>(&self, f: impl FnOnce(&UsageLease) -> T) -> Option<T> {
         match &*self.0.lock().unwrap_or_else(|p| p.into_inner()) {
             LeaseState::Held(lease) => Some(f(lease)),
@@ -1601,6 +1602,7 @@ impl Telemetry {
 
     /// The committed runs whose configuration files are removed with them.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn run_file_ids(&self) -> Vec<String> {
         self.lock_run_files()
             .iter()
@@ -2990,7 +2992,9 @@ impl CapturedSpans {
 mod tests {
     use super::*;
     use crate::event::{AgentEvent, AgentType, EventType};
-    use crate::telemetry::span::{AttrValue, Attribute};
+    use crate::telemetry::span::AttrValue;
+    #[cfg(unix)]
+    use crate::telemetry::span::Attribute;
     use crate::telemetry::tracker::tests::event;
     use crate::telemetry::{AttrKey, SPAN_AGENT_RUN, SPAN_AGENT_STATUS};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -944,6 +944,7 @@ fn prune_limited(
 mod tests {
     use super::*;
     use crate::deck_identity::DeckId;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use spec::spec;
 
     /// Scenario: Write and read an agent launch with its process identity, then read the same v1 record with those additive fields absent. Restore refuses a still-running process and an unknown old process, and allows a process that is gone.

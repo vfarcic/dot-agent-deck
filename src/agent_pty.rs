@@ -3214,6 +3214,7 @@ impl AgentBus {
     /// [`Self::profiled`] with no release scanner: what the budget
     /// measurement compares a scanning push against (plan §9.1).
     #[cfg(test)]
+    #[cfg(unix)]
     fn profiled_without_scanner(
         profile: Option<&'static crate::doorbell_screen::ScreenProfile>,
         rows: u16,
@@ -3668,12 +3669,14 @@ impl AgentBus {
 
     /// The cells the evidence parser holds now.
     #[cfg(test)]
+    #[cfg(unix)]
     fn evidence_parser_cells(&self) -> u32 {
         self.state.lock().unwrap().evidence.parser_cells()
     }
 
     /// The ring clear [`Self::resize_and_clear`] makes, without a resize.
     #[cfg(test)]
+    #[cfg(unix)]
     fn clear_scrollback(&self) {
         self.state.lock().unwrap().clear_ring();
     }
@@ -6132,6 +6135,7 @@ impl PaneInputState {
 
     /// Issue #542 test seam: does anything here still hold `pane_id_env`?
     #[cfg(test)]
+    #[cfg(unix)]
     fn tracks_pane(&self, pane_id_env: &str) -> bool {
         self.human_input_seq.contains_key(pane_id_env) || self.input.contains_key(pane_id_env)
     }
@@ -6152,6 +6156,7 @@ impl PaneInputState {
     /// and not closed, from its opening marker on, before any of its content
     /// has arrived.
     #[cfg(test)]
+    #[cfg(unix)]
     fn in_paste(&self, pane_id_env: &str) -> bool {
         self.input
             .get(pane_id_env)
@@ -15641,6 +15646,7 @@ impl AgentPtyRegistry {
     /// until the returned sender is dropped or sent on — as the reader does
     /// while it takes output in. Returns once the lock is held.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn hold_output_lock_for_test(&self, agent_id: &str) -> std::sync::mpsc::Sender<()> {
         let bus = {
             let inner = self.inner.lock();
@@ -16053,6 +16059,7 @@ impl AgentPtyRegistry {
     /// Test seam: treat `agent_id`'s child as the deck's wrapper, and read
     /// back the report [`Self::note_wrapper_child_exit`] kept for it.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn wrapper_report_for_test(&self, agent_id: &str) -> Option<String> {
         let mut inner = self.inner.lock();
         let agent = inner.agents.get_mut(agent_id)?;
@@ -16148,6 +16155,7 @@ impl AgentPtyRegistry {
     /// Issue #525 test seam: lower [`Self::pty_write_stall_bound`] so a test
     /// against a PTY that never reads does not spend the production bound.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn set_pty_write_stall_bound_for_test(&self, bound: Duration) {
         self.pty_write_stall_bound_ms
             .store(bound.as_millis() as u64, Ordering::SeqCst);
@@ -16285,6 +16293,7 @@ impl AgentPtyRegistry {
     /// PRD #1666 part 3 (R-E-U3-02): the panes holding a not-delivered
     /// notice, for the lifetime tests.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn discard_panes(&self) -> Vec<String> {
         let mut panes: Vec<String> = self.inner.lock().input_discarded.keys().cloned().collect();
         panes.sort();
@@ -16334,6 +16343,7 @@ impl AgentPtyRegistry {
     /// yields once the writer's thread is parked; sending on (or dropping) the
     /// returned sender lets it go on.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_next_pty_write_for_test(
         &self,
         pane_id_env: &str,
@@ -16352,6 +16362,7 @@ impl AgentPtyRegistry {
 
     /// Issue #542 test seam: does any pane-keyed clock hold `pane_id_env`?
     #[cfg(test)]
+    #[cfg(unix)]
     fn pane_input_tracks(&self, pane_id_env: &str) -> bool {
         self.pane_input.lock().unwrap().tracks_pane(pane_id_env)
     }
@@ -18158,6 +18169,7 @@ impl AgentPtyRegistry {
     /// Issue #1973 test seam: the agents whose hooks spawns asked to repair,
     /// in order.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn hook_repairs_for_test(&self) -> Vec<crate::event::AgentType> {
         self.hook_repairs.lock().unwrap().clone()
     }
@@ -18244,7 +18256,7 @@ impl AgentPtyRegistry {
 
     /// PRD #1666 part 3 (Q35-15): a generation's fence gate and its writer,
     /// by its agent id, for the `e2e` build's control verb and the tests.
-    #[cfg(any(test, feature = "e2e"))]
+    #[cfg(any(feature = "e2e", all(test, unix)))]
     pub(crate) fn composer_fence(
         &self,
         agent_id: &str,
@@ -18256,7 +18268,7 @@ impl AgentPtyRegistry {
 
     /// PRD #1666 part 3 (Q35-20a): a generation's input, which holds its
     /// drain-frontier queue, by its agent id.
-    #[cfg(any(test, feature = "e2e"))]
+    #[cfg(any(feature = "e2e", all(test, unix)))]
     pub(crate) fn composer_input(
         &self,
         agent_id: &str,
@@ -21403,6 +21415,7 @@ impl AgentPtyRegistry {
     /// outstanding delegation on `worker_pane_id` — the claim the production
     /// path makes through [`Self::claim_worker_blocked_notice_of`].
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn claim_worker_blocked_notice(
         &self,
         worker_pane_id: &str,
@@ -21414,6 +21427,7 @@ impl AgentPtyRegistry {
     /// Issue #714 test seam: post the blocked-worker report claimed by
     /// [`Self::claim_worker_blocked_notice`], as the production path does.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) async fn deliver_worker_blocked_notice(
         self: &Arc<Self>,
         worker_pane_id: &str,
@@ -22422,6 +22436,7 @@ impl AgentPtyRegistry {
     /// drive the handler end to end; the registry's own tests reach
     /// `pending_spawns` directly.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn reserve_pane_for_test(&self, agent_id: &str, pane_id: &str) {
         self.inner
             .lock()
@@ -22815,6 +22830,7 @@ impl AgentPtyRegistry {
     /// it. `#[cfg(test)]` keeps this out of the production API surface
     /// entirely.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn agent_writer(&self, id: &str) -> Option<Arc<AsyncMutex<PaneWriter>>> {
         self.inner.lock().agents.get(id).map(|a| a.writer.clone())
     }
@@ -22839,6 +22855,7 @@ impl AgentPtyRegistry {
     /// test stops testing what it names.
     #[cfg(test)]
     #[must_use = "hold the displaced writer or its Drop sends EOF and kills the stand-in"]
+    #[cfg(unix)]
     pub(crate) async fn replace_agent_writer_for_test(
         &self,
         agent_id: &str,
@@ -22941,6 +22958,7 @@ impl AgentPtyRegistry {
     /// in its tab membership. Worktree-liveness projections intentionally read
     /// that field rather than the card cwd learned through `set_agent_label`.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn set_test_member_orchestration_cwd(&self, id: &str, cwd: String) {
         let mut inner = self.inner.lock();
         let agent = inner.agents.get_mut(id).expect("synthetic member");
@@ -23807,6 +23825,7 @@ impl AgentPtyRegistry {
     /// the reservation's id, for [`Self::release_spawn_for_test`], or the
     /// refusal a real start into `cwd` would get.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn reserve_spawn_in_for_test(
         &self,
         cwd: &std::path::Path,
@@ -23830,6 +23849,7 @@ impl AgentPtyRegistry {
     /// Test seam: release a reservation [`Self::reserve_spawn_in_for_test`]
     /// left in place, as a start that is refused after its reservation does.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn release_spawn_for_test(&self, id: &str) {
         let mut inner = self.inner.lock();
         inner.pending_spawns.remove(id);
@@ -24029,6 +24049,7 @@ impl AgentPtyRegistry {
 
     /// PRD #1589: whether a close holds the generation `agent_id` right now.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn is_generation_closing(&self, agent_id: &str) -> bool {
         self.inner.lock().closing_generations.contains(agent_id)
     }
@@ -24111,6 +24132,7 @@ impl AgentPtyRegistry {
     /// PRD #1589 test seam: how many registry records
     /// [`Self::generation_pane`] and [`Self::instance_panes`] have visited.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn member_visits_for_test(&self) -> usize {
         self.member_visits.load(Ordering::Relaxed)
     }
@@ -24169,6 +24191,7 @@ impl AgentPtyRegistry {
     /// returned receiver and waits for the returned sender first — the window
     /// auditor S1 found.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_next_role_registration_for_test(
         &self,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -24195,6 +24218,7 @@ impl AgentPtyRegistry {
     /// on the returned receiver and waits for the returned sender before it
     /// re-validates its caller and refusals (D11's after-holds window).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_next_close_revalidation_for_test(
         &self,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -24223,6 +24247,7 @@ impl AgentPtyRegistry {
 
     /// The agents a replacement's abort has closed, in order.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn abort_closes_for_test(&self) -> Vec<String> {
         self.abort_closes.lock().unwrap().clone()
     }
@@ -24230,6 +24255,7 @@ impl AgentPtyRegistry {
     /// PRD #1589 test seam: make the next [`Self::close_agent`] of `agent_id`
     /// fail with the agent left running.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn fail_next_close_for_test(&self, agent_id: &str) {
         self.close_failures
             .lock()
@@ -24319,6 +24345,7 @@ impl AgentPtyRegistry {
 
     /// TEST: the commission arms `worker_pane_id` owes, by id, oldest first.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn commission_arm_ids_for_test(&self, worker_pane_id: &str) -> Vec<u64> {
         self.delegations
             .lock()
@@ -24682,6 +24709,7 @@ impl AgentPtyRegistry {
     /// respawns in flight by `settle`, so a restart refused for a stuck
     /// respawn answers without waiting out [`RESPAWN_SETTLE_TIMEOUT`].
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn shorten_respawn_settle_for_test(&self, settle: Duration) {
         *self.respawn_settle.lock().unwrap() = Some(settle);
     }
@@ -24771,6 +24799,7 @@ impl AgentPtyRegistry {
     /// before it tells the inbox the generation exited, so a test can land
     /// that cleanup after its successor's start.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn hold_exit_cleanup_for_test(&self, agent_id: &str) -> std::sync::mpsc::Sender<()> {
         let (release, held) = std::sync::mpsc::channel();
         self.exit_cleanup_holds
@@ -24785,6 +24814,7 @@ impl AgentPtyRegistry {
     /// published, then waits for the returned sender to send or drop before it
     /// hands the pane's inbox over.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn hold_next_handover_for_test(
         &self,
         pane: &str,
@@ -24813,6 +24843,7 @@ impl AgentPtyRegistry {
     /// counted in flight — then waits for the returned sender before it
     /// terminates the old child and spawns the replacement.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pause_next_respawn_for_test(
         &self,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -25256,6 +25287,7 @@ impl AgentPtyRegistry {
     /// exit can be reported later than that. The registry keeps such a child
     /// for a later close to retry, which is what this does, a bounded number
     /// of times. Any other error is returned at once.
+    #[cfg(unix)]
     pub(crate) fn close_agent_confirmed(&self, id: &str) -> Result<(), AgentPtyError> {
         let mut result = self.close_agent(id);
         for _ in 0..9 {

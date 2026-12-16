@@ -5136,6 +5136,7 @@ mod tests {
 
     /// `<home>/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs`,
     /// created.
+    #[cfg(unix)]
     fn agy_transcript_dir(home: &std::path::Path, conversation: &str) -> std::path::PathBuf {
         let logs = home
             .join(".gemini/antigravity-cli/brain")
@@ -5146,6 +5147,7 @@ mod tests {
     }
 
     /// The `base` fixture's payload naming `conversation` and `transcript`.
+    #[cfg(unix)]
     fn agy_stop_naming(base: &str, conversation: &str, transcript: &std::path::Path) -> String {
         let mut payload: Value = serde_json::from_str(&agy(base)).unwrap();
         payload["conversationId"] = Value::from(conversation);
@@ -8974,6 +8976,7 @@ mod question_tests {
         assert!(!carries_question_metadata(&plain));
     }
 
+    #[cfg(unix)]
     fn held_event(payload: &Value) -> (AgentEvent, PendingQuestion) {
         let mut event = event_for(AgentType::ClaudeCode, payload);
         event.pane_id = Some("pane-held".into());

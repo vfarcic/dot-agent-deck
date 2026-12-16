@@ -1212,6 +1212,7 @@ mod seams {
 
     /// Run `hook` once, between a reclaim's keep check and its
     /// re-validation, for the reclaim of `worktree` (canonical).
+    #[cfg(unix)]
     pub(super) fn arm_before_revalidate(worktree: &Path, hook: impl FnOnce() + Send + 'static) {
         BEFORE_REVALIDATE
             .lock()
@@ -1221,6 +1222,7 @@ mod seams {
 
     /// Run `hook` once, right after the re-validation's first identity
     /// check of `worktree` (canonical) passed.
+    #[cfg(unix)]
     pub(super) fn arm_after_first_identity(worktree: &Path, hook: impl FnOnce() + Send + 'static) {
         AFTER_FIRST_IDENTITY
             .lock()
@@ -1236,6 +1238,7 @@ mod seams {
 
     /// Run `hook` once, after `worktree`'s removal and before it is
     /// recorded.
+    #[cfg(unix)]
     pub(super) fn arm_after_removal(worktree: &Path, hook: impl FnOnce() + Send + 'static) {
         AFTER_REMOVAL
             .lock()
@@ -1248,6 +1251,7 @@ mod seams {
 
     /// PR #2431 review (Qodo): make the list's look at whether `worktree`
     /// exists take `stall` first, as a lookup on a stalled mount would.
+    #[cfg(unix)]
     pub(super) fn arm_metadata_stall(worktree: &Path, stall: std::time::Duration) {
         METADATA_STALL
             .lock()
@@ -1270,6 +1274,7 @@ mod seams {
     /// `git worktree list` for the reclaim of `worktree` (canonical) as
     /// `program`, bounded by `deadline` from the check's start rather than
     /// [`super::RECLAIM_CHECK_TIMEOUT`].
+    #[cfg(unix)]
     pub(super) fn arm_keep_check(worktree: &Path, program: PathBuf, deadline: std::time::Duration) {
         KEEP_CHECK
             .lock()
@@ -1277,6 +1282,7 @@ mod seams {
             .insert(worktree.to_path_buf(), (program, deadline));
     }
 
+    #[cfg(unix)]
     pub(super) fn disarm_keep_check(worktree: &Path) {
         KEEP_CHECK
             .lock()

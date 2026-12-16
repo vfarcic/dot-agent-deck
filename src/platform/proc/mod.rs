@@ -864,12 +864,14 @@ pub(crate) mod test_child {
 
     /// A latch the test flips to let a deliberately-wedged reap finally
     /// complete, so a teardown thread can always be joined.
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     #[derive(Debug, Default)]
     pub(crate) struct WedgeGate {
         released: std::sync::Mutex<bool>,
         wake: std::sync::Condvar,
     }
 
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     impl WedgeGate {
         fn is_released(&self) -> bool {
             *self.released.lock().unwrap()
@@ -891,6 +893,7 @@ pub(crate) mod test_child {
     /// A [`portable_pty::Child`] whose *reap* is under the test's control while
     /// its *kill* is observable. It models a child stuck in uninterruptible
     /// kernel I/O, which no ordinary test process can reproduce deterministically.
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     #[derive(Debug)]
     pub(crate) struct WedgedChild {
         /// `Some` makes Unix's production `killpg` target that process group;
@@ -907,6 +910,7 @@ pub(crate) mod test_child {
         pub(crate) wait_never_returns: bool,
     }
 
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     impl WedgedChild {
         pub(crate) fn new(pid: Option<u32>, gate: std::sync::Arc<WedgeGate>) -> Self {
             Self {
@@ -961,6 +965,7 @@ pub(crate) mod test_child {
     }
 
     /// Poll `done` until it holds or `budget` elapses. Returns what it last saw.
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     pub(crate) fn holds_within(
         budget: std::time::Duration,
         mut done: impl FnMut() -> bool,
@@ -976,9 +981,11 @@ pub(crate) mod test_child {
     }
 
     /// How long a wedged teardown gets before its test calls it hung.
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     pub(crate) const WEDGE_TEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// Kills phase 1 contributes for a pid-less child before the force phase.
+    #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     pub(crate) const PHASE_ONE_FALLBACK_KILLS: usize = if cfg!(unix) { 1 } else { 0 };
 }
 

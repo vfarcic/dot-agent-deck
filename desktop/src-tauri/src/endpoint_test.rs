@@ -1275,6 +1275,7 @@ mod tests {
     }
 
     /// A document whose `[endpoints]` selection names a connectable remote row.
+    #[cfg(unix)]
     fn document_selecting_a_remote_deck() -> DesktopSettings {
         use crate::settings::{EndpointSettings, Selection};
         use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};

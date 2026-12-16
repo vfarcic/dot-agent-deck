@@ -1021,6 +1021,7 @@ pub(crate) mod test_seams {
 
     /// The next `rename_into` on this thread fails with `errno`, moving
     /// nothing.
+    #[cfg(unix)]
     pub(crate) fn fail_next_rename_into(errno: i32) {
         RENAME_INTO_FAILURE.with(|slot| slot.set(Some(errno)));
     }

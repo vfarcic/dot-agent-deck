@@ -49030,14 +49030,17 @@ mod tests {
     /// A writer every clone of which appends to one buffer, so a test can read
     /// what a [`TerminalModesGuard`] wrote while the guard still owns a writer.
     #[derive(Clone, Default)]
+    #[cfg(unix)]
     struct SharedTerminalOutput(Arc<std::sync::Mutex<Vec<u8>>>);
 
+    #[cfg(unix)]
     impl SharedTerminalOutput {
         fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).expect("escape sequences are UTF-8")
         }
     }
 
+    #[cfg(unix)]
     impl std::io::Write for SharedTerminalOutput {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
@@ -49050,18 +49053,21 @@ mod tests {
     }
 
     /// The bytes crossterm writes for `command`.
+    #[cfg(unix)]
     fn ansi(command: impl crossterm::Command) -> String {
         let mut out = String::new();
         command.write_ansi(&mut out).expect("format the command");
         out
     }
 
+    #[cfg(unix)]
     fn terminal_modes_on() -> String {
         ansi(EnableButtonMouseCapture)
             + &ansi(crossterm::event::EnableBracketedPaste)
             + &ansi(crossterm::event::EnableFocusChange)
     }
 
+    #[cfg(unix)]
     fn terminal_modes_off() -> String {
         ansi(crossterm::event::DisableMouseCapture)
             + &ansi(crossterm::event::DisableBracketedPaste)
@@ -49077,6 +49083,7 @@ mod tests {
     /// which under nextest is the DEVELOPER's terminal, not a captured one.
     /// Counting is also how these tests assert the restore happens exactly
     /// once across a combination of teardown paths.
+    #[cfg(unix)]
     fn counting_modes() -> (TerminalModes, Arc<std::sync::atomic::AtomicUsize>) {
         let restores = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = Arc::clone(&restores);
@@ -49089,6 +49096,7 @@ mod tests {
         (modes, restores)
     }
 
+    #[cfg(unix)]
     fn restores(counter: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
         counter.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -49096,6 +49104,7 @@ mod tests {
     /// Stands in for `run_tui`: enable the modes, run an event-loop step that
     /// may fail and is propagated with `?`, and only then reach the explicit
     /// teardown.
+    #[cfg(unix)]
     fn run_with_terminal_modes(
         modes: &TerminalModes,
         out: SharedTerminalOutput,
