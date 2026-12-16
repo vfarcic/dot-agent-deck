@@ -345,7 +345,7 @@ impl DeckKind {
 
 #[cfg(test)]
 #[path = "cluster_deck_files.rs"]
-mod cluster_deck_files;
+pub(super) mod cluster_deck_files;
 
 /// A cluster deck's files, for this crate's tests.
 #[cfg(test)]

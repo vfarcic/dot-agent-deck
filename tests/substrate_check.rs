@@ -27,6 +27,8 @@ const ROUTER: &str = "atenet-router.ate-system.svc:8444";
 
 /// Who the control API says the deck is.
 const DECK: &str = "system:serviceaccount:deck-k7m2q4xa:dot-agent-deck";
+/// The identity in the router certificate of that deck's pod.
+const SPIFFE_ID: &str = "spiffe://cluster.local/ns/deck-k7m2q4xa/sa/dot-agent-deck";
 
 fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
     assert_eq!(piece.id, id, "{piece:?}");
@@ -107,10 +109,20 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     assert_eq!(editor.state, PieceState::Pass);
     assert!(editor.message.contains("1 actor now"), "{}", editor.message);
     failed(
-        &router_piece("r:1", &RouterProbe::IdentityRefused("403".into())),
+        &router_piece(
+            "r:1",
+            &RouterProbe::IdentityRefused("403".into()),
+            Some(SPIFFE_ID),
+        ),
         PieceId::Router,
         "refused the deck's identity",
-        "spiffe://cluster.local/ns/ate-system/sa/atenet-client",
+        &format!("must allow the deck's identity ({SPIFFE_ID})"),
+    );
+    failed(
+        &router_piece("r:1", &RouterProbe::IdentityRefused("403".into()), None),
+        PieceId::Router,
+        "refused the deck's identity",
+        "must allow the deck's identity (ate-setup's",
     );
     let accepted = router_piece(
         "r:1",
@@ -118,6 +130,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
             status: 200,
             message: "OK".into(),
         },
+        Some(SPIFFE_ID),
     );
     assert_eq!(accepted.state, PieceState::Pass);
     assert!(
@@ -129,6 +142,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
         &router_piece(
             "r:1",
             &RouterProbe::Unexpected("it answered 503 (Service Unavailable)".into()),
+            Some(SPIFFE_ID),
         ),
         PieceId::Router,
         "did not confirm the deck's identity: it answered 503",
@@ -144,7 +158,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     let passed = control_pass_message("h:1", DECK);
     assert!(passed.contains("h:1") && passed.contains(DECK), "{passed}");
 
-    let scope = scope_piece("team-a");
+    let scope = scope_piece("team-a", Some(SPIFFE_ID));
     assert_eq!(scope.state, PieceState::Info);
     assert!(
         scope.message.contains("every actor in the cluster") && scope.message.contains("team-a")
@@ -185,7 +199,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
 #[test]
 fn check_002_report_order_totals_and_router_classification() {
     let pieces = vec![
-        scope_piece("a"),
+        scope_piece("a", None),
         CheckPiece::skipped(PieceId::Router, "Not checked: there is no router identity."),
         settings_piece(&SubstrateSettings::default()),
     ];
@@ -201,7 +215,7 @@ fn check_002_report_order_totals_and_router_classification() {
     complete.apply("image", IMAGE).unwrap();
     let good = SubstrateTestReport::from_pieces(
         "a".into(),
-        vec![settings_piece(&complete), scope_piece("a")],
+        vec![settings_piece(&complete), scope_piece("a", None)],
     );
     assert!(good.ok);
     let json = serde_json::to_value(&good).unwrap();
@@ -321,7 +335,7 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
                 chain: vec![],
                 key_pkcs8: vec![],
             })),
-            scope_piece(atespace),
+            scope_piece(atespace, Some(SPIFFE_ID)),
         ]
     };
     for (name, router_answer, ok) in [
@@ -329,7 +343,11 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         ("router-fail", "HTTP/1.1 502 Bad Gateway\r\n\r\n", false),
     ] {
         let mut pieces = common(&complete);
-        pieces.push(router_piece(ROUTER, &classify_response(router_answer)));
+        pieces.push(router_piece(
+            ROUTER,
+            &classify_response(router_answer),
+            Some(SPIFFE_ID),
+        ));
         let want = SubstrateTestReport::from_pieces(atespace.into(), pieces);
         assert_eq!(want.ok, ok, "{name}");
         let got: SubstrateTestReport = serde_json::from_value(fixtures[name].clone())
@@ -358,6 +376,7 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         pieces.push(router_piece(
             ROUTER,
             &classify_response("HTTP/1.1 200 OK\r\n\r\n"),
+            Some(SPIFFE_ID),
         ));
         pieces.push(credentials_piece(
             &named,

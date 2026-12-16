@@ -1532,11 +1532,10 @@ mod tests {
     fn tested(ok: bool) -> SubstrateTestReport {
         SubstrateTestReport::from_pieces(
             "a".into(),
-            vec![crate::substrate::check::scope_piece(if ok {
-                "ok"
-            } else {
-                "old"
-            })],
+            vec![crate::substrate::check::scope_piece(
+                if ok { "ok" } else { "old" },
+                None,
+            )],
         )
     }
 

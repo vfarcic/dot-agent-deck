@@ -25,18 +25,25 @@ pub fn router_server_name() -> String {
     format!("atenet-router.{SYSTEM_NAMESPACE}.svc")
 }
 
-/// The SPIFFE ID a router client identity carries: the service account
-/// Substrate's router allows.
-pub fn router_identity_spiffe_id() -> String {
-    format!("spiffe://cluster.local/ns/{SYSTEM_NAMESPACE}/sa/atenet-client")
-}
-
 /// A router client identity: the certificate chain and its private key.
 pub struct RouterIdentity {
     /// DER certificates, leaf first.
     pub chain: Vec<Vec<u8>>,
     /// The PKCS#8 DER private key.
     pub key_pkcs8: Vec<u8>,
+}
+
+impl RouterIdentity {
+    /// The SPIFFE ID the certificate carries, which Substrate's router
+    /// decides by; `None` when it carries none.
+    pub fn spiffe_id(&self) -> Option<String> {
+        let leaf = rustls::pki_types::CertificateDer::from(self.chain.first()?.as_slice());
+        let cert = webpki::EndEntityCert::try_from(&leaf).ok()?;
+        let id = cert
+            .valid_uri_names()
+            .find(|uri| uri.starts_with("spiffe://"))?;
+        Some(super::kube::clean(id, 300))
+    }
 }
 
 impl std::fmt::Debug for RouterIdentity {

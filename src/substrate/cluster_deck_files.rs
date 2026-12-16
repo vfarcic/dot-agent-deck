@@ -4,6 +4,9 @@
 
 use std::path::Path;
 
+/// The identity in the router certificate [`write`] makes.
+pub const SPIFFE_ID: &str = "spiffe://cluster.local/ns/deck-1/sa/my-deck";
+
 /// Write a cluster deck's files into `dir`, complete, with a certificate of
 /// their own and `install` as the install file.
 pub fn write(dir: &Path, install: &str) {
@@ -13,10 +16,11 @@ pub fn write(dir: &Path, install: &str) {
     };
     std::fs::create_dir_all(dir).unwrap();
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["deck.test".to_string()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["deck.test".to_string()]).unwrap();
+    params
+        .subject_alt_names
+        .push(rcgen::SanType::URI(SPIFFE_ID.try_into().unwrap()));
+    let cert = params.self_signed(&key).unwrap();
     let cert = pem("CERTIFICATE", cert.der());
     let identity = format!("{}{cert}", pem("PRIVATE KEY", &key.serialize_der()));
     for (name, content) in [

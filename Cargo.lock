@@ -1426,6 +1426,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustls",
+ "rustls-webpki",
  "semver",
  "serde",
  "serde_json",

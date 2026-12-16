@@ -421,8 +421,9 @@ pub fn identity_piece(identity: &Result<RouterIdentity, String>) -> CheckPiece {
     }
 }
 
-/// The `router` piece.
-pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
+/// The `router` piece; `spiffe_id` is the deck's own identity
+/// ([`RouterIdentity::spiffe_id`]).
+pub fn router_piece(address: &str, probe: &RouterProbe, spiffe_id: Option<&str>) -> CheckPiece {
     let id = PieceId::Router;
     match probe {
         RouterProbe::Accepted { status, message } => CheckPiece::pass(
@@ -435,8 +436,8 @@ pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
             id,
             format!("The router at {address} refused the deck's identity: {m}"),
             format!(
-                "The Substrate install must allow {} (ate-setup's --ingress-allowed-spiffe-ids); check too that the address the deck was installed with is the router's CONNECT-TLS listener.",
-                router::router_identity_spiffe_id()
+                "The Substrate install must allow the deck's identity{} (ate-setup's --ingress-allowed-spiffe-ids); check too that the address the deck was installed with is the router's CONNECT-TLS listener.",
+                named(spiffe_id)
             ),
         ),
         RouterProbe::Unreachable(m) => CheckPiece::fail(
@@ -457,14 +458,21 @@ pub fn router_piece(address: &str, probe: &RouterProbe) -> CheckPiece {
     }
 }
 
-/// The `router_scope` piece: always information.
-pub fn scope_piece(atespace: &str) -> CheckPiece {
+/// ` (<spiffe id>)`, or nothing when the certificate carries none or was not
+/// read.
+fn named(spiffe_id: Option<&str>) -> String {
+    spiffe_id.map(|id| format!(" ({id})")).unwrap_or_default()
+}
+
+/// The `router_scope` piece: always information. `spiffe_id` is the deck's
+/// own identity ([`RouterIdentity::spiffe_id`]).
+pub fn scope_piece(atespace: &str, spiffe_id: Option<&str>) -> CheckPiece {
     CheckPiece::new(
         PieceId::RouterScope,
         PieceState::Info,
         format!(
-            "The router identity ({}) reaches every actor in the cluster, in every atespace, not only this deck's ({atespace}): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it.",
-            router::router_identity_spiffe_id()
+            "The router identity{} reaches every actor in the cluster, in every atespace, not only this deck's ({atespace}): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it.",
+            named(spiffe_id)
         ),
     )
 }
@@ -712,21 +720,27 @@ async fn read_grant(kube: &KubeClient, atespace: &str) -> GrantFinding {
     }
 }
 
+/// What the connection pieces learned for the pieces beside them, kept when
+/// the check runs out of time.
+struct Learned {
+    grant: GrantFinding,
+    /// The deck's own identity, once its certificate was read.
+    spiffe_id: Option<String>,
+}
+
 /// Run the whole check for `settings` on `deck`.
 pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> SubstrateTestReport {
     let resolved = super::settings::resolve(settings, deck.install());
     let atespace = resolved.atespace.clone();
-    let mut pieces = vec![
-        settings_piece(settings),
-        scope_piece(&atespace),
-        snapshots_piece(),
-    ];
-    let grant = std::sync::Mutex::new(GrantFinding::NotChecked(
-        "the check did not reach the cluster".into(),
-    ));
-    run_within(CHECK_BUDGET, &resolved, deck, &grant, &mut pieces).await;
-    let grant = grant.into_inner().unwrap_or_else(|e| e.into_inner());
-    pieces.push(credentials_piece(settings, &atespace, &grant));
+    let mut pieces = vec![settings_piece(settings), snapshots_piece()];
+    let learned = std::sync::Mutex::new(Learned {
+        grant: GrantFinding::NotChecked("the check did not reach the cluster".into()),
+        spiffe_id: None,
+    });
+    run_within(CHECK_BUDGET, &resolved, deck, &learned, &mut pieces).await;
+    let learned = learned.into_inner().unwrap_or_else(|e| e.into_inner());
+    pieces.push(scope_piece(&atespace, learned.spiffe_id.as_deref()));
+    pieces.push(credentials_piece(settings, &atespace, &learned.grant));
     SubstrateTestReport::from_pieces(atespace, pieces)
 }
 
@@ -736,10 +750,10 @@ async fn run_within(
     budget: Duration,
     r: &Resolved,
     deck: &Arc<ClusterDeck>,
-    grant: &std::sync::Mutex<GrantFinding>,
+    learned: &std::sync::Mutex<Learned>,
     pieces: &mut Vec<CheckPiece>,
 ) {
-    if tokio::time::timeout(budget, run_connection(r, deck, grant, pieces))
+    if tokio::time::timeout(budget, run_connection(r, deck, learned, pieces))
         .await
         .is_err()
     {
@@ -838,7 +852,7 @@ async fn off_runtime_in<T: Send + 'static>(
 async fn run_connection(
     r: &Resolved,
     deck: &Arc<ClusterDeck>,
-    grant: &std::sync::Mutex<GrantFinding>,
+    learned: &std::sync::Mutex<Learned>,
     pieces: &mut Vec<CheckPiece>,
 ) {
     use PieceId::*;
@@ -849,7 +863,7 @@ async fn run_connection(
             SYSTEM_NAMESPACE
         )),
     };
-    *grant.lock().unwrap_or_else(|e| e.into_inner()) = found;
+    learned.lock().unwrap_or_else(|e| e.into_inner()).grant = found;
     let files = {
         let deck = Arc::clone(deck);
         off_runtime(move || {
@@ -866,6 +880,12 @@ async fn run_connection(
         })
     };
     let (ca, token, identity) = files;
+    let spiffe_id = identity.as_ref().ok().and_then(|id| id.spiffe_id());
+    learned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .spiffe_id
+        .clone_from(&spiffe_id);
     match (&ca, &token) {
         (Ok(ca), Ok(token)) => {
             let principal = token_subject(token).unwrap_or_else(|| "the deck's token".into());
@@ -900,8 +920,9 @@ async fn run_connection(
                     &r.atespace,
                 )
                 .await,
+                spiffe_id.as_deref(),
             ),
-            Err(m) => router_piece(&r.router, &RouterProbe::Tls(m)),
+            Err(m) => router_piece(&r.router, &RouterProbe::Tls(m), None),
         },
     });
 }
@@ -966,6 +987,49 @@ async fn control_pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scenario: The check runs on a deck whose mounted router certificate carries its own pod's namespace and service account, with nothing answering at any address. The line on what the router identity reaches names that identity; with a certificate that carries no SPIFFE ID, it names none.
+    #[tokio::test]
+    async fn the_check_names_the_identity_in_the_decks_own_certificate() {
+        use super::super::cluster_deck::{ROUTER_IDENTITY_FILE, cluster_deck_files};
+        let dir = crate::test_temp::tempdir().unwrap();
+        cluster_deck_files::write(
+            dir.path(),
+            "control_api = \"127.0.0.1:1\"\nrouter = \"127.0.0.1:1\"\natespace = \"deck-1\"\n\
+             kubernetes_api = \"https://127.0.0.1:1\"\n",
+        );
+        let deck = Arc::new(ClusterDeck::load(dir.path()).unwrap());
+        let scope = async || {
+            run(&SubstrateSettings::default(), &deck)
+                .await
+                .pieces
+                .into_iter()
+                .find(|p| p.id == PieceId::RouterScope)
+                .unwrap()
+                .message
+        };
+        let named = format!(
+            "The router identity ({}) reaches",
+            cluster_deck_files::SPIFFE_ID
+        );
+        let message = scope().await;
+        assert!(message.starts_with(&named), "{message}");
+
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["deck.test".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let identity = RouterIdentity {
+            chain: vec![cert.der().to_vec()],
+            key_pkcs8: key.serialize_der(),
+        };
+        assert_eq!(identity.spiffe_id(), None);
+        std::fs::remove_file(dir.path().join(ROUTER_IDENTITY_FILE)).unwrap();
+        let message = scope().await;
+        assert!(
+            message.starts_with("The router identity reaches"),
+            "{message}"
+        );
+    }
 
     /// Only an answer the control API gives after authenticating the caller
     /// passes the `control_api` piece; an `Unimplemented` (another gRPC
@@ -1046,7 +1110,10 @@ mod tests {
                 Duration::from_secs(3),
                 &resolved,
                 &deck,
-                &std::sync::Mutex::new(GrantFinding::NotChecked("not reached".into())),
+                &std::sync::Mutex::new(Learned {
+                    grant: GrantFinding::NotChecked("not reached".into()),
+                    spiffe_id: None,
+                }),
                 &mut pieces,
             ),
         )

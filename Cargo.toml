@@ -187,6 +187,11 @@ rustls = { version = "0.23", default-features = false, features = [
 tokio-rustls = { version = "0.26", default-features = false, features = [
   "aws_lc_rs",
 ] }
+# PRD #2662: the SPIFFE ID in the deck's router certificate, for the readiness
+# check's report. rustls's own certificate parser, already in the lockfile.
+rustls-webpki = { version = "0.103", default-features = false, features = [
+  "std",
+] }
 # PRD #2662: reading the credential grants in a cluster's policy (YAML), and
 # bytes in the agent link's JSON frames. Both are already in the lockfile
 # (xtask-site's yaml-rust2, reqwest's base64).
