@@ -1845,6 +1845,17 @@ jobs:
         with:
           target: ${{ matrix.target }}
           version: 0.0.0-windows-release-check.${{ github.run_id }}
+      # So that a person can try this build on a Windows desktop without a Rust
+      # toolchain (PRD #164). Here and not in the shared action, because
+      # `release.yml` already keeps its binary. Not a release: it reports the
+      # sentinel version above (docs/develop/ci-on-demand.md).
+      - name: Keep the binary for trying on a Windows desktop
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dot-agent-deck-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: target/${{ matrix.target }}/release/dot-agent-deck.exe
+          if-no-files-found: error
+          retention-days: 7
 
   # macOS (host = aarch64-apple-darwin) compile + clippy + unit-test gate,
   # mirroring build-windows. macOS is otherwise built ONLY in the release

@@ -28,6 +28,9 @@ So pick the sweep by what you are missing, not by habit:
 ### Where `build-windows-release` runs
 
 **On `main`, not on pull requests**, like `build-macos`. It runs the two Windows builds of `release.yml` through the action they share, `.github/actions/windows-release-build`, and is the one job that builds ARM64 Windows. A failed Windows leg stops a whole release, so `tag-release.yml`'s refusal to release a red `main` is what this buys. Dispatch it before the merge for a change to that action, to `release.yml`'s build matrix, or to a dependency with native code.
+
+**Each leg keeps the `.exe` it built for 7 days**, so a person can try a branch on a Windows desktop without a Rust toolchain. The artifacts are `dot-agent-deck-x86_64-pc-windows-msvc-attempt-<n>` and `dot-agent-deck-aarch64-pc-windows-msvc-attempt-<n>`, each holding `dot-agent-deck.exe`; take one from the run's page, or with `gh run download <run-id> -n <name>`. It is not a release: its version is the check's sentinel, `0.0.0-windows-release-check.<run-id>`, which is what `--version` prints, and it is not signed.
+
 ### Why `build-macos` is one job
 
 Issue #2098 split `build-macos` into a clippy job and two test partitions, so a run asked for three macOS runners and compiled the whole workspace twice. Since issue #2848 it is one job that runs clippy and then the whole fast tier. Measured on 2026-12-15:
