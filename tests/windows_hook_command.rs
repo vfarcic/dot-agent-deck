@@ -198,7 +198,7 @@ fn deck_in(dir: &Path, folder: &str) -> PathBuf {
     let exe = dir.join(folder).join("dot-agent-deck.exe");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     let built = env!("CARGO_BIN_EXE_dot-agent-deck");
-    if std::fs::hard_link(built, &exe).is_err() {
+    if !exe.exists() && std::fs::hard_link(built, &exe).is_err() {
         std::fs::copy(built, &exe).expect("copy the built deck");
     }
     exe

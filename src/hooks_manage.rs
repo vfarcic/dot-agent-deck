@@ -2580,6 +2580,15 @@ mod tests {
         assert!(!binary_names_match("some-other-name", &installed));
     }
 
+    /// [`ClaudeHookGates::for_version`] with each entry one command line on
+    /// Windows too, for a test that reads the entries as such.
+    fn command_line_gates(version: Option<(u64, u64, u64)>) -> ClaudeHookGates {
+        ClaudeHookGates {
+            exec_form: false,
+            ..ClaudeHookGates::for_version(version)
+        }
+    }
+
     /// Scenario: The deck's `PermissionRequest` hook — the one it holds open
     /// to answer a question — is written with its long `timeout` for Claude
     /// Code 2.1.136 or newer, and for nothing older or unknown, which would
@@ -2623,7 +2632,7 @@ mod tests {
         let outcome = install_impl_gated(
             &mut settings,
             binary,
-            ClaudeHookGates::for_version(parse_claude_version("2.1.289 (Claude Code)")),
+            command_line_gates(parse_claude_version("2.1.289 (Claude Code)")),
         );
         assert!(outcome.installed.contains(&PERMISSION_REQUEST_HOOK));
         let rules = settings["hooks"][PERMISSION_REQUEST_HOOK]
@@ -2642,11 +2651,7 @@ mod tests {
         );
         // Idempotent: a second install with the same gates leaves the same file.
         let before = settings.clone();
-        install_impl_gated(
-            &mut settings,
-            binary,
-            ClaudeHookGates::for_version(Some((2, 1, 289))),
-        );
+        install_impl_gated(&mut settings, binary, command_line_gates(Some((2, 1, 289))));
         assert_eq!(settings, before);
 
         // Issue #2075: a rule an older deck wrote with its one-hour `timeout`
@@ -2654,11 +2659,7 @@ mod tests {
         // as long as Claude Code allows rather than an hour.
         let mut upgraded = before.clone();
         upgraded["hooks"][PERMISSION_REQUEST_HOOK][0]["hooks"][0]["timeout"] = 3600.into();
-        install_impl_gated(
-            &mut upgraded,
-            binary,
-            ClaudeHookGates::for_version(Some((2, 1, 289))),
-        );
+        install_impl_gated(&mut upgraded, binary, command_line_gates(Some((2, 1, 289))));
         assert_eq!(
             upgraded["hooks"][PERMISSION_REQUEST_HOOK][0]["hooks"][0]["timeout"],
             PERMISSION_REQUEST_HOOK_TIMEOUT_SECS
@@ -2671,28 +2672,21 @@ mod tests {
 
         for older in [Some((2, 1, 135)), None] {
             let mut fresh = serde_json::json!({});
-            install_impl_gated(&mut fresh, binary, ClaudeHookGates::for_version(older));
+            install_impl_gated(&mut fresh, binary, command_line_gates(older));
             assert!(
                 fresh["hooks"].get(PERMISSION_REQUEST_HOOK).is_none(),
                 "{older:?} must not get the key"
             );
         }
-        let outcome = install_impl_gated(
-            &mut settings,
-            binary,
-            ClaudeHookGates::for_version(Some((2, 1, 100))),
-        );
+        let outcome =
+            install_impl_gated(&mut settings, binary, command_line_gates(Some((2, 1, 100))));
         assert!(
             outcome.repaired >= 1,
             "the stale rule is removed on a downgrade"
         );
         assert!(settings["hooks"].get(PERMISSION_REQUEST_HOOK).is_none());
 
-        install_impl_gated(
-            &mut settings,
-            binary,
-            ClaudeHookGates::for_version(Some((2, 1, 289))),
-        );
+        install_impl_gated(&mut settings, binary, command_line_gates(Some((2, 1, 289))));
         let removed = uninstall_impl(&mut settings);
         assert!(removed.hook_types.contains(&PERMISSION_REQUEST_HOOK));
         assert!(settings["hooks"].get(PERMISSION_REQUEST_HOOK).is_none());
@@ -2764,8 +2758,8 @@ mod tests {
                 .collect()
         };
         let (major, minor, patch) = CLAUDE_STOP_FAILURE_REWAKE_MIN;
-        let older = ClaudeHookGates::for_version(Some((major, minor, patch - 1)));
-        let measured = ClaudeHookGates::for_version(Some(CLAUDE_STOP_FAILURE_REWAKE_MIN));
+        let older = command_line_gates(Some((major, minor, patch - 1)));
+        let measured = command_line_gates(Some(CLAUDE_STOP_FAILURE_REWAKE_MIN));
         assert!(older.stop_failure && older.async_rewake && !older.stop_failure_rewake);
         assert!(measured.stop_failure_rewake);
 
