@@ -29,7 +29,7 @@ dot-agent-deck remote add my-vm deck@198.51.100.10
 `remote add` stops at the first failing step and prints why ([Failure modes](#failure-modes)). It:
 
 1. Checks the name, target and version, refusing a name already registered.
-2. Maps `uname -s -m` on the host to a build: `linux-amd64`, `linux-arm64`, `darwin-amd64` or `darwin-arm64`; anything else is refused.
+2. Maps `uname -s -m` on the host to a build: `linux-amd64`, `linux-arm64`, `darwin-amd64` or `darwin-arm64`; anything else, such as a native Windows host, is refused. Your own machine may be [native Windows](windows.md#remote-machines-from-native-windows), as a preview.
 3. Uses a Homebrew install if one owns the deck there ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)); otherwise downloads the release with `curl` into `~/.local/bin/dot-agent-deck`, replacing any file there.
 4. Checks that `<binary> --version` reports the expected version.
 5. Runs `<binary> hooks install` on the host for Claude Code ([Hooks on the remote](#hooks-on-the-remote)).

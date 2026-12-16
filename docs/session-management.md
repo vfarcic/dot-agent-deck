@@ -187,7 +187,7 @@ Both clients show disk, load and memory for the machine the deck's daemon runs o
 | **Load per core** | One-minute load average divided by CPU cores, and the core count; `1.00` or more means fully busy |
 | **Memory used** / **Memory available** | The machine's memory in use and still available |
 
-A figure the machine cannot report reads `unknown`. A daemon on Windows, or on a release without this feature, shows **Host metrics are not available from this deck**; upgrade it (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
+A figure the machine cannot report reads `unknown`. A daemon on [native Windows](windows.md#what-native-windows-does-not-do-yet), or on a release without this feature, shows **Host metrics are not available from this deck**; upgrade the older release (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
 
 ### Warning and critical figures
 

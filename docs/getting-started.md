@@ -33,7 +33,7 @@ chmod +x ~/.local/bin/dot-agent-deck
 
 **macOS without Homebrew:** download `dot-agent-deck-darwin-arm64` (Apple silicon) or `dot-agent-deck-darwin-amd64` (Intel) the same way; see [Download Binary](installation.md#download-binary).
 
-**Windows:** native Windows is not supported. Install [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps inside it.
+**Windows:** install [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps inside it; that is the fully supported way. A native Windows build of the terminal UI and the CLI is available as a preview, with known gaps: see [Windows](windows.md).
 
 [Installation](installation.md) has the desktop app's details and the other methods (Nix, building from source).
 

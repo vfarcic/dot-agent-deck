@@ -67,7 +67,7 @@ An agent started through a script or a command such as `devbox run`, which start
 - a command that calls the agent by its full path, such as `/usr/local/bin/claude`;
 - a script that sets its own `PATH`, or a wrapper that drops the arguments it is given;
 - a wrapper that starts the agent with a different home or configuration folder;
-- native Windows.
+- [native Windows](windows.md#what-native-windows-does-not-do-yet).
 
 ### Warned while it runs
 

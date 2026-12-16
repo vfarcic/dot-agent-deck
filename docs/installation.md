@@ -13,7 +13,7 @@ After installing, `dot-agent-deck docs` lists the documentation built into the b
 | macOS Apple silicon | Yes (`.dmg`) | Yes |
 | macOS Intel | No | Yes |
 | Windows via WSL | No | Yes, install the Linux binary inside WSL |
-| Windows native | No | No |
+| Windows native (x86_64, ARM64) | No | [Preview](windows.md), with known gaps; WSL is the fully supported way |
 
 ## Choose a client
 
@@ -101,6 +101,7 @@ These methods install the `dot-agent-deck` binary: the terminal UI, the daemon a
 |---|---|
 | [Homebrew](#homebrew-macos--linux) | macOS or Linux, and `brew` is already installed |
 | [Download a binary](#download-binary) | No package manager, or you want a specific release file |
+| [Scoop or an `.exe`](windows.md#install-with-scoop) | Native Windows, as a [preview](windows.md) |
 | [Nix](#nix) | Nix with flakes, NixOS or home-manager (not Intel macOS) |
 | [Build from source](#build-from-source) | Contributing, or a platform with no published binary |
 
@@ -125,6 +126,8 @@ Release assets are named `dot-agent-deck-<os>-<arch>`:
 | Linux arm64 | `dot-agent-deck-linux-arm64` |
 | macOS Intel | `dot-agent-deck-darwin-amd64` |
 | macOS Apple silicon | `dot-agent-deck-darwin-arm64` |
+
+For native Windows, a preview, see [Windows → Install the .exe](windows.md#install-the-exe).
 
 Download yours, make it executable and put it on your `PATH` as `dot-agent-deck`:
 
@@ -269,7 +272,7 @@ The hooks call the binary by its absolute path, so moving or deleting it breaks 
 
 ## How it runs
 
-The first `dot-agent-deck` run starts a per-user background daemon that owns the agents, reached over a Unix socket (`$XDG_RUNTIME_DIR/dot-agent-deck-attach.sock`, or under the system temp directory; `DOT_AGENT_DECK_ATTACH_SOCKET` overrides it). A [remote](remote-environments.md) host runs its own. Quitting the TUI with **Detach** leaves agents running. About 30 seconds after the last client disconnects, with no agent running and no enabled schedule, the daemon exits; `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` sets that window in seconds, `0` disables it.
+The first `dot-agent-deck` run starts a per-user background daemon that owns the agents, reached over a Unix socket (`$XDG_RUNTIME_DIR/dot-agent-deck-attach.sock`, or under the system temp directory; `DOT_AGENT_DECK_ATTACH_SOCKET` overrides it), or over a named pipe on native Windows. A [remote](remote-environments.md) host runs its own. Quitting the TUI with **Detach** leaves agents running. About 30 seconds after the last client disconnects, with no agent running and no enabled schedule, the daemon exits; `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` sets that window in seconds, `0` disables it.
 
 ## Upgrading
 
@@ -383,11 +386,11 @@ dot-agent-deck daemon stop                     # add --force if it refuses and y
 for agent in claude-code opencode codex devin antigravity; do
   dot-agent-deck hooks uninstall --agent "$agent"
 done
-brew uninstall dot-agent-deck                  # Homebrew; or delete the downloaded binary, or `nix profile remove`
+brew uninstall dot-agent-deck                  # Homebrew; `scoop uninstall dot-agent-deck` on Windows; or delete the downloaded binary, or `nix profile remove`
 sudo apt remove agent-deck                     # desktop app on Linux; on macOS delete /Applications/Agent Deck.app
 ```
 
-To remove your configuration too, delete `~/.config/dot-agent-deck/` (settings, keybindings, saved workspace, remotes) and, when `XDG_CONFIG_HOME` is set, `$XDG_CONFIG_HOME/dot-agent-deck/schedules.toml`.
+On native Windows, run the `daemon stop`, `hooks uninstall` and uninstall commands one at a time: the loop is for a Unix shell. To remove your configuration too, delete `~/.config/dot-agent-deck/` (`%APPDATA%\dot-agent-deck` on native Windows; settings, keybindings, saved workspace, remotes) and, when `XDG_CONFIG_HOME` is set, `$XDG_CONFIG_HOME/dot-agent-deck/schedules.toml`.
 
 ## Sections that moved to other pages
 
