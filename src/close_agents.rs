@@ -3145,6 +3145,69 @@ mod tests {
         deck.shutdown().await;
     }
 
+    /// Scenario: a dispatcher's unit named `same` is live and reported while a
+    /// second dispatch of `same` is held before its unit is recorded, and the
+    /// wait for it runs out. A person's close by that name resolves to nothing
+    /// and is refused as still starting, as is a follow-up from a dispatcher
+    /// that started both; the live unit is left alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wait_that_runs_out_never_picks_another_unit_of_the_same_name() {
+        let deck = Deck::new().await;
+        let first = deck.start("first", "sleep 30", None).await;
+        let second = deck.start("second", "sleep 30", None).await;
+        let live = deck.start("live", "sleep 30", None).await;
+        let live_unit = deck.single_unit("same", ("first", &first), "live", &live);
+        deck.report_done("live", &live);
+        let (_agent, release, dispatch) =
+            dispatch_held_before_its_unit_is_recorded(&deck, "same", ("second", &second)).await;
+
+        let names = ["same".to_string()];
+        deck.registry
+            .wait_for_starting_units(&names, &Caller::Person, Duration::from_millis(50))
+            .await;
+        let (resolved, refused, _) = resolve(
+            &by_name("same"),
+            &Caller::Person,
+            &deck.registry,
+            &mut ReportBudget::new(),
+        );
+        let closed: Vec<_> = resolved
+            .iter()
+            .map(|r| r.unit.as_ref().map(|u| u.id.as_str()))
+            .collect();
+        assert!(
+            closed.is_empty(),
+            "the close would stop {closed:?} (the live unit is {live_unit})"
+        );
+        assert_eq!(refused[0].reason, Some(CloseRefusalReason::UnknownUnit));
+        let message = refused[0].message.as_deref().unwrap_or_default();
+        assert!(message.contains("still starting"), "{message}");
+        let _ = release.send(());
+        dispatch.await.unwrap().expect("the dispatch succeeds");
+
+        let (_agent, release, dispatch) =
+            dispatch_held_before_its_unit_is_recorded(&deck, "same", ("first", &first)).await;
+        let report = crate::unit_follow_up::send_follow_up(
+            &deck.registry,
+            &Caller::Agent {
+                pane_id: "first".to_string(),
+                agent_id: first.clone(),
+                orchestration_id: None,
+            },
+            "same",
+            "a follow-up".to_string(),
+        );
+        let crate::orchestrator_address::AddressedMessageReport::Refused { message, .. } = &report
+        else {
+            panic!("the follow-up went to the unit already live: {report:?}");
+        };
+        assert!(message.contains("still starting"), "{message}");
+        let _ = release.send(());
+        dispatch.await.unwrap().expect("the dispatch succeeds");
+        assert!(deck.live(&live), "the live unit was never touched");
+        deck.shutdown().await;
+    }
+
     /// Scenario: closing an orchestration whose second role's stop fails. The
     /// report says partially-closed and names the survivor; it is never
     /// reported closed, and the unit stays recorded with its survivor.

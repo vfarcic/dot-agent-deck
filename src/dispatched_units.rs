@@ -750,6 +750,10 @@ impl DispatchedUnits {
     /// consulted, so a sibling's old unit never masks this caller's. A name the
     /// caller does not own but a sibling does is [`RefusalReason::NotYourUnit`].
     ///
+    /// While a dispatch the caller may name this way is starting
+    /// ([`Self::is_starting`]), the name is refused as still starting, whatever
+    /// live unit or tombstone also carries it.
+    ///
     /// An ambiguous refusal lists the ids of at most `max_candidates`
     /// candidates, collected without holding more than that, and counts them
     /// all in [`Refused::candidates_total`] (auditor S3).
@@ -759,6 +763,15 @@ impl DispatchedUnits {
         caller: &Caller,
         max_candidates: usize,
     ) -> Result<&DispatchedUnit, Refused> {
+        // Before any recorded unit or tombstone: the caller may mean the unit
+        // that is starting, so another of the same name never answers for it.
+        if self.is_starting(name, caller) {
+            return Err(Refused::new(
+                RefusalReason::UnknownUnit,
+                "the deck is still starting the unit of that name; run the same command again \
+                 in a moment",
+            ));
+        }
         let slug = slug_of(name);
         let mut matched = false;
         let mut first = None;
@@ -812,13 +825,6 @@ impl DispatchedUnits {
             return Err(Refused::new(
                 RefusalReason::NotYourUnit,
                 "that unit was not dispatched by this agent",
-            ));
-        }
-        if self.is_starting(name, caller) {
-            return Err(Refused::new(
-                RefusalReason::UnknownUnit,
-                "the deck is still starting the unit of that name; run the same command again \
-                 in a moment",
             ));
         }
         Err(Refused::new(
@@ -1225,6 +1231,52 @@ mod tests {
         units.end_start(token);
         assert!(!units.is_starting("issue-1531", &Caller::Person));
         assert!(!message(&units, &Caller::Person).contains("still starting"));
+    }
+
+    /// Scenario: while a dispatch of a name is starting, that name is refused
+    /// as still starting to those who may name the start, although a live unit
+    /// or an ended one already carries it; a sibling's own unit of that name
+    /// still resolves for the sibling. Once the start is over, the name
+    /// resolves as before.
+    #[test]
+    fn a_starting_unit_is_not_answered_by_another_of_the_same_name() {
+        let mut units = DispatchedUnits::with_epoch("aaaaaa");
+        let dispatcher = Dispatcher {
+            pane_id: "b-pane".to_string(),
+            agent_id: "b".to_string(),
+        };
+        let starting = |units: &DispatchedUnits, caller: &Caller| {
+            let refused = units
+                .resolve_name_all("fix", caller)
+                .expect_err("the name is still starting");
+            assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+            assert!(refused.message.contains("still starting"), "{refused:?}");
+        };
+
+        let theirs = units.register(single("fix", "a", "p1", "1"));
+        let token = units.begin_start("fix", &dispatcher);
+        starting(&units, &Caller::Person);
+        starting(&units, &agent("b"));
+        assert_eq!(
+            units.resolve_name_all("fix", &agent("a")).unwrap().id,
+            theirs
+        );
+        units.end_start(token);
+        assert_eq!(
+            units.resolve_name_all("fix", &Caller::Person).unwrap().id,
+            theirs
+        );
+        units.end(&theirs, EndReason::Stopped, 5);
+
+        let mine = units.register(single("fix", "b", "p2", "2"));
+        let token = units.begin_start("fix", &dispatcher);
+        starting(&units, &agent("b"));
+        units.end_start(token);
+        units.end(&mine, EndReason::Stopped, 6);
+
+        units.begin_start("fix", &dispatcher);
+        starting(&units, &Caller::Person);
+        starting(&units, &agent("b"));
     }
 
     #[test]
