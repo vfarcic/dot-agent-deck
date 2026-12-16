@@ -19,6 +19,10 @@ mod substrate_kind;
 #[path = "support/substrate_team.rs"]
 mod team;
 
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::LinkView;
@@ -36,6 +40,316 @@ const HOOK_PAYLOAD: &str = r#"{"session_id":"kind-001-hook","hook_event_name":"U
 
 /// How long deleting the actor may take once the pane stopped.
 const DELETED: Duration = Duration::from_secs(90);
+
+/// A fresh daemon on the host using only the cluster's dummy git credential.
+fn repository_deck() -> Option<(KindCluster, repository::DeckProcess)> {
+    common::dummy_credentials_only();
+    let Some(cluster) = kind_cluster() else {
+        skip_kind("repository scenarios need DAD_SUBSTRATE_KIND_KUBECONFIG");
+        return None;
+    };
+    let Some(image) = cluster.image.clone() else {
+        skip_kind("repository scenarios need the KinD agent image");
+        return None;
+    };
+    let (secret, stub) = match kind_004_fixture(&cluster) {
+        Ok(fixture) => fixture,
+        Err(why) => {
+            skip_kind(&why);
+            return None;
+        }
+    };
+    let mut deck = repository::DeckProcess::new();
+    let (key, value) = cluster.deck_env();
+    deck.with_env(key, value);
+    deck.with_env("DOT_AGENT_DECK_E2E_CREDENTIAL_STUB", &stub);
+    deck.with_env("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500");
+    deck.with_env("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200");
+    deck.spawn(true);
+    deck.wait_ready();
+    let defaults = [
+        ("image", image),
+        ("size.cpu", "500m".into()),
+        ("size.memory", "1Gi".into()),
+        ("git_token_secret", secret),
+    ];
+    for (key, value) in defaults {
+        let reply = repository::request(
+            &deck.socket,
+            serde_json::json!({"op":"set-substrate-setting","key":key,"value":value}),
+        );
+        assert_eq!(reply["ok"], true, "set {key}: {reply}");
+    }
+    Some((cluster, deck))
+}
+
+fn start_repository_actor(deck: &repository::DeckProcess, pane: &str, script: &str) -> String {
+    let command = format!("env sh -c {}", shlex::try_quote(script).unwrap());
+    let mut body =
+        repository::start_request(&command, pane, "https://github.com/dot-deck/fixture.git");
+    body["repository"]["branch"] = serde_json::json!("main");
+    body["repository"]
+        .as_object_mut()
+        .unwrap()
+        .remove("subdirectory");
+    let reply = repository::request(&deck.socket, body);
+    assert_eq!(reply["ok"], true, "repository actor start: {reply}");
+    reply["id"].as_str().unwrap().into()
+}
+
+async fn repository_output(
+    pane: &mut dot_agent_deck::daemon_client::AttachConnection,
+    seen: &mut String,
+    marker: &str,
+) {
+    tokio::time::timeout(FIRST_START, async {
+        while !seen.contains(marker) {
+            match pane.next_output().await.unwrap() {
+                Some(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                None => panic!("actor pane ended before {marker:?}:\n{seen}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("actor pane never showed {marker:?}:\n{seen}"));
+}
+
+/// Scenario: On the developer KinD cluster, start an agent from the stub git server with one CPU and 2Gi, overriding the smaller deck default. Its terminal reads the committed sentinel, Substrate records the requested limits on the actor's template, and closing it deletes the actor; only the dummy git Secret is used.
+#[spec("substrate/kind/036")]
+#[test]
+fn kind_036_repository_clone_uses_the_chosen_size_and_close_deletes_actor() {
+    let Some((cluster, deck)) = repository_deck() else {
+        return;
+    };
+    let script =
+        "stty -echo; printf 'CLONED:'; cat pushed.txt; printf 'KIND036-READY\\n'; exec cat";
+    let id = start_repository_actor(&deck, "kind-036", script);
+    let _stop = StopOnPanic {
+        socket: deck.socket.clone(),
+        id: id.clone(),
+    };
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    let mut attached = rt.block_on(client.attach(&id)).unwrap();
+    let mut seen = String::new();
+    rt.block_on(repository_output(&mut attached, &mut seen, "KIND036-READY"));
+    assert!(
+        seen.contains("CLONED:pushed"),
+        "the actor must clone the stub repository:\n{seen}"
+    );
+    let actor = actor_of(&cluster, &deck.socket, "kind-036").unwrap();
+    let limits = rt.block_on(repository_actor_limits(&cluster, &actor));
+    assert_eq!(
+        limits.cpu_millicores, 1000,
+        "the per-start CPU overrides 500m"
+    );
+    assert_eq!(
+        limits.memory_bytes,
+        2 * 1024 * 1024 * 1024,
+        "the per-start memory overrides 1Gi"
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+    wait_deleted(&cluster, &actor, DELETED);
+}
+
+fn kind_replacement(signal: i32) {
+    use dot_agent_deck::substrate::ateapi_v1::ActorState;
+    {
+        let Some((cluster, mut deck)) = repository_deck() else {
+            return;
+        };
+        let sleeping = start_repository_actor(
+            &deck,
+            "kind-030-sleep",
+            "stty -echo; printf 'SLEEP-READY\\n'; \"$DOT_AGENT_DECK_EXE\" agent-event --type finished; exec cat",
+        );
+        let _stop_sleeping = StopOnPanic {
+            socket: deck.socket.clone(),
+            id: sleeping.clone(),
+        };
+        let script = r#"stty -echo
+"$DOT_AGENT_DECK_EXE" agent-event --type running
+printf 'WORK-READY\n'
+while IFS= read -r line; do
+    case "$line" in
+        command) (printf 'COMMAND-STARTED\n'; "$DOT_AGENT_DECK_EXE" inbox fetch > "$HOME/command-output" 2>&1; printf 'COMMAND-EXIT:%s\n' "$?" > "$HOME/command-result"; cat "$HOME/command-output" "$HOME/command-result") & ;;
+        counts) for word in before crossing after; do count=$(grep -c "^$word$" "$HOME/received" || true); printf 'COUNT:%s:%s\n' "$word" "$count"; done; test ! -f "$HOME/command-result" || cat "$HOME/command-result" ;;
+        *) printf '%s\n' "$line" >> "$HOME/received"; printf 'APPLIED:%s\n' "$line" ;;
+    esac
+done"#;
+        let working = start_repository_actor(&deck, "kind-030-work", script);
+        let _stop_working = StopOnPanic {
+            socket: deck.socket.clone(),
+            id: working.clone(),
+        };
+        let rt = repository::runtime();
+        let client = DaemonClient::new(deck.socket.clone());
+        let mut old = rt.block_on(client.attach(&working)).unwrap();
+        let mut seen = String::new();
+        rt.block_on(repository_output(&mut old, &mut seen, "WORK-READY"));
+        let sleep_actor = actor_of(&cluster, &deck.socket, "kind-030-sleep").unwrap();
+        let work_actor = actor_of(&cluster, &deck.socket, "kind-030-work").unwrap();
+        let _sleep_cleanup = RestartActorCleanup {
+            cluster: &cluster,
+            name: sleep_actor.clone(),
+        };
+        let _work_cleanup = RestartActorCleanup {
+            cluster: &cluster,
+            name: work_actor.clone(),
+        };
+        assert!(
+            common::wait_until(Duration::from_secs(60), || rt
+                .block_on(actor_state(&cluster, &sleep_actor))
+                == Some(ActorState::Suspended as i32)),
+            "the idle actor must first sleep"
+        );
+        rt.block_on(old.write_input(b"before\ncommand\n")).unwrap();
+        rt.block_on(repository_output(&mut old, &mut seen, "COMMAND-STARTED"));
+        let _ = rt.block_on(old.write_input(b"crossing\n"));
+        deck.replace(signal, true);
+        drop(old);
+        let records = repository::request(&deck.socket, serde_json::json!({"op":"list-agents"}));
+        for id in [&working, &sleeping] {
+            assert!(
+                records["agent_records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *id),
+                "the same agent must survive replacement: {records}"
+            );
+        }
+        assert_eq!(
+            actor_of(&cluster, &deck.socket, "kind-030-work").as_deref(),
+            Some(work_actor.as_str())
+        );
+        assert_eq!(
+            rt.block_on(actor_state(&cluster, &sleep_actor)),
+            Some(ActorState::Suspended as i32),
+            "replacement must not wake the sleeping actor"
+        );
+        let mut new = rt.block_on(client.attach(&working)).unwrap();
+        let mut output = String::new();
+        rt.block_on(repository_output(
+            &mut new,
+            &mut output,
+            repository::RESTART_NOTICE,
+        ));
+        rt.block_on(new.write_input(b"after\ncounts\n")).unwrap();
+        rt.block_on(repository_output(&mut new, &mut output, "COUNT:after:1"));
+        assert!(output.contains("COUNT:before:1"), "{output}");
+        assert!(
+            output.contains("COUNT:crossing:0") || output.contains("COUNT:crossing:1"),
+            "input must arrive at most once: {output}"
+        );
+        // A redraw cannot prove whether an agent's command ran. This only
+        // bounds the concurrent command; the held-RPC replay case is lower-level.
+        rt.block_on(repository_output(&mut new, &mut output, "COMMAND-EXIT:"));
+        for (id, actor) in [(&working, &work_actor), (&sleeping, &sleep_actor)] {
+            rt.block_on(client.stop_agent(id)).unwrap();
+            wait_deleted(&cluster, actor, DELETED);
+        }
+    }
+}
+
+/// Scenario: Start working and sleeping agents on KinD and replace the test daemon once with SIGTERM and once with SIGKILL while typing and a deck command are under way. Each replacement must keep those agents, an independent receipt file counts input at most once, the command ends, and the sleeping actor stays asleep.
+#[spec("substrate/kind/030")]
+#[test]
+fn kind_030_daemon_replacement_preserves_working_and_sleeping_actors() {
+    common::dummy_credentials_only();
+    let failed: Vec<_> = [libc::SIGTERM, libc::SIGKILL]
+        .into_iter()
+        .filter(|&signal| std::panic::catch_unwind(|| kind_replacement(signal)).is_err())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "daemon replacement failed for signals {failed:?}; each case's failure is above"
+    );
+}
+
+async fn repository_actor_limits(
+    cluster: &KindCluster,
+    actor: &str,
+) -> dot_agent_deck::substrate::ateapi_v1::Resources {
+    use dot_agent_deck::substrate::{
+        ateapi_v1 as api, cluster_deck::ClusterDeck, control::control_api_server_name,
+    };
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+    let deck = ClusterDeck::load(cluster.deck_dir()).unwrap();
+    let tls = ClientTlsConfig::new()
+        .domain_name(control_api_server_name())
+        .ca_certificate(Certificate::from_pem(deck.substrate_ca().unwrap()));
+    let channel = Endpoint::from_shared(format!("https://{}", deck.install().control_api))
+        .unwrap()
+        .tls_config(tls)
+        .unwrap()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .connect()
+        .await
+        .unwrap();
+    let mut client = api::control_client::ControlClient::new(channel);
+    let bearer: tonic::metadata::MetadataValue<_> =
+        format!("Bearer {}", deck.control_api_token().unwrap())
+            .parse()
+            .unwrap();
+    let mut request = tonic::Request::new(api::GetActorRequest {
+        actor: Some(api::ObjectRef {
+            atespace: cluster.atespace.clone(),
+            name: actor.into(),
+        }),
+    });
+    request
+        .metadata_mut()
+        .insert("authorization", bearer.clone());
+    let actor = client.get_actor(request).await.unwrap().into_inner();
+    let mut request = tonic::Request::new(api::GetActorTemplateRequest {
+        actor_template: actor.actor_template,
+    });
+    request.metadata_mut().insert("authorization", bearer);
+    client
+        .get_actor_template(request)
+        .await
+        .unwrap()
+        .into_inner()
+        .resources
+        .unwrap()
+        .limits
+        .unwrap()
+}
+
+/// A daemon killed before adoption cannot clean its actors through its new
+/// registry. Retain the names this test created and delete precisely those.
+struct RestartActorCleanup<'a> {
+    cluster: &'a KindCluster,
+    name: String,
+}
+
+impl Drop for RestartActorCleanup<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let rt = repository::runtime();
+            rt.block_on(async {
+                use dot_agent_deck::substrate::{cluster_deck::ClusterDeck, control::Control};
+                let deck = ClusterDeck::load(self.cluster.deck_dir()).unwrap();
+                let mut control = Control::connect(
+                    &deck.install().control_api,
+                    &deck.substrate_ca().unwrap(),
+                    &deck.control_api_token().unwrap(),
+                )
+                .await
+                .unwrap();
+                let _ = control
+                    .delete_actor(&self.cluster.atespace, &self.name)
+                    .await;
+            });
+            wait_deleted(self.cluster, &self.name, DELETED);
+        }));
+    }
+}
 
 fn text(out: &std::process::Output) -> String {
     format!(
