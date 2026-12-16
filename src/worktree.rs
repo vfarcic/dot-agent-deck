@@ -3400,7 +3400,9 @@ mod tests {
         ] {
             git(&["config", "--add", "hook.example.event", event]);
         }
-        let command = format!("echo ran >> '{}'; true", marker.display());
+        // A shell command, so a quote in the temp dir's path is escaped.
+        let quoted = marker.display().to_string().replace('\'', r"'\''");
+        let command = format!("echo ran >> '{quoted}'; true");
         git(&["config", "hook.example.command", &command]);
 
         git(&["branch", "control"]);
