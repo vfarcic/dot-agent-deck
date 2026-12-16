@@ -10181,7 +10181,7 @@ pub struct AgentPtyRegistry {
     #[cfg(test)]
     respawn_written: Mutex<Option<RespawnWritten>>,
     /// PRD #2662 test seam: the agent host the next fresh spawn runs on.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     next_launch: Mutex<HostLaunch>,
     /// Issue #1950 test seam: replaces [`RESPAWN_SETTLE_TIMEOUT`] in
     /// [`Self::freeze_admission`] — see
@@ -12794,7 +12794,7 @@ impl AgentPtyRegistry {
             respawn_pause: Mutex::new(None),
             #[cfg(test)]
             respawn_written: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             next_launch: Mutex::new(None),
             #[cfg(test)]
             respawn_settle: Mutex::new(None),
@@ -19343,7 +19343,7 @@ impl AgentPtyRegistry {
             // And the watch identifies the fresh generation's server afresh.
             opencode_private_server: _,
             badge_command: previous_badge_command,
-            mut spawn_env,
+            spawn_env,
             // PRD #1886 (design 2.3): the pane keeps the kind it was spawned
             // with, never one recomputed from the command or the badge.
             pane_kind: previous_pane_kind,
@@ -19582,6 +19582,8 @@ impl AgentPtyRegistry {
         // Qodo 4896924938: on the host the old generation ran on, the
         // placeholders of what the next one signs in with, in place of the
         // old one's.
+        #[cfg(unix)]
+        let mut spawn_env = spawn_env;
         #[cfg(unix)]
         if let Some((kind, settings)) = &new_access {
             use crate::substrate::credentials;
@@ -20162,6 +20164,7 @@ impl AgentPtyRegistry {
 
     /// The environment the agent in `pane` was started with, and its kind;
     /// empty when the pane has none.
+    #[cfg(unix)]
     fn started_as(&self, pane: &str) -> (Vec<(String, String)>, Option<AgentType>) {
         let inner = self.inner.lock();
         let found = inner
@@ -25379,7 +25382,7 @@ impl Drop for InitialPublication {
 
 /// TEST: the registry of a cluster deck whose files and settings are in `dir`,
 /// with no agent image set, so it can place no agent.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn cluster_registry_for_test(dir: &std::path::Path) -> Arc<AgentPtyRegistry> {
     let registry = AgentPtyRegistry::for_deck(crate::substrate::cluster_deck::fixture::kind(
         &dir.join("cluster"),

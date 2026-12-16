@@ -540,6 +540,7 @@ pub struct TuiDeckBuilder {
     keep_startup_hook_install: bool,
     skip_trust_preapproval: bool,
     trusted_projects: Vec<PathBuf>,
+    #[cfg(unix)]
     cluster_daemon: bool,
 }
 
@@ -548,6 +549,7 @@ impl TuiDeckBuilder {
     /// the TUI, which then attaches to it instead of starting a daemon of its
     /// own, as a TUI does to a deck installed in a cluster. A `with_env` names
     /// the directory that stands in for the pod's mounts.
+    #[cfg(unix)]
     #[allow(dead_code)]
     pub fn with_cluster_daemon(mut self) -> Self {
         self.cluster_daemon = true;
@@ -1112,6 +1114,7 @@ impl TuiDeck {
             keep_startup_hook_install: false,
             skip_trust_preapproval: false,
             trusted_projects: Vec::new(),
+            #[cfg(unix)]
             cluster_daemon: false,
         }
     }
@@ -1591,6 +1594,7 @@ impl TuiDeck {
         for (k, v) in &final_env {
             cmd.env(k, v);
         }
+        #[cfg(unix)]
         if builder.cluster_daemon {
             start_cluster_daemon(&deck_binary, &launch_dir, &final_env);
         }
@@ -3064,6 +3068,7 @@ impl TuiDeck {
 /// [`TuiDeckBuilder::with_cluster_daemon`]: start the daemon the TUI will find
 /// at its attach socket, detached as one the TUI starts is, with its output in
 /// the same log. The deck's teardown stops it by that socket.
+#[cfg(unix)]
 fn start_cluster_daemon(bin: &Path, cwd: &Path, env: &HashMap<String, String>) {
     let var = |name: &str| PathBuf::from(env.get(name).expect("the harness pins it"));
     let state = var("DOT_AGENT_DECK_STATE_DIR");

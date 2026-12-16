@@ -2052,7 +2052,7 @@ impl EmbeddedPaneController {
     }
 
     /// PRD #2662 M4: what [`Self::set_shown_panes`] last sent for `pane_id`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn shown_sent(&self, pane_id: &str) -> Option<bool> {
         let panes = self.panes.lock().unwrap();
         let sent = panes

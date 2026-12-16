@@ -21582,7 +21582,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none; certificates made for the test.
 - **Asserts:** a dial with a CA that did not sign the router fails as an unknown issuer, and one with an expired router certificate is refused; each works on the first dial after the mounted file is replaced. A certificate replaced after a dial that worked is the one the next dial presents.
 - **Does not assert:** the kubelet replacing the files of a real pod.
-- **Platform coverage:** mac+linux+windows.
+- **Platform coverage:** mac+linux.
 
 #### substrate/commands
 
