@@ -377,8 +377,6 @@ mod tests {
 
     fn placement(hosts: &[&str]) -> crate::agent_pty::PlacementView {
         crate::agent_pty::PlacementView {
-            atespace: None,
-            actor: None,
             link: crate::agent_pty::LinkView::Connected,
             wake_error: None,
             blocked: Some(

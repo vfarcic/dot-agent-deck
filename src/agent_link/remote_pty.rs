@@ -249,9 +249,6 @@ pub struct RemoteLaunch {
     hook_socket: Option<PathBuf>,
     /// Run when the session ends: stops the host (or deletes its actor).
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// The actor this host runs in, `(atespace, actor)`; `None` for the
-    /// direct provisioner's host.
-    actor: Option<(String, String)>,
     /// The session [`Self::start`] opened, for [`Self::view`].
     session: Mutex<std::sync::Weak<LinkSession>>,
     /// Told each change of the link's state, once the registry has
@@ -341,7 +338,6 @@ impl RemoteLaunch {
             pass_cwd,
             hook_socket,
             cleanup: Mutex::new(Some(cleanup)),
-            actor: None,
             session: Mutex::new(std::sync::Weak::new()),
             watcher: Arc::new(Mutex::new(None)),
             session_key: None,
@@ -617,12 +613,6 @@ impl RemoteLaunch {
         self
     }
 
-    /// This launch's host runs in `actor` of `atespace`.
-    pub fn in_actor(mut self, atespace: String, actor: String) -> Self {
-        self.actor = Some((atespace, actor));
-        self
-    }
-
     /// Call `watcher` with the link's state now and on each later change.
     /// The first call is made under the lock a change calls it under, so a
     /// link that connects meanwhile is told after it rather than to nobody.
@@ -646,8 +636,6 @@ impl RemoteLaunch {
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
     pub fn view(&self) -> crate::agent_pty::PlacementView {
         crate::agent_pty::PlacementView {
-            atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
-            actor: self.actor.as_ref().map(|(_, n)| n.clone()),
             link: self.link_state().view(),
             wake_error: self.wake_error(),
             blocked: self.blocked(),

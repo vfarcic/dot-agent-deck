@@ -76,8 +76,6 @@ pub fn placement_at_end(
 ) -> Option<crate::agent_pty::PlacementView> {
     use crate::agent_pty::LinkView;
     view.map(|view| crate::agent_pty::PlacementView {
-        atespace: None,
-        actor: None,
         link: if view.link == LinkView::Failed {
             LinkView::Failed
         } else {
@@ -278,13 +276,11 @@ mod tests {
 
     /// PRD #2662 M3: an ended Substrate role keeps its mark: `link lost`
     /// only when the deck lost the link for good, plain `Substrate` for any
-    /// other end, and none for a local role. The actor's names stay out.
+    /// other end, and none for a local role.
     #[test]
     fn an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link() {
         use crate::agent_pty::{LinkView, PlacementView};
         let substrate = |link| PlacementView {
-            atespace: Some("team".into()),
-            actor: Some("coder-actor".into()),
             link,
             wake_error: None,
             blocked: None,
@@ -307,8 +303,6 @@ mod tests {
                 "{other:?} ends unmarked by a link word"
             );
         }
-        let kept = placement_at_end(Some(substrate(LinkView::Failed))).unwrap();
-        assert_eq!((kept.atespace, kept.actor), (None, None));
         assert_eq!(placement_at_end(None), None);
     }
 

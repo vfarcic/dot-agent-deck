@@ -973,10 +973,13 @@ async fn control_pieces(
     }
     let finding = match atespace {
         Err(e) => AtespaceFinding::Failed(e),
-        Ok(()) => match control.count_actors(&r.atespace).await {
+        Ok(()) => match control.actor_names(&r.atespace).await {
             Err(e) => AtespaceFinding::Failed(e),
             Ok(actors) => match control.can_edit(&r.atespace).await {
-                Ok(editor) => AtespaceFinding::Found { actors, editor },
+                Ok(editor) => AtespaceFinding::Found {
+                    actors: actors.len(),
+                    editor,
+                },
                 Err(e) => AtespaceFinding::Failed(e),
             },
         },

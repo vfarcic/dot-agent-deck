@@ -117,20 +117,58 @@ impl KindCluster {
     }
 }
 
-/// The actor's state in the cluster, read the way the daemon reads it:
-/// `Some(state)` while it exists, `None` once it is gone.
-pub async fn actor_state(cluster: &KindCluster, actor: &str) -> Option<i32> {
-    use dot_agent_deck::substrate::{cluster_deck::ClusterDeck, control};
+/// The cluster's control API, reached as the deck reaches it.
+async fn control_api(cluster: &KindCluster) -> dot_agent_deck::substrate::control::Control {
+    use dot_agent_deck::substrate::{cluster_deck::ClusterDeck, control::Control};
     let deck = ClusterDeck::load(cluster.deck_dir()).expect("the cluster deck's files");
-    let install = deck.install();
-    let mut api = control::Control::connect(
-        &install.control_api,
+    Control::connect(
+        &deck.install().control_api,
         &deck.substrate_ca().expect("the CA"),
         &deck.control_api_token().expect("a token"),
     )
     .await
-    .expect("the control API");
-    match api.actor_state(&install.atespace, actor).await {
+    .expect("the control API")
+}
+
+/// The actor the deck whose attach socket is `socket` made for `pane`, as the
+/// cluster lists it: the one whose name carries that deck's id and that pane
+/// (`d<deck id>-p<pane>-<claim>`). `None` when there is none.
+#[allow(dead_code)]
+pub fn actor_of(cluster: &KindCluster, socket: &Path, pane: &str) -> Option<String> {
+    let hello = serde_json::from_value(serde_json::json!({
+        "op": "hello",
+        "client_version": dot_agent_deck::daemon_protocol::PROTOCOL_VERSION,
+    }))
+    .expect("a Hello");
+    let deck_id = crate::common::attach_request_on(socket, &hello)
+        .expect("the deck answers Hello")
+        .deck_id
+        .expect("the deck has an id");
+    // The name of any actor of that pane, without its last part, the claim.
+    let claim = dot_agent_deck::agent_link::claim_commitment("");
+    let named = dot_agent_deck::substrate::actors::actor_name(&deck_id, pane, &claim);
+    let prefix = named.strip_suffix(&claim).expect("the claim is last");
+    let names = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            control_api(cluster)
+                .await
+                .actor_names(&cluster.atespace)
+                .await
+        })
+        .expect("the cluster lists its actors");
+    let mut made = names.into_iter().filter(|name| name.starts_with(prefix));
+    let actor = made.next();
+    assert_eq!(made.next(), None, "one actor for {pane} beside {actor:?}");
+    actor
+}
+
+/// The actor's state in the cluster, read the way the daemon reads it:
+/// `Some(state)` while it exists, `None` once it is gone.
+pub async fn actor_state(cluster: &KindCluster, actor: &str) -> Option<i32> {
+    use dot_agent_deck::substrate::control;
+    let mut api = control_api(cluster).await;
+    match api.actor_state(&cluster.atespace, actor).await {
         Ok((state, _)) => Some(state),
         Err(control::ControlError::NotFound(_)) => None,
         Err(e) => panic!("reading actor {actor}: {e}"),

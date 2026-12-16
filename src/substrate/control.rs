@@ -176,15 +176,18 @@ impl Control {
             .map_err(|s| status_error(&s))
     }
 
-    /// The number of actors in `atespace` on the first page.
-    pub async fn count_actors(&mut self, atespace: &str) -> Result<usize, ControlError> {
+    /// The names of the actors in `atespace` on the first page.
+    pub async fn actor_names(&mut self, atespace: &str) -> Result<Vec<String>, ControlError> {
         self.client
             .list_actors(api::ListActorsRequest {
                 atespace: atespace.to_string(),
                 options: None,
             })
             .await
-            .map(|r| r.into_inner().actors.len())
+            .map(|r| {
+                let actors = r.into_inner().actors.into_iter();
+                actors.filter_map(|a| a.metadata.map(|m| m.name)).collect()
+            })
             .map_err(|s| status_error(&s))
     }
 

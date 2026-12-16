@@ -11424,8 +11424,7 @@ mod hook_ingestion_tests {
             false,
             None,
             Box::new(|| {}),
-        )
-        .in_actor("test-atespace".into(), "test-actor".into());
+        );
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.run_next_agent_on(launch);
         let remote_owner = registry

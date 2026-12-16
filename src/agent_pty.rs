@@ -5164,13 +5164,6 @@ impl crate::hook_provenance::HookTokenDirectory for AgentPtyRegistry {
 /// both clients show it ([`AgentRecord::placement`], [`PlacementNotice`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlacementView {
-    /// The atespace of the agent's actor; `None` off a cluster (the e2e
-    /// direct host).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atespace: Option<String>,
-    /// The agent's actor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor: Option<String>,
     pub link: LinkView,
     /// PRD #2662 M4: why the deck could not wake the agent, while
     /// [`LinkView::WakeFailed`].
@@ -21949,7 +21942,6 @@ impl AgentPtyRegistry {
         let Some(tx) = self.ended_role_broadcast.lock().unwrap().clone() else {
             return;
         };
-        let base = launch.view();
         let agent_id = agent_id.to_string();
         // PRD #2662 M4: weak, as the launch holds this watcher.
         let weak = Arc::downgrade(launch);
@@ -21970,7 +21962,6 @@ impl AgentPtyRegistry {
                     wake_error,
                     blocked,
                     network_note,
-                    ..base.clone()
                 },
             }));
         };

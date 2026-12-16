@@ -87,10 +87,6 @@ pub(crate) fn build(
             .push((name.to_string(), actors::TRUST_BUNDLE_FILE.to_string()));
     }
     credentials::add_placeholders(&mut opts.env, agent_type.as_ref(), &placeholders_for);
-    let (atespace, actor) = (
-        transport.atespace().to_string(),
-        transport.actor().to_string(),
-    );
     let cleanup = transport.cleanup();
     let session_key = transport.session_key().to_string();
     // PRD #2662 M4: the agent sleeps as its suspended actor.
@@ -98,7 +94,6 @@ pub(crate) fn build(
     let policy = Arc::clone(&transport) as Arc<dyn NetworkPolicy>;
     let launch = RemoteLaunch::new(transport, false, registry.hook_socket(), cleanup)
         .with_session_key(session_key)
-        .in_actor(atespace, actor)
         .with_sleeper(sleeper)
         .with_network(allow, Some(policy))
         .with_deck_revision(deck_revision);

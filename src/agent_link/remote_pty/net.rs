@@ -1559,7 +1559,6 @@ pub(crate) mod test_policy {
         let now = recorder.in_force();
         let base = now.deck.into_iter().chain(now.sign_in).collect();
         crate::agent_link::remote_pty::RemoteLaunch::new(transport, false, None, Box::new(|| {}))
-            .in_actor("test-atespace".into(), "test-actor".into())
             .with_network(base, Some(Arc::clone(recorder) as Arc<dyn NetworkPolicy>))
     }
 }

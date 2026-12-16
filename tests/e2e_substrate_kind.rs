@@ -156,17 +156,10 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
         .clone()
         .expect("the record has a placement");
     assert_eq!(placement.link, LinkView::Connected, "{placement:?}");
-    assert_eq!(
-        placement.atespace.as_deref(),
-        Some(cluster.atespace.as_str())
-    );
-    let actor = placement.actor.clone().expect("the record names the actor");
     // `d<deck id>-p<pane>-<claim>`: the deck's ownership prefix, the pane,
     // and the commitment the host checks the daemon's first attach against.
-    assert!(
-        actor.starts_with('d') && actor.contains("-pkind-001-"),
-        "{actor}"
-    );
+    let actor = actor_of(&cluster, &daemon.attach_socket, "kind-001")
+        .expect("the deck's atespace holds the pane's actor");
     assert!(
         dot_agent_deck::agent_link::claim_in(&actor).is_some(),
         "{actor}"
@@ -290,7 +283,7 @@ done"#;
             .find(|r| r.id == id)
             .unwrap()
     };
-    let actor = record().placement.unwrap().actor.unwrap();
+    let actor = actor_of(&cluster, &daemon.attach_socket, "kind-003").expect("its actor");
     let wait_asleep = || {
         assert!(
             common::wait_until(remaining(Duration::from_secs(60)), || {
@@ -416,10 +409,7 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
     team::wait_output(&deck, &orchestrator, "TEAM-READY:", remaining(FIRST_START));
     let worker = team::start(&deck, "worker", &command);
     team::wait_output(&deck, &worker, "TEAM-READY:", remaining(FIRST_START));
-    let actor = team::role(&deck, "worker")["placement"]["actor"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let actor = actor_of(&cluster, deck.attach_socket_path(), "worker").expect("its actor");
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
     team::badge(&deck, "worker", &format!("TEAM-READY:{worker}"));
@@ -517,8 +507,8 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
             remaining(team::LIMIT),
         );
         assert_eq!(
-            team::role(&deck, "worker")["placement"]["actor"],
-            actor,
+            actor_of(&cluster, deck.attach_socket_path(), "worker"),
+            Some(actor.clone()),
             "clear must reuse the actor"
         );
         // The fetched task scrolled the worker's start-up line out of its
@@ -556,15 +546,21 @@ impl Drop for StopOnPanic {
             return;
         };
         let client = DaemonClient::new(self.socket.clone());
-        let actor = rt
+        let pane = rt
             .block_on(client.list_agents())
             .ok()
             .and_then(|records| records.into_iter().find(|r| r.id == self.id))
-            .and_then(|r| r.placement.and_then(|p| p.actor));
+            .and_then(|r| r.pane_id_env);
+        let cluster = kind_cluster();
+        let actor = std::panic::catch_unwind(|| {
+            actor_of(cluster.as_ref()?, &self.socket, pane.as_deref()?)
+        })
+        .ok()
+        .flatten();
         let _ = rt.block_on(client.stop_agent(&self.id));
         // The daemon deletes the actor after the stop; wait for it, so the
         // daemon is not dropped first.
-        if let (Some(actor), Some(cluster)) = (actor, kind_cluster()) {
+        if let (Some(actor), Some(cluster)) = (actor, cluster) {
             let _ = std::panic::catch_unwind(|| wait_deleted(&cluster, &actor, DELETED));
         }
     }
@@ -895,13 +891,7 @@ while IFS= read -r line; do sh -c "$line"; done
         "the agent reaches pypi.org once allowed: {seen:?}"
     );
 
-    let actor = rt
-        .block_on(client.list_agents())
-        .expect("list")
-        .into_iter()
-        .find(|r| r.id == id)
-        .and_then(|r| r.placement.and_then(|p| p.actor))
-        .expect("the record names the actor");
+    let actor = actor_of(&cluster, &daemon.attach_socket, "kind-004").expect("its actor");
     rt.block_on(client.stop_agent(&id)).expect("stop");
     wait_deleted(&cluster, &actor, remaining(DELETED));
 }
@@ -919,6 +909,7 @@ struct Kind005Agent {
 #[allow(clippy::too_many_arguments)]
 fn kind_005_start(
     rt: &tokio::runtime::Runtime,
+    cluster: &KindCluster,
     client: &DaemonClient,
     socket: &std::path::Path,
     cwd: &std::path::Path,
@@ -958,13 +949,7 @@ fn kind_005_start(
             }
         }
     });
-    let actor = rt
-        .block_on(client.list_agents())
-        .expect("list")
-        .into_iter()
-        .find(|r| r.id == id)
-        .and_then(|r| r.placement.and_then(|p| p.actor))
-        .expect("the record names the actor");
+    let actor = actor_of(cluster, socket, pane).expect("its actor");
     Kind005Agent {
         id,
         actor,
@@ -1041,6 +1026,7 @@ while IFS= read -r line; do sh -c "$line"; done
 "#;
     let claude = kind_005_start(
         &rt,
+        &cluster,
         &client,
         &daemon.attach_socket,
         &cwd,
@@ -1119,6 +1105,7 @@ while IFS= read -r line; do sh -c "$line"; done
 "#;
     let opencode = kind_005_start(
         &rt,
+        &cluster,
         &client,
         &daemon.attach_socket,
         &cwd,
@@ -1165,6 +1152,7 @@ while IFS= read -r line; do sh -c "$line"; done
     );
     let interactive = kind_005_start(
         &rt,
+        &cluster,
         &client,
         &daemon.attach_socket,
         &cwd,

@@ -146,8 +146,9 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     );
     let records = common::agent_records_on(deck.attach_socket_path());
     let record = records.first().expect("the agent is listed");
-    let placement = record.placement.clone().expect("a Substrate placement");
-    let actor = placement.actor.clone().expect("the actor is named");
+    assert!(record.placement.is_some(), "a Substrate placement");
+    let pane = record.pane_id_env.as_deref().expect("a pane");
+    let actor = actor_of(&cluster, deck.attach_socket_path(), pane).expect("its actor");
     // Let Claude Code settle at its prompt before typing.
     let agent = record.id.clone();
     assert!(
