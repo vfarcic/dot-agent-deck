@@ -269,8 +269,14 @@ async fn list_with(
     git: bool,
     gh: &OsStr,
 ) -> Result<InterruptedList, String> {
-    let mut list = blocking(registry, |journal, retained| {
-        snapshot(&journal, retained.as_deref()).map(|snap| snap.list)
+    let left = registry.auto_restore().left_attempts();
+    let (mut list, handled) = blocking(registry, move |journal, retained| {
+        snapshot(&journal, retained.as_deref()).map(|snap| {
+            let handled = crate::interrupted_work::handled_by_person(&snap.read, &left, |run| {
+                journal.run_is_live(run)
+            });
+            (snap.list, handled)
+        })
     })
     .await?
     .map_err(|e| format!("the deck could not read its work journal: {e}"))?;
@@ -278,6 +284,12 @@ async fn list_with(
     // after-restart notice and the TUI's saved workspace.
     registry.auto_restore().drop_exited_offers(registry);
     list.auto_restore = registry.auto_restore().status();
+    // Issue #2862: an agent a person has brought back, dismissed or reclaimed
+    // since is no longer one to call not brought back.
+    if let Some(auto) = list.auto_restore.as_mut() {
+        auto.outcomes
+            .retain(|outcome| !handled.contains(&outcome.attempt));
+    }
     let reserve = if git { GIT_FACTS_RESERVE } else { 0 };
     fit_list(&mut list, MAX_REPLY_BYTES, reserve);
     if git {

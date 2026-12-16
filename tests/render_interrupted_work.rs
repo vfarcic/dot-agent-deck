@@ -245,6 +245,53 @@ fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
     }
 }
 
+/// Scenario: The restart notice names two agents the deck did not bring back, and the person opens and closes the Interrupted work list three times. One agent is then dealt with by hand, so the next list names only the other, and the notice does too; once the list names neither, or says the person closed the notice in another client, the notice goes by itself. A list that says nothing of the restart takes nothing down.
+#[spec("journal/restore/291")]
+#[test]
+fn journal_restore_291_the_notice_goes_once_the_daemon_has_nothing_left_to_say() {
+    let listed = |names: &[&str], dismissed: bool| -> InterruptedList {
+        let mut wire = serde_json::to_value(three()).unwrap();
+        wire["auto_restore"] = serde_json::json!({
+            "process":INTERRUPTED_SEAM_FIRST_DAEMON, "phase":"settled", "claimed":[],
+            "dismissed":dismissed,
+            "outcomes":names.iter().map(|name| serde_json::json!({
+                "attempt":format!("r/{name}"), "name":name,
+                "outcome":"not_restored", "reason":"computer-restarted"
+            })).collect::<Vec<_>>()
+        });
+        serde_json::from_value(wire).unwrap()
+    };
+    let both = ["alpha-coder", "bravo-coder"];
+    for (last, why) in [
+        (listed(&[], false), "every agent was dealt with"),
+        (listed(&both, true), "it was closed in another client"),
+    ] {
+        // Opening the list asks the daemon for it again.
+        let mut steps = Vec::new();
+        for list in [three(), listed(&["bravo-coder"], false), last] {
+            steps.extend([
+                ch('I'),
+                InterruptedSeamStep::Listed(list),
+                key(KeyCode::Esc),
+            ]);
+        }
+        let shown = frames(&listed(&both, false), &steps);
+        for frame in [&shown[0], &shown[3]] {
+            assert!(frame.contains("alpha-coder, bravo-coder"), "{frame}");
+        }
+        let one = &shown[6];
+        assert!(
+            !one.contains("alpha-coder") && one.contains("Not brought back: bravo-coder"),
+            "{one}"
+        );
+        let none = &shown[9];
+        assert!(
+            !none.contains("bravo-coder") && !none.contains("The deck restarted"),
+            "{why}:\n{none}"
+        );
+    }
+}
+
 fn frames(list: &InterruptedList, steps: &[InterruptedSeamStep]) -> Vec<String> {
     render_interrupted_work_to_buffers(list, &[], UiMode::Normal, steps, WIDTH, HEIGHT)
         .iter()

@@ -32,7 +32,9 @@ Both clients show a notice with the same words, in the corner of the desktop app
 
 > The deck restarted. Back with their conversations, waiting for you: coder, api-fix. Started over without their conversations: reviewer. reviewer: The agent cannot be restored with its conversation yet. Not brought back: docs-writer — see Interrupted work. docs-writer: The deck tried to restore the agent's conversation and could not.
 
-While agents are still coming back it reads `Bringing agents back after the restart…`. It says how many interrupted items are left, and for a started-over unit whose task was not sent, `Its saved task was not sent.` Close it with `×` in the desktop app; in the TUI `a` shows all of it and `c` dismisses it. From a shell, `interrupted list` prints the same words above the list for the running daemon's last restart, with the `dot-agent-deck send-saved-task <agent-id>` command for any unsent task.
+While agents are still coming back it reads `Bringing agents back after the restart…`. It says how many interrupted items are left, and for a started-over unit whose task was not sent, `Its saved task was not sent.` In the TUI, `a` shows all of it. From a shell, `interrupted list` prints the same words above the list for the running daemon's last restart, with the `dot-agent-deck send-saved-task <agent-id>` command for any unsent task.
+
+**Close the notice** with `×` in the desktop app or `c` in the TUI. It then stays closed for that restart, in both clients and when you start either again; the next restart shows a notice of its own. Left open, it comes back when you start the client again. An agent you restore, start over, dismiss or reclaim is no longer named under `Not brought back`, and the notice goes by itself when it has nobody left to name. With an older daemon, closing it lasts until you start that client again.
 
 Starting the same command in the same folder while the deck is bringing it back is refused with `The deck is bringing this agent back after its restart.`
 

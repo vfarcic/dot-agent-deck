@@ -332,6 +332,11 @@ struct Inner {
     /// instance name a restored agent is about to take again
     /// ([`AutoRestore::restoring_roles_of`]).
     restoring_roles: Vec<(String, String)>,
+    /// Issue #2862: the person closed this start's notice
+    /// ([`AutoRestoreStatus::dismissed`]). Beside the status because the plan
+    /// replaces that, and in memory only: the next daemon process is another
+    /// restart, with a notice of its own.
+    notice_dismissed: bool,
 }
 
 /// PR #2646 review: a client's start [`AutoRestore::admit`] let through. Held
@@ -432,7 +437,42 @@ impl AutoRestore {
     /// the daemon started its automatic restore, and in a daemon with no
     /// work journal.
     pub fn status(&self) -> Option<AutoRestoreStatus> {
-        self.lock().status.clone()
+        let inner = self.lock();
+        let mut status = inner.status.clone()?;
+        status.dismissed = inner.notice_dismissed;
+        Some(status)
+    }
+
+    /// Issue #2862: the person closed this start's notice. Nothing when there
+    /// is none to close, so a request that comes while the restore is still
+    /// planning does not silence what it then does.
+    pub fn dismiss_notice(&self) {
+        let mut inner = self.lock();
+        let notice = inner
+            .status
+            .as_ref()
+            .and_then(crate::interrupted_work::auto_restore_notice);
+        if notice.is_some() {
+            inner.notice_dismissed = true;
+        }
+    }
+
+    /// Issue #2862: the attempts this start left in Interrupted work, which a
+    /// person may have dealt with since
+    /// ([`crate::interrupted_work::handled_by_person`]). Not one that had left
+    /// the list before the restore came to it: its notice does not point at
+    /// the list, and says what the person may not know.
+    pub(crate) fn left_attempts(&self) -> Vec<String> {
+        let inner = self.lock();
+        let outcomes = inner.status.iter().flat_map(|status| &status.outcomes);
+        outcomes
+            .filter(|outcome| {
+                outcome.outcome == AutoRestoreOutcomeKind::NotRestored
+                    && outcome.reason.as_deref()
+                        != Some(crate::interrupted_work::AUTO_RESTORE_REASON_NO_LONGER_LISTED)
+            })
+            .map(|outcome| outcome.attempt.clone())
+            .collect()
     }
 
     /// This run stopped on purpose: written into its run file before any
@@ -1962,6 +2002,7 @@ fn plan(
         held: None,
         reason: None,
         decided_runs: None,
+        dismissed: false,
     };
     let done = |mut file: RunFile, mut status: AutoRestoreStatus, phase| {
         file.phase = phase;
@@ -2243,6 +2284,7 @@ pub fn spawn(
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         });
     }
     Some(tokio::spawn(run(
@@ -3315,6 +3357,7 @@ mod tests {
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         }
     }
 
@@ -4482,6 +4525,7 @@ mod tests {
                 held: None,
                 reason: None,
                 decided_runs: None,
+                dismissed: false,
             });
         };
         assert_eq!(
@@ -4527,6 +4571,7 @@ mod tests {
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         });
         auto.expect("restored");
         auto.publishing("another", "1");
@@ -4943,6 +4988,7 @@ mod tests {
                 held: None,
                 reason: None,
                 decided_runs: None,
+                dismissed: false,
             });
         }
         assert_eq!(start("claude").await.err(), Some(AUTO_RESTORE_PENDING));
@@ -5002,6 +5048,7 @@ mod tests {
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         });
         auto.admit(Some("claude"), None, &home, false, |_| false)
             .await

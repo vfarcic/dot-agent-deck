@@ -2772,6 +2772,8 @@ export interface DeckBridge {
   interruptedWorkStartOver?(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>>;
   /** PRD #1790 decision D4 — send agent `agentId` on deck `deckId` its held saved task (`send_saved_task`), bound to daemon process `instanceId`, the one whose row offered it (review R6): `undefined` once sent, else the sentence saying why not. */
   sendSavedTask?(deckId: string, instanceId: string, agentId: string): Promise<string | undefined>;
+  /** Issue #2862 — tell daemon process `target.instance` that the person closed its restart notice (`dismiss_restart_notice`), so no client raises it again for that restart. A daemon that predates it, or another process, is sent nothing. */
+  dismissRestartNotice?(target: InterruptedTarget): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -3921,6 +3923,9 @@ class FixtureDeckBridge implements DeckBridge {
   /** PRD #1790 decision D4 — the preview's Send saved task: once per agent the `interrupted=auto-started-over` scene holds a task for. */
   async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
     return this.interrupted.sendSavedTask(deckId, instanceId, agentId);
+  }
+  async dismissRestartNotice(target: InterruptedTarget): Promise<void> {
+    this.interrupted.dismissRestartNotice(target);
   }
   /**
    * PRD #2374 decision 2026-11-24 — the preview's card actions editor, for
@@ -6982,6 +6987,11 @@ export class TauriDeckBridge implements DeckBridge {
     const invoke = await this.getInvoke();
     const refused = await invoke<unknown>("send_saved_task", { deckId, instanceId, agentId });
     return typeof refused === "string" ? refused : undefined;
+  }
+
+  async dismissRestartNotice(target: InterruptedTarget): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("dismiss_restart_notice", { deckId: target.deckId, instanceId: target.instance });
   }
 
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {

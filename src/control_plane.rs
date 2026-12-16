@@ -251,6 +251,7 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         AttachRequest::StopDaemon { .. } => Consent,
         AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
+        | AttachRequest::DismissRestartNotice { .. }
         | AttachRequest::ListOutcomes
         | AttachRequest::AttachStream { .. }
         | AttachRequest::Snapshot { .. }
@@ -677,6 +678,7 @@ mod tests {
             json!({"op":"list-inbox","bodies":true}),
             json!({"op":"run-now","name":"x"}),
             json!({"op":"restart-daemon","expected_version":"x"}),
+            json!({"op":"dismiss-restart-notice","instance":"p"}),
             json!({"op":"start-agent","command":"sh","cwd":"/"}),
             json!({"op":"answer-agent-permission","request_id":"r","key":"stop-deck","allow":true}),
         ] {
