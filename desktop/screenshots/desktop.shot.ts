@@ -2199,7 +2199,9 @@ desktopScenario("substrate-allow-agent", async (page) => {
   await dialog.getByTestId("blocked-hosts-allow-agent").click();
   await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("docs.rs is allowed for this agent.");
   await expect(dialog.getByTestId("blocked-host-docs.rs")).toHaveCount(0);
-  await expect(dialog.getByTestId("blocked-host-docs.example.com")).toBeChecked();
+  // The choice went with its site: the next allow needs a new one.
+  await expect(dialog.getByTestId("blocked-host-docs.example.com")).not.toBeChecked();
+  await expect(dialog.getByTestId("blocked-hosts-allow-agent")).toBeDisabled();
 });
 
 desktopScenario("substrate-allow-deck", async (page) => {
@@ -2208,7 +2210,8 @@ desktopScenario("substrate-allow-deck", async (page) => {
   await dialog.getByTestId("blocked-hosts-allow-deck").click();
   await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("docs.example.com is allowed on this deck.");
   await expect(dialog.getByTestId("blocked-host-docs.example.com")).toHaveCount(0);
-  await expect(dialog.getByTestId("blocked-host-docs.rs")).toBeChecked();
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).not.toBeChecked();
+  await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeDisabled();
 });
 
 // The agent's list is full: the deck says why, and the site stays listed.

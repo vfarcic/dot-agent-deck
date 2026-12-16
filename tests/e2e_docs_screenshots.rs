@@ -4282,7 +4282,9 @@ fn docs_screenshot_substrate_check_router_fail() {
     html_dir();
     let (deck, _scratch) = substrate_checked_against("router-fail");
     capture_substrate(&deck, "substrate-check-router-fail", |grid| {
-        grid.contains(SUBSTRATE_IMAGE_HEAD)
+        // The form shows the end of the check, so the settings' first rows,
+        // the image among them, are above what fits.
+        grid.contains("[ok  ] Settings:")
             && grid.contains(
                 "[FAIL] Router: The router at atenet-router.ate-system.svc:8444 did not confirm",
             )
@@ -5054,7 +5056,7 @@ fn substrate_hold_network(deck: &TuiDeck, role: &str) {
 
 /// Scenario: In the coder's Blocked hosts list, press `a` on docs.rs. Capture
 /// the list saying docs.rs is allowed for this agent, with only the other
-/// site left.
+/// site left and none chosen: the next allow asks for a choice.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_allow_agent() {
@@ -5065,7 +5067,8 @@ fn docs_screenshot_substrate_allow_agent() {
     deck.send_keys(b"a");
     capture(&deck, "substrate-allow-agent", |grid| {
         grid.contains("docs.rs is allowed for this agent.")
-            && grid.contains("> docs.example.com  1 time, last")
+            && grid.contains("docs.example.com  1 time, last")
+            && !grid.contains("> docs.example.com")
             && grid.contains("Blocked: docs.example.com")
             && !grid.contains("docs.rs  3 times")
     });
@@ -5073,7 +5076,7 @@ fn docs_screenshot_substrate_allow_agent() {
 
 /// Scenario: In the coder's Blocked hosts list, choose docs.example.com and
 /// press `d`. Capture the list saying the site is allowed on this deck, with
-/// only docs.rs left.
+/// only docs.rs left and no site chosen.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_allow_deck() {
@@ -5086,7 +5089,8 @@ fn docs_screenshot_substrate_allow_deck() {
     deck.send_keys(b"d");
     capture(&deck, "substrate-allow-deck", |grid| {
         grid.contains("docs.example.com is allowed on this deck.")
-            && grid.contains("> docs.rs  3 times, last")
+            && grid.contains("docs.rs  3 times, last")
+            && !grid.contains("> docs.rs")
             && grid.contains("Blocked: docs.rs")
             && !grid.contains("docs.example.com  1 time")
     });
