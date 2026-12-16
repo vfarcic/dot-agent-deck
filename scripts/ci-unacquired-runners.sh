@@ -3,7 +3,7 @@
 #
 # On 2026-11-16 GitHub's hosted macOS arm64 pool ran short. In four `ci.yml`
 # runs (three `main` pushes and a dispatch), `build-macos-tests` and
-# `build-macos-clippy` jobs sat queued for exactly 15 minutes and were then
+# `build-macos-clippy` jobs (one `build-macos` job since issue #2848) sat queued for exactly 15 minutes and were then
 # cancelled with the annotation "The job was not acquired by Runner of type
 # hosted even after multiple attempts". Their aggregate `build-macos` went red,
 # `main` read red, `notify-main-red` sent its alert, and the agent reviewer
@@ -50,9 +50,9 @@
 set -euo pipefail
 
 # The aggregate jobs in ci.yml: each one only reads `needs` and fails when one
-# of them did not pass. Keep in step with ci.yml. `build-windows` is not one:
-# it builds and tests.
-AGGREGATES='["build","build-macos","e2e-deterministic"]'
+# of them did not pass. Keep in step with ci.yml. `build-windows` and
+# `build-macos` are not: each builds and tests, so its red is a real one.
+AGGREGATES='["build","e2e-deterministic"]'
 
 # GitHub's annotation on a job it gave up queueing.
 NOT_ACQUIRED='was not acquired by Runner'

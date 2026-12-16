@@ -162,24 +162,19 @@ fn tools_present() {
     }
 }
 
-/// The 2026-11-16 shape: macOS jobs that never got a runner, their aggregate
-/// red, every other job passed or skipped, and `notify-main-red` still running.
+/// The 2026-11-16 shape: jobs that never got a runner, an aggregate red over
+/// one of them, every other job passed or skipped, and `notify-main-red` still
+/// running.
 #[test]
 fn ci_unacquired_001_jobs_that_never_got_a_runner_are_the_only_failure() {
     tools_present();
     let fake = Fake::new();
     fake.jobs(&[vec![
         passed(1, "changes"),
-        unacquired(2, "build-macos-clippy"),
-        unacquired(3, "build-macos-tests (2)"),
-        passed(4, "build-macos-tests (1)"),
-        job(
-            5,
-            "build-macos",
-            "completed",
-            Some("failure"),
-            "GitHub Actions 2",
-        ),
+        unacquired(2, "build-macos"),
+        unacquired(3, "test"),
+        passed(4, "clippy"),
+        job(5, "build", "completed", Some("failure"), "GitHub Actions 2"),
         job(6, "build-windows", "completed", Some("skipped"), ""),
         job(
             7,
@@ -196,10 +191,7 @@ fn ci_unacquired_001_jobs_that_never_got_a_runner_are_the_only_failure() {
     );
     let out = fake.run(&["123", "1"]);
     assert_eq!(out.status.code(), Some(0), "stdout: {}", stdout(&out));
-    assert_eq!(
-        stdout(&out),
-        "UNACQUIRED_ONLY build-macos-clippy,build-macos-tests (2)"
-    );
+    assert_eq!(stdout(&out), "UNACQUIRED_ONLY build-macos,test");
     assert!(
         fake.calls()
             .contains("repos/owner/repo/actions/runs/123/attempts/1/jobs?per_page=100"),
@@ -213,7 +205,7 @@ fn ci_unacquired_002_a_real_failure_beside_them_is_other() {
     tools_present();
     let fake = Fake::new();
     fake.jobs(&[vec![
-        unacquired(2, "build-macos-clippy"),
+        unacquired(2, "build-macos"),
         job(
             3,
             "e2e (2)",
@@ -241,7 +233,7 @@ fn ci_unacquired_003_a_job_cancelled_after_a_runner_took_it_is_other() {
     let fake = Fake::new();
     fake.jobs(&[vec![job(
         2,
-        "build-macos-tests (1)",
+        "build-macos",
         "completed",
         Some("cancelled"),
         "GitHub Actions 9",
@@ -249,7 +241,7 @@ fn ci_unacquired_003_a_job_cancelled_after_a_runner_took_it_is_other() {
     .annotations(2, &[("", NOT_ACQUIRED)]);
     let out = fake.run(&["123", "1"]);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(stdout(&out), "OTHER build-macos-tests (1)=cancelled");
+    assert_eq!(stdout(&out), "OTHER build-macos=cancelled");
 }
 
 /// A queued job cancelled for another reason, or a GitHub rewording of the
@@ -258,11 +250,11 @@ fn ci_unacquired_003_a_job_cancelled_after_a_runner_took_it_is_other() {
 fn ci_unacquired_004_no_runner_without_the_annotation_is_other() {
     tools_present();
     let fake = Fake::new();
-    fake.jobs(&[vec![unacquired(2, "build-macos-clippy")]])
+    fake.jobs(&[vec![unacquired(2, "build-macos")]])
         .annotations(2, &[("", "The operation was canceled.")]);
     let out = fake.run(&["123", "1"]);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(stdout(&out), "OTHER build-macos-clippy=cancelled");
+    assert_eq!(stdout(&out), "OTHER build-macos=cancelled");
 }
 
 #[test]
@@ -272,7 +264,7 @@ fn ci_unacquired_005_an_unreadable_run_or_annotation_is_exit_2() {
     let out = fake.run(&["123", "1"]);
     assert_eq!(out.status.code(), Some(2), "no jobs page: {}", stdout(&out));
 
-    fake.jobs(&[vec![unacquired(2, "build-macos-clippy")]]);
+    fake.jobs(&[vec![unacquired(2, "build-macos")]]);
     let out = fake.run(&["123", "1"]);
     assert_eq!(
         out.status.code(),
@@ -292,7 +284,7 @@ fn ci_unacquired_006_every_page_of_jobs_is_read() {
     tools_present();
     let fake = Fake::new();
     fake.jobs(&[
-        vec![unacquired(2, "build-macos-clippy"), passed(3, "fmt")],
+        vec![unacquired(2, "build-macos"), passed(3, "fmt")],
         vec![job(
             4,
             "security",
@@ -308,14 +300,15 @@ fn ci_unacquired_006_every_page_of_jobs_is_read() {
 }
 
 /// Only an aggregate red, or nothing red at all, is not a capacity failure.
-/// And `build-windows` is not an aggregate: it builds and tests when enabled.
+/// And `build-windows` and `build-macos` are not aggregates: they build and
+/// test, so a red one is a real red.
 #[test]
-fn ci_unacquired_007_aggregates_alone_and_build_windows_are_other() {
+fn ci_unacquired_007_aggregates_alone_and_the_platform_builds_are_other() {
     tools_present();
     let fake = Fake::new();
     fake.jobs(&[vec![job(
         5,
-        "build-macos",
+        "build",
         "completed",
         Some("failure"),
         "GitHub Actions 2",
@@ -326,20 +319,22 @@ fn ci_unacquired_007_aggregates_alone_and_build_windows_are_other() {
     fake.jobs(&[vec![passed(1, "build")]]);
     assert_eq!(fake.run(&["123", "1"]).status.code(), Some(1));
 
-    fake.jobs(&[vec![
-        unacquired(2, "build-macos-clippy"),
-        job(
-            6,
-            "build-windows",
-            "completed",
-            Some("failure"),
-            "GitHub Actions 4",
-        ),
-    ]])
-    .annotations(2, &[("", NOT_ACQUIRED)]);
-    let out = fake.run(&["123", "1"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(stdout(&out), "OTHER build-windows=failure");
+    for platform in ["build-windows", "build-macos"] {
+        fake.jobs(&[vec![
+            unacquired(2, "fmt"),
+            job(
+                6,
+                platform,
+                "completed",
+                Some("failure"),
+                "GitHub Actions 4",
+            ),
+        ]])
+        .annotations(2, &[("", NOT_ACQUIRED)]);
+        let out = fake.run(&["123", "1"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(stdout(&out), format!("OTHER {platform}=failure"));
+    }
 }
 
 #[test]
@@ -353,10 +348,7 @@ fn ci_unacquired_008_alert_held_reads_notify_main_reds_annotation() {
         Some("success"),
         "GitHub Actions 3",
     )]])
-    .annotations(
-        7,
-        &[("main-red alert held", "UNACQUIRED_ONLY build-macos-clippy")],
-    );
+    .annotations(7, &[("main-red alert held", "UNACQUIRED_ONLY build-macos")]);
     let out = fake.run(&["--alert-held", "123", "1"]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
 
@@ -416,6 +408,15 @@ fn ci_unacquired_009_the_workflows_and_the_script_agree() {
     assert!(
         ci.contains("scripts/ci-unacquired-runners.sh \"$GITHUB_RUN_ID\""),
         "notify-main-red no longer asks the script"
+    );
+    // GitHub cancels a job it never gives a runner, and `build-macos` has no
+    // aggregate to turn that into a failure.
+    assert!(
+        job_block(&ci, "notify-main-red").is_some_and(|job| job
+            .contains("needs.build-macos.result == 'cancelled'")
+            && job
+                .contains(r#"select(.value.result == "failure" or .value.result == "cancelled")"#)),
+        "notify-main-red stays silent when build-macos never gets a runner"
     );
     assert!(
         rerun.contains("scripts/ci-unacquired-runners.sh --alert-held"),
