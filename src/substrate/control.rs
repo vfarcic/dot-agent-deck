@@ -65,7 +65,8 @@ impl std::fmt::Display for ControlError {
 /// Classify a gRPC status. Pure. `connection` is what broke the connection, as
 /// the deck's own side saw it, and is quoted for a code that can mean that; it
 /// is empty when the server answered. What the server wrote beside the code is
-/// never passed here: it can repeat the request, its token included.
+/// never passed here: it can repeat the request, its token included
+/// ([`BearerToken::error`] shows it for the codes that explain a refusal).
 pub fn classify_status(code: tonic::Code, connection: &str) -> ControlError {
     let named = match code {
         // What the deck's own time limit on a call reads as, too.
@@ -94,6 +95,26 @@ pub fn classify_status(code: tonic::Code, connection: &str) -> ControlError {
     }
 }
 
+/// The longest explanation of Substrate's an error repeats, in characters:
+/// room for two or three of the faults v1.0.1 lists for one template.
+const EXPLANATION_LIMIT: usize = 600;
+
+/// What an error shows where the server repeated the deck's token.
+const TOKEN_PLACEHOLDER: &str = "<the deck's token>";
+
+/// Whether a refusal with `code` is one Substrate words for its caller and
+/// the user can act on: a template or an actor it will not create, something
+/// the request names that is missing, no capacity, a quota. Not
+/// `Unauthenticated` or `PermissionDenied`, and not `Internal`, which carries
+/// whatever error text reached Substrate (its `internal/apierror`, v1.0.1).
+fn explains_a_refusal(code: tonic::Code) -> bool {
+    use tonic::Code;
+    matches!(
+        code,
+        Code::InvalidArgument | Code::FailedPrecondition | Code::ResourceExhausted | Code::NotFound
+    )
+}
+
 fn status_error(status: &tonic::Status) -> ControlError {
     // A connection that broke arrives as a status with the failure as its
     // source; one the server answered has none.
@@ -105,9 +126,70 @@ fn status_error(status: &tonic::Status) -> ControlError {
 
 type Authed = tonic::service::interceptor::InterceptedService<Channel, BearerToken>;
 
-/// Adds the bearer token to every call.
+/// Adds the bearer token to every call, and keeps it out of what the deck
+/// repeats of the answers.
 #[derive(Clone)]
 pub struct BearerToken(tonic::metadata::MetadataValue<tonic::metadata::Ascii>);
+
+impl BearerToken {
+    fn new(token: &str) -> Result<Self, ControlError> {
+        format!("Bearer {token}").parse().map(Self).map_err(|_| {
+            ControlError::Other("the token holds characters a header cannot carry".into())
+        })
+    }
+
+    /// `text`, which Substrate wrote, as an error may repeat it: without
+    /// control and bidi characters, with the token, and each long part of a
+    /// JWT, replaced, and at most [`EXPLANATION_LIMIT`] characters. The
+    /// characters go first, so none can hide a token by splitting it, and the
+    /// length last, so no cut leaves a piece of one.
+    fn explanation(&self, text: &str) -> String {
+        let mut text = crate::untrusted_text::strip_control_and_bidi(text, false);
+        let sent = self.0.to_str().unwrap_or_default();
+        let token = sent.strip_prefix("Bearer ").unwrap_or(sent).trim();
+        let parts = token.split('.').filter(|part| part.len() >= 16);
+        for secret in std::iter::once(token).chain(parts) {
+            if !secret.is_empty() {
+                text = text.replace(secret, TOKEN_PLACEHOLDER);
+            }
+        }
+        let text = text.trim();
+        if text.chars().count() <= EXPLANATION_LIMIT {
+            return text.to_string();
+        }
+        let kept: String = text.chars().take(EXPLANATION_LIMIT - 1).collect();
+        format!("{kept}…")
+    }
+
+    /// The error for `status`: with Substrate's explanation when it gives one
+    /// ([`explains_a_refusal`]), in the deck's own words otherwise.
+    fn error(&self, status: &tonic::Status) -> ControlError {
+        let code = status.code();
+        let why = self.explanation(status.message());
+        if why.is_empty() || !explains_a_refusal(code) {
+            return status_error(status);
+        }
+        let text = format!("{code:?}: {why}");
+        match code {
+            tonic::Code::NotFound => ControlError::NotFound(text),
+            _ => ControlError::Other(text),
+        }
+    }
+
+    /// [`Self::error`] for a call that asks the cluster to place an actor.
+    fn placement_error(&self, status: &tonic::Status) -> ControlError {
+        if status.code() != tonic::Code::ResourceExhausted {
+            return self.error(status);
+        }
+        let mut text = "the cluster has no room for the agent".to_string();
+        let why = self.explanation(status.message());
+        if !why.is_empty() {
+            text.push_str(": ");
+            text.push_str(&why);
+        }
+        ControlError::Other(text)
+    }
+}
 
 impl tonic::service::Interceptor for BearerToken {
     fn call(&mut self, mut req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
@@ -119,6 +201,7 @@ impl tonic::service::Interceptor for BearerToken {
 /// A connected control API client.
 pub struct Control {
     client: api::control_client::ControlClient<Authed>,
+    bearer: BearerToken,
 }
 
 impl Control {
@@ -155,15 +238,14 @@ impl Control {
                 ))
             }
         })?;
-        let value = format!("Bearer {token}").parse().map_err(|_| {
-            ControlError::Other("the token holds characters a header cannot carry".into())
-        })?;
-        Ok(Self {
-            client: api::control_client::ControlClient::with_interceptor(
-                channel,
-                BearerToken(value),
-            ),
-        })
+        Ok(Self::over(channel, BearerToken::new(token)?))
+    }
+
+    fn over(channel: Channel, bearer: BearerToken) -> Self {
+        Self {
+            client: api::control_client::ControlClient::with_interceptor(channel, bearer.clone()),
+            bearer,
+        }
     }
 
     /// Whether `atespace` exists, which needs only viewer rights on it.
@@ -177,7 +259,7 @@ impl Control {
             })
             .await
             .map(|_| ())
-            .map_err(|s| status_error(&s))
+            .map_err(|s| self.bearer.error(&s))
     }
 
     /// The names of the actors in `atespace` on the first page.
@@ -192,7 +274,7 @@ impl Control {
                 let actors = r.into_inner().actors.into_iter();
                 actors.filter_map(|a| a.metadata.map(|m| m.name)).collect()
             })
-            .map_err(|s| status_error(&s))
+            .map_err(|s| self.bearer.error(&s))
     }
 
     /// Whether the caller holds the editor role on `atespace`: it asks to
@@ -215,7 +297,7 @@ impl Control {
         match self.client.create_actor_template(probe).await {
             Err(s) if s.code() == tonic::Code::InvalidArgument => Ok(true),
             Err(s) if s.code() == tonic::Code::PermissionDenied => Ok(false),
-            Err(s) => Err(status_error(&s)),
+            Err(s) => Err(self.bearer.error(&s)),
             Ok(_) => {
                 // Not expected: the API accepted an empty template. Take it
                 // back, and report the editor role, which creating it proved.
@@ -232,7 +314,7 @@ impl Control {
                     .map_err(|s| {
                         ControlError::Other(format!(
                             "the editor check created actor template {EDITOR_PROBE_TEMPLATE} in atespace {atespace} and could not delete it ({}); delete it with `kubectl ate delete actor-template {EDITOR_PROBE_TEMPLATE} -a {atespace}`",
-                            status_error(&s)
+                            self.bearer.error(&s)
                         ))
                     })
             }
@@ -254,7 +336,7 @@ impl Control {
         {
             Ok(_) => Ok(true),
             Err(s) if s.code() == tonic::Code::NotFound => Ok(false),
-            Err(s) => Err(status_error(&s)),
+            Err(s) => Err(self.bearer.error(&s)),
         }
     }
 
@@ -273,7 +355,7 @@ impl Control {
         {
             Ok(_) => Ok(()),
             Err(s) if s.code() == tonic::Code::AlreadyExists => Ok(()),
-            Err(s) => Err(status_error(&s)),
+            Err(s) => Err(self.bearer.error(&s)),
         }
     }
 
@@ -298,12 +380,7 @@ impl Control {
             })
             .await
             .map(|_| ())
-            .map_err(|s| match s.code() {
-                tonic::Code::ResourceExhausted => {
-                    ControlError::Other("the cluster has no room for the agent".to_string())
-                }
-                _ => status_error(&s),
-            })
+            .map_err(|s| self.bearer.placement_error(&s))
     }
 
     /// Give the actor `actor` its egress policy.
@@ -320,7 +397,7 @@ impl Control {
             })
             .await
             .map(|_| ())
-            .map_err(|s| status_error(&s))
+            .map_err(|s| self.bearer.error(&s))
     }
 
     /// PRD #2662 M5a: replace the actor `actor`'s egress policy with
@@ -355,7 +432,7 @@ impl Control {
             })
             .await
             .map(|_| ())
-            .map_err(|s| status_error(&s))
+            .map_err(|s| self.bearer.error(&s))
     }
 
     /// Resume the actor `actor`.
@@ -366,12 +443,7 @@ impl Control {
             })
             .await
             .map(|_| ())
-            .map_err(|s| match s.code() {
-                tonic::Code::ResourceExhausted => {
-                    ControlError::Other("the cluster has no room for the agent".to_string())
-                }
-                _ => status_error(&s),
-            })
+            .map_err(|s| self.bearer.placement_error(&s))
     }
 
     /// The actor's state ([`api::ActorState`] as its number) and, when it
@@ -387,12 +459,15 @@ impl Control {
                 actor: Some(object_ref(atespace, actor)),
             })
             .await
-            .map_err(|s| status_error(&s))?
+            .map_err(|s| self.bearer.error(&s))?
             .into_inner();
         let status = actor.status.unwrap_or_default();
         Ok((
             status.state,
-            status.crash.map(|c| c.message).filter(|m| !m.is_empty()),
+            status
+                .crash
+                .map(|c| self.bearer.explanation(&c.message))
+                .filter(|m| !m.is_empty()),
         ))
     }
 
@@ -410,7 +485,7 @@ impl Control {
         {
             Ok(_) => Ok(()),
             Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
-            Err(s) => Err(status_error(&s)),
+            Err(s) => Err(self.bearer.error(&s)),
         }
     }
 }
@@ -444,6 +519,11 @@ trait PolicyCalls: Send {
         policy: api::EgressPolicy,
         create: bool,
     ) -> BoxFuture<'_, Result<(), tonic::Status>>;
+
+    /// The error for a call that failed with `status`.
+    fn error(&self, status: &tonic::Status) -> ControlError {
+        status_error(status)
+    }
 }
 
 struct ActorPolicy<'a> {
@@ -453,6 +533,10 @@ struct ActorPolicy<'a> {
 }
 
 impl PolicyCalls for ActorPolicy<'_> {
+    fn error(&self, status: &tonic::Status) -> ControlError {
+        self.control.bearer.error(status)
+    }
+
     fn read(&mut self) -> BoxFuture<'_, Result<Option<api::EgressPolicy>, tonic::Status>> {
         Box::pin(async move {
             let request = api::GetActorEgressPolicyRequest {
@@ -567,17 +651,18 @@ async fn write_policy(
             meta.map(|meta| (meta.uid.clone(), meta.version))
         })
     };
-    let current = calls
-        .read()
-        .await
-        .map_err(|s| PolicyWriteError::Refused(status_error(&s)))?;
+    let current = match calls.read().await {
+        Ok(current) => current,
+        Err(s) => return Err(PolicyWriteError::Refused(calls.error(&s))),
+    };
     let mut written_over = stamp(&current);
     let Err(lost) = calls.write(over(&current), current.is_none()).await else {
         return Ok(());
     };
     if !may_have_been_applied(lost.code()) {
-        return Err(PolicyWriteError::Refused(status_error(&lost)));
+        return Err(PolicyWriteError::Refused(calls.error(&lost)));
     }
+    let unsettled = calls.error(&lost);
     let wanted = rules(&policy);
     let settle = async {
         loop {
@@ -591,7 +676,7 @@ async fn write_policy(
                 match calls.write(over(&current), current.is_none()).await {
                     Ok(()) => return Ok(()),
                     Err(s) if may_have_been_applied(s.code()) || met_another_write(s.code()) => {}
-                    Err(s) => return Err(PolicyWriteError::Unconfirmed(status_error(&s))),
+                    Err(s) => return Err(PolicyWriteError::Unconfirmed(calls.error(&s))),
                 }
             }
             tokio::time::sleep(SETTLE_PAUSE).await;
@@ -599,28 +684,142 @@ async fn write_policy(
     };
     tokio::time::timeout(SETTLE_LIMIT, settle)
         .await
-        .unwrap_or_else(|_| Err(PolicyWriteError::Unconfirmed(status_error(&lost))))
+        .unwrap_or(Err(PolicyWriteError::Unconfirmed(unsettled)))
 }
 
 #[cfg(test)]
 mod error_text_tests {
     use super::*;
 
-    /// Scenario: the control API answers each gRPC code with a sentinel in its message. The error names the code and never the message, and an `Unavailable` whose message speaks of a certificate is not taken for a TLS failure of the deck's. A status whose source is a refused connection says so, and one whose source can quote the server says only that the connection broke.
+    const TOKEN: &str =
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJkZWNrLWRlY2sifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ";
+
+    fn bearer() -> BearerToken {
+        BearerToken::new(TOKEN).unwrap()
+    }
+
+    /// The deck's client, connected to a control API that refuses every call
+    /// with `code` and `message`, in which `{authorization}` is the header the
+    /// call carried.
+    async fn refused(code: tonic::Code, message: &'static str) -> Control {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let answer = hyper::service::service_fn(
+                move |request: hyper::Request<hyper::body::Incoming>| {
+                    let sent = request.headers()["authorization"].to_str().unwrap();
+                    let status = tonic::Status::new(code, message.replace("{authorization}", sent));
+                    std::future::ready(Ok::<_, std::convert::Infallible>(
+                        status.into_http::<tonic::body::Body>(),
+                    ))
+                },
+            );
+            hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), answer)
+                .await
+        });
+        let channel = Endpoint::from_shared(format!("http://{address}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        Control::over(channel, bearer())
+    }
+
+    /// Scenario: a control API refuses the agent template, the actor, its egress policy and its resume, explaining why. The deck's error carries that explanation, and one that repeats the request's authorization header carries a placeholder where the token was. A permission refusal that repeats the header shows none of its text.
+    #[tokio::test]
+    async fn a_refused_template_or_actor_shows_substrate_s_reason() {
+        use tonic::Code;
+        let image = "spec.containers[0].image: must be pinned by digest";
+        let mut control = refused(Code::InvalidArgument, image).await;
+        let error = control.create_actor_template(Default::default()).await;
+        assert_eq!(
+            error,
+            Err(ControlError::Other(format!("InvalidArgument: {image}")))
+        );
+
+        let mut control = refused(Code::ResourceExhausted, "the quota is 10 actors").await;
+        let no_room = Err(ControlError::Other(
+            "the cluster has no room for the agent: the quota is 10 actors".into(),
+        ));
+        assert_eq!(control.create_actor("a", "b", "t").await, no_room);
+        assert_eq!(control.resume_actor("a", "b").await, no_room);
+
+        let mut control = refused(Code::FailedPrecondition, "got {authorization}, no").await;
+        let repeated = ControlError::Other(format!(
+            "FailedPrecondition: got Bearer {TOKEN_PLACEHOLDER}, no"
+        ));
+        assert_eq!(
+            control.create_actor_template(Default::default()).await,
+            Err(repeated.clone())
+        );
+        assert_eq!(
+            control
+                .update_actor_egress_policy("a", "b", Default::default())
+                .await,
+            Err(PolicyWriteError::Refused(repeated))
+        );
+
+        let mut control = refused(Code::PermissionDenied, "SENTINEL {authorization}").await;
+        let denied = control.create_actor("a", "b", "t").await.unwrap_err();
+        assert!(matches!(denied, ControlError::PermissionDenied(_)));
+        let text = denied.to_string();
+        assert!(
+            !text.contains("SENTINEL") && !text.contains("Bearer"),
+            "{text}"
+        );
+    }
+
+    /// Scenario: Substrate explains a refusal with terminal escapes, line breaks and a bidi override in it, with the token split by one of those, with one part of the token alone, and at great length with the token where the text is cut. Each comes back as one bounded line with no such character and no piece of the token.
     #[test]
-    fn an_error_names_the_code_and_never_the_server_s_message() {
+    fn an_explanation_is_one_bounded_line_without_the_token() {
+        let why = |text: &str| bearer().explanation(text);
+        assert_eq!(
+            why("\u{1b}[31mno\u{7} such\r\n size\u{202e}\u{9b}"),
+            "[31mno such size"
+        );
+        let (head, tail) = TOKEN.split_at(30);
+        assert_eq!(why(&format!("{head}\u{1b}\n{tail}")), TOKEN_PLACEHOLDER);
+        for part in TOKEN.split('.') {
+            let text = why(&format!("part {part} is bad"));
+            assert_eq!(text, format!("part {TOKEN_PLACEHOLDER} is bad"));
+        }
+
+        let long = why(&"é".repeat(5000));
+        assert_eq!(long.chars().count(), EXPLANATION_LIMIT);
+        assert!(long.ends_with('…'));
+        assert_eq!(why(&"x".repeat(EXPLANATION_LIMIT)).len(), EXPLANATION_LIMIT);
+        let padding = "x".repeat(EXPLANATION_LIMIT - 20);
+        let cut = why(&format!("{padding} {TOKEN}{TOKEN}"));
+        assert!(!cut.contains("eyJ"), "{cut}");
+        assert_eq!(cut.chars().count(), EXPLANATION_LIMIT);
+    }
+
+    /// Scenario: the control API answers each gRPC code with a sentinel in its message. The error names the code, and repeats the message only for the codes that explain a refusal the user can act on; without a message, those point at Substrate's log like the rest. An `Unavailable` whose message speaks of a certificate is not taken for a TLS failure of the deck's. A status whose source is a refused connection says so, and one whose source can quote the server says only that the connection broke.
+    #[test]
+    fn an_error_repeats_the_server_s_message_only_for_a_refusal_it_explains() {
         for n in 1..=16 {
             let code = tonic::Code::from_i32(n);
-            let error = status_error(&tonic::Status::new(code, "SENTINEL certificate"));
+            let error = bearer().error(&tonic::Status::new(code, "SENTINEL certificate"));
             let text = error.to_string();
-            assert!(!text.contains("SENTINEL"), "{text}");
+            let explained = matches!(
+                code,
+                tonic::Code::InvalidArgument
+                    | tonic::Code::NotFound
+                    | tonic::Code::ResourceExhausted
+                    | tonic::Code::FailedPrecondition
+            );
+            assert_eq!(text.contains("SENTINEL"), explained, "{code:?}: {text}");
+            let silent = tonic::Status::new(code, "\n");
+            assert_eq!(bearer().error(&silent), status_error(&silent), "{code:?}");
             assert!(text.contains(&format!("{code:?}")), "{code:?}: {text}");
             assert!(!matches!(error, ControlError::Tls(_)), "{error:?}");
         }
         let broken = |source: std::io::Error| {
             let mut status = tonic::Status::new(tonic::Code::Unavailable, "SENTINEL");
             status.set_source(std::sync::Arc::new(source));
-            status_error(&status)
+            bearer().error(&status)
         };
         let os = std::io::Error::from_raw_os_error(if cfg!(windows) { 10061 } else { 111 });
         let expected = os.to_string();

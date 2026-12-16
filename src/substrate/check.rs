@@ -223,7 +223,8 @@ impl SubstrateTestReport {
     /// with the control and bidi characters in its text escaped
     /// ([`crate::untrusted_text::escape_control_and_bidi`]). Its sentences
     /// can hold text from outside the deck (a token's subject, a certificate's
-    /// names), which could otherwise drive the terminal that shows them. The CLI's rendering, the TUI's report view
+    /// names, Substrate's reason for a refusal), which could otherwise drive
+    /// the terminal that shows them. The CLI's rendering, the TUI's report view
     /// and the desktop's report all go through this; `--json` keeps the
     /// report as the daemon sent it.
     pub fn for_display(&self) -> Self {
