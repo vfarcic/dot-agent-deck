@@ -5,7 +5,7 @@ import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { isNotApproved, REVIEW_FIRST, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
-import { OVERLAY_LAYER, overlayAbove, useInertBackground } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
 import { useMeasuredBox, usePager } from "../hooks/useVoicePages";
 import { useVoiceOn } from "../hooks/useVoiceOn";
@@ -41,8 +41,6 @@ import { VOICE_ACTIONS, type NewAgentVoiceChannel, type VoiceDispatchTarget } fr
 import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft } from "../lib/newAgentDraft";
 import { announceNewAgentStart } from "../lib/antigravityNotice";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
-import { SubstrateSetupGuide, type SubstrateSetupOutcome } from "./SubstrateSetupGuide";
-import { registerSetupHost } from "../lib/substrateSetup";
 import { decidePlacement, effectivePlacement, type PlacementAvailability, type PlacementFormKind } from "../lib/newAgentPlacement";
 
 /**
@@ -237,8 +235,6 @@ export const RUN_IN_CHOICES: readonly { id: RunIn; label: string }[] = [
 ];
 /** PRD #2662 M2 — a spoken Run in the form does not offer: a deck without Substrate, or a mode chosen. */
 export const RUN_IN_NOT_OFFERED = "This form does not offer Run in: the deck has no Substrate connection, or a Mode other than No mode is chosen.";
-/** PRD #2662 M5c — "set up Substrate" said in New agent before a deck is chosen in it. */
-export const GUIDE_NEEDS_DECK = "Choose a deck in New agent first: the Set up Substrate guide opens on the deck chosen there.";
 
 /*
   PR #1451 round 3, change 4 — the two lists this dialog pages while voice is
@@ -278,8 +274,6 @@ const START_NEEDS_DECK = "Nothing was started: choose a daemon first.";
 export const START_NEEDS_DIRECTORY = "Nothing was started: choose a directory first — the agent needs one to start in.";
 /** A start is already in flight or waiting for the deck to list it. */
 export const START_IN_FLIGHT = "A start is already under way, so nothing else was started.";
-/** PRD #2662 M5c review (r4927408252): a start asked for while the Set up Substrate guide covers the form. */
-export const START_GUIDE_OPEN = "Nothing was started: the Set up Substrate guide is open. Finish or leave it first.";
 /** PRD #2662 M5c review (r4927408252): a start asked for before the deck has said again, after the guide, where new agents run. */
 export const START_PLACEMENT_PENDING = "Nothing was started: the deck is still saying where new agents run after the Substrate guide. Try again in a moment.";
 /**
@@ -468,8 +462,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * (PRD #2662 M5c, `defaultRunsIn`).
    */
   const [runIn, setRunIn] = useState<RunIn | undefined>(undefined);
-  /** PRD #2662 M5c — whether the Set up Substrate… guide is open over the form, for the deck chosen. */
-  const [guideOpen, setGuideOpen] = useState(false);
   /**
    * A Mode page voice turned to since the Mode row last changed, with the row
    * it was turned on. Every reset of the mode drops it, even one back to the
@@ -1298,30 +1290,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     selectMode(chip.id);
     return undefined;
   };
-  /** PRD #2662 M5c — open the Set up Substrate… guide on the deck chosen. */
-  const openGuide = (): string | undefined => {
-    if (!runtime.substrate) return RUN_IN_NOT_OFFERED;
-    if (!deck) return GUIDE_NEEDS_DECK;
-    setGuideOpen(true);
-    return undefined;
-  };
-  /* PRD #2662 M5c review R1-1 — "set up Substrate" said while this form is
-     open opens this guide, on the deck chosen here, so its close (options read
-     again, Substrate chosen after Finish) runs as it does for the button. */
-  useEffect(() => (runtime.substrate ? registerSetupHost({ kind: "new-agent", open: openGuide, covered: () => overlayAbove(dialogRef.current) }) : undefined));
-  /**
-   * PRD #2662 M5c, e2efix round 3 — back from the guide, however it closed
-   * (Finish, Leave, Escape, its backdrop, or a save without the check): the
-   * close only records what was asked and reads the deck's options again, as
-   * the newest read. Finish asks for Substrate; any other close leaves the
-   * request as it was, a Substrate one from an earlier Finish included. What
-   * Run in shows and whether Start starts come from `decidePlacement`.
-   */
-  const closeGuide = (outcome: SubstrateSetupOutcome) => {
-    setGuideOpen(false);
-    if (outcome === "finished") setRunIn("substrate");
-    if (deck) void askOptions(deck.deckId);
-  };
   /**
    * A Run in choice, by its chip or by voice. On a row that shows Substrate
    * asked for and not confirmed, Substrate reads the deck's options again and
@@ -1516,8 +1484,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   */
   const deckOffer: PlacementAvailability["offer"] =
     options?.kind === "deck" && options.substrate === true ? "offered"
-      : options?.kind === "deck" && options.substrateSetup !== undefined && runtime.substrate !== undefined ? "setup"
-        : "none";
+      : "none";
   /** PRD #2662 M5c — the deck's own default for Run in, which the row preselects. */
   const deckDefaultRunIn: RunIn | undefined = options?.kind === "deck" && options.substrate === true ? options.defaultRunsIn : undefined;
   const placementKind: PlacementFormKind = mode === NO_MODE.id ? "plain" : AUTHORING_MODES.some((candidate) => candidate.kind === mode) ? "mode" : "orchestration";
@@ -1797,7 +1764,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   const submit = async () => {
-    if (!deck || !target || phase !== "idle" || guideOpen || !placement.start.ok) return;
+    if (!deck || !target || phase !== "idle" || !placement.start.ok) return;
     if (selectedOrchestration) {
       await submitOrchestration(selectedOrchestration);
       return;
@@ -1868,7 +1835,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    */
   const voiceStart = (dispatch: VoiceDispatchTarget): string | undefined => {
     if (phase !== "idle") return START_IN_FLIGHT;
-    if (guideOpen) return START_GUIDE_OPEN;
     if (deck && placementRefused !== undefined) return placementRefused;
     if (trust.shown) return REVIEW_FIRST;
     if (dispatch.saysCommand) return START_SAID_A_COMMAND;
@@ -2482,26 +2448,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           {projectNote && <p className="new-agent-hint" role="status" data-testid="new-agent-project-note">{projectNote}</p>}
         </div>
       )}
-      {/* PRD #2662 M5c — a deck that can run agents in Substrate once it is set up. */}
-      {placement.row === "setup" && (
-        <div className="new-agent-field">
-          <span id={`${titleId}-run-in`}>Run in</span>
-          <div className="new-agent-chips" role="group" aria-labelledby={`${titleId}-run-in`} data-testid="new-agent-run-in">
-            <button type="button" className="new-agent-chip is-active" aria-pressed={true} data-testid="new-agent-run-in-local" disabled={formDisabled}>
-              {RUN_IN_CHOICES.find((choice) => choice.id === "local")?.label}
-            </button>
-            <button
-              type="button"
-              className="new-agent-chip"
-              data-testid="new-agent-run-in-setup"
-              disabled={formDisabled}
-              onClick={() => VOICE_ACTIONS.openSubstrateSetup.run({ openSubstrateSetup: openGuide })}
-            >
-              Set up Substrate…
-            </button>
-          </div>
-        </div>
-      )}
       {/* e2efix round 3, A1 — a mode that runs only here, where Run in would be, in the TUI's words. */}
       {placement.modeRunsLocally && (
         <p className="new-agent-hint" role="status" data-testid="new-agent-mode-runs-locally">{MODE_RUNS_LOCALLY}</p>
@@ -2587,13 +2533,12 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
             <Trash2 size={14} /> Discard
           </button>
-          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken || guideOpen || !placement.start.ok}>
+          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken || !placement.start.ok}>
             {phase === "idle" ? <><Plus size={14} /> {selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>
         </footer>
       </section>
       {trust.shown && <ProjectTrustDialog review={trust.shown} onApprove={approveReviewed} onCancel={trust.cancel} />}
-      {guideOpen && deck && runtime.substrate && <SubstrateSetupGuide api={runtime.substrate} deckId={deck.deckId} deckName={deck.name} onClose={closeGuide} />}
     </div>
   );
 }

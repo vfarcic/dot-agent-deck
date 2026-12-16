@@ -417,23 +417,3 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(screen.queryByRole("button", { name: "Test connection" })).not.toBeInTheDocument();
   });
 });
-
-describe("Settings → Substrate → Set up Substrate… (PRD #2662 M5c)", () => {
-  /** Scenario: with two decks listed and build-box chosen, press Set up Substrate…. The guide opens on build-box at its first step; on Leave the section reads build-box's settings again and shows what the guide saved. */
-  it("substrate/setup/002: opens the guide on the deck the section shows", async () => {
-    const api = fixtureSubstrateApi();
-    await renderPanel(bridge(api, [LOCAL, BUILD]));
-    await act(async () => {
-      fireEvent.change(screen.getByRole("combobox", { name: /Deck/ }), { target: { value: BUILD.id } });
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Set up Substrate…" }));
-    const guide = await screen.findByRole("dialog", { name: "Set up Substrate on build-box" });
-    expect(await within(guide).findByText("Cluster", { exact: true })).toBeVisible();
-    await act(async () => {
-      await api.set(BUILD.id, "atespace", "guided-atespace");
-    });
-    fireEvent.click(within(guide).getByRole("button", { name: "Leave" }));
-    expect(await screen.findByText("guided-atespace")).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: /Set up Substrate/ })).toBeNull();
-  });
-});

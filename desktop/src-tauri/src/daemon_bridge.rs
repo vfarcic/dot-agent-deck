@@ -7871,7 +7871,6 @@ mod tests {
                                         last_command: None,
                                         installed_agents: Vec::new(),
                                         substrate: None,
-                                        substrate_setup: None,
                                     });
                                     reply
                                 }

@@ -129,7 +129,7 @@ os.execvp("cat", ["cat"])
     fn open_caller(&self, name: &str) -> AgentRecord {
         self.deck.send_keys(b"\x0e");
         self.deck.send_keys(b" ");
-        self.deck.wait_for_new_agent_form();
+        self.deck.wait_for_string("┌ New Agent");
         self.deck.send_keys(b"\t");
         self.deck.send_keys(&[0x7f; 96]);
         self.deck.send_keys(name.as_bytes());

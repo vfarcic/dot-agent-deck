@@ -193,16 +193,6 @@ pub struct NewAgentOptions {
     /// `PROTOCOL_VERSION` move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substrate: Option<crate::substrate::placement::SubstrateOffer>,
-    /// PRD #2662 M5c: present when this deck's daemon can run agents in
-    /// Substrate but its settings cannot offer it yet ([`Self::substrate`] is
-    /// absent), saying whether nothing or only part is set up. Both clients
-    /// then show **Run in** with **Local** and **Set up Substrate…**.
-    ///
-    /// **An additive optional field**: an older client ignores it, and a
-    /// daemon predating it omits it, which reads as "no setup offered", the
-    /// form as it was. No `PROTOCOL_VERSION` move.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub substrate_setup: Option<crate::substrate::placement::SetupState>,
 }
 
 /// One agent in [`NewAgentOptions::agents`].
@@ -230,8 +220,7 @@ pub struct AgentOption {
 /// oversized file at the config path cannot hold the thread or its memory.
 pub fn for_this_daemon(deck: &crate::substrate::cluster_deck::DeckKind) -> NewAgentOptions {
     let mut options = compose(&DashboardConfig::load_bounded());
-    (options.substrate, options.substrate_setup) =
-        crate::substrate::placement::offer_or_setup(deck);
+    options.substrate = crate::substrate::placement::offer(deck);
     options
 }
 
@@ -250,7 +239,6 @@ pub fn compose(config: &DashboardConfig) -> NewAgentOptions {
         last_command: None,
         installed_agents: installed_agents(),
         substrate: None,
-        substrate_setup: None,
     }
 }
 

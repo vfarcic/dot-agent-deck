@@ -2401,31 +2401,6 @@ async fn substrate_set(
     crate::substrate::set(&daemon.client, &key, &value).await
 }
 
-/// PRD #2662 M5c fix round 6: save the **Set up Substrate…** guide's
-/// kubeconfig (`None` keeps the saved one) and context of deck `deck_id` as
-/// one choice; the deck refuses a context a kubeconfig it can read does not
-/// offer. With no `context`, the saved context goes with the kubeconfig
-/// only when that is the saved kubeconfig, judged by the deck's stored
-/// values (fix round 7, A7-1). On
-/// a daemon that cannot save the pair, the two are saved one at a time.
-#[tauri::command]
-async fn substrate_set_cluster(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    kubeconfig: Option<String>,
-    context: Option<String>,
-) -> Result<
-    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
-    String,
-> {
-    ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    crate::substrate::set_cluster(&daemon.client, kubeconfig.as_deref(), context.as_deref()).await
-}
-
 /// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of
 /// deck `deck_id` (bound to the daemon process `incarnation` that listed
 /// it), or of every agent on that deck when `agent_id` is absent. The host
@@ -2493,51 +2468,6 @@ async fn substrate_project_note(
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     Ok(crate::substrate::project_note(&daemon.client, &path).await)
-}
-
-/// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on deck
-/// `deck_id`'s machine (absent: the deck's saved setting, else its own
-/// lookup), for the **Set up Substrate…** guide's Cluster step. Reads only.
-/// `unsupported` when that daemon does not advertise `substrate-setup`.
-#[tauri::command]
-async fn substrate_kube_contexts(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    kubeconfig: Option<String>,
-) -> Result<
-    crate::substrate::SubstrateReply<dot_agent_deck::substrate::discovery::KubeContexts>,
-    String,
-> {
-    ensure_main_webview(&webview)?;
-    // The field as the person typed it, judged by the rule a save applies
-    // before the deck is asked to read it, and sent unaltered (fix round 6,
-    // R6-1): the deck reads the kubeconfig that value would leave in effect.
-    crate::substrate::typed_kubeconfig_refused(kubeconfig.as_deref())?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    crate::substrate::kube_contexts(&daemon.client, kubeconfig.as_deref()).await
-}
-
-/// PRD #2662 M5c: the control API and router addresses the cluster deck
-/// `deck_id`'s saved kubeconfig and context reach exposes, as proposals for
-/// the guide's Addresses step. Reads only, and saves nothing. `unsupported`
-/// when that daemon does not advertise `substrate-setup`.
-#[tauri::command]
-async fn substrate_discover(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-) -> Result<
-    crate::substrate::SubstrateReply<dot_agent_deck::substrate::discovery::SubstrateDiscovery>,
-    String,
-> {
-    ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    crate::substrate::discover(&daemon.client).await
 }
 
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
@@ -3889,23 +3819,14 @@ async fn new_agent_options_on(
             .map_err(|error| safe_message(error.to_string()))?,
         GatedQuery::Unsupported => false,
     };
-    // PRD #2662 M5c: Set up Substrate… and the deck's default, as the TUI's
-    // form asks them, and the notice for a daemon that predates Substrate.
-    let (substrate_setup, default_runs_in) = match &answer {
-        GatedQuery::Answered(options) => {
-            let offers_setup = daemon
-                .client
-                .offers_substrate_setup(options)
-                .await
-                .map_err(|error| safe_message(error.to_string()))?;
-            crate::dto::substrate_placement(
-                options.substrate.as_ref(),
-                options.substrate_setup.as_ref(),
-                substrate,
-                offers_setup,
-            )
-        }
-        GatedQuery::Unsupported => (None, None),
+    // PRD #2662 M5c: the deck's default, while it offers Substrate, and the
+    // notice for a daemon that predates Substrate.
+    let default_runs_in = match &answer {
+        GatedQuery::Answered(options) if substrate => options
+            .substrate
+            .as_ref()
+            .and_then(|offer| offer.default_runs_in),
+        _ => None,
     };
     let (substrate_notice, substrate_roles_notice) = crate::dto::substrate_notices(
         daemon
@@ -3929,7 +3850,6 @@ async fn new_agent_options_on(
             last_command,
             installed_agents: options.installed_agents,
             substrate,
-            substrate_setup,
             default_runs_in,
             substrate_notice,
             substrate_roles_notice,
@@ -9238,9 +9158,6 @@ pub fn run() {
             substrate_allow,
             substrate_fetch_work,
             substrate_project_note,
-            substrate_kube_contexts,
-            substrate_set_cluster,
-            substrate_discover,
             substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,

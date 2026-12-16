@@ -133,29 +133,11 @@ impl DeckNetwork {
         check: impl FnOnce(&NetworkSettings) -> Result<(), String>,
         publish: impl FnOnce(u64, &NetworkSettings),
     ) -> Result<(), String> {
-        self.edit_many(std::slice::from_ref(edit), |_, _| Ok(()), check, publish)
-    }
-
-    /// PRD #2662 M5c fix round 6: [`Self::edit`] for several `edits`,
-    /// written together or not at all, with `settled` also asked about the
-    /// settings before and after them, under the save's lock, before
-    /// anything is written; its refusal saves nothing.
-    pub fn edit_many(
-        &self,
-        edits: &[super::settings::SubstrateSettingEdit],
-        settled: impl FnOnce(
-            &super::settings::SubstrateSettings,
-            &super::settings::SubstrateSettings,
-        ) -> Result<(), String>,
-        check: impl FnOnce(&NetworkSettings) -> Result<(), String>,
-        publish: impl FnOnce(u64, &NetworkSettings),
-    ) -> Result<(), String> {
         let _save = self.saves.lock().unwrap_or_else(|e| e.into_inner());
         let _saving = Saving(self);
-        let network = edits.iter().any(|edit| edit.key.starts_with("network."));
+        let network = edit.key.starts_with("network.");
         let path = self.settings_path();
-        let settings = super::settings::edit_many_at_checked(&path, edits, |before, after| {
-            settled(before, after)?;
+        let settings = super::settings::edit_at_checked(&path, edit, |before, after| {
             let had = super::egress::deck_list(before);
             let adds = super::egress::deck_list(after)
                 .iter()

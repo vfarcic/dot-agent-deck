@@ -32,19 +32,6 @@ pub struct SubstrateOffer {
     pub default_runs_in: Option<RunsIn>,
 }
 
-/// PRD #2662 M5c: why a deck that can run agents in Substrate cannot offer
-/// it yet, on [`crate::new_agent_options::NewAgentOptions::substrate_setup`].
-/// Both clients then offer **Set up Substrate…** in New agent's **Run in**.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "kebab-case")]
-pub enum SetupState {
-    /// None of the required settings is saved.
-    NotSetUp,
-    /// Some are saved; `missing` names the required keys still unset and any
-    /// saved key whose value the daemon refuses.
-    Incomplete { missing: Vec<String> },
-}
-
 /// What a client says when its deck's daemon does not advertise Substrate
 /// agents by the time the start is sent (it was replaced by an older one
 /// since the form opened). Both clients show this sentence.
@@ -72,51 +59,6 @@ pub fn offer(deck: &super::cluster_deck::DeckKind) -> Option<SubstrateOffer> {
         });
     }
     offer_for(&deck.settings(loaded.ok()?))
-}
-
-/// PRD #2662 M5c: the deck's offer and, when it cannot offer Substrate on a
-/// daemon that can run Substrate agents, why ([`SetupState`]). Exactly one is
-/// `Some` on Unix; both are `None` elsewhere. Blocking, like [`offer`].
-pub fn offer_or_setup(
-    deck: &super::cluster_deck::DeckKind,
-) -> (Option<SubstrateOffer>, Option<SetupState>) {
-    if !cfg!(unix) {
-        return (None, None);
-    }
-    match offer(deck) {
-        Some(offer) => (Some(offer), None),
-        None => {
-            let state = match super::settings::load_from(&super::settings::settings_path()) {
-                Ok(settings) => setup_state(&deck.settings(settings)),
-                // A file the daemon cannot read: the guide still opens, and
-                // the settings form names the problem.
-                Err(why) => Some(SetupState::Incomplete { missing: vec![why] }),
-            };
-            (None, state)
-        }
-    }
-}
-
-/// PRD #2662 M5c: [`SetupState`] for `settings`, or `None` when they are
-/// complete and valid (the deck offers Substrate).
-pub fn setup_state(settings: &super::settings::SubstrateSettings) -> Option<SetupState> {
-    let missing = settings.missing_required();
-    let problems = settings.problems();
-    if missing.is_empty() && problems.is_empty() {
-        return None;
-    }
-    let none_saved = missing.len() == super::settings::REQUIRED.len() && problems.is_empty();
-    if none_saved {
-        return Some(SetupState::NotSetUp);
-    }
-    let mut keys: Vec<String> = missing.iter().map(|k| (*k).to_string()).collect();
-    for problem in problems {
-        let key = problem.split(':').next().unwrap_or("").to_string();
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    Some(SetupState::Incomplete { missing: keys })
 }
 
 /// [`offer`]'s projection of `settings`, testable without a file.

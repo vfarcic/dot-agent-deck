@@ -156,21 +156,13 @@ async fn reply<T, U>(
 /// ([`escaped_message`]). A hand-edited `substrate.toml` on a remote deck is
 /// the source this guards against. Escaped, never stripped (PRD #2662 M5c
 /// fix round 4, A4-2): a value stripped of a hidden character reads as
-/// another, and the guide would compare the person's choice with that and
-/// save nothing, leaving the hidden value in place.
+/// another.
 fn scrubbed(mut view: SubstrateSettingsView) -> SubstrateSettingsView {
     view.file = escaped_message(&view.file);
     for entry in &mut view.entries {
         entry.key = escaped_message(&entry.key);
         entry.value = entry.value.as_deref().map(escaped_message);
         entry.description = escaped_message(&entry.description);
-        if let Some(step) = entry.step.as_mut() {
-            step.title = escaped_message(&step.title);
-        }
-    }
-    for step in &mut view.steps {
-        step.title = escaped_message(&step.title);
-        step.intro = escaped_message(&step.intro);
     }
     view.problems = view.problems.iter().map(escaped_message).collect();
     view
@@ -208,56 +200,6 @@ pub(crate) async fn set(
         key,
         dot_agent_deck::substrate::save_within(client, key, value, SETTINGS_TIMEOUT).await,
     )
-}
-
-/// PRD #2662 M5c fix round 6: [`set`] for the guide's kubeconfig (`None`
-/// keeps the saved one) and context, saved as one choice
-/// ([`dot_agent_deck::substrate::save_cluster`]).
-///
-/// With no `context` (fix round 7, A7-1), the deck's settings as stored
-/// decide it: the saved context goes with `kubeconfig` when that is the
-/// saved kubeconfig, else none. The webview cannot: it holds the values
-/// escaped and shortened ([`scrubbed`]), where two kubeconfigs can read the
-/// same.
-pub(crate) async fn set_cluster(
-    client: &DaemonClient,
-    kubeconfig: Option<&str>,
-    context: Option<&str>,
-) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
-    let what = if kubeconfig.is_some() {
-        "kubeconfig and context"
-    } else {
-        "context"
-    };
-    let saved = match (kubeconfig, context) {
-        (_, Some(context)) => {
-            dot_agent_deck::substrate::save_cluster(client, kubeconfig, context, SETTINGS_TIMEOUT)
-                .await
-        }
-        (Some(kubeconfig), None) => {
-            dot_agent_deck::substrate::save_kubeconfig_keeping_context(
-                client,
-                kubeconfig,
-                SETTINGS_TIMEOUT,
-            )
-            .await
-        }
-        (None, None) => return Err("there is no kubeconfig or context to save".to_string()),
-    };
-    set_outcome(what, saved)
-}
-
-/// PRD #2662 M5c fix round 6 (R6-1): why the guide's kubeconfig field, as
-/// typed, is not read, by the rule a save applies
-/// ([`dot_agent_deck::substrate::discovery::typed_kubeconfig`]); nothing is
-/// trimmed, and an empty field or one of only spaces is the setting cleared.
-pub(crate) fn typed_kubeconfig_refused(kubeconfig: Option<&str>) -> Result<(), String> {
-    match kubeconfig {
-        Some(typed) => dot_agent_deck::substrate::discovery::typed_kubeconfig(typed)
-            .map(|_| ())
-            .map_err(escaped_message),
-        None => Ok(()),
-    }
 }
 
 /// [`set`]'s reply to how the save of `key` ended.
@@ -365,106 +307,6 @@ pub(crate) async fn project_note(client: &DaemonClient, path: &str) -> Option<St
     }
 }
 
-/// PRD #2662 M5c: what the guide's proposals say to a daemon that can be set
-/// up but cannot propose values (it predates `substrate-setup`): the guide
-/// asks for them as typed fields.
-pub(crate) const SETUP_OLDER_DAEMON: &str = "This deck's daemon cannot look up values for the guide: it is older than this app. Type them, or restart it on this version (dot-agent-deck daemon restart).";
-
-/// PRD #2662 M5c: how long the guide waits for the cluster's addresses,
-/// longer than the daemon's own bound on discovery so its answer arrives.
-const DISCOVERY_WAIT: Duration =
-    Duration::from_secs(dot_agent_deck::substrate::discovery::DISCOVERY_TIMEOUT.as_secs() + 10);
-
-/// A gated answer within `timeout`, `Unsupported` worded with
-/// [`SETUP_OLDER_DAEMON`].
-async fn setup_reply<T, U>(
-    what: &str,
-    timeout: Duration,
-    request: impl Future<Output = Result<GatedQuery<T>, ClientError>>,
-    shape: impl FnOnce(T) -> U,
-) -> Result<SubstrateReply<U>, String> {
-    match reply(what, timeout, request, shape).await? {
-        SubstrateReply::Unsupported { .. } => Ok(SubstrateReply::Unsupported {
-            message: SETUP_OLDER_DAEMON.to_string(),
-        }),
-        other => Ok(other),
-    }
-}
-
-/// `contexts` as the webview gets them: the guide's offer
-/// ([`KubeContexts::offer`], the one rule every client reads), in the reply's
-/// shape. A context name is a value the guide saves, so it is never
-/// rewritten: one it does not offer is left out, and a problem line says why,
-/// as the CLI and the TUI say it (PRD #2662 M5c fix rounds 3 and 4).
-///
-/// [`KubeContexts::offer`]: dot_agent_deck::substrate::discovery::KubeContexts::offer
-fn scrubbed_contexts(
-    contexts: dot_agent_deck::substrate::discovery::KubeContexts,
-) -> dot_agent_deck::substrate::discovery::KubeContexts {
-    let offer = contexts.offer();
-    dot_agent_deck::substrate::discovery::KubeContexts {
-        files: offer.files.iter().map(escaped_message).collect(),
-        contexts: offer.contexts,
-        current: offer.current,
-        problems: offer
-            .problems
-            .iter()
-            .chain(&offer.not_offered)
-            .map(escaped_message)
-            .collect(),
-        // Said in `problems`, by the offer's sentence (MD1 fix round 4).
-        withheld: 0,
-    }
-}
-
-/// `found` as the webview gets it, as [`scrubbed_contexts`]: an address the
-/// guide does not offer is left out, with a note saying why.
-fn scrubbed_discovery(
-    found: dot_agent_deck::substrate::discovery::SubstrateDiscovery,
-) -> dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-    let offer = found.offer();
-    dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-        control_api: offer.control_api,
-        router: offer.router,
-        notes: offer
-            .notes
-            .iter()
-            .chain(&offer.not_offered)
-            .map(escaped_message)
-            .collect(),
-    }
-}
-
-/// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on the
-/// deck's machine (`None`: the saved setting, else the daemon's own lookup),
-/// for the guide's Cluster step.
-pub(crate) async fn kube_contexts(
-    client: &DaemonClient,
-    kubeconfig: Option<&str>,
-) -> Result<SubstrateReply<dot_agent_deck::substrate::discovery::KubeContexts>, String> {
-    setup_reply(
-        "ListKubeContexts",
-        SETTINGS_TIMEOUT,
-        client.list_kube_contexts(kubeconfig),
-        scrubbed_contexts,
-    )
-    .await
-}
-
-/// PRD #2662 M5c: the control API and router addresses the cluster of the
-/// saved kubeconfig and context exposes, for the guide's Addresses step.
-pub(crate) async fn discover(
-    client: &DaemonClient,
-) -> Result<SubstrateReply<dot_agent_deck::substrate::discovery::SubstrateDiscovery>, String> {
-    setup_reply(
-        "DiscoverSubstrate",
-        DISCOVERY_WAIT,
-        client.discover_substrate(),
-        scrubbed_discovery,
-    )
-    .await
-}
-
 /// Run the connection check on the deck's daemon.
 pub(crate) async fn test(
     client: &DaemonClient,
@@ -480,124 +322,7 @@ pub(crate) async fn test(
 
 #[cfg(test)]
 mod tests {
-    /// PRD #2662 M5c fix round 6 (R6-1, R6-4): the guide's kubeconfig field
-    /// is judged as typed before the deck is asked about it, never trimmed
-    /// into another path, and a tab or a line break is refused rather than
-    /// read as an empty field.
-    #[test]
-    fn the_typed_kubeconfig_is_refused_as_typed_not_trimmed() {
-        for refused in [" /tmp/k ", "\t", "\n", "/tmp/k\t"] {
-            let why = super::typed_kubeconfig_refused(Some(refused)).unwrap_err();
-            assert!(why.starts_with("the kubeconfig "), "{refused:?}: {why}");
-        }
-        for accepted in [None, Some(""), Some("  "), Some("/tmp/k"), Some("~/k")] {
-            assert_eq!(
-                super::typed_kubeconfig_refused(accepted),
-                Ok(()),
-                "{accepted:?}"
-            );
-        }
-    }
-
     use super::*;
-
-    /// PRD #2662 M5c: a remote deck's kubeconfig and cluster are the source
-    /// of the guide's proposals, so their words are scrubbed before the
-    /// webview shows them, as the settings are.
-    #[test]
-    fn the_guide_s_proposals_are_scrubbed() {
-        let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
-            files: vec!["/home/dev/.kube/con\u{202e}fig".into()],
-            contexts: vec!["kind-dev".into(), "kind-\u{1b}[31mdev".into()],
-            current: Some("kind-dev".into()),
-            problems: vec!["bad\u{1b} file\nsecond line".into()],
-            withheld: 0,
-        });
-        assert_eq!(contexts.files, ["/home/dev/.kube/con\\u{202e}fig"]);
-        assert_eq!(contexts.contexts, ["kind-dev"]);
-        assert_eq!(contexts.current.as_deref(), Some("kind-dev"));
-        assert_eq!(
-            contexts.problems,
-            [
-                "bad\\u{1b} file\\nsecond line",
-                "1 context in the kubeconfig cannot be used and is not shown: its name holds control or direction characters, has spaces at either end, or looks like a credential. Rename it in the kubeconfig to use it.",
-            ]
-        );
-        let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-            control_api: Some("api.test:443".into()),
-            router: Some("router.test:\u{7}443".into()),
-            notes: vec!["picked\u{1b} the NodePort".into()],
-        });
-        assert_eq!(found.control_api.as_deref(), Some("api.test:443"));
-        assert_eq!(found.router, None);
-        assert_eq!(found.notes[0], "picked\\u{1b} the NodePort");
-        assert!(found.notes[1].starts_with(
-            "The router address the cluster gave, router.test:\\u{7}443, is not offered"
-        ));
-    }
-    /// PRD #2662 M5c fix round 3 (A3-1): two contexts whose names differ by
-    /// a control character, the odd one current. Stripping it would make it
-    /// read, and be saved, as the other; the guide offers only the plain one
-    /// and says how many it does not offer, never which (MD1 fix round 4,
-    /// audit A4-1), a name that looks like a credential included.
-    #[test]
-    fn a_context_that_differs_by_a_control_character_is_not_offered_as_another() {
-        let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
-            files: vec![],
-            contexts: vec![
-                "prod".into(),
-                "pr\u{7}od".into(),
-                "dev\u{202e}".into(),
-                format!("ghp_{}", "FAKEtoken0".repeat(4).get(..36).unwrap()),
-            ],
-            current: Some("pr\u{7}od".into()),
-            problems: vec![],
-            withheld: 0,
-        });
-        assert_eq!(contexts.contexts, ["prod"]);
-        assert_eq!(
-            contexts.current, None,
-            "the current context is not proposed"
-        );
-        assert_eq!(
-            contexts.problems,
-            [
-                "3 contexts in the kubeconfig cannot be used and are not shown: their names hold control or direction characters, have spaces at either end, or look like a credential. Rename them in the kubeconfig to use them.",
-            ]
-        );
-        let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-            control_api: Some("api.\u{202e}test:443".into()),
-            router: Some("router.test:443".into()),
-            notes: vec!["picked\u{202e} the NodePort".into()],
-        });
-        assert_eq!(found.control_api, None);
-        assert_eq!(found.router.as_deref(), Some("router.test:443"));
-        assert_eq!(
-            found.notes,
-            [
-                "picked\\u{202e} the NodePort",
-                "The control_api address the cluster gave, api.\\u{202e}test:443, is not offered: it holds control or direction characters, or spaces at either end. Type the address.",
-            ]
-        );
-    }
-
-    /// PRD #2662 M5c fix round 4 (R4-2): a current context that no listed
-    /// context names, and that the guide does not offer, is said too.
-    #[test]
-    fn a_current_context_not_listed_and_not_offered_is_said() {
-        let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
-            files: vec![],
-            contexts: vec!["prod".into()],
-            current: Some("pr\u{202e}od".into()),
-            problems: vec![],
-            withheld: 0,
-        });
-        assert_eq!(contexts.contexts, ["prod"]);
-        assert_eq!(contexts.current, None);
-        assert_eq!(contexts.problems.len(), 1, "{:?}", contexts.problems);
-        assert!(contexts.problems[0].starts_with("1 context in the kubeconfig cannot be used"));
-    }
-
     /// PRD #2662 M5c fix round 4 (R4-3, A4-4): a refused, unsent or
     /// unconfirmed save is escaped as every other diagnostic is.
     #[test]
@@ -723,17 +448,8 @@ mod tests {
                 source: SettingSource::Set,
                 required: true,
                 description: "The\u{7} image.".into(),
-                step: Some(dot_agent_deck::substrate::settings::SetupStep {
-                    order: 4,
-                    title: "Im\u{202e}age".into(),
-                }),
             }],
             problems: vec!["size.cpu: \u{1b}bad\nsecond line".into()],
-            steps: vec![dot_agent_deck::substrate::settings::SetupStepInfo {
-                order: 4,
-                title: "Im\u{1b}age".into(),
-                intro: "Pick\u{7} one.".into(),
-            }],
         };
         let shown = scrubbed(view);
         // PRD #2662 M5c fix round 4 (A4-2, A4-4): escaped, never stripped. A
@@ -745,13 +461,6 @@ mod tests {
         );
         assert_eq!(shown.entries[0].description, "The\\u{7} image.");
         assert_eq!(shown.problems, ["size.cpu: \\u{1b}bad\\nsecond line"]);
-        // PRD #2662 M5c: the guide's step words are escaped too.
-        assert_eq!(
-            shown.entries[0].step.as_ref().unwrap().title,
-            "Im\\u{202e}age"
-        );
-        assert_eq!(shown.steps[0].title, "Im\\u{1b}age");
-        assert_eq!(shown.steps[0].intro, "Pick\\u{7} one.");
     }
 
     #[test]

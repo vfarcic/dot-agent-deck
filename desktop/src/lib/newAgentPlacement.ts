@@ -88,3 +88,23 @@ export function decidePlacement(kind: PlacementFormKind, requested: RequestedPla
 export function effectivePlacement(decision: PlacementDecision): RunIn {
   return decision.row === "choice" ? decision.shown : "local";
 }
+
+/** Where New agent starts a deck's agents unless the person chooses otherwise: the daemon's `default_runs_in` words. */
+export type Placement = "local" | "substrate";
+
+/** Voice named no place a new agent can run, or named both. */
+export const PLACEMENT_NOT_HEARD = "I could not tell whether new agents should run on this machine or in Substrate, so nothing was changed.";
+
+/**
+ * The place a spoken phrase names: `substrate` for Substrate (or the cluster
+ * it runs in), `local` for this machine, and `undefined` when it names
+ * neither or both. The words come from the transcript (`command_text`), so
+ * they are matched as words, case-insensitively.
+ */
+export function placementOf(words: string | undefined): Placement | undefined {
+  const text = ` ${(words ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  const substrate = /\s(substrate|cluster|kubernetes)\s/.test(text);
+  const local = /\s(local|locally|here)\s/.test(text) || text.includes(" this machine ") || text.includes(" this computer ");
+  if (substrate === local) return undefined;
+  return substrate ? "substrate" : "local";
+}

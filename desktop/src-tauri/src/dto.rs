@@ -2414,13 +2414,6 @@ pub enum DesktopNewAgentOptions {
         /// TUI's form decides it with the same question
         /// (`DaemonClient::offers_substrate`).
         substrate: bool,
-        /// PRD #2662 M5c: the deck's daemon can run agents in Substrate but
-        /// its settings cannot offer it yet, and why (nothing or only part is
-        /// set up). The form's Run in then offers Local and **Set up
-        /// Substrate…**. Present only when `DaemonClient::offers_substrate_setup`
-        /// says so, the TUI's question.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        substrate_setup: Option<dot_agent_deck::substrate::placement::SetupState>,
         /// PRD #2662 M5c: where New agent starts this deck's agents unless the
         /// person chooses otherwise (`default_runs_in`), from the deck's offer; absent
         /// when the deck offers no Substrate or predates the setting.
@@ -2465,28 +2458,6 @@ pub(crate) fn substrate_notices(predates_substrate: bool) -> (Option<String>, Op
     } else {
         (None, None)
     }
-}
-
-/// PRD #2662 M5c: what the form's Run in shows for a deck whose options
-/// carry `offer` (their `substrate`) and `setup` (their `substrate_setup`),
-/// given the two questions the TUI's form asks of the same deck (`offers` =
-/// `DaemonClient::offers_substrate`, `offers_setup` =
-/// `DaemonClient::offers_substrate_setup`): the setup state only while setup
-/// is offered and Substrate is not, and the default only while Substrate is.
-pub(crate) fn substrate_placement(
-    offer: Option<&dot_agent_deck::substrate::placement::SubstrateOffer>,
-    setup: Option<&dot_agent_deck::substrate::placement::SetupState>,
-    offers: bool,
-    offers_setup: bool,
-) -> (
-    Option<dot_agent_deck::substrate::placement::SetupState>,
-    Option<dot_agent_deck::daemon_protocol::RunsIn>,
-) {
-    let setup = (offers_setup && !offers).then(|| setup.cloned()).flatten();
-    let default = offers
-        .then(|| offer.and_then(|offer| offer.default_runs_in))
-        .flatten();
-    (setup, default)
 }
 
 /// One entry of an agent registry, for the New agent form.
@@ -4830,39 +4801,13 @@ pub(crate) fn mint_desktop_pane_id() -> String {
 #[cfg(test)]
 mod tests {
 
-    /// PRD #2662 M5c: the New agent form's Substrate fields, as the TUI's form
-    /// decides them. A deck that offers Substrate carries its default and no
-    /// setup; one that offers setup carries the daemon's setup state and no
-    /// default; one that offers neither carries nothing, even when its options
-    /// name a state (the client's capability check says no). Only a daemon
-    /// that predates Substrate carries the two sentences, in the daemon
-    /// crate's words.
+    /// PRD #2662 M5c: only a daemon that predates Substrate carries the New
+    /// agent form's two sentences, in the daemon crate's words.
     #[test]
     fn the_new_agent_form_s_substrate_fields_follow_the_tui_s_questions() {
         use dot_agent_deck::daemon_protocol::{
             RunsIn, SUBSTRATE_DAEMON_TOO_OLD, SUBSTRATE_ROLES_RUN_LOCALLY,
         };
-        use dot_agent_deck::substrate::placement::{SetupState, SubstrateOffer};
-        let offer = SubstrateOffer {
-            image: None,
-            size: "2 CPU, 4Gi".into(),
-            default_runs_in: Some(RunsIn::Substrate),
-        };
-        assert_eq!(
-            super::substrate_placement(Some(&offer), None, true, false),
-            (None, Some(RunsIn::Substrate))
-        );
-        let incomplete = SetupState::Incomplete {
-            missing: vec!["image".into()],
-        };
-        assert_eq!(
-            super::substrate_placement(None, Some(&incomplete), false, true),
-            (Some(incomplete.clone()), None)
-        );
-        assert_eq!(
-            super::substrate_placement(None, Some(&incomplete), false, false),
-            (None, None)
-        );
         assert_eq!(super::substrate_notices(false), (None, None));
         assert_eq!(
             super::substrate_notices(true),
@@ -4871,7 +4816,7 @@ mod tests {
                 Some(SUBSTRATE_ROLES_RUN_LOCALLY.to_string())
             )
         );
-        // The webview reads them in camelCase, the state as the daemon sends it.
+        // The webview reads them in camelCase.
         let shown = serde_json::to_value(super::DesktopNewAgentOptions::Deck {
             default_command: None,
             default_dir: None,
@@ -4880,16 +4825,11 @@ mod tests {
             last_command: None,
             installed_agents: Vec::new(),
             substrate: false,
-            substrate_setup: Some(SetupState::NotSetUp),
             default_runs_in: Some(RunsIn::Local),
             substrate_notice: None,
             substrate_roles_notice: None,
         })
         .expect("serializable");
-        assert_eq!(
-            shown["substrateSetup"],
-            serde_json::json!({"state": "not-set-up"})
-        );
         assert_eq!(shown["defaultRunsIn"], "local");
         assert!(shown.get("substrateNotice").is_none());
         let older = serde_json::to_value(super::DesktopNewAgentOptions::Unsupported {

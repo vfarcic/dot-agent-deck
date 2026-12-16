@@ -5080,21 +5080,17 @@ class FixtureDeckBridge implements DeckBridge {
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
       ...(fixtureSubstrateBadge() === undefined ? {} : { substrate: true }),
-      ...(await this.substratePlacement(deckId)),
+      ...this.substratePlacement(),
       ...remembered,
     };
   }
 
   /**
    * PRD #2662 M5c — the New agent options' Substrate fields from the
-   * preview's URL. `substrate-setup=1` plays a deck that can run agents in
-   * Substrate once its settings are complete: until the fixture's settings
-   * hold the control API, the router and the image it answers the setup state,
-   * and after that it offers Substrate with the deck's `default_runs_in`.
-   * `substrate-daemon=old` plays a deck whose daemon predates Substrate, with
+   * preview's URL: `substrate-daemon=old` plays a deck whose daemon predates Substrate, with
    * the daemon crate's two sentences.
    */
-  private async substratePlacement(deckId: string): Promise<Partial<Extract<NewAgentOptions, { kind: "deck" }>>> {
+  private substratePlacement(): Partial<Extract<NewAgentOptions, { kind: "deck" }>> {
     const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
     if (params.get("substrate-daemon") === "old") {
       return {
@@ -5102,13 +5098,7 @@ class FixtureDeckBridge implements DeckBridge {
         substrateRolesNotice: "This deck's daemon is too old for Substrate, so roles set to run in Substrate will run on the deck's own machine. Upgrade the daemon to run them in Substrate.",
       };
     }
-    if (params.get("substrate-setup") !== "1") return {};
-    const shown = await this.substrate.settings(deckId);
-    if (shown.state !== "answered") return {};
-    const missing = ["control_api", "router", "image"].filter((key) => !shown.answer.entries.some((entry) => entry.key === key && entry.source === "set"));
-    if (missing.length > 0) return { substrateSetup: missing.length === 3 ? { state: "not-set-up" } : { state: "incomplete", missing } };
-    const placement = shown.answer.entries.find((entry) => entry.key === "default_runs_in")?.value;
-    return { substrate: true, defaultRunsIn: placement === "substrate" ? "substrate" : "local" };
+    return {};
   }
 
   /**

@@ -1499,17 +1499,6 @@ pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 /// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
 pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
 
-/// Capability string for PRD #2662 M5c's **Set up Substrate…** guide: the
-/// daemon answers [`AttachRequest::ListKubeContexts`] and
-/// [`AttachRequest::DiscoverSubstrate`], which propose the guide's Cluster
-/// and Addresses steps. A client sends either only to a daemon whose `Hello`
-/// named this ([`crate::daemon_client::DaemonClient::list_kube_contexts`],
-/// [`crate::daemon_client::DaemonClient::discover_substrate`]); without it the
-/// guide asks for those steps as typed fields. No [`PROTOCOL_VERSION`] bump.
-/// Unix only, beside [`CAP_SUBSTRATE_AGENTS`]: the guide is offered on a
-/// deck that can run Substrate agents.
-pub const CAP_SUBSTRATE_SETUP: &str = "substrate-setup";
-
 /// PRD #2662 M5b: how a stop refused because the agent's last work did not
 /// come back starts ([`AttachRequest::StopAgent`]); the sentence after it
 /// says what the stop would lose. A client that knows it asks whether to stop
@@ -1925,7 +1914,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_VIEWER_SHOWN,
     CAP_SUBSTRATE_NETWORK,
     CAP_SUBSTRATE_WORK,
-    CAP_SUBSTRATE_SETUP,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
 #[cfg(not(unix))]
@@ -4387,48 +4375,6 @@ pub enum AttachRequest {
     /// kubeconfig are read; one while two checks already run is refused too. **Withheld unless the daemon advertises
     /// [`CAP_SUBSTRATE_SETTINGS`].**
     TestSubstrateConnection,
-    /// PRD #2662 M5c: the contexts of a kubeconfig on the daemon's machine,
-    /// for the **Set up Substrate…** guide's Cluster step: those of the
-    /// kubeconfig the step leaves in effect once saved. `kubeconfig` is the
-    /// field as typed, judged as a save judges it: a path, or, empty or only
-    /// spaces, the setting cleared, so the daemon's `KUBECONFIG` or
-    /// `~/.kube/config` (fix round 6, R6-2, A6-2). Absent, it is the saved
-    /// `kubeconfig` setting as the connection resolves it, else that same
-    /// lookup. Reads only; the reply
-    /// rides on [`AttachResponse::kube_contexts`]. A person's: an agent
-    /// caller is refused by PRD #1886's gate. **Withheld unless the daemon
-    /// advertises [`CAP_SUBSTRATE_SETUP`].**
-    ListKubeContexts {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        kubeconfig: Option<String>,
-    },
-    /// PRD #2662 M5c fix round 6: save the Cluster step's `kubeconfig` and
-    /// `context` as one choice, in one write of the daemon's own
-    /// `substrate.toml` or not at all. `kubeconfig` absent keeps the saved
-    /// one; empty clears it. `context` empty clears it, so the kubeconfig's
-    /// current-context is used; any other context is refused when the
-    /// kubeconfig the pair leaves in effect could be read and does not offer
-    /// it
-    /// ([`crate::substrate::discovery::context_offered_by`]), read before the
-    /// settings file is locked and refused if that kubeconfig changed in
-    /// between. The reply is the settings after the write, on
-    /// [`AttachResponse::substrate_settings`]. A person's: an agent caller is
-    /// refused by PRD #1886's gate. **Withheld unless the daemon advertises
-    /// [`CAP_SUBSTRATE_SETUP`]**, so no [`PROTOCOL_VERSION`] bump.
-    SetSubstrateCluster {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        kubeconfig: Option<String>,
-        context: String,
-    },
-    /// PRD #2662 M5c: the control API and router addresses the cluster the
-    /// saved `kubeconfig` and `context` reach exposes (NodePort or
-    /// LoadBalancer Services of `ate-system`), for the guide's Addresses
-    /// step. Reads only, and saves nothing; the reply rides on
-    /// [`AttachResponse::substrate_discovery`], a failure there as a note.
-    /// A person's: an agent caller is refused by PRD #1886's gate, before
-    /// the kubeconfig is read. **Withheld unless the daemon advertises
-    /// [`CAP_SUBSTRATE_SETUP`].**
-    DiscoverSubstrate,
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -5792,14 +5738,6 @@ pub struct AttachResponse {
     /// as `<its name>: <what is lost>`. Additive and optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost_work: Option<Vec<String>>,
-    /// PRD #2662 M5c: the answer to [`AttachRequest::ListKubeContexts`].
-    /// Additive and optional; the request is capability-gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kube_contexts: Option<crate::substrate::discovery::KubeContexts>,
-    /// PRD #2662 M5c: the answer to [`AttachRequest::DiscoverSubstrate`].
-    /// Additive and optional; the request is capability-gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub substrate_discovery: Option<crate::substrate::discovery::SubstrateDiscovery>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -7708,62 +7646,6 @@ fn edit_substrate_setting(
     )
 }
 
-/// PRD #2662 M5c fix round 6: [`AttachRequest::SetSubstrateCluster`]. The
-/// contexts of the kubeconfig the pair leaves in effect are read first, in
-/// the connection check's bounded file slots and with no lock held; the two
-/// edits are then written together under the settings file's lock, and
-/// refused if the kubeconfig they would leave in effect is no longer the one
-/// read.
-async fn set_substrate_cluster(
-    registry: &Arc<AgentPtyRegistry>,
-    kubeconfig: Option<String>,
-    context: String,
-    env: &crate::substrate::check::CheckEnv,
-) -> Result<crate::substrate::settings::SubstrateSettingsView, String> {
-    use crate::substrate::{discovery, settings};
-    let path = settings::settings_path();
-    let in_effect =
-        discovery::cluster_pair_in_effect(kubeconfig.clone(), context.clone(), path, env).await?;
-    let mut edits = Vec::new();
-    if let Some(value) = kubeconfig {
-        edits.push(settings::SubstrateSettingEdit {
-            key: "kubeconfig".into(),
-            value,
-        });
-    }
-    edits.push(settings::SubstrateSettingEdit {
-        key: "context".into(),
-        value: context,
-    });
-    let home = env.home.clone();
-    let deck = registry.inbox().deck().to_string();
-    let kind = registry.deck_kind().clone();
-    let saving = Arc::clone(registry);
-    tokio::task::spawn_blocking(move || {
-        saving
-            .deck_network()
-            .edit_many(
-                &edits,
-                |_, after| {
-                    let now = settings::resolve(after, "", home.as_deref()).kubeconfig;
-                    if now != in_effect {
-                        return Err(
-                            "the kubeconfig setting changed while its contexts were read; nothing was saved. Try again."
-                                .into(),
-                        );
-                    }
-                    Ok(())
-                },
-                // A kubeconfig and a context widen no agent's network.
-                |_| Ok(()),
-                |_, _| {},
-            )
-            .map(|()| substrate_settings_view(&deck, &kind))
-    })
-    .await
-    .map_err(|_| "the Substrate settings were not saved".to_string())?
-}
-
 /// Whether every running agent's policy would still fit with the deck's
 /// network as `candidate` has it; `Err` names each agent whose would not, and
 /// why.
@@ -9140,10 +9022,6 @@ pub(crate) async fn stop_agent_steps(
 /// PRD #2662: how many Substrate connection checks one daemon runs at once;
 /// a request beyond them is refused rather than queued.
 static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-/// PRD #2662 M5c fix round 1 (A3): how many `DiscoverSubstrate` lookups run
-/// at once; another is refused at once, as a third check is.
-static SUBSTRATE_DISCOVERIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-
 /// PRD #2662: the daemon's Substrate settings as a client sees them, for the
 /// deck `deck`. A file that cannot be read answers the empty settings with
 /// the reason among its problems.
@@ -11478,57 +11356,6 @@ async fn handle_connection(
             } else {
                 AttachResponse::err(
                     "another Substrate connection check is running on this deck; test again when it has finished",
-                )
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::ListKubeContexts { kubeconfig } => {
-            // PRD #1886: an agent caller never reaches this arm. The reads
-            // wait in the connection check's bounded file slots (A3).
-            let env = crate::substrate::check::CheckEnv::from_process();
-            let path = crate::substrate::settings::settings_path();
-            let resp =
-                match crate::substrate::discovery::list_contexts(kubeconfig, path, &env).await {
-                    Ok(contexts) => AttachResponse {
-                        kube_contexts: Some(contexts),
-                        ..AttachResponse::ok()
-                    },
-                    Err(reason) => AttachResponse::err(reason),
-                };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::SetSubstrateCluster {
-            kubeconfig,
-            context,
-        } => {
-            // PRD #1886: an agent caller never reaches this arm.
-            let env = crate::substrate::check::CheckEnv::from_process();
-            let resp = match set_substrate_cluster(&registry, kubeconfig, context, &env).await {
-                Ok(view) => AttachResponse {
-                    substrate_settings: Some(view),
-                    ..AttachResponse::ok()
-                },
-                Err(reason) => AttachResponse::err(reason),
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::DiscoverSubstrate => {
-            // PRD #1886: an agent caller never reaches this arm. At most
-            // `SUBSTRATE_DISCOVERIES` at once (A3): each runs the
-            // kubeconfig's exec plugin and asks the cluster.
-            let resp = if let Ok(_running) = SUBSTRATE_DISCOVERIES.try_acquire() {
-                let env = crate::substrate::check::CheckEnv::from_process();
-                let path = crate::substrate::settings::settings_path();
-                match crate::substrate::discovery::discover_deck(path, &env).await {
-                    Ok(found) => AttachResponse {
-                        substrate_discovery: Some(found),
-                        ..AttachResponse::ok()
-                    },
-                    Err(reason) => AttachResponse::err(reason),
-                }
-            } else {
-                AttachResponse::err(
-                    "the deck is already looking for Substrate's addresses; try again when that lookup has finished",
                 )
             };
             write_resp(&mut stream, &resp).await?

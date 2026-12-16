@@ -41,6 +41,6 @@ expression: checked
     │  [note] Router identity's reach: The router identity reaches every actor in the cluster.                     │    
     │  The deck cannot use Substrate yet: fix what failed above, then test again.                                  │    
     │                                                                                                              │    
-    │  [Edit Enter] [Test connection t] [Set up… s] [Close Esc]                                                    │    
-    │  ↑/↓ select · Enter edit · t test the connection · s set up · Esc close                                      │    
+    │  [Edit Enter] [Test connection t] [Close Esc]                                                                │    
+    │  ↑/↓ select · Enter edit · t test the connection · Esc close                                                 │    
     └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

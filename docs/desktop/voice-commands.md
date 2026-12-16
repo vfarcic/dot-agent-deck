@@ -161,7 +161,7 @@ What you say acts on the dialog as it was on screen while you said it. If the di
 
 Say "save the agent's work" on the dashboard to bring the work of an agent that runs in [Agent Substrate](../substrate-work.md) into your repository now, or name the agent ("save fix-login's work") when several are on screen. Its row then says `Work saved just now`.
 
-Say "set up Substrate" to open the [step-by-step guide](../substrate.md#set-up-a-deck-step-by-step) for the deck **New agent** or **Settings → Substrate** shows, or for the selected deck when neither is open. While the guide is open, say "choose Substrate" or "this machine" to go to its **Where agents run** step and choose there. Say "sign Claude Code in with my subscription" or "use the API key for Claude Code" to choose how Claude Code signs in, in the open guide or for the selected deck. Say "run new agents in Substrate by default" or "start agents locally by default" on the dashboard to change where **New agent** starts the deck's agents.
+Say "sign Claude Code in with my subscription" or "use the API key for Claude Code" to choose how Claude Code signs in on the selected deck. Say "run new agents in Substrate by default" or "start agents locally by default" on the dashboard to change where **New agent** starts the deck's agents.
 
 ## When a voice command does not work
 

@@ -13104,22 +13104,6 @@ mod tests {
         );
     }
 
-    /// Scenario: the user says "set up Substrate" on the Dashboard; it
-    /// dispatches `open_substrate_setup`, which opens the guide, and not
-    /// `open_substrate_settings`.
-    #[tokio::test]
-    async fn voice_outcome_set_up_substrate_opens_the_guide() {
-        let said = "set up Substrate";
-        let resolver =
-            StubResolver::new().answering(said, IntentAnswer::new("open_substrate_setup"));
-        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
-        assert!(
-            matches!(&outcome, VoiceOutcome::Dispatch { action, invoke, .. }
-                if action == "open_substrate_setup" && invoke == "openSubstrateSetup"),
-            "{outcome:?}"
-        );
-    }
-
     // -- Add a deck with a named agent (issue #2663) -------------------------
 
     /// Scenario: on the Dashboard, with no New agent dialog open, the user says

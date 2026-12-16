@@ -20247,14 +20247,6 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
-##### substrate/setup/002 — The desktop offers setup, saves the guide and supports voice.
-- **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`, `desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/SubstrateSetupGuide.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`, `desktop/src/components/SubstrateSetupVoice.test.tsx`).
-- **Agent:** none; the existing fixture Substrate API and passing connection report stand in for the cluster.
-- **Asserts:** Set up Substrate opens from New agent, each guide step saves its answers, credentials can be skipped, Finish waits for a successful check and Save without testing is available, returning to New agent selects the deck default; a saved default is preselected and starts in Substrate; emptying a saved value clears it; any save drops a passing check and a check answering after a later save is ignored; a failed context listing is shown and a typed kubeconfig's contexts are listed; the setup actions are voice-enabled, "set up Substrate" opens New agent's or the Substrate section's own guide on its deck when one is open (and New agent comes back with Substrate chosen after Finish), a voice check or placement choice moves the guide to its step first, and Escape over Settings closes only the guide; on a deck whose daemon describes no steps a spoken placement says there is no Where agents run step and saves nothing; while a placement is being saved, both placement buttons and Test connection are disabled, a spoken choice is refused as still saving, and one choice reaches the deck (fix round 3, R3-1, R3-2). A kubeconfig, or a return to Addresses, whose reply offers no value takes back the guide's earlier proposal while a typed value stays; a saved value the app shows escaped is replaced by the one the person picks, and the settings' problems show on every step (fix round 4, R4-1, A4-2, A4-3). A kubeconfig change, a context listing or an address lookup that is still running, fails or is not supported takes the last proposal back, so Next saves none of it; a context the person picks or types is saved whatever the field showed before (a saved value with spaces at either end, or one whose escaped text reads like the pick), a typed value is sent as typed and the deck's refusal shown, and an untouched kubeconfig field lets the deck choose the kubeconfig it lists contexts from (fix round 5, R5-1, R5-2, R5-3, A5-1, A5-3, A5-4).
-- **Asserts (PRD #2662 MD1):** on Credentials, a deck that lists `claude_sign_in` shows "Claude Code signs in with:" and its API key and Subscription buttons, each saving `claude_sign_in` as pressed; the `claude_token_secret` field and the OpenCode sentence show only with Subscription; a deck that lists no `claude_sign_in` shows no choice; `set_claude_sign_in` by voice chooses in the open guide, moving it to Credentials, and with no guide saves the selected deck's sign-in; `signInOf` reads an API key or a subscription from the user's words; on a deck with no guide steps a spoken sign-in says there is no sign-in to choose and saves nothing; while a sign-in is being saved, both sign-in buttons and Test connection are disabled, a spoken sign-in or placement is refused as still saving, and one choice reaches the deck (fix round 3's R3-1 and R3-2, applied to the sign-in).
-- **Does not assert:** a native Tauri window, a real cluster, or speech recognition; the test feeds the resolved voice intent through the real shell and registry.
-- **Platform coverage:** mac+linux+windows (webview logic).
-
 ##### desktop/add-deck/007 — The picker names each agent as the product is written.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; synthetic runtime, and a read of `src/agent_registry.rs`.
@@ -21402,6 +21394,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** how a client renders the refusal.
 - **Platform coverage:** mac+linux.
 
+##### substrate/settings/004 — A value with a hidden character is neither saved, used nor shown.
+- **Layer:** fast integration (`tests/substrate_hidden_values.rs`).
+- **Agent:** none.
+- **Asserts:** an address holding a line break or a direction character is refused and not stored; one already in the settings file resolves to nothing and is named by its setting and the reason, never by its value; `substrate show` prints the file's path and every problem escaped.
+- **Does not assert:** how the TUI or the desktop app draws the sentences.
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/check
 
 ##### substrate/check/001 — Each failure of the connection check names its piece and a remedy.
@@ -22337,7 +22336,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/009 — A token saved by hand in a credential setting is never repeated.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** for each of `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret` and `git_token_secret`, a fabricated token written into `substrate.toml` as it is, followed by a line break, holding a direction character, between spaces, or inside other words, is left unset when the file is read; it is absent from the settings view (as data and as JSON), the problems, the check's Settings piece, the setup state and a start's refusal; the view shows the fixed `WITHHELD_VALUE` for that key, the problems and the refusal say one sentence naming the key and why its value is not valid, and the setup state names only the key (MD1 fix rounds 1 and 3, audit A1-1; review R2-L3).
+- **Asserts:** for each of `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret` and `git_token_secret`, a fabricated token written into `substrate.toml` as it is, followed by a line break, holding a direction character, between spaces, or inside other words, is left unset when the file is read; it is absent from the settings view (as data and as JSON), the problems, the check's Settings piece and a start's refusal; the view shows the fixed `WITHHELD_VALUE` for that key, and the problems and the refusal say one sentence naming the key and why its value is not valid (MD1 fix rounds 1 and 3, audit A1-1; review R2-L3).
 - **Does not assert:** the clients' rendering of that sentence, which they receive as text.
 - **Platform coverage:** mac+linux+windows.
 
@@ -22351,7 +22350,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/011 — A setting's invalid value is never repeated, whatever the setting.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece, the setup state and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value, except a token inside a longer `context`, which is a valid context; typing it into any setting is refused without repeating it; a relative `token_file` or `kubeconfig`, an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag, a non-numeric port and an uppercase atespace are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld required setting is not also reported as not set; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
+- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value, except a token inside a longer `context`, which is a valid context; typing it into any setting is refused without repeating it; a relative `token_file` or `kubeconfig`, an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag, a non-numeric port and an uppercase atespace are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld required setting is not also reported as not set; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
 - **Does not assert:** the clients' rendering, which receives the daemon's text (`substrate/creds/015` and the client tests cover what they show while editing).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22391,10 +22390,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/017 — A kubeconfig context named like a token is never shown or used.
-- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/discovery.rs`, `src/substrate/kube.rs`, `src/substrate/check.rs` and `src/substrate/cli.rs`).
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/kube.rs`, `src/substrate/check.rs` and `src/substrate/cli.rs`).
 - **Agent:** none; a fabricated kubeconfig on the reserved `.invalid` domain, nothing contacted.
-- **Asserts:** for a kubeconfig with a context `dev`, a context named like a whole GitHub token, the same name with a line break, and a `current-context` named like a GitLab token that no context has, the daemon's `ListKubeContexts` reply lists only `dev`, proposes no current context and counts three left out; the guide's offer, from that reply or from an older daemon's reply carrying every name, offers only `dev` and says three are not shown; a refused context save, by `context_offered_by` and by the daemon's `SetSubstrateCluster` path, lists only `dev`; the connection check's Kubeconfig piece fails on the missing `current-context`, and on one that names the token, and neither its report nor `substrate test`'s output repeats either token (MD1 fix round 4, audit A4-1).
-- **Does not assert:** how each client draws the offer (unit tests in `src/ui_substrate.rs` and `desktop/src-tauri/src/substrate.rs`), or a kubeconfig's cluster and user names.
+- **Asserts:** the connection check's Kubeconfig piece fails on a `current-context` that no context has and on one that names a token, and neither its report nor `substrate test`'s output repeats either token.
+- **Does not assert:** a kubeconfig's cluster and user names.
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/net
@@ -22543,89 +22542,12 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 
 #### substrate/setup
 
-##### substrate/setup/001 — New agent offers setup on an unconfigured deck and opens the guide.
-- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`).
-- **Agent:** none.
-- **Asserts:** an empty deck has no required settings, New agent visibly offers Set up Substrate, and choosing it opens Cluster with kubeconfig without starting an agent.
-- **Does not assert:** completing the guide (`substrate/setup/011` does, through the PTY); the desktop's full synthetic guide flow is `substrate/setup/002`, and daemon step persistence is `substrate/setup/007`.
-- **Platform coverage:** mac+linux.
-
 ##### substrate/setup/003 — The Substrate offer carries this deck's default placement.
-- **Layer:** fast integration (`tests/substrate_setup.rs`); setting round-trip, default and validation extend `substrate/settings/001–003`.
+- **Layer:** fast integration (`tests/substrate_default_placement.rs`); setting round-trip, default and validation extend `substrate/settings/001–003`.
 - **Agent:** none.
-- **Asserts:** complete settings offer Local by default and Substrate after a person saves it; older New agent options without either setup or offer remain readable.
+- **Asserts:** complete settings offer Local by default and Substrate after a person saves it; older New agent options without an offer remain readable.
 - **Does not assert:** an agent start.
 - **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/004 — The daemon serves setup step metadata and the desktop preserves it.
-- **Layer:** fast integration (`tests/substrate_setup.rs`) and Vitest (`desktop/src/lib/substrate.test.ts`).
-- **Agent:** none.
-- **Asserts:** kubeconfig and context share a step, control API and router share a step, the credential settings share a step, the six setting stages have distinct identities, and desktop normalization preserves the daemon's metadata.
-- **Does not assert:** either guide's rendered ordering (`substrate/setup/011`, `substrate/setup/014` and `substrate/setup/002` draw it). The step is `{order, title}` on each entry, and the view lists every step with its intro.
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/005 — SetupState is additive New agent option data.
-- **Layer:** fast integration (`tests/substrate_setup.rs`).
-- **Agent:** none.
-- **Asserts:** not-set-up and incomplete states survive decoding and encoding options, without changing protocol version 12.
-- **Does not assert:** an older executable. The state is tagged by `state` (`not-set-up`, `incomplete` with `missing`), as the daemon sends it.
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/006 — Discovery has its own capability and request variants.
-- **Layer:** fast integration (`tests/substrate_setup.rs`).
-- **Agent:** none.
-- **Asserts:** substrate-setup is advertised and ListKubeContexts and DiscoverSubstrate requests can be decoded.
-- **Does not assert:** withholding the requests from a daemon that does not advertise the capability (`substrate/setup/015`).
-- **Platform coverage:** mac+linux (the capability is Unix-only).
-
-##### substrate/setup/007 — The daemon reports incomplete setup and keeps completed settings.
-- **Layer:** L2 PTY and CLI, lane 1 (`tests/e2e_substrate_setup.rs`).
-- **Agent:** none.
-- **Asserts:** empty and partially configured decks report setup state, each accepted setting is readable immediately, complete settings omit the setup offer and carry default_runs_in, the existing test-report hook supplies a successful connection check without a cluster, and reopening New agent visibly marks Substrate as this deck's default.
-- **Does not assert:** the guide's keyboard step navigation or a real connection check.
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/008 — An agent cannot run the person's setup guide.
-- **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_setup.rs`).
-- **Agent:** a shell stand-in in a real sandboxed agent pane.
-- **Asserts:** substrate set is refused as a control, substrate setup enforces the person-only refusal rather than failing argument parsing, and settings remain unchanged.
-- **Does not assert:** interactive terminal prompting from a person's own shell.
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/011 — The TUI guide saves each step and finishes back in New agent.
-- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`).
-- **Agent:** none; the connection check is the synthetic report `DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT` supplies.
-- **Asserts:** from New agent's Set up Substrate…, the keyboard walks all seven steps: typed kubeconfig, context, control API, router and image are each saved as they are given, the guide says it could not look in a cluster it cannot reach, the atespace's default is not pinned, Right saves Substrate as the default placement, Enter tests and then finishes once the check passes, and New agent comes back with Run in on Substrate marked as this deck's default, with no agent started.
-- **Does not assert:** a real cluster's proposals (`substrate/setup/013`) or the desktop app (`substrate/setup/002`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/012 — The CLI guide saves each typed answer and tests the connection.
-- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`): `substrate::cli::run_setup` over a sandboxed daemon's real socket, with answers on its input.
-- **Agent:** none; the synthetic passing check.
-- **Asserts:** the guide prints each step in the daemon's words, saves every typed answer, saves nothing for Enter on a default, asks `anthropic_key_secret` as serving OpenCode only once Subscription is chosen, prints the passing check, and, when its input ends at the first prompt, stops and keeps what was saved.
-- **Does not assert:** the `substrate setup` subcommand's terminal (its refusal from an agent's pane is `substrate/setup/008`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/013 — The guide proposes the KinD cluster's addresses, and its check passes.
-- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`); runs against the developer KinD cluster and prints SKIP without it (fails under `DOT_AGENT_DECK_REQUIRE_REAL_E2E`).
-- **Agent:** none.
-- **Asserts:** with the cluster's kubeconfig and context set, the daemon lists the context, discovers the same control API and router addresses `scripts/substrate-kind.sh` recorded, Enter in the CLI guide saves them, and the guide's connection check against the real cluster passes.
-- **Does not assert:** a LoadBalancer Service, or a cluster whose Services the kubeconfig's user cannot list.
-- **Platform coverage:** linux (Docker Engine).
-
-##### substrate/setup/014 — The TUI guide draws one step at a time.
-- **Layer:** L1 TestBackend + insta (`src/ui_substrate.rs`).
-- **Agent:** none.
-- **Asserts:** the Cluster step shows only its three settings and the deck's contexts with the current one named; the placement step shows This machine and Substrate and no table; the check step names the required settings still unset, shows a passing check, and offers Finish and Save without testing.
-- **Does not assert:** key handling across steps (a unit test beside it, and `substrate/setup/011`).
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/015 — Discovery is withheld from a daemon without substrate-setup.
-- **Layer:** fast unit over a Unix socket (`src/substrate/cli.rs`).
-- **Agent:** none; a stand-in daemon that records each request.
-- **Asserts:** a daemon that does not advertise `substrate-setup` is sent neither `list-kube-contexts` nor `discover-substrate`, and the client reports both unsupported; one that advertises it is sent each.
-- **Does not assert:** the guide's typed fields on such a daemon.
-- **Platform coverage:** mac+linux.
 
 ##### substrate/setup/016 — New agent says a daemon from before Substrate is too old for it.
 - **Layer:** L1 TestBackend + insta (`src/ui.rs`).
@@ -22639,62 +22561,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** on a deck not set up, Run in reads [Local] [Set up Substrate…] with Local chosen and a click on the second chip stands for setting up; on a deck whose default is Substrate, Substrate is chosen, noted as this deck's default, and sent on a start untouched; the chips stay clickable past the note.
 - **Does not assert:** opening the guide (`substrate/setup/001`).
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/018 — New agent says a daemon from before Substrate is too old, through the PTY.
-- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`), with the daemon withholding every Substrate capability (`DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES`).
-- **Agent:** none.
-- **Asserts:** the real TUI's New agent, attached to that daemon, shows the too-old notice and no Run in row.
-- **Does not assert:** a real older release's daemon (`cargo xver` pairs one), or the desktop app (Vitest, `desktop/src/components/NewAgentDialog.test.tsx`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/019 — The CLI guide never shows a kubeconfig context it cannot use, and re-reads a typed kubeconfig.
-- **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_setup.rs`), over a real sandboxed daemon.
-- **Agent:** none; synthetic kubeconfigs, one whose context name and current context carry a harmless OSC 52 clipboard sentinel.
-- **Asserts:** the guide's output carries no raw ESC or BEL from the kubeconfig and does not name the hostile context, raw or escaped, saying instead that one context is not shown, and, after a kubeconfig is typed at the first prompt, lists that kubeconfig's contexts before the context prompt; and that a run pressing Enter through every prompt and the connection check prints the check's report, which refuses the current-context without naming it, with no raw ESC or BEL either (fix round 2, A2; MD1 fix round 4, audit A4-1). And that, given a typed kubeconfig whose two contexts `prod` and `pr\u202Eod` differ only by a right-to-left override, the odd one current, the guide prints neither spelling of the odd one, says one context is not shown, and saves no context (fix round 3, A3-1).
-- **Does not assert:** the TUI or the desktop app's rendering of such names (their report rendering goes through the same `SubstrateTestReport::for_display`, covered by unit tests), or a real cluster.
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/020 — The daemon runs at most two address lookups at once.
-- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`).
-- **Agent:** none; the kubeconfig's exec credential plugin is a script that sleeps and fails.
-- **Asserts:** three `DiscoverSubstrate` requests sent at once get two answers and one immediate refusal saying a lookup is already running.
-- **Does not assert:** a stalled filesystem (the bounded file-worker slots are covered by unit tests in `src/substrate/discovery.rs`), or a real cluster.
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/021 — The TUI guide's Credentials step chooses how Claude Code signs in.
-- **Layer:** L1 TestBackend + insta (`src/ui_substrate.rs`).
-- **Agent:** none.
-- **Asserts:** with API key chosen, the step shows "Claude Code signs in with:  [API key] [Subscription]" above the key rows and no `claude_token_secret` or `claude_sign_in` row; ◀/▶ press the choice and save `claude_sign_in`; with Subscription the token row and "With Subscription, anthropic_key_secret serves OpenCode only." show; a selected token row that a change hides moves the selection onto a shown row; a daemon that lists no `claude_sign_in` shows no choice and leaves ◀/▶ alone.
-- **Does not assert:** the real daemon's save (`substrate/setup/022`), or the desktop app (`substrate/setup/002`).
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/setup/022 — The TUI guide signs Claude Code in with a subscription, through the PTY.
-- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`), over a real sandboxed daemon with no cluster.
-- **Agent:** none.
-- **Asserts:** `,` then `s` opens the guide; on Credentials, Right saves `claude_sign_in = subscription` and brings the `claude_token_secret` row, whose typed Secret name is saved; the real connection check's Credentials line says the token serves Claude Code on a subscription; with `api_key` set again, `substrate test` says the token is not used.
-- **Does not assert:** a real cluster's grant or a real token (`substrate/kind/005` uses a dummy one).
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/024 — The daemon saves a kubeconfig and its context as one choice.
-- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`): `SetSubstrateCluster` and `ListKubeContexts` over a sandboxed daemon's real socket, and `substrate::cli::run_setup` with answers on its input.
-- **Agent:** none; synthetic kubeconfigs.
-- **Asserts:** the daemon refuses a context the kubeconfig the pair leaves in effect was read and does not offer, and saves neither half then; a pair it accepts is written together; an emptied kubeconfig field lists the daemon's own kubeconfig rather than the one still saved; the CLI guide, given another kubeconfig, says the saved context was cleared with it, lists the new kubeconfig's contexts, and leaves the context to its current-context; a context saved with a kubeconfig the daemon cannot read is not refused (PRD #2662 M5c fix round 6). A kubeconfig saved with no context (`save_kubeconfig_keeping_context`) keeps the saved context only when it is the saved kubeconfig as stored: a longer saved path's first 2,048 characters, which the desktop shows alike, clear it (fix round 7, A7-1).
-- **Does not assert:** the TUI's or the desktop's Cluster step (unit tests in `src/ui_substrate.rs`, `substrate/setup/002`), or a real cluster.
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/025 — The kubeconfig and context pair is sent only to a daemon that advertises the guide.
-- **Layer:** fast async unit (`src/substrate/cli.rs`), over a fake daemon socket that answers the hello and records the request after it.
-- **Agent:** none.
-- **Asserts:** with `substrate-setup` advertised, `save_cluster` sends `set-substrate-cluster` with both values; with only `substrate-settings`, it never sends that request and sends the kubeconfig as `set-substrate-setting` instead; either way one request is sent and its unanswered save is reported unconfirmed.
-- **Does not assert:** the real daemon's handling of either request (`substrate/setup/024`, `substrate/setup/006`).
-- **Platform coverage:** mac+linux.
-
-##### substrate/setup/023 — A value the guide does not offer is neither proposed, saved nor used.
-- **Layer:** integration, fast tier (`tests/substrate_setup.rs`).
-- **Agent:** none; fabricated kubeconfigs on the reserved `.invalid` domain, nothing contacted.
-- **Asserts:** for a current context that is a twin of `prod` with a line break or a direction character, the kubeconfig's `current-context` is read as written, the offer proposes no current context and says in one sentence how many contexts it does not show, never naming the twin, also when only `current-context` names it; with no context saved the kubeconfig is refused, without naming the twin, rather than connected through the twin, while `prod` connects to its own cluster; `context`, `control_api` and `router` holding a hidden character are refused before trimming; a value already in the settings file holding one is treated as unset and reported with the escaped value; `substrate show` prints the file, values and problems escaped (PRD #2662 M5c fix round 4: A4-1, A4-2, A4-4, R4-2; MD1 fix round 4, audit A4-1).
-- **Does not assert:** a real kubeconfig or cluster, or how a client draws the sentences (unit tests in `src/ui_substrate.rs`, `src/substrate/cli.rs` and `desktop/src-tauri/src/substrate.rs`, and `substrate/setup/002`).
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/live

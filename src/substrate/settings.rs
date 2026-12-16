@@ -403,10 +403,10 @@ impl SubstrateSettings {
             if let Err(why) = validate_value(key, value) {
                 return Some(format!("{key}: {why}"));
             }
-            // A valid value a guide would not offer: only an empty
-            // identifier is both (fix rounds 4 and 5, A4-2, R5-2).
-            (IDENTIFIER_KEYS.contains(key) && !super::discovery::offerable(value))
-                .then(|| super::discovery::saved_not_offered(key, value))
+            // [`validate_value`] takes the empty value, which a person's
+            // save clears the setting with.
+            (IDENTIFIER_KEYS.contains(key) && value.is_empty())
+                .then(|| format!("{key}: it is empty; give its value or remove it"))
         });
         withheld.chain(stored).collect()
     }
@@ -564,19 +564,43 @@ pub fn default_atespace(deck_id: &str) -> String {
 }
 
 /// PRD #2662 M5c fix round 5 (R5-2, A5-3): the settings that name a
-/// kubeconfig, a context or an address. Their values are judged by
-/// [`super::discovery::offerable`] as written, by the daemon: one with
+/// kubeconfig, a context or an address. Their values are judged as written
+/// ([`usable_as_written`]), by the daemon: one with
 /// spaces at either end is refused rather than trimmed into another name,
 /// and one already stored is treated as unset by [`resolve`].
 pub const IDENTIFIER_KEYS: [&str; 4] = ["kubeconfig", "context", "control_api", "router"];
 
+/// PRD #2662 M5c fix rounds 3 to 6: whether `value`, a context name or an
+/// address, may be used as a setting as it was written, before anything trims
+/// or rewrites it. A value holding a control or direction character is not:
+/// shown escaped it is not the value, and stripped it can name something
+/// else. Nor is one with spaces at either end, nor an empty one.
+pub fn usable_as_written(value: &str) -> bool {
+    !value.is_empty() && !holds_hidden_characters(value) && value.trim() == value
+}
+
+/// Whether `value` holds a control or direction character.
+fn holds_hidden_characters(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
+}
+
+/// PRD #2662 MD1 fix round 4 (audit A4-1): whether the deck uses a context
+/// name read from a kubeconfig: it is [`usable_as_written`] and the deck
+/// would save it as the `context` setting, so a name that looks like a
+/// credential is neither shown nor used, as a setting's value would not be.
+pub fn context_usable(name: &str) -> bool {
+    usable_as_written(name) && validate_value("context", name).is_ok()
+}
+
 /// Why `value` is refused for holding a character the deck does not save
-/// ([`super::discovery::holds_hidden_characters`]).
-pub(crate) fn hidden_characters_refused(value: &str) -> Result<(), String> {
+/// ([`holds_hidden_characters`]).
+fn hidden_characters_refused(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err("it contains a control character or a line break".into());
     }
-    if super::discovery::holds_hidden_characters(value) {
+    if holds_hidden_characters(value) {
         return Err("it contains a character that changes the direction of text".into());
     }
     Ok(())
@@ -979,106 +1003,6 @@ pub struct SettingEntry {
     pub source: SettingSource,
     pub required: bool,
     pub description: String,
-    /// PRD #2662 M5c: the step of the **Set up Substrate…** guide that asks
-    /// for this key ([`step_of`]), so both clients group and order the guide
-    /// the same way. Absent for a key the guide does not ask for (sizes,
-    /// network, checkout, sleep), which only the settings form shows, and
-    /// from a daemon predating the guide. Additive and optional.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step: Option<SetupStep>,
-}
-
-/// PRD #2662 M5c: one step of the **Set up Substrate…** guide, as the daemon
-/// serves it. `order` counts from 1 in the order the guide shows the steps;
-/// `title` is the word both clients show for it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetupStep {
-    pub order: u32,
-    pub title: String,
-}
-
-/// PRD #2662 M5c: one step of the guide with the sentence that introduces it,
-/// as [`SubstrateSettingsView::steps`] lists them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetupStepInfo {
-    pub order: u32,
-    pub title: String,
-    /// What the step asks, in one sentence.
-    pub intro: String,
-}
-
-/// The guide's steps, in order: each one's title and what it asks. The last
-/// one asks for no setting: it runs the connection check.
-pub const SETUP_STEPS: &[(&str, &str)] = &[
-    (
-        "Cluster",
-        "Which kubeconfig and context on the deck's machine reach the cluster that runs Substrate.",
-    ),
-    (
-        "Addresses",
-        "Where the deck's daemon reaches Substrate's control API and router; the deck proposes what it finds in the cluster.",
-    ),
-    (
-        "Atespace",
-        "The atespace that holds this deck's agents; the default is named from the deck.",
-    ),
-    (
-        "Image",
-        "The container image an agent runs in, pinned by digest (name@sha256:…).",
-    ),
-    (
-        "Credentials",
-        "The Kubernetes Secrets that hold the agents' model and git keys, and how Claude Code signs in. Each Secret is optional; an agent whose key is not named here cannot reach its provider.",
-    ),
-    (
-        "Where agents run",
-        "Where does New agent start this deck's agents by default?",
-    ),
-    (
-        "Test connection",
-        "Check the connection from the deck's machine. Finish once the check passes, or save without testing.",
-    ),
-];
-
-/// The guide step that asks for `key`, or `None` for a key it does not ask
-/// for.
-pub fn step_of(key: &str) -> Option<SetupStep> {
-    let order = match key {
-        "kubeconfig" | "context" | "token_file" => 1,
-        "control_api" | "router" => 2,
-        "atespace" => 3,
-        "image" => 4,
-        "anthropic_key_secret"
-        | "claude_sign_in"
-        | "claude_token_secret"
-        | "openai_key_secret"
-        | "git_token_secret"
-        | "git_hosts" => 5,
-        "default_runs_in" => 6,
-        _ => return None,
-    };
-    Some(step(order))
-}
-
-fn step(order: u32) -> SetupStep {
-    let (title, _) = SETUP_STEPS[(order - 1) as usize];
-    SetupStep {
-        order,
-        title: title.to_string(),
-    }
-}
-
-/// [`SETUP_STEPS`] as the view lists them.
-pub fn setup_steps() -> Vec<SetupStepInfo> {
-    SETUP_STEPS
-        .iter()
-        .zip(1u32..)
-        .map(|((title, intro), order)| SetupStepInfo {
-            order,
-            title: (*title).to_string(),
-            intro: (*intro).to_string(),
-        })
-        .collect()
 }
 
 /// The settings as the daemon answers them to a client.
@@ -1091,11 +1015,6 @@ pub struct SubstrateSettingsView {
     /// could not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
-    /// PRD #2662 M5c: the steps of the **Set up Substrate…** guide, in
-    /// order ([`SETUP_STEPS`]). Empty from a daemon predating the guide.
-    /// Additive and optional.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<SetupStepInfo>,
 }
 
 impl SubstrateSettingsView {
@@ -1179,7 +1098,6 @@ pub fn view(
                 source,
                 required: REQUIRED.contains(key),
                 description: describe(key).to_string(),
-                step: step_of(key),
             }
         })
         .collect();
@@ -1187,7 +1105,6 @@ pub fn view(
         file: file.display().to_string(),
         entries,
         problems,
-        steps: setup_steps(),
     }
 }
 
@@ -1456,26 +1373,6 @@ fn edit_at_with(
     make: impl FnOnce(&str) -> Result<SubstrateSettingEdit, String>,
     check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
-    edit_many_at_with(path, |text| make(text).map(|edit| vec![edit]), check)
-}
-
-/// PRD #2662 M5c fix round 6: [`edit_at_checked`] for several `edits`,
-/// applied in order and written in one go, or none of them: the guides save
-/// a kubeconfig and its context as one choice.
-pub fn edit_many_at_checked(
-    path: &Path,
-    edits: &[SubstrateSettingEdit],
-    check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
-) -> Result<SubstrateSettings, String> {
-    edit_many_at_with(path, |_| Ok(edits.to_vec()), check)
-}
-
-/// [`edit_at_with`] for the edits `make` answers, applied in order.
-fn edit_many_at_with(
-    path: &Path,
-    make: impl FnOnce(&str) -> Result<Vec<SubstrateSettingEdit>, String>,
-    check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
-) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("{} could not be created: {e}", parent.display()))?;
@@ -1493,16 +1390,13 @@ fn edit_many_at_with(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let mut updated = text.clone();
-    for edit in make(&text)? {
-        updated = apply_edit(&updated, &edit).map_err(|refusal| match refusal {
-            EditRefusal::Value(why) => why,
-            EditRefusal::File(why) => format!(
-                "{} was not saved: {why}; fix it by hand first",
-                path.display()
-            ),
-        })?;
-    }
+    let updated = apply_edit(&text, &make(&text)?).map_err(|refusal| match refusal {
+        EditRefusal::Value(why) => why,
+        EditRefusal::File(why) => format!(
+            "{} was not saved: {why}; fix it by hand first",
+            path.display()
+        ),
+    })?;
     let settings = parse(&updated)?;
     check(&parse(&text).unwrap_or_default(), &settings)?;
     crate::config::write_config_atomically(path, updated.as_bytes())
@@ -1713,7 +1607,7 @@ mod credential_settings_tests {
         );
     }
 
-    /// Scenario: Write a fabricated token by hand into each credential setting of `substrate.toml`, as it is, with a line break after it, with a direction character in it and with spaces around it, then load the file. The token appears nowhere the deck answers with: not in the settings view clients read (as data or as JSON), not in the problems, the connection check's Settings line, the setup state New agent reads or a start's refusal. The view shows a fixed placeholder, the problems and the refusal name the key and why its value is not valid, and the setup state names only the key.
+    /// Scenario: Write a fabricated token by hand into each credential setting of `substrate.toml`, as it is, with a line break after it, with a direction character in it and with spaces around it, then load the file. The token appears nowhere the deck answers with: not in the settings view clients read (as data or as JSON), not in the problems, the connection check's Settings line or a start's refusal. The view shows a fixed placeholder, and the problems and the refusal name the key and why its value is not valid.
     #[spec("substrate/creds/009")]
     #[test]
     fn creds_009_a_token_saved_by_hand_in_a_credential_setting_is_never_repeated() {
@@ -1735,14 +1629,12 @@ mod credential_settings_tests {
                 let json = serde_json::to_string(&shown).expect("the view serializes");
                 let check = serde_json::to_string(&super::super::check::settings_piece(&settings))
                     .expect("the piece serializes");
-                let setup = format!("{:?}", super::super::placement::setup_state(&settings));
                 let refusal = super::super::launch::settings_refusal(&settings)
                     .expect("an invalid credential setting refuses a start");
                 for (path, said) in [
                     ("view", &json),
                     ("problems", &settings.problems().join("\n")),
                     ("check", &check),
-                    ("setup state", &setup),
                     ("start refusal", &refusal),
                 ] {
                     assert!(
@@ -1761,7 +1653,6 @@ mod credential_settings_tests {
                     refusal.contains(&settings.problems()[0]),
                     "{key}: {refusal}"
                 );
-                assert!(setup.contains(key), "{key}: setup names the key: {setup}");
                 assert_eq!(
                     settings.get(key),
                     None,
@@ -1791,8 +1682,8 @@ mod credential_settings_tests {
     }
 
     /// Everything the deck answers with about `settings`: the view (as JSON),
-    /// the problems, the check's Settings piece, the setup state and a
-    /// start's refusal, each with the name of the path it came from.
+    /// the problems, the check's Settings piece and a start's
+    /// refusal, each with the name of the path it came from.
     fn every_outward_path(settings: &SubstrateSettings) -> Vec<(&'static str, String)> {
         let shown = view(settings, Path::new("/s.toml"), "deck0", Vec::new());
         vec![
@@ -1802,10 +1693,6 @@ mod credential_settings_tests {
                 "check",
                 serde_json::to_string(&super::super::check::settings_piece(settings))
                     .expect("serializes"),
-            ),
-            (
-                "setup state",
-                format!("{:?}", super::super::placement::setup_state(settings)),
             ),
             (
                 "start refusal",
@@ -2177,7 +2064,7 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check, the setup state or a start's refusal; a value the setting accepts (a context may be any name) is kept and shown as stored, and a context the kubeconfig saved with it does not offer is refused by the Cluster save without being repeated.
+    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check or a start's refusal; a value the setting accepts (a context may be any name) is kept and shown as stored, and a context the kubeconfig saved with it does not offer is refused by the Cluster save without being repeated.
     #[spec("substrate/creds/015")]
     #[test]
     fn creds_015_a_value_the_token_check_misses_is_still_never_repeated_when_refused() {
@@ -2235,47 +2122,6 @@ mod credential_settings_tests {
         ] {
             assert!(refused_keys.contains(&key), "{key} refuses the probes");
         }
-        // MD1 fix round 4 (R4-1): a context any name may be is still refused
-        // when the kubeconfig saved with it does not offer it, by
-        // `context_offered_by` and the daemon's `SetSubstrateCluster`, and
-        // neither repeats it.
-        let dir = tempfile::tempdir().unwrap();
-        let kubeconfig = dir.path().join("kubeconfig");
-        std::fs::write(
-            &kubeconfig,
-            "contexts:\n- name: dev\n  context: {cluster: c}\ncurrent-context: dev\n",
-        )
-        .unwrap();
-        let found = super::super::discovery::kube_contexts(std::slice::from_ref(&kubeconfig));
-        let settings_path = dir.path().join("substrate.toml");
-        let env = super::super::check::CheckEnv {
-            home: Some(dir.path().to_path_buf()),
-            kubeconfig_env: None,
-            cluster: None,
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        for probe in &probes {
-            let said = super::super::discovery::context_offered_by(probe, &found).unwrap_err();
-            let cluster = runtime
-                .block_on(super::super::discovery::cluster_pair_in_effect(
-                    Some(kubeconfig.display().to_string()),
-                    probe.clone(),
-                    settings_path.clone(),
-                    &env,
-                ))
-                .unwrap_err();
-            for said in [said, cluster] {
-                assert!(
-                    !said.contains(probe.as_str())
-                        && !said.contains("FAKEtoken")
-                        && !said.contains("QkFTRTY0"),
-                    "context = {probe:?}: the Cluster save repeats it: {said}"
-                );
-            }
-        }
     }
 
     /// Scenario: Check values against the token check: a whole token of each known kind at the minimum length `CREDENTIAL_TOKENS` sets for it (no longer than a real one), alone or as one `/`-separated part of a longer value, is taken for a token; the same one character shorter, one that only starts a longer part, a bare `sk-` name and a long random string are not.
@@ -2318,7 +2164,7 @@ mod credential_settings_tests {
     #[spec("substrate/creds/017")]
     #[test]
     fn creds_017_a_kubeconfig_context_named_like_a_token_is_never_shown_or_used() {
-        use super::super::{check, cli, discovery};
+        use super::super::{check, cli};
         let token = format!("ghp_{}", "FAKEtoken0".repeat(4).get(..36).unwrap());
         let missing = format!("glpat-{}", "FAKEtoken0".repeat(2).get(..20).unwrap());
         assert!(looks_like_credential(&token) && looks_like_credential(&missing));
@@ -2341,33 +2187,6 @@ mod credential_settings_tests {
         };
         write(&missing);
 
-        // The daemon's `ListKubeContexts` reply: only `dev`, and a count.
-        let found = discovery::kube_contexts(std::slice::from_ref(&kubeconfig));
-        assert_eq!(found.contexts, ["dev"]);
-        assert_eq!(found.current, None);
-        assert_eq!(found.withheld, 3);
-        never(
-            "ListKubeContexts reply",
-            &serde_json::to_string(&found).unwrap(),
-        );
-
-        // The offer every client's guide reads, from that reply and from an
-        // older daemon's reply that carries every name.
-        let offer = found.offer();
-        assert_eq!(offer.contexts, ["dev"]);
-        assert_eq!(offer.current, None);
-        assert_eq!(offer.not_offered, [discovery::contexts_not_offered(3)]);
-        never("guide's offer", &format!("{offer:?}"));
-        let raw = discovery::KubeContexts {
-            files: found.files.clone(),
-            contexts: vec!["dev".into(), token.clone(), format!("{token}\n")],
-            current: Some(missing.clone()),
-            problems: vec![],
-            withheld: 0,
-        };
-        assert_eq!(raw.offer(), offer);
-
-        // A refused context save lists only what it offers.
         let env = super::super::check::CheckEnv {
             home: Some(dir.path().to_path_buf()),
             kubeconfig_env: None,
@@ -2377,23 +2196,6 @@ mod credential_settings_tests {
             .enable_all()
             .build()
             .unwrap();
-        for found in [&found, &raw] {
-            let refused = discovery::context_offered_by("other", found).unwrap_err();
-            assert!(refused.contains("(it offers dev)"), "{refused}");
-            never("refused context save", &refused);
-        }
-        for context in ["other", token.as_str()] {
-            let refused = runtime
-                .block_on(discovery::cluster_pair_in_effect(
-                    Some(kubeconfig.display().to_string()),
-                    context.to_string(),
-                    dir.path().join("substrate.toml"),
-                    &env,
-                ))
-                .unwrap_err();
-            never("daemon's refused cluster save", &refused);
-        }
-
         // The connection check's Kubeconfig piece, through its current-context:
         // one that no context has, then one that names the token.
         let mut settings = SubstrateSettings::default();
@@ -2676,58 +2478,5 @@ mod identifier_tests {
             "{:?}",
             settings.problems()
         );
-    }
-
-    /// PRD #2662 M5c fix round 6: two edits are written together, or neither
-    /// is when the check refuses them.
-    #[test]
-    fn edits_saved_together_are_written_together_or_not_at_all() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("substrate.toml");
-        std::fs::write(&path, "context = \"old\"\n").unwrap();
-        let pair = [
-            SubstrateSettingEdit {
-                key: "kubeconfig".into(),
-                value: "/k/B".into(),
-            },
-            SubstrateSettingEdit {
-                key: "context".into(),
-                value: "b1".into(),
-            },
-        ];
-        let refused = edit_many_at_checked(&path, &pair, |_, _| Err("no".into()));
-        assert_eq!(refused.unwrap_err(), "no");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "context = \"old\"\n"
-        );
-        let saved = edit_many_at_checked(&path, &pair, |before, after| {
-            assert_eq!(before.get("context"), Some("old"));
-            assert_eq!(
-                (after.get("kubeconfig"), after.get("context")),
-                (Some("/k/B"), Some("b1"))
-            );
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(saved.get("context"), Some("b1"));
-        let read = load_from(&path).unwrap();
-        assert_eq!(
-            (read.get("kubeconfig"), read.get("context")),
-            (Some("/k/B"), Some("b1"))
-        );
-        // A refused value refuses the pair: nothing of it is written.
-        let bad = [
-            SubstrateSettingEdit {
-                key: "kubeconfig".into(),
-                value: "/k/C".into(),
-            },
-            SubstrateSettingEdit {
-                key: "context".into(),
-                value: " c1 ".into(),
-            },
-        ];
-        assert!(edit_many_at_checked(&path, &bad, |_, _| Ok(())).is_err());
-        assert_eq!(load_from(&path).unwrap().get("kubeconfig"), Some("/k/B"));
     }
 }

@@ -56,7 +56,7 @@ fn submit_start(deck: &TuiDeck, command: &str) {
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_new_agent_form();
+    deck.wait_for_string("┌ New Agent");
     deck.send_keys(b"\t");
     deck.send_keys(b"notice-fixture");
     deck.send_keys(b"\t");
@@ -337,7 +337,7 @@ fn antigravity_notice_011_empty_authoring_command_counts_the_resolved_default() 
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_new_agent_form();
+    deck.wait_for_string("┌ New Agent");
     deck.send_keys(b"\x1b[C");
     deck.wait_for_string("schedule mode");
     deck.send_keys(b"\t\t");

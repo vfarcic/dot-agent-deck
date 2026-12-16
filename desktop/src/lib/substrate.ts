@@ -18,22 +18,6 @@
 /** Where the value a deck uses for a setting came from. */
 export type SubstrateSource = "set" | "default" | "unset" | "installed";
 
-/**
- * PRD #2662 M5c — the step of the **Set up Substrate…** guide that asks for a
- * setting, as the daemon numbers and names it (`SETUP_STEPS` in
- * `src/substrate/settings.rs`), so both clients group and order the guide the
- * same way.
- */
-export interface SubstrateSetupStep {
-  order: number;
-  title: string;
-}
-
-/** PRD #2662 M5c — one step of the guide with the sentence that introduces it. */
-export interface SubstrateSetupStepInfo extends SubstrateSetupStep {
-  intro: string;
-}
-
 export interface SubstrateEntry {
   key: string;
   /** The value in effect; absent when neither stored nor known before connecting. */
@@ -41,8 +25,6 @@ export interface SubstrateEntry {
   source: SubstrateSource;
   required: boolean;
   description: string;
-  /** PRD #2662 M5c — the guide step that asks for it; absent for a key the guide does not ask for, and from an older daemon. */
-  step?: SubstrateSetupStep;
 }
 
 export interface SubstrateSettingsView {
@@ -51,27 +33,6 @@ export interface SubstrateSettingsView {
   entries: SubstrateEntry[];
   /** Stored values the daemon refuses, as `key: reason`. */
   problems: string[];
-  /** PRD #2662 M5c — the guide's steps in order; empty from a daemon predating the guide. */
-  steps?: SubstrateSetupStepInfo[];
-}
-
-/** PRD #2662 M5c — the contexts of a kubeconfig on the deck's machine, for the guide's Cluster step. */
-export interface SubstrateKubeContexts {
-  /** The files read, in `KUBECONFIG`'s merge order. */
-  files: string[];
-  contexts: string[];
-  /** The merged `current-context`, when one is set. */
-  current?: string;
-  /** Why a file could not be read, one sentence each. */
-  problems: string[];
-}
-
-/** PRD #2662 M5c — what the cluster exposes for the guide's Addresses step; each address is a proposal. */
-export interface SubstrateDiscovery {
-  controlApi?: string;
-  router?: string;
-  /** What the person should know about the proposal, one sentence each. */
-  notes: string[];
 }
 
 export type SubstratePieceState = "pass" | "fail" | "skipped" | "info";
@@ -110,28 +71,6 @@ export interface SubstrateApi {
   settings(deckId: string): Promise<SubstrateReply<SubstrateSettingsView>>;
   set(deckId: string, key: string, value: string): Promise<SubstrateSetReply>;
   test(deckId: string): Promise<SubstrateReply<SubstrateReport>>;
-  /**
-   * PRD #2662 M5c — the contexts of the kubeconfig the guide's Cluster step
-   * leaves in effect on the deck's machine: `kubeconfig` is the field as
-   * typed, an empty one the setting cleared, so the daemon's own lookup (fix
-   * round 6); absent, the saved setting, else that lookup. `unsupported` from
-   * a daemon that cannot look them up: the guide then asks for a typed
-   * context. Optional: a runtime without it proposes nothing.
-   */
-  kubeContexts?(deckId: string, kubeconfig?: string): Promise<SubstrateReply<SubstrateKubeContexts>>;
-  /**
-   * PRD #2662 M5c fix round 6 — save the Cluster step's kubeconfig (absent:
-   * keep the saved one) and context as one choice. The deck refuses a context
-   * the kubeconfig does not offer when it can read the kubeconfig, and saves
-   * neither then. With no context (fix round 7, A7-1), the deck's stored
-   * values decide it: the saved context goes with the kubeconfig only when
-   * that is the saved kubeconfig, which the guide cannot tell from the
-   * escaped and shortened text it shows. Optional: without
-   * it the guide saves the two one at a time.
-   */
-  setCluster?(deckId: string, kubeconfig: string | undefined, context: string | undefined): Promise<SubstrateSetReply>;
-  /** PRD #2662 M5c — the cluster's control API and router addresses, as proposals; `unsupported` as `kubeContexts`. */
-  discover?(deckId: string): Promise<SubstrateReply<SubstrateDiscovery>>;
 }
 
 /** The decks the panel can choose from: the ones the app is showing. */
@@ -159,24 +98,16 @@ const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** A guide step from the wire, or `undefined` when it is not one. */
-function stepOf(value: unknown): SubstrateSetupStep | undefined {
-  if (!isRecord(value) || typeof value.order !== "number" || !Number.isInteger(value.order) || value.order < 1) return undefined;
-  return { order: value.order, title: str(value.title) };
-}
-
 function entryOf(value: unknown): SubstrateEntry | undefined {
   if (!isRecord(value) || typeof value.key !== "string") return undefined;
   const source = SOURCES.find((s) => s === value.source);
   if (!source) return undefined;
-  const step = stepOf(value.step);
   return {
     key: value.key,
     value: typeof value.value === "string" ? value.value : undefined,
     source,
     required: value.required === true,
     description: str(value.description),
-    ...(step ? { step } : {}),
   };
 }
 
@@ -187,34 +118,7 @@ export function normalizeSettingsView(value: unknown): SubstrateSettingsView {
   if (!isRecord(value) || !Array.isArray(value.entries)) throw new Error("the deck answered no Substrate settings");
   const entries = value.entries.map(entryOf).filter((e): e is SubstrateEntry => e !== undefined);
   const problems = strings(value.problems);
-  const steps = (Array.isArray(value.steps) ? value.steps : [])
-    .map((step): SubstrateSetupStepInfo | undefined => {
-      const shown = stepOf(step);
-      return shown && isRecord(step) ? { ...shown, intro: str(step.intro) } : undefined;
-    })
-    .filter((step): step is SubstrateSetupStepInfo => step !== undefined);
-  return { file: str(value.file), entries, problems, ...(steps.length > 0 ? { steps } : {}) };
-}
-
-/** PRD #2662 M5c — a kubeconfig's contexts from the wire, or a throw. */
-export function normalizeKubeContexts(value: unknown): SubstrateKubeContexts {
-  if (!isRecord(value) || !Array.isArray(value.contexts)) throw new Error("the deck answered no kubeconfig contexts");
-  return {
-    files: strings(value.files),
-    contexts: strings(value.contexts),
-    ...(typeof value.current === "string" ? { current: value.current } : {}),
-    problems: strings(value.problems),
-  };
-}
-
-/** PRD #2662 M5c — the cluster's addresses from the wire (the daemon's `control_api`), or a throw. */
-export function normalizeDiscovery(value: unknown): SubstrateDiscovery {
-  if (!isRecord(value)) throw new Error("the deck answered no Substrate addresses");
-  return {
-    ...(typeof value.control_api === "string" ? { controlApi: value.control_api } : {}),
-    ...(typeof value.router === "string" ? { router: value.router } : {}),
-    notes: strings(value.notes),
-  };
+  return { file: str(value.file), entries, problems };
 }
 
 function pieceOf(value: unknown): SubstratePiece | undefined {
@@ -260,20 +164,11 @@ type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 /** The live API, over the Tauri commands. */
 export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {
   return {
-    async kubeContexts(deckId, kubeconfig) {
-      return normalizeReply(await (await invoke())<unknown>("substrate_kube_contexts", { deckId, kubeconfig: kubeconfig ?? null }), normalizeKubeContexts);
-    },
-    async discover(deckId) {
-      return normalizeReply(await (await invoke())<unknown>("substrate_discover", { deckId }), normalizeDiscovery);
-    },
     async settings(deckId) {
       return normalizeReply(await (await invoke())<unknown>("substrate_settings", { deckId }), normalizeSettingsView);
     },
     async set(deckId, key, value) {
       return normalizeSetReply(await (await invoke())<unknown>("substrate_set", { deckId, key, value }));
-    },
-    async setCluster(deckId, kubeconfig, context) {
-      return normalizeSetReply(await (await invoke())<unknown>("substrate_set_cluster", { deckId, kubeconfig: kubeconfig ?? null, context: context ?? null }));
     },
     async test(deckId) {
       return normalizeReply(await (await invoke())<unknown>("substrate_test", { deckId }), normalizeReport);
@@ -313,43 +208,6 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
 ];
 
 const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "default_runs_in", "claude_sign_in"]);
-
-/**
- * PRD #2662 M5c — the guide's steps as the daemon serves them
- * (`SETUP_STEPS` and `step_of` in `src/substrate/settings.rs`), for the
- * preview and the tests. The last asks for no setting: it runs the check.
- */
-const FIXTURE_SETUP_STEPS: readonly SubstrateSetupStepInfo[] = [
-  { order: 1, title: "Cluster", intro: "Which kubeconfig and context on the deck's machine reach the cluster that runs Substrate." },
-  { order: 2, title: "Addresses", intro: "Where the deck's daemon reaches Substrate's control API and router; the deck proposes what it finds in the cluster." },
-  { order: 3, title: "Atespace", intro: "The atespace that holds this deck's agents; the default is named from the deck." },
-  { order: 4, title: "Image", intro: "The container image an agent runs in, pinned by digest (name@sha256:…)." },
-  { order: 5, title: "Credentials", intro: "The Kubernetes Secrets that hold the agents' model and git keys, and how Claude Code signs in. Each Secret is optional; an agent whose key is not named here cannot reach its provider." },
-  { order: 6, title: "Where agents run", intro: "Where does New agent start this deck's agents by default?" },
-  { order: 7, title: "Test connection", intro: "Check the connection from the deck's machine. Finish once the check passes, or save without testing." },
-];
-
-/** The daemon's `step_of`: the guide step that asks for `key`. */
-function fixtureStepOf(key: string): SubstrateSetupStep | undefined {
-  const order = ({
-    kubeconfig: 1, context: 1, token_file: 1,
-    control_api: 2, router: 2,
-    atespace: 3,
-    image: 4,
-    anthropic_key_secret: 5, claude_sign_in: 5, claude_token_secret: 5, openai_key_secret: 5, git_token_secret: 5, git_hosts: 5,
-    default_runs_in: 6,
-  } as Record<string, number | undefined>)[key];
-  const step = order === undefined ? undefined : FIXTURE_SETUP_STEPS[order - 1];
-  return step && { order: step.order, title: step.title };
-}
-
-/** The contexts the preview's kubeconfig names, and the addresses its cluster exposes. */
-const FIXTURE_KUBE_CONTEXTS: SubstrateKubeContexts = { files: ["/home/dev/.kube/config"], contexts: ["substrate", "kind-dev"], current: "substrate", problems: [] };
-const FIXTURE_DISCOVERY: SubstrateDiscovery = {
-  controlApi: "substrate.example.test:443",
-  router: "router.example.test:443",
-  notes: ["Found both as LoadBalancer Services in ate-system."],
-};
 
 /** The keys that name a Secret as namespace/secret/key. */
 const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
@@ -624,13 +482,10 @@ export function fixtureSubstrateApi(
     problems: [],
     entries: FIXTURE_KEYS.map(([key, required, fallback, description]): SubstrateEntry => {
       const value = of(deckId).get(key);
-      const step = fixtureStepOf(key);
-      const stepped = step ? { step } : {};
-      if (value !== undefined) return { key, value, source: "set", required, description, ...stepped };
-      if (DEFAULTED.has(key)) return { key, value: fallback, source: "default", required, description, ...stepped };
-      return { key, source: "unset", required, description, ...stepped };
+      if (value !== undefined) return { key, value, source: "set", required, description };
+      if (DEFAULTED.has(key)) return { key, value: fallback, source: "default", required, description };
+      return { key, source: "unset", required, description };
     }),
-    steps: FIXTURE_SETUP_STEPS.map((step) => ({ ...step })),
   });
   const older = (deckId: string) => (typeof options.older === "boolean" ? options.older : options.older?.has(deckId) ?? false);
   let unconfirmedOnce = false;
@@ -663,49 +518,6 @@ export function fixtureSubstrateApi(
         return { state: "unconfirmed", message: fixtureUnconfirmed(key) };
       }
       return { state: "answered", answer: view(deckId) };
-    },
-    async setCluster(deckId, kubeconfig, typedContext) {
-      if (older(deckId)) return { state: "unsupported", message: OLDER };
-      // No context (fix round 7, A7-1): the saved one goes with the saved
-      // kubeconfig, judged on the stored values, as the bridge does; an empty
-      // kubeconfig is the saved one when none is saved (R7-1).
-      const savedKubeconfig = of(deckId).get("kubeconfig");
-      const unchanged = kubeconfig === undefined || (savedKubeconfig === undefined ? /^ *$/.test(kubeconfig) : kubeconfig === savedKubeconfig);
-      const context = typedContext ?? (unchanged ? of(deckId).get("context") ?? "" : "");
-      // As the daemon does (fix round 6): the pair is judged before either is
-      // saved, each value as a save of it alone would be, and then a context
-      // the kubeconfig the pair leaves in effect does not offer is refused,
-      // unless that kubeconfig could not be read at all.
-      for (const [key, value] of [["kubeconfig", kubeconfig], ["context", context]] as const) {
-        if (value !== undefined && value.trim() !== "" && value.trim() !== value) throw new Error(FIXTURE_SPACES);
-        if (value !== undefined && FIXTURE_HIDDEN.test(value)) throw new Error(`${key}: it contains a control character or a line break`);
-      }
-      if (context.trim() !== "" && this.kubeContexts) {
-        const listed = await this.kubeContexts(deckId, kubeconfig);
-        // A kubeconfig none of whose files could be read lists nothing to judge against.
-        const unread = listed.state === "answered" && listed.answer.contexts.length === 0 && listed.answer.problems.length > 0;
-        if (listed.state === "answered" && !unread && !listed.answer.contexts.includes(context)) {
-          throw new Error(`the context is not one ${listed.answer.files.join(", ")} offers (it offers ${listed.answer.contexts.join(", ")}). Choose one of its contexts, or leave the context empty for its current-context.`);
-        }
-      }
-      if (kubeconfig !== undefined) {
-        const reply = await this.set(deckId, "kubeconfig", kubeconfig);
-        if (reply.state !== "answered") return reply;
-      }
-      return this.set(deckId, "context", context);
-    },
-    async kubeContexts(deckId, kubeconfig) {
-      if (older(deckId)) return { state: "unsupported", message: OLDER };
-      // The kubeconfig the step leaves in effect, as the daemon reads it (fix
-      // round 6): the fixture's own file lists its contexts; any other path
-      // is a file the fixture machine does not have.
-      const path = kubeconfig ?? of(deckId).get("kubeconfig") ?? "";
-      if (path.trim() === "" || path === FIXTURE_KUBE_CONTEXTS.files[0]) return { state: "answered", answer: structuredClone(FIXTURE_KUBE_CONTEXTS) };
-      return { state: "answered", answer: { files: [path], contexts: [], problems: [`${path} could not be read: No such file or directory (os error 2)`] } };
-    },
-    async discover(deckId) {
-      if (older(deckId)) return { state: "unsupported", message: OLDER };
-      return { state: "answered", answer: structuredClone(FIXTURE_DISCOVERY) };
     },
     async test(deckId) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };

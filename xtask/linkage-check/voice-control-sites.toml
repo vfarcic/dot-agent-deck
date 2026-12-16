@@ -643,7 +643,7 @@ reason = "New agent: picks where the agent runs (PRD #2662); voice picks it with
 file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onClick"
 code = "() => chooseRunIn(choice.id)"
-reason = "New agent: the Run in row while Substrate, asked for by the Set up Substrate guide's Finish, is not yet confirmed (PRD #2662 e2efix review round 1); Substrate checks again and Local starts on this machine, and voice picks them with `run_new_agent_in_substrate` and `run_new_agent_locally`."
+reason = "New agent: the Run in row while Substrate, asked for, is not confirmed (PRD #2662); Substrate checks again and Local starts on this machine, and voice picks them with `run_new_agent_in_substrate` and `run_new_agent_locally`."
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
@@ -788,56 +788,6 @@ file = "desktop/src/components/SettingsSheet.tsx"
 handler = "onClick"
 code = "() => setActiveId(section.id)"
 reason = "Settings section tab (Appearance, Voice, GitHub…): in-sheet navigation once `open_settings` has opened it; no row selects a section."
-
-# --- desktop/src/components/SubstrateSetupGuide.tsx ---
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onMouseDown"
-code = "(event) => { event.stopPropagation(); leave(); }"
-reason = "A press on the Set up Substrate guide's scrim leaves the guide (what Next saved stays saved): a dismissal. Voice's close leaves it the same way, through the overlay stack."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onChange"
-code = "(event) => edit(entry.key, event.target.value)"
-reason = "A keystroke into one of the Set up Substrate guide's setting fields: a field edit inside a form, not a capability. The values are kept off voice by `editSubstrateSetting`'s no_voice reason (addresses, paths and image references are mangled by transcription)."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onClick"
-code = "() => edit(\"context\", name)"
-reason = "One of the kubeconfig's contexts listed on the guide's Cluster step: it fills the context field, as typing the name would, and saves nothing until Next. A field edit inside a form, kept off voice with the other Substrate values by `editSubstrateSetting`'s no_voice reason."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onClick"
-code = "leave"
-reason = "The guide's Leave: closes it, keeping what Next already saved. A dismissal; voice's close does the same through the overlay stack."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onClick"
-code = "back"
-reason = "The guide's Back: shows the previous step and saves nothing. Moving between one form's steps is navigation inside a form whose fields are typed (kept off voice by `editSubstrateSetting`'s no_voice reason), not a capability of its own."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onClick"
-code = "() => void next()"
-reason = "The guide's Next: saves the values typed into the step's fields and moves on. What it saves is the typed free text `editSubstrateSetting`'s no_voice reason keeps off voice; the steps with spoken choices (Where agents run, Test connection) are voice rows of their own."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onClick"
-code = '() => onClose("saved")'
-reason = "The guide's Save without testing, on its last step, which has no fields: each earlier step's values were saved by the Next that reached the next step, so this closes the guide. A dismissal; voice's close leaves it the same way."
-
-[[site]]
-file = "desktop/src/components/SubstrateSetupGuide.tsx"
-handler = "onClick"
-code = '() => onClose("finished")'
-reason = "The guide's Finish, on its last step, enabled once a check passed: each earlier step's values were saved by its Next, so it closes the guide, and from New agent also chooses Run in: Substrate for the form. Voice reaches both halves: close leaves the guide, and run_new_agent_in_substrate chooses Substrate in the form."
 
 # --- desktop/src/components/SubstratePanel.tsx ---
 

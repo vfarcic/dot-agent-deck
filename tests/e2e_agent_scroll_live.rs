@@ -263,7 +263,7 @@ fn launch_from_dialog(
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_new_agent_form();
+    deck.wait_for_string("┌ New Agent");
     deck.send_keys(b"\t");
     deck.send_keys(name.as_bytes());
     deck.send_keys(b"\t");

@@ -8,7 +8,7 @@ import { fixtureSubstrateApi } from "../lib/substrate";
 import { APPROVE_AND_START, approveShownReview, shownReviewToken, CHANGED_SINCE_APPROVAL, NO_REVIEW_OPEN, NOT_APPROVED_BEFORE, REVIEW_FIRST, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import { VOICE_ACTIONS, type NewAgentVoiceChannel } from "../lib/voiceActions";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
-import { NewAgentDialog, RUN_IN_NOT_OFFERED, START_GUIDE_OPEN, START_OPTIONS_PENDING, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
+import { NewAgentDialog, RUN_IN_NOT_OFFERED, START_OPTIONS_PENDING, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
 
 const LOCAL = "deck-000000000000aaaa";
 const REMOTE = "deck-000000000000bbbb";
@@ -2663,51 +2663,6 @@ describe("approve_project_commands — the voice row (PRD #1885)", () => {
 describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
   const substrate = () => vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), substrate: true }));
 
-  /// Scenario: Open New agent on an unconfigured deck, choose Set up Substrate, and complete each guide step. Each step is saved immediately, a successful synthetic connection check enables Finish, and the form returns with Substrate selected as this deck's default without starting an agent.
-  it("substrate/setup/002: opens Set up Substrate from an unconfigured deck", async () => {
-    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
-    const options = vi.fn(async () => {
-      const shown = await api.settings(LOCAL);
-      const complete = shown.state === "answered" && ["control_api", "router", "image"].every((key) => shown.answer.entries.some((e) => e.key === key && e.source === "set"));
-      return complete
-        ? { ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" as const }
-        : { ...structuredClone(DECK_OPTIONS), substrateSetup: { state: "not-set-up" } };
-    });
-    const runtime = { ...fakeRuntime({ newAgentOptions: options }), substrate: api };
-    renderDialog(runtime);
-    await reachForm();
-    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
-    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
-    const next = async (values: [string, string][]) => {
-      for (const [key, value] of values) fireEvent.change(await screen.findByRole("textbox", { name: key }), { target: { value } });
-      fireEvent.click(screen.getByRole("button", { name: "Next" }));
-      await waitFor(async () => {
-        const shown = await api.settings(LOCAL);
-        expect(shown.state).toBe("answered");
-        if (shown.state === "answered") for (const [key, value] of values) expect(shown.answer.entries.find((e) => e.key === key)?.value, `${key} is saved before Finish`).toBe(value);
-      });
-    };
-    await next([["kubeconfig", "/home/dev/.kube/setup-fixture"], ["context", "setup-fixture"]]);
-    expect(await screen.findByText("Addresses", { exact: true })).toBeVisible();
-    await next([["control_api", "api.example.test:443"], ["router", "router.example.test:443"]]);
-    expect(await screen.findByText("Atespace", { exact: true })).toBeVisible();
-    await next([["atespace", "dot-agent-deck-setup-fixture"]]);
-    expect(await screen.findByText("Image", { exact: true })).toBeVisible();
-    await next([["image", "registry.example.test/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]]);
-    expect(await screen.findByText("Credentials", { exact: true })).toBeVisible();
-    await next([]); // Every credential is optional; no real key enters the test.
-    fireEvent.click(await screen.findByRole("button", { name: "Substrate" }));
-    await next([]);
-    expect(await screen.findByRole("button", { name: "Finish" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save without testing" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
-    await waitFor(() => expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true"));
-    expect(screen.getByTestId("new-agent-run-in")).toHaveTextContent("(this deck's default)");
-    expect(runtime.runAction).not.toHaveBeenCalled();
-  });
-
   /// Scenario: Open New agent after this deck has chosen Substrate as its default. Substrate is already pressed and identified as this deck's default; starting without touching Run in starts there.
   it("substrate/setup/002: preselects the deck default and starts there", async () => {
     const options = { ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" as const };
@@ -2766,83 +2721,13 @@ describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
     expect(screen.queryByTestId("new-agent-substrate-roles-notice")).toBeNull();
   });
 
-  /** Scenario: Open Set up Substrate from New agent's Run in and press Leave on the first step. The guide closes, New agent is still open with Local chosen, the deck's options are read again, and nothing was saved or started. */
-  it("substrate/setup/002: leaving the guide returns to the form with nothing saved", async () => {
-    const api = fixtureSubstrateApi();
-    const set = vi.spyOn(api, "set");
-    const options = vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateSetup: { state: "not-set-up" } }));
-    const runtime = { ...fakeRuntime({ newAgentOptions: options }), substrate: api };
-    renderDialog(runtime);
-    await reachForm();
-    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
-    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
-    const calls = options.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
-    await waitFor(() => expect(screen.queryByTestId("substrate-setup")).toBeNull());
-    await waitFor(() => expect(options.mock.calls.length).toBeGreaterThan(calls));
-    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
-    expect(set).not.toHaveBeenCalled();
-    expect(runtime.runAction).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: Open Set up Substrate from New agent and say "start it" while the guide covers the form. Nothing starts and the answer says the guide is open (review finding r4927408252). */
-  it("refuses a spoken start while the Set up Substrate guide is open", async () => {
-    const api = fixtureSubstrateApi();
-    const options = vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateSetup: { state: "not-set-up" } }));
-    const runtime = { ...fakeRuntime({ newAgentOptions: options }), substrate: api };
-    const voice: NewAgentVoiceChannel = { current: undefined };
-    render(<NewAgentDialog runtime={runtime} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
-    await reachForm();
-    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
-    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
-
-    let answer: string | undefined;
-    act(() => { answer = voice.current?.startNewAgent({ deckId: "", agentId: "", from: "overview" }); });
-
-    expect(answer).toBe(START_GUIDE_OPEN);
-    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
-    expect(runtime.runAction).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: Leave the Set up Substrate guide while the deck's options, read again, have not answered. Start is disabled and a submit or a spoken start starts nothing; once the deck answers that it offers Substrate as its default, Start starts the agent there (review finding r4927408252). */
-  it("starts nothing until the deck's options are read again after the guide", async () => {
-    const api = fixtureSubstrateApi();
-    let answerAgain: ((options: NewAgentOptions) => void) | undefined;
-    const notSetUp = { ...structuredClone(DECK_OPTIONS), substrateSetup: { state: "not-set-up" as const } };
-    const options = vi.fn(async (): Promise<NewAgentOptions> => notSetUp);
-    const runtime = { ...fakeRuntime({ newAgentOptions: options }), substrate: api };
-    const voice: NewAgentVoiceChannel = { current: undefined };
-    render(<NewAgentDialog runtime={runtime} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
-    await reachForm();
-    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
-    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
-    options.mockImplementationOnce(() => new Promise((resolve) => { answerAgain = resolve; }));
-    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
-    await waitFor(() => expect(screen.queryByTestId("substrate-setup")).toBeNull());
-    await waitFor(() => expect(answerAgain).toBeDefined());
-
-    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
-    fireEvent.submit(screen.getByTestId("new-agent-form"));
-    let answer: string | undefined;
-    act(() => { answer = voice.current?.startNewAgent({ deckId: "", agentId: "", from: "overview" }); });
-    expect(answer).toBe(START_OPTIONS_PENDING);
-    expect(runtime.runAction).not.toHaveBeenCalled();
-
-    await act(async () => { answerAgain?.({ ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" }); });
-    await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
-    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
-    fireEvent.submit(screen.getByTestId("new-agent-form"));
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", runsIn: "substrate" })));
-  });
-
-  /** Scenario: a deck that offers neither Substrate nor the additive setup state shows no Run in row or setup guide, and the start carries no placement. */
+  /** Scenario: a deck that does not offer Substrate shows no Run in row, and the start carries no placement. */
   it("shows no Run in row for a deck that does not offer Substrate", async () => {
     const runtime = fakeRuntime();
     renderDialog(runtime);
     await reachForm();
     await waitFor(() => expect(runtime.newAgentOptions).toHaveBeenCalled());
     expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Set up Substrate/ })).toBeNull();
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
     expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" }));

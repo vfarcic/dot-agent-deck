@@ -12734,7 +12734,7 @@ fn ask_new_agent_options(link: Option<&crate::embedded_pane::DaemonLink>, form: 
             match client.new_agent_options().await {
                 Ok(crate::daemon_client::GatedQuery::Answered(options)) => Some((
                     client.offers_substrate(&options).await.ok()?,
-                    client.offers_substrate_setup(&options).await.ok()?,
+                    false,
                     options.substrate.as_ref().and_then(|o| o.default_runs_in),
                     client.predates_substrate().await.ok()?,
                 )),
@@ -13411,12 +13411,6 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
             // PRD #106: when the Command field is hidden (orchestration
             // selected), pressing Enter on Name submits — there's no later
             // field to advance to.
-            // PRD #2662 M5c: Enter on Set up Substrate… opens the guide for
-            // this deck; the form waits underneath and comes back after it.
-            FormField::RunIn if form.setup_chip_chosen() => {
-                substrate_view::open_guide(ui, substrate_view::GuideFrom::NewAgent);
-                return Action::Continue;
-            }
             FormField::Name | FormField::Command | FormField::RunIn => {
                 // A name a live orchestration already holds is REFUSED at
                 // submit — no SpawnPane, form stays open. Checked before
@@ -15831,29 +15825,18 @@ fn dispatch_action(
             }
         }
         Action::FormSelectRunIn(choice) => {
-            let mut open_guide = false;
             if let Some(form) = ui.new_pane_form.as_mut()
                 && form.run_in_visible()
             {
                 form.focused = FormField::RunIn;
                 let row = form.placement().row;
-                if row == RunInRow::Setup {
-                    // PRD #2662 M5c: the second chip is Set up Substrate…;
-                    // choosing it opens the guide, as Enter on it does.
-                    form.setup_chosen = choice == crate::daemon_protocol::RunsIn::Substrate;
-                    open_guide = form.setup_chosen;
-                } else if row == RunInRow::Asked
-                    && choice == crate::daemon_protocol::RunsIn::Substrate
-                {
+                if row == RunInRow::Asked && choice == crate::daemon_protocol::RunsIn::Substrate {
                     // PRD #2662 (e2efix round 3): Substrate asked for and not
                     // confirmed: choosing it again asks the deck again.
                     ask_new_agent_options(ui.substrate.link.as_ref(), form);
                 } else {
                     form.choose_runs_in(choice);
                 }
-            }
-            if open_guide {
-                substrate_view::open_guide(ui, substrate_view::GuideFrom::NewAgent);
             }
         }
         // [Submit] → spawn the pane from the form values (== Enter on the final

@@ -5,7 +5,8 @@ import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
 import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
-import { substrateGuideOpen, PLACEMENT_NOT_HEARD, placementOf, SIGN_IN_NOT_HEARD, signInOf, testInGuide, type ClaudeSignIn, type Placement } from "./substrateSetup";
+import { SIGN_IN_NOT_HEARD, signInOf, type ClaudeSignIn } from "./claudeSignIn";
+import { PLACEMENT_NOT_HEARD, placementOf, type Placement } from "./newAgentPlacement";
 import type { DeckMove } from "./deckOrder";
 
 /**
@@ -342,27 +343,15 @@ export type VoiceActionContext = {
    */
   openAddDeckWithAgent: (agent: string) => string | undefined;
   /**
-   * PRD #2662 M5c — open the **Set up Substrate…** guide: from New agent's Run
-   * in and the Substrate section, on the deck each shows; from the shell, in
-   * whichever of those is open (`openSubstrateSetupFromShell`), else on the
-   * selected deck. Answers `undefined` when it opened, or the sentence
-   * saying why not (no deck selected, or this window cannot reach the deck's
-   * Substrate settings).
-   */
-  openSubstrateSetup: () => string | undefined;
-  /**
    * PRD #2662 M5c — save where New agent starts the selected deck's agents
-   * unless the person chooses (`default_runs_in`), or choose it in the guide when one is
-   * open. Answers `undefined` when it went ahead, or why not.
+   * unless the person chooses (`default_runs_in`). Answers `undefined` when
+   * it went ahead, or why not.
    */
   setDefaultPlacement: (place: Placement) => string | undefined;
-  /** PRD #2662 M5c — the guide's Where agents run choice; answers why not when no guide is open. */
-  chooseDefaultPlacement: (place: Placement) => string | undefined;
   /**
    * PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic
-   * (`claude_sign_in`): in the open guide, its Credentials choice; with no
-   * guide open, the selected deck's setting. Answers `undefined` when it went
-   * ahead, or why not.
+   * (`claude_sign_in`), saved as the selected deck's setting. Answers
+   * `undefined` when it went ahead, or why not.
    */
   setClaudeSignIn: (method: ClaudeSignIn) => string | undefined;
   /**
@@ -1534,16 +1523,7 @@ export const VOICE_ACTIONS = {
     label: "Test the Substrate connection",
     voice: true,
     needs: ["openOverlay"],
-    run: (context: Partial<Pick<VoiceActionContext, "openOverlay" | "reportRefused">>) => {
-      /* PRD #2662 M5c — an open Set up Substrate guide runs the check
-         itself, moving to its last step where the report shows, so Settings
-         is not opened under it; it says why not while it is still reading,
-         has no such step, is saving, or is already checking (fix round 2). */
-      if (substrateGuideOpen()) {
-        const refused = testInGuide();
-        if (refused !== undefined) context.reportRefused?.(refused);
-        return;
-      }
+    run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
       requestSubstrateTest();
       if (context.openOverlay) {
         requestSettingsSection("substrate");
@@ -1573,26 +1553,10 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* PRD #2662 M5c — the Set up Substrate… guide: New agent's Run in chip and
-     the Substrate section's button, each on the deck it shows, and the
-     `open_substrate_setup` row in whichever of those is open, else on the
-     selected deck. Opening it saves
-     nothing; each step saves what the person enters there. */
-  openSubstrateSetup: {
-    label: "Set up Substrate on a deck, step by step",
-    voice: true,
-    needs: ["openSubstrateSetup"],
-    run: (context: Pick<VoiceActionContext, "openSubstrateSetup"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
-      const refused = context.openSubstrateSetup();
-      if (refused !== undefined) context.reportRefused?.(refused);
-    },
-  },
-
   /* PRD #2662 M5c — the `set_default_placement` row: where New agent starts
      the selected deck's agents unless the person chooses, saved as the deck's
      `default_runs_in` setting so the TUI and every window read the same
-     default. With the guide open it is the guide's own choice. The place is
-     the user's words (`command_text`), read as one of two places; anything
+     default. The place is the user's words (`command_text`), read as one of two places; anything
      else changes nothing. */
   setDefaultPlacement: {
     label: "Choose where New agent starts a deck's agents by default",
@@ -1605,25 +1569,9 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* PRD #2662 M5c — the guide's This machine and Substrate buttons on its
-     Where agents run step, and the `choose_default_placement` row. Each saves
-     `default_runs_in` as it is pressed. */
-  chooseDefaultPlacement: {
-    label: "Choose where agents run in the Set up Substrate guide",
-    voice: true,
-    needs: ["chooseDefaultPlacement"],
-    run: (context: Pick<VoiceActionContext, "chooseDefaultPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
-      const place = placementOf(target.commandText);
-      const refused = place === undefined ? PLACEMENT_NOT_HEARD : context.chooseDefaultPlacement(place);
-      if (refused !== undefined) context.reportRefused?.(refused);
-    },
-  },
-
-  /* PRD #2662 MD1 — the `set_claude_sign_in` row, and the guide's API key and
-     Subscription buttons on its Credentials step: how Claude Code agents in
-     Substrate sign in to Anthropic, saved as the deck's `claude_sign_in` as it
-     is pressed. With the guide open it is the guide's own choice; with none
-     open, the selected deck's setting. The method is the user's words
+  /* PRD #2662 MD1 — the `set_claude_sign_in` row: how Claude Code agents in
+     Substrate sign in to Anthropic, saved as the selected deck's
+     `claude_sign_in`. The method is the user's words
      (`command_text`), read as an API key or a subscription; anything else
      changes nothing. The Secret names stay off voice (`editSubstrateSetting`). */
   setClaudeSignIn: {
@@ -3370,7 +3318,7 @@ export type VoicePanelChannel = { current: Partial<VoicePanelContext> | undefine
  * Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "openSubstrateSetup" | "setDefaultPlacement" | "chooseDefaultPlacement" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "setDefaultPlacement" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

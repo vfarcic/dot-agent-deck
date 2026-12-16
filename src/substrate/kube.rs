@@ -378,7 +378,7 @@ pub fn parse_kubeconfigs(
     } else {
         "its current-context"
     };
-    if !super::discovery::context_usable(&context_name) {
+    if !super::settings::context_usable(&context_name) {
         return Err(invalid(format!(
             "the context {source} names is not used: its name holds control or direction characters, has spaces at either end, or looks like a credential. Rename it in the kubeconfig, or set the Substrate context setting"
         )));

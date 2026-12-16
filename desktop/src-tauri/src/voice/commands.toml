@@ -600,8 +600,7 @@ Kubernetes cluster that runs agents): the deck's Substrate settings — the cont
 addresses, the kubeconfig, the atespace, the agent image and its size — and the connection check.
 Use for open Substrate settings, Substrate, Substrate connection, where do I configure Substrate.
 This only opens the section; it changes no setting and runs no check (testing the connection is
-`test_substrate_connection`). Setting Substrate up step by step is `open_substrate_setup`. Plain
-settings with no mention of Substrate is `open_settings`."""
+`test_substrate_connection`). Plain settings with no mention of Substrate is `open_settings`."""
 invoke      = "openSubstrateSettings"
 screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"
@@ -621,8 +620,7 @@ the connection check, which reports each piece — the settings, the kubeconfig,
 control API, the atespace, the router identity and the router — as passing, failing (with what to
 do) or skipped. Use for test the Substrate connection, check Substrate, can the deck reach
 Substrate, is Substrate working, run the Substrate check. It changes no setting and starts no agent;
-in the cluster it creates, then deletes, a temporary certificate request. With the Set up Substrate
-guide open, it runs in the guide instead, on its Test connection step. Opening the section
+in the cluster it creates, then deletes, a temporary certificate request. Opening the section
 without testing is `open_substrate_settings`."""
 invoke      = "testSubstrateConnection"
 screens     = ["overview"]
@@ -656,34 +654,9 @@ try_saying  = "let agents sleep after ten minutes"
   name = "delay"
   kind = "sleep_delay"
 
-# PRD #2662 M5c — the Set up Substrate… guide, by voice, on the selected deck.
-# New agent's Run in row and the Substrate section's button open the same
-# guide through the same registry entry (`openSubstrateSetup`), each on the
-# deck it shows; said while either is open, this row opens that one's guide. Opening it saves nothing: each step saves what the person
-# enters there, and the guide's fields are typed (`editSubstrateSetting`'s
-# reason keeps free-text values off voice). `screens` is `open_settings`'s.
-[[commands]]
-id          = "open_substrate_setup"
-description = """Open the Set up Substrate guide on the selected deck, or, with New agent or Settings →
-Substrate open, on the deck shown there: the deck's Agent Substrate settings asked for one step at
-a time — the cluster, the addresses, the atespace, the agent image, the credentials and the
-Claude Code sign-in (API key or subscription), where New agent starts the deck's agents by
-default — ending with the connection check. Use for set up
-Substrate, Substrate setup, walk me through Substrate, connect this deck to Substrate step by step,
-configure Substrate for this deck. It saves nothing by itself. Opening the settings table instead is
-`open_substrate_settings`; running only the check is `test_substrate_connection`."""
-invoke      = "openSubstrateSetup"
-screens     = ["overview"]
-unavailable_hint = "the guide opens from the dashboard once the agent's pane is closed"
-report      = "Setting up Substrate."
-asks_to     = "set up Substrate"
-try_saying  = "set up Substrate"
-
 # PRD #2662 M5c — where New agent starts the selected deck's agents unless the
 # person chooses otherwise: saves the deck's `default_runs_in` setting, which
-# New agent's Run in row preselects in both clients. With the Set up Substrate
-# guide open it is the guide's own Where agents run choice, and the guide
-# moves to that step to show it. The place is the
+# New agent's Run in row preselects in both clients. The place is the
 # user's words (`command_text`, held to the transcript); the app reads them as
 # this machine or Substrate and changes nothing for any other words.
 [[commands]]
@@ -706,37 +679,10 @@ try_saying  = "run new agents in Substrate by default"
   name = "placement"
   kind = "command_text"
 
-# PRD #2662 M5c — the Set up Substrate guide's Where agents run step: its This
-# machine and Substrate buttons dispatch the same registry entry
-# (`chooseDefaultPlacement`), so this row exposes those clicks. Each saves the
-# deck's `default_runs_in` as it is pressed; said on another step, the guide
-# first moves to that one. With no guide open it refuses with a sentence
-# saying how to open one.
-[[commands]]
-id          = "choose_default_placement"
-description = """In the open Set up Substrate guide, answer its Where agents run step: press This machine or
-Substrate, which saves where New agent starts the deck's agents by default. Use for this machine, Substrate,
-choose Substrate, run them here, agents run in the cluster, while that guide is open. Set
-`placement` to the place exactly as the user said it, copied from their own words. With no guide
-open, saying the same as a default is `set_default_placement`."""
-invoke      = "chooseDefaultPlacement"
-screens     = ["overview"]
-unavailable_hint = "the guide opens from the dashboard once the agent's pane is closed"
-report      = "Choosing where agents run: {placement}."
-asks_to     = "choose where agents run in the Set up Substrate guide"
-try_saying  = "choose Substrate"
-
-  [[commands.params]]
-  name = "placement"
-  kind = "command_text"
-
 # PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic:
 # saves the selected deck's `claude_sign_in` setting, `api_key` (the Secret
 # `anthropic_key_secret` names) or `subscription` (the token Secret
-# `claude_token_secret` names). With the Set up Substrate guide open it is the
-# guide's own Credentials choice, and the guide moves to that step to show it;
-# its API key and Subscription buttons dispatch the same registry entry
-# (`setClaudeSignIn`). The method is the user's words (`command_text`, held to
+# `claude_token_secret` names). The method is the user's words (`command_text`, held to
 # the transcript); the app reads them as an API key or a subscription and
 # changes nothing for any other words. The Secret names themselves stay off
 # voice (`editSubstrateSetting`'s reason).
@@ -748,7 +694,7 @@ Saves the deck's choice, which applies from the next agent start; OpenCode keeps
 for sign Claude Code in with my subscription, use my Claude subscription in Substrate, use the API
 key for Claude Code, switch Claude Code back to the API key. Set `method` to the method exactly as
 the user said it ("subscription", "my Claude subscription", "API key"), copied from their own
-words. With the Set up Substrate guide open it is that guide's Credentials choice."""
+words."""
 invoke      = "setClaudeSignIn"
 screens     = ["overview"]
 unavailable_hint = "the sign-in is set from the dashboard once the agent's pane is closed"

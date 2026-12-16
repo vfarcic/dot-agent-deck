@@ -1441,18 +1441,8 @@ mod tests {
                 ),
                 ("set_agent_sleep", "setAgentSleep", vec!["overview"]),
                 (
-                    "open_substrate_setup",
-                    "openSubstrateSetup",
-                    vec!["overview"]
-                ),
-                (
                     "set_default_placement",
                     "setDefaultPlacement",
-                    vec!["overview"]
-                ),
-                (
-                    "choose_default_placement",
-                    "chooseDefaultPlacement",
                     vec!["overview"]
                 ),
                 ("set_claude_sign_in", "setClaudeSignIn", vec!["overview"]),
@@ -2763,9 +2753,7 @@ mod tests {
                 "open_substrate_settings",
                 "test_substrate_connection",
                 "set_agent_sleep",
-                "open_substrate_setup",
                 "set_default_placement",
-                "choose_default_placement",
                 "set_claude_sign_in",
                 "add_daemon",
                 "add_deck_with_agent",
@@ -3800,7 +3788,7 @@ mod tests {
         // Issue #2663: `add_deck_with_agent` takes the user's words for an
         // agent's NAME, which the dialog resolves against the installed agents
         // and never runs; it sets no Command field.
-        // PRD #2662 M5c: the two default placement rows take the user's
+        // PRD #2662 M5c: the default placement row takes the user's
         // words for a place, which the webview reads as this machine or
         // Substrate and nothing else. PRD #2662 MD1: `set_claude_sign_in`
         // takes them for a sign-in, read as an API key or a subscription.
@@ -3808,7 +3796,6 @@ mod tests {
             takes_command_text,
             vec![
                 "set_default_placement",
-                "choose_default_placement",
                 "set_claude_sign_in",
                 "add_deck_with_agent",
                 "set_new_agent_command"

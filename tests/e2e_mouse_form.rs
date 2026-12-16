@@ -26,9 +26,8 @@ fn open_form(deck: &TuiDeck) {
     deck.wait_for_string("Select Directory");
     deck.send_bytes(b" "); // Space → confirm current dir → new-pane form
     // The dashboard button bar also says "New Agent". Wait for the form's
-    // bordered title so a following click cannot target the picker instead,
-    // and for its Run in row, whose arrival moves every chip and button.
-    deck.wait_for_new_agent_form();
+    // bordered title so a following click cannot target the picker instead.
+    deck.wait_for_string("┌ New Agent");
 }
 
 /// Click the button/affordance whose label text is `needle`.

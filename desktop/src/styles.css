@@ -2525,11 +2525,6 @@ span.agent-card-blocked-line { cursor: default; }
 .substrate-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .substrate-edit .settings-input { flex: 1 1 100%; min-width: 0; }
 .substrate-refusal { margin-top: 6px; }
-/* PRD #2662 M5c — the Set up Substrate guide scrolls its step between the
-   title and the actions, so a long report never pushes either out of view. */
-.substrate-setup-dialog { overflow: hidden; }
-.substrate-setup-dialog > header, .substrate-setup-dialog > .substrate-setup-step, .substrate-setup-dialog > .add-daemon-actions { flex: none; }
-.substrate-setup-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .substrate-check-head { display: flex; align-items: center; gap: 10px; }
 .substrate-report ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
 .substrate-report li { color: var(--ink); }

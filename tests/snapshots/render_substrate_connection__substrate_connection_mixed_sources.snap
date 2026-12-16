@@ -39,6 +39,6 @@ expression: mixed
     │  Connection check                                                                                            │    
     │  Press t to test the connection from this deck's daemon.                                                     │    
     │                                                                                                              │    
-    │  [Edit Enter] [Test connection t] [Set up… s] [Close Esc]                                                    │    
-    │  ↑/↓ select · Enter edit · t test the connection · s set up · Esc close                                      │    
+    │  [Edit Enter] [Test connection t] [Close Esc]                                                                │    
+    │  ↑/↓ select · Enter edit · t test the connection · Esc close                                                 │    
     └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

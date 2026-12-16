@@ -7531,32 +7531,3 @@ fn owned_env(imported: &DeckCredentials) -> Option<(&'static str, String)> {
         .env()
         .map(|(name, value)| (name, value.to_string()))
 }
-
-/// The New Agent form counts as settled only once the daemon's Substrate
-/// answer is drawn: a frame without the Run in row (or, on an old daemon,
-/// the notice in its place) still moves when the answer arrives, so a click
-/// aimed at it lands a row off.
-#[test]
-fn the_new_agent_form_is_settled_once_run_in_or_the_old_daemon_notice_shows() {
-    let first = "┌ New Agent ─┐\n│ Mode: [No mode] │\n│ Command: │\n│ [Submit] [Cancel] │";
-    assert_eq!(new_agent_form_settled(first), !cfg!(unix));
-    let offered = first.replace(
-        "[Submit]",
-        "Run in:  [Local] [Set up Substrate…]\n│ [Submit]",
-    );
-    assert!(new_agent_form_settled(&offered));
-    // The notice's first words, as the form wraps it.
-    assert!(
-        dot_agent_deck::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD
-            .starts_with("This deck's daemon is too old")
-    );
-    let old = first.replace(
-        "[Submit]",
-        "This deck's daemon is too old for\n│ Substrate. │\n│ [Submit]",
-    );
-    assert!(new_agent_form_settled(&old));
-    assert!(
-        !new_agent_form_settled("Run in: [Local]"),
-        "no form, no settled form"
-    );
-}
