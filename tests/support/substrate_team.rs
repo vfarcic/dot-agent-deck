@@ -1,4 +1,4 @@
-//! Mixed-team fixtures that use each role's actual CLI and terminal.
+//! Team fixtures that use each role's actual CLI and terminal, on a cluster deck.
 
 use crate::common;
 use dot_agent_deck::daemon_protocol::AttachRequest;
@@ -16,7 +16,7 @@ while IFS= read -r line; do eval "$line"; done"#;
 
 pub fn configure(deck: &common::TuiDeck, worker: &str, clear: bool) {
     std::fs::write(deck.workdir().join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='substrate-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\nruns_in='local'\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nagent='claude'\nclear={clear}\nruns_in='substrate'\ncommand={}\n",
+        "[[orchestrations]]\nname='substrate-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nagent='claude'\nclear={clear}\ncommand={}\n",
         toml::Value::String(shell_command()), toml::Value::String(worker.into())
     )).unwrap();
     deck.approve_project_trust(deck.workdir());
@@ -163,7 +163,9 @@ pub fn idle(deck: &common::TuiDeck, id: &str) {
     wait_output(deck, id, "TEAM-IDLE", LIMIT);
 }
 
-pub fn badge(deck: &common::TuiDeck, role: &str, remote: bool, visible: &str) {
+/// Select `role`'s card, and wait until it and its pane say Substrate and the
+/// pane shows `visible`.
+pub fn badge(deck: &common::TuiDeck, role: &str, visible: &str) {
     let needle = format!("· {role}");
     let (col, row) = deck.wait_for_in_grid(&needle);
     deck.click(col, row);
@@ -176,13 +178,12 @@ pub fn badge(deck: &common::TuiDeck, role: &str, remote: bool, visible: &str) {
                         .take(74)
                         .collect::<String>()
                         .contains("Substrate")
-                        == remote
                 })
                 && common::role_pane_border_title(grid, role)
-                    .is_some_and(|title| title.contains("Substrate") == remote)
+                    .is_some_and(|title| title.contains("Substrate"))
                 && common::role_pane_column(grid, role).is_some_and(|pane| pane.contains(visible))
         }),
-        "{role} card and pane placement (Substrate={remote}) and {visible:?}:\n{}",
+        "{role} card and pane say Substrate, with {visible:?}:\n{}",
         deck.snapshot_grid()
     );
 }

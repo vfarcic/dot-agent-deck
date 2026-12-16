@@ -41,12 +41,16 @@ const DECK_LOG: &str = "deck.log";
 /// writes at `debug`, in [`DECK_LOG`].
 const PLACEMENT_LOG_LEVEL: &str = "dot_agent_deck::request_origin=debug";
 
+use dot_agent_deck::agent_link::direct::DIRECT_ENV;
+
 struct Plane {
     daemon: common::DaemonProc,
     root: tempfile::TempDir,
     command: String,
     gone: Vec<common::DaemonProc>,
     repo: PathBuf,
+    /// Whether the deck is a cluster deck, on agent hosts on this machine.
+    cluster: bool,
 }
 
 impl Plane {
@@ -109,6 +113,7 @@ impl Plane {
             command,
             gone: Vec::new(),
             repo,
+            cluster: extra.iter().any(|(name, _)| *name == DIRECT_ENV),
         }
     }
 
@@ -193,35 +198,40 @@ impl Plane {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
-    fn placed(&self, pane: &str, runs_in: &str, membership: Option<Value>) -> Value {
-        let mut request = json!({"op":"start-agent", "command":self.command,
-            "cwd":self.repo, "display_name":pane, "agent_type":"claude_code",
-            "rows":50, "cols":220,
-            "env":[["DOT_AGENT_DECK_PANE_ID",pane],["DOT_AGENT_DECK_E2E_RUNS_IN",runs_in]]});
-        // The direct provisioner's test-only placement switch lets these
-        // command tests exercise roles before the public mode-placement
-        // selector is enabled. The record below proves it really is remote.
-        if let Some(mut membership) = membership {
-            membership["orchestration_cwd"] = json!(self.repo);
-            request["tab_membership"] = membership;
-        }
-        let reply = self.person(request);
-        assert_eq!(reply["ok"], true, "{runs_in} start: {reply}");
+    /// Start the stand-in in `pane`, and check it runs where this deck runs
+    /// its agents.
+    fn placed(&self, pane: &str, membership: Option<Value>) -> Value {
+        let reply = self.start_request(pane, membership);
+        assert_eq!(reply["ok"], true, "start: {reply}");
         let ready = self.ready(pane);
         let record = self
             .records()
             .into_iter()
             .find(|r| r["pane_id_env"] == pane)
-            .expect("placed pane is listed");
-        if runs_in == "substrate" {
-            assert_eq!(record["placement"]["runs_in"], runs_in, "{record}");
-        } else {
-            assert!(
-                record["placement"].is_null() || record["placement"]["runs_in"] == "local",
-                "{record}"
-            );
-        }
+            .expect("the started pane is listed");
+        self.assert_place(&record);
         ready
+    }
+
+    /// The daemon's answer to a person's start of the stand-in in `pane`.
+    fn start_request(&self, pane: &str, membership: Option<Value>) -> Value {
+        let mut request = json!({"op":"start-agent", "command":self.command,
+            "cwd":self.repo, "display_name":pane, "agent_type":"claude_code",
+            "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID",pane]]});
+        if let Some(mut membership) = membership {
+            membership["orchestration_cwd"] = json!(self.repo);
+            request["tab_membership"] = membership;
+        }
+        self.person(request)
+    }
+
+    /// That `record`'s agent runs where this deck runs its agents.
+    fn assert_place(&self, record: &Value) {
+        if self.cluster {
+            assert_eq!(record["placement"]["runs_in"], "substrate", "{record}");
+        } else {
+            assert!(record["placement"].is_null(), "{record}");
+        }
     }
 
     fn person(&self, request: Value) -> Value {
@@ -919,23 +929,21 @@ fn team_role(name: &str, index: usize) -> Value {
 }
 
 fn direct_plane() -> Plane {
-    Plane::with_client(
-        |_| "client.sock".into(),
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
-    )
+    Plane::with_client(|_| "client.sock".into(), &[(DIRECT_ENV, "1")])
 }
 
-fn placed_team(plane: &Plane, orchestrator_in: &str, worker_in: &str) {
-    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname = 'control-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\nclear = false\ncommand = {}\n[[orchestrations.roles]]\nname = 'worker'\nclear = false\ncommand = {}\n",
-        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone()))).unwrap();
-    plane.daemon.approve_project_trust(&plane.repo);
-    plane.placed(
-        "orchestrator",
-        orchestrator_in,
-        Some(team_role("orchestrator", 0)),
-    );
-    plane.placed("worker", worker_in, Some(team_role("worker", 1)));
+/// A deck that runs its agents in Substrate, or one that runs them here.
+fn plane_in(placement: &str) -> Plane {
+    match placement {
+        "substrate" => direct_plane(),
+        _ => Plane::new(),
+    }
+}
+
+fn placed_team(plane: &Plane) {
+    mail_team(plane, false);
+    plane.placed("orchestrator", Some(team_role("orchestrator", 0)));
+    plane.placed("worker", Some(team_role("worker", 1)));
     assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
 }
 
@@ -1000,17 +1008,13 @@ fn placement_001_unknown_role_placement_is_a_clear_config_error() {
     }
 }
 
-/// Scenario: A local orchestrator spawns a worker whose project config selects Substrate, delegates a task and receives its work-done report. A second delegation to the clear=true worker must start a new generation in the same actor, preserving a file on its durable volume and delivering a second report.
+/// Scenario: On a cluster deck, an orchestrator spawns a worker, delegates a task and receives its work-done report. A second delegation to the clear=true worker must start a new generation in the same actor, preserving a file on its durable volume and delivering a second report.
 #[spec("substrate/placement/002")]
 #[test]
-fn placement_002_configured_mixed_team_reuses_the_worker_actor_after_clear() {
+fn placement_002_a_team_reuses_the_worker_actor_after_clear() {
     let plane = direct_plane();
-    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='substrate'\ncommand={}\n",
-        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
-    )).unwrap();
-    plane.daemon.approve_project_trust(&plane.repo);
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    mail_team(&plane, true);
+    plane.placed("orchestrator", Some(team_role("orchestrator", 0)));
     ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
     let worker = plane
         .records()
@@ -1019,10 +1023,7 @@ fn placement_002_configured_mixed_team_reuses_the_worker_actor_after_clear() {
         .expect("the configured worker is listed");
     let pane = worker["pane_id_env"].as_str().unwrap();
     plane.ready(pane);
-    assert_eq!(
-        worker["placement"]["runs_in"], "substrate",
-        "runs_in in the project config must place the worker in an actor without E2E_RUNS_IN: {worker}"
-    );
+    plane.assert_place(&worker);
     let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
     let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap());
     let before = substrate::wait_status(&host, "first worker is running", |s| {
@@ -1108,10 +1109,10 @@ fn host_allow(status: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A mixed team whose `clear = true` worker runs in Substrate with `network`.
+/// A team whose `clear = true` worker has `network`.
 fn network_team(plane: &Plane, network: &str) {
     std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='substrate'\nnetwork={network}\ncommand={}\n",
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nnetwork={network}\ncommand={}\n",
         toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
     )).unwrap();
     plane.daemon.approve_project_trust(&plane.repo);
@@ -1123,7 +1124,7 @@ fn network_team(plane: &Plane, network: &str) {
 fn net_008_a_clear_restart_on_the_same_host_applies_the_newly_approved_role_network() {
     let plane = direct_plane();
     network_team(&plane, "['keep.example.com','drop.example.com']");
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    plane.placed("orchestrator", Some(team_role("orchestrator", 0)));
     ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
     let worker = plane
         .records()
@@ -1179,41 +1180,48 @@ fn net_008_a_clear_restart_on_the_same_host_applies_the_newly_approved_role_netw
     );
 }
 
-/// Scenario: The daemon's own environment holds a region and an Azure connection string, and a worker whose role names only the region in `env_passthrough` first runs on this machine, where it has both. The config then moves the role to Substrate, and a delegate restarts the `clear = true` worker in a sandbox: it has the region and what the deck and the host set, and not the connection string or anything else of this machine's (PRD #2662 M5a, audit A18-1).
+/// Scenario: The daemon's own environment holds a region and an Azure connection string, and a team's worker role names only the region in `env_passthrough`. On a deck on this machine the worker has both. On a cluster deck it has the region and what the deck and the host set, and not the connection string or anything else of the deck's machine (PRD #2662 M5a, audit A18-1).
 #[spec("substrate/creds/005")]
 #[test]
-fn creds_005_a_role_moved_to_substrate_takes_only_the_variables_it_names() {
-    let plane = Plane::with_client(
-        |_| "client.sock".into(),
-        &[
-            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+fn creds_005_a_sandbox_has_only_the_variables_its_role_names() {
+    let worker_environment = |cluster: bool| -> std::collections::BTreeMap<String, String> {
+        let mut extra = vec![
             ("CONTROL_TEAM_REGION", "eu-made-up"),
             (
                 "CONTROL_TEAM_STORE",
                 "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=made-up",
             ),
-        ],
-    );
-    // The stand-in, after writing the environment it was started with.
-    let script = plane.root.path().join("environment.sh");
-    std::fs::write(
-        &script,
-        format!(
-            "env -0 > {}/environment-\"$DOT_AGENT_DECK_AGENT_ID\"\n{}\n",
-            quote(plane.root.path()),
-            plane.command
-        ),
-    )
-    .unwrap();
-    let team = |runs_in: &str| {
+        ];
+        if cluster {
+            extra.push((DIRECT_ENV, "1"));
+        }
+        let plane = Plane::with_client(|_| "client.sock".into(), &extra);
+        // The stand-in, after writing the environment it was started with.
+        let script = plane.root.path().join("environment.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "env -0 > {}/environment-\"$DOT_AGENT_DECK_AGENT_ID\"\n{}\n",
+                quote(plane.root.path()),
+                plane.command
+            ),
+        )
+        .unwrap();
         std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='{runs_in}'\nenv_passthrough=['CONTROL_TEAM_REGION','CONTROL_NOT_SET']\ncommand={}\n",
+            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nenv_passthrough=['CONTROL_TEAM_REGION','CONTROL_NOT_SET']\ncommand={}\n",
             toml::Value::String(plane.command.clone()),
             toml::Value::String(format!("exec sh {}", quote(&script)))
         )).unwrap();
         plane.daemon.approve_project_trust(&plane.repo);
-    };
-    let environment = |ready: &Value| -> std::collections::BTreeMap<String, String> {
+        plane.placed("orchestrator", Some(team_role("orchestrator", 0)));
+        ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
+        let worker = plane
+            .records()
+            .into_iter()
+            .find(|r| r["tab_membership"]["role_name"] == "worker")
+            .expect("the configured worker is listed");
+        plane.assert_place(&worker);
+        let ready = plane.ready(worker["pane_id_env"].as_str().unwrap());
         let file = format!("environment-{}", ready["agent"].as_str().unwrap());
         let env = std::fs::read_to_string(plane.root.path().join(file)).unwrap();
         env.split('\0')
@@ -1221,38 +1229,10 @@ fn creds_005_a_role_moved_to_substrate_takes_only_the_variables_it_names() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     };
-
-    team("local");
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
-    ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
-    let worker = plane
-        .records()
-        .into_iter()
-        .find(|r| r["tab_membership"]["role_name"] == "worker")
-        .expect("the configured worker is listed");
-    let pane = worker["pane_id_env"].as_str().unwrap().to_string();
-    let local = environment(&plane.ready(&pane));
+    let local = worker_environment(false);
     assert_eq!(local["CONTROL_TEAM_REGION"], "eu-made-up");
     assert!(local.contains_key("CONTROL_TEAM_STORE"));
-
-    team("substrate");
-    assert_eq!(plane.probe(&pane, json!({"idle":true}))["idle"], true);
-    std::fs::remove_file(plane.root.path().join(format!("ready-{pane}.json"))).unwrap();
-    ok_cli(&plane.cli(
-        "orchestrator",
-        &["delegate", "--to", "worker", "--task", "ENV-MOVE-2662"],
-        false,
-        false,
-    ));
-    let moved = environment(&plane.ready(&pane));
-    assert!(
-        plane
-            .root
-            .path()
-            .join(format!("state/sd/{pane}.current"))
-            .is_file(),
-        "the worker runs on an agent host now"
-    );
+    let moved = worker_environment(true);
     assert_eq!(moved["CONTROL_TEAM_REGION"], "eu-made-up");
     // What the deck and the host set, and what the shell adds.
     let known = |name: &str| {
@@ -1286,91 +1266,6 @@ fn creds_005_a_role_moved_to_substrate_takes_only_the_variables_it_names() {
     }
 }
 
-/// Scenario: A `clear = true` worker runs on this machine, started with a token in `CONTROL_TEAM_DEPLOY` and a region in `CONTROL_TEAM_REGION`; the daemon's own environment has no `CONTROL_TEAM_DEPLOY`, and a token in `CONTROL_TEAM_REGION`. Its role is moved to Substrate naming the first in `env_passthrough`: a delegate and a `pane restart` both fail, naming the variable and not its value, and the same worker keeps running here with no agent host started. The role then names only the region, and the next delegate moves it: the sandbox has the worker's region, not the daemon's value (PRD #2662 M5a, audit A19-1).
-#[spec("substrate/creds/005")]
-#[test]
-fn creds_005_a_move_to_substrate_is_refused_for_the_running_agents_own_value() {
-    let plane = Plane::with_client(
-        |_| "client.sock".into(),
-        &[
-            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
-            ("CONTROL_TEAM_REGION", "ghp_made-up-of-the-daemon"),
-        ],
-    );
-    let script = plane.root.path().join("environment.sh");
-    std::fs::write(
-        &script,
-        format!(
-            "printf %s \"$CONTROL_TEAM_REGION\" > {}/region-\"$DOT_AGENT_DECK_AGENT_ID\"\n{}\n",
-            quote(plane.root.path()),
-            plane.command
-        ),
-    )
-    .unwrap();
-    let command = format!("exec sh {}", quote(&script));
-    let team = |runs_in: &str, passthrough: &str| {
-        std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='{runs_in}'\nenv_passthrough=['{passthrough}']\ncommand={}\n",
-            toml::Value::String(plane.command.clone()),
-            toml::Value::String(command.clone())
-        )).unwrap();
-        plane.daemon.approve_project_trust(&plane.repo);
-    };
-    let region = |ready: &Value| {
-        let file = format!("region-{}", ready["agent"].as_str().unwrap());
-        std::fs::read_to_string(plane.root.path().join(file)).unwrap()
-    };
-
-    team("local", "CONTROL_TEAM_DEPLOY");
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
-    let mut membership = team_role("worker", 1);
-    membership["orchestration_cwd"] = json!(plane.repo);
-    let reply = plane.person(
-        json!({"op":"start-agent", "command":command, "cwd":plane.repo,
-        "display_name":"worker", "rows":50, "cols":220, "tab_membership":membership,
-        "env":[["DOT_AGENT_DECK_PANE_ID","worker"],
-            ["CONTROL_TEAM_DEPLOY","ghp_made-up-of-the-worker"],
-            ["CONTROL_TEAM_REGION","eu-of-the-worker"]]}),
-    );
-    assert_eq!(reply["ok"], true, "start the local worker: {reply}");
-    let local = plane.ready("worker");
-    assert_eq!(region(&local), "eu-of-the-worker");
-    let pointer = plane.root.path().join("state/sd/worker.current");
-
-    team("substrate", "CONTROL_TEAM_DEPLOY");
-    for args in [
-        &["delegate", "--to", "worker", "--task", "ENV-REFUSED-2662"][..],
-        &["pane", "restart", "worker", "--force"][..],
-    ] {
-        assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
-        let result = plane.cli("orchestrator", args, false, false);
-        assert_ne!(result["code"], 0, "{args:?} is refused: {result}");
-        let said = result.to_string();
-        assert!(said.contains("CONTROL_TEAM_DEPLOY"), "{args:?}: {said}");
-        assert!(!said.contains("ghp_"), "{args:?} shows the value: {said}");
-        assert!(plane.present(&local), "{args:?}: the worker is still here");
-        assert!(!pointer.exists(), "{args:?}: no agent host was started");
-    }
-    assert!(
-        pane_messages(&plane, "worker").is_empty(),
-        "the task was not delivered"
-    );
-    assert_eq!(plane.ready("worker")["agent"], local["agent"]);
-
-    team("substrate", "CONTROL_TEAM_REGION");
-    std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
-    ok_cli(&plane.cli(
-        "orchestrator",
-        &["delegate", "--to", "worker", "--task", "ENV-MOVED-2662"],
-        false,
-        false,
-    ));
-    let moved = plane.ready("worker");
-    assert_ne!(moved["agent"], local["agent"]);
-    assert!(pointer.is_file(), "the worker runs on an agent host now");
-    assert_eq!(region(&moved), "eu-of-the-worker");
-}
-
 /// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration: the two configs disagree, so it is refused, saying to commit the change, and no worker starts with either network (PR #2778). Then the commit is replaced by one that does not declare this orchestration, and the pane dispatches again: the worker starts in the unit's worktree and its host is handed the approved host, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
 #[spec("substrate/net/009")]
 #[test]
@@ -1378,7 +1273,7 @@ fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout
     let plane = direct_plane();
     let config = |network: &str| {
         format!(
-            "[[orchestrations]]\nname='net-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nruns_in='substrate'\nnetwork=['{network}']\ncommand={}\n",
+            "[[orchestrations]]\nname='net-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nnetwork=['{network}']\ncommand={}\n",
             toml::Value::String(plane.command.clone()),
             toml::Value::String(plane.command.clone())
         )
@@ -1493,40 +1388,17 @@ fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout
     );
 }
 
-fn mail_team(plane: &Plane, placement: &str, clear: bool) {
+fn mail_team(plane: &Plane, clear: bool) {
     std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear={clear}\nruns_in='{placement}'\ncommand={}\n",
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear={clear}\ncommand={}\n",
         toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
     )).unwrap();
     plane.daemon.approve_project_trust(&plane.repo);
 }
 
 fn start_mail_team(plane: &Plane) {
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
-    let mut membership = team_role("worker", 1);
-    membership["orchestration_cwd"] = json!(plane.repo);
-    let reply = plane.person(json!({"op":"start-agent","command":plane.command,
-        "cwd":plane.repo,"display_name":"worker","agent_type":"claude_code",
-        "rows":50,"cols":220,"env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
-        "tab_membership":membership}));
-    assert_eq!(reply["ok"], true, "configured worker start: {reply}");
-    plane.ready("worker");
-    let remote = std::fs::read_to_string(plane.repo.join(".dot-agent-deck.toml"))
-        .unwrap()
-        .contains("runs_in='substrate'");
-    let worker = plane
-        .records()
-        .into_iter()
-        .find(|r| r["pane_id_env"] == "worker")
-        .unwrap();
-    if remote {
-        assert_eq!(worker["placement"]["runs_in"], "substrate", "{worker}");
-    } else {
-        assert!(
-            worker["placement"].is_null() || worker["placement"]["runs_in"] == "local",
-            "{worker}"
-        );
-    }
+    plane.placed("orchestrator", Some(team_role("orchestrator", 0)));
+    plane.placed("worker", Some(team_role("worker", 1)));
 }
 
 fn mail_host(plane: &Plane) -> PathBuf {
@@ -1539,12 +1411,12 @@ fn mail_host(plane: &Plane) -> PathBuf {
     PathBuf::from(std::fs::read_to_string(pointer).unwrap())
 }
 
-/// Scenario: Attach the TUI to a mixed orchestration whose configured worker runs in Substrate and select each role's pane. The worker's own card and pane say Substrate while the local orchestrator's do not, and the worker keeps that mark after a clear restart.
+/// Scenario: Attach the TUI to a team on a cluster deck and select each role's pane. Every role's own card and pane say Substrate, and the worker keeps that mark after a clear restart.
 #[spec("substrate/pane/001")]
 #[test]
-fn pane_001_mixed_team_marks_substrate_on_the_role_card_and_pane_after_clear() {
+fn pane_001_every_role_is_marked_on_its_card_and_pane_after_clear() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", true);
+    mail_team(&plane, true);
     start_mail_team(&plane);
     let tui = common::TuiDeck::builder()
         .with_pty_size(220, 60)
@@ -1560,7 +1432,7 @@ fn pane_001_mixed_team_marks_substrate_on_the_role_card_and_pane_after_clear() {
     let (col, row) = tui.wait_for_in_grid("control-team");
     tui.click(col, row);
     tui.wait_for_in_grid("· worker");
-    let check_role = |role: &str, remote: bool| {
+    let check_role = |role: &str| {
         let needle = format!("· {role}");
         let visible_process = format!(
             "CONTROL-PLANE-READY:{}",
@@ -1579,54 +1451,48 @@ fn pane_001_mixed_team_marks_substrate_on_the_role_card_and_pane_after_clear() {
                         .take(74)
                         .collect::<String>()
                         .contains("Substrate")
-                        == remote
-                }) && pane.is_some_and(|title| title.contains("Substrate") == remote)
+                }) && pane.is_some_and(|title| title.contains("Substrate"))
                     && common::role_pane_column(grid, role)
                         .is_some_and(|pane| pane.contains(&visible_process))
             }),
-            "{role}: its own card and pane must {}say Substrate:\n{}",
-            if remote { "" } else { "not " },
+            "{role}: its own card and pane must say Substrate:\n{}",
             tui.snapshot_grid()
         );
     };
-    check_role("worker", true);
-    check_role("orchestrator", false);
+    check_role("worker");
+    check_role("orchestrator");
     let before = plane.ready("worker");
     assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
     std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
     delegate_mail(&plane, "UI-CLEAR-2662");
     assert_ne!(plane.ready("worker")["agent"], before["agent"]);
-    check_role("worker", true);
-    check_role("orchestrator", false);
+    check_role("worker");
+    check_role("orchestrator");
 }
 
 /// How long the deck tries to reach a Substrate sandbox before it gives up
 /// (`FIRST_ATTACH_LIMIT`, 120s), with room for the role's pane to settle.
 const FIRST_ATTACH_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(170);
 
-/// Scenario: Attach the TUI to a mixed orchestration whose configured worker runs in Substrate on a sandbox that never lets the deck in, beside a local orchestrator. The worker's card first says Substrate · starting; once the deck gives up reaching the sandbox the worker ends, and its Exited card says Substrate · link lost and why, while the daemon's listing carries the same mark for the desktop and the local orchestrator stays unmarked.
+/// Scenario: Attach the TUI to a team on a cluster deck whose sandboxes never let the deck in. The worker's card first says Substrate · starting; once the deck gives up reaching the sandbox the worker ends, and its Exited card says Substrate · link lost and why, while the daemon's listing carries the same mark for the desktop.
 #[spec("substrate/pane/002")]
 #[test]
 fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
     let plane = Plane::with_client(
         |_| "client.sock".into(),
         &[
-            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            (DIRECT_ENV, "1"),
             (
                 dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
                 "1",
             ),
         ],
     );
-    mail_team(&plane, "substrate", false);
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
-    let mut membership = team_role("worker", 1);
-    membership["orchestration_cwd"] = json!(plane.repo);
-    let reply = plane.person(json!({"op":"start-agent","command":plane.command,
-        "cwd":plane.repo,"display_name":"worker","agent_type":"claude_code",
-        "rows":50,"cols":220,"env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
-        "tab_membership":membership}));
-    assert_eq!(reply["ok"], true, "configured worker start: {reply}");
+    mail_team(&plane, false);
+    for (index, role) in ["orchestrator", "worker"].into_iter().enumerate() {
+        let reply = plane.start_request(role, Some(team_role(role, index)));
+        assert_eq!(reply["ok"], true, "{role} start: {reply}");
+    }
     let tui = common::TuiDeck::builder()
         .with_pty_size(220, 60)
         .with_env(
@@ -1664,16 +1530,6 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
         tui.wait_for_grid_predicate_within(FIRST_ATTACH_GIVE_UP, lost),
         "once the deck gives up on the sandbox, the worker's ended card says Substrate · link lost and why:\n{}",
         tui.snapshot_grid()
-    );
-    let grid = tui.snapshot_grid();
-    let orchestrator = grid
-        .lines()
-        .map(sidebar)
-        .find(|line| line.contains("· orchestrator"))
-        .unwrap_or_default();
-    assert!(
-        !orchestrator.is_empty() && !orchestrator.contains("Substrate"),
-        "the local orchestrator's card carries no mark: {orchestrator:?}\n{grid}"
     );
     let listing = plane.person(json!({"op":"list-agents"}));
     let worker = listing["ended_roles"]
@@ -1743,8 +1599,8 @@ fn native_wait(plane: &Plane, proxy: Option<&str>) {
 }
 
 fn local_receipt_boundary_control(phase: &str) {
-    let plane = direct_plane();
-    mail_team(&plane, "local", false);
+    let plane = Plane::new();
+    mail_team(&plane, false);
     start_mail_team(&plane);
     if phase == "grant" {
         native_wait(&plane, Some(phase));
@@ -1784,95 +1640,14 @@ fn local_receipt_boundary_control(phase: &str) {
     }
 }
 
-/// Scenario: Change a running role from Substrate to local and back in its project config, clearing it with a new delegation after each change. The replacement must run where the new config says, and a refused local-to-Substrate move must leave the original local agent able to answer commands.
-#[spec("substrate/placement/002")]
-#[test]
-fn placement_002_clear_obeys_changed_placement_and_refusal_keeps_the_old_agent() {
-    for available in [true, false] {
-        let plane = if available {
-            direct_plane()
-        } else {
-            Plane::new()
-        };
-        mail_team(&plane, if available { "substrate" } else { "local" }, true);
-        start_mail_team(&plane);
-        if available {
-            mail_team(&plane, "local", true);
-            assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
-            std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
-            let id = delegate_mail(&plane, "MOVE-LOCAL-2662");
-            plane.ready("worker");
-            let record = plane
-                .records()
-                .into_iter()
-                .find(|r| r["pane_id_env"] == "worker")
-                .unwrap();
-            assert!(
-                record["placement"].is_null() || record["placement"]["runs_in"] == "local",
-                "{record}"
-            );
-            ok_cli(&plane.cli(
-                "worker",
-                &[
-                    "work-done",
-                    "--task-id",
-                    &id,
-                    "--task",
-                    "local move complete",
-                ],
-                false,
-                false,
-            ));
-        }
-        let old = plane.ready("worker");
-        mail_team(&plane, "substrate", true);
-        assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
-        if available {
-            std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
-            delegate_mail(&plane, "MOVE-SUBSTRATE-2662");
-            assert_ne!(plane.ready("worker")["agent"], old["agent"]);
-            let record = plane
-                .records()
-                .into_iter()
-                .find(|r| r["pane_id_env"] == "worker")
-                .unwrap();
-            assert_eq!(record["placement"]["runs_in"], "substrate", "{record}");
-        } else {
-            let result = plane.cli(
-                "orchestrator",
-                &["delegate", "--to", "worker", "--task", "CANNOT-PLACE-2662"],
-                false,
-                false,
-            );
-            assert!(
-                plane.present(&old),
-                "an unplaceable Substrate move must preserve the predecessor: {result}"
-            );
-            // The task is not delivered (the respawn failed before any
-            // replacement started), so `delegate` fails and says why.
-            assert_ne!(result["code"], 0, "an undelivered task fails: {result}");
-            assert!(
-                result["stderr"].as_str().unwrap().contains("runs_in"),
-                "the failure names the placement: {result}"
-            );
-            assert!(
-                pane_messages(&plane, "worker").is_empty(),
-                "the task was not delivered: {result}"
-            );
-            ok_cli(&plane.cli("worker", &["roles"], false, false));
-            assert_eq!(plane.ready("worker")["agent"], old["agent"]);
-        }
-    }
-}
-
-/// Scenario: A worker placed by runs_in sends a short message back to its local orchestrator with the real inbox send CLI. The successful reply must name a message whose complete content is queued for that orchestrator.
+/// Scenario: On a cluster deck, an agent beside a team sends a short message to its orchestrator with the real inbox send CLI. The successful reply must name a message whose complete content is queued for that orchestrator.
 #[spec("substrate/commands/001")]
 #[test]
-fn commands_001_answered_actor_mail_still_reaches_the_local_orchestrator() {
+fn commands_001_answered_actor_mail_still_reaches_the_orchestrator() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
-    plane.placed("actor-sender", "substrate", None);
+    plane.placed("actor-sender", None);
     let result = plane.cli(
         "actor-sender",
         &[
@@ -1895,13 +1670,13 @@ fn commands_001_answered_actor_mail_still_reaches_the_local_orchestrator() {
     );
 }
 
-/// Scenario: A local orchestrator delegates to a Substrate worker already idling in the real Claude native waiter. The waiter receives the task without terminal typing, and submitting its complete notification commits that same delivery once.
+/// Scenario: An orchestrator on a cluster deck delegates to a worker already idling in the real Claude native waiter. The waiter receives the task without terminal typing, and submitting its complete notification commits that same delivery once.
 #[spec("inbox/cli/002")]
 #[test]
 fn inbox_cli_002_substrate_native_wait_hands_then_commits_without_typing() {
     // The local path is the control for this exact stand-in and real CLI.
-    let local = direct_plane();
-    mail_team(&local, "local", false);
+    let local = Plane::new();
+    mail_team(&local, false);
     start_mail_team(&local);
     native_wait(&local, None);
     let local_id = delegate_mail(&local, "LOCAL-NATIVE-CONTROL-2662");
@@ -1909,7 +1684,7 @@ fn inbox_cli_002_substrate_native_wait_hands_then_commits_without_typing() {
     assert_eq!(local_result["code"], 2, "local control: {local_result}");
     assert!(local_result["stderr"].as_str().unwrap().contains(&local_id));
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     native_wait(&plane, None);
     let id = delegate_mail(&plane, "NATIVE-CONTENT-2662");
@@ -1940,12 +1715,12 @@ fn inbox_cli_002_substrate_native_wait_hands_then_commits_without_typing() {
     assert_eq!(mail_message(&plane, "worker", &id)["deliveries"], 1);
 }
 
-/// Scenario: A Substrate worker runs plain inbox fetch for a delegated task. Printing its complete framed body must settle the task as acknowledged using host-side receipt evidence, with no degraded spool warning.
+/// Scenario: A worker on a cluster deck runs plain inbox fetch for a delegated task. Printing its complete framed body must settle the task as acknowledged using host-side receipt evidence, with no degraded spool warning.
 #[spec("inbox/cli/001")]
 #[test]
 fn inbox_cli_001_substrate_fetch_settles_with_real_receipt_evidence() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     let id = delegate_mail(&plane, "FETCH-CONTENT-2662");
     let result = plane.cli("worker", &["inbox", "fetch"], false, false);
@@ -1970,8 +1745,8 @@ fn inbox_cli_001_substrate_fetch_settles_with_real_receipt_evidence() {
 #[test]
 fn mail_001_cut_before_handover_does_not_commit_or_duplicate() {
     for placement in ["local", "substrate"] {
-        let plane = direct_plane();
-        mail_team(&plane, placement, false);
+        let plane = plane_in(placement);
+        mail_team(&plane, false);
         start_mail_team(&plane);
         native_wait(&plane, Some("grant"));
         let id = delegate_mail(&plane, "NOT-HANDED-CONTENT-2662");
@@ -2056,7 +1831,7 @@ fn mail_001_cut_before_handover_does_not_commit_or_duplicate() {
 fn mail_001_cut_after_handover_recovers_host_receipt_without_redelivery() {
     local_receipt_boundary_control("commit");
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     let id = delegate_mail(&plane, "UNCERTAIN-CONTENT-2662");
     plane.enqueue(
@@ -2098,7 +1873,7 @@ fn mail_001_cut_after_handover_recovers_host_receipt_without_redelivery() {
 #[test]
 fn mail_002_long_task_is_content_or_an_actor_local_copy() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     let body = format!(
         "LONG-TASK-2662:{}:LONG-TASK-END-2662",
@@ -2137,7 +1912,7 @@ fn mail_002_long_task_is_content_or_an_actor_local_copy() {
 #[test]
 fn mail_002_actor_task_file_returns_the_complete_long_report() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     let id = delegate_mail(&plane, "REPORT-TASK-2662");
     let body = format!(
@@ -2182,7 +1957,7 @@ fn mail_002_actor_task_file_returns_the_complete_long_report() {
 #[test]
 fn substrate_mail_003_a_long_task_through_the_waiter_names_a_copy_in_the_agents_home() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     native_wait(&plane, None);
     let body = format!(
@@ -2225,7 +2000,7 @@ fn substrate_mail_003_a_long_task_through_the_waiter_names_a_copy_in_the_agents_
 #[test]
 fn substrate_mail_020_a_long_addendum_through_the_waiter_names_a_copy_in_the_agents_home() {
     let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
+    mail_team(&plane, false);
     start_mail_team(&plane);
     native_wait(&plane, None);
     let task = delegate_mail(&plane, "SHORT-TASK-2662-ADDENDUM");
@@ -2301,10 +2076,15 @@ fn substrate_mail_020_a_long_addendum_through_the_waiter_names_a_copy_in_the_age
 fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     // Status comes from the test process, as in the existing synthetic
     // doorbell tests. Readiness/mode evidence is never supplied by it.
-    let daemon = inbox::daemon_unbound(&[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")]);
-    std::fs::write(daemon.home.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\ncommand='cat'\nstart=true\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nclear=false\nruns_in='{placement}'\n"
-    )).unwrap();
+    let daemon = inbox::daemon_unbound(match placement {
+        "substrate" => &[(DIRECT_ENV, "1")],
+        _ => &[],
+    });
+    std::fs::write(
+        daemon.home.join(".dot-agent-deck.toml"),
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\ncommand='cat'\nstart=true\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nclear=false\n",
+    )
+    .unwrap();
     daemon.approve_project_trust(&daemon.home);
     let mut membership = team_role("worker", 1);
     membership["orchestration_cwd"] = json!(daemon.home);
@@ -2326,7 +2106,7 @@ fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     (daemon, pane)
 }
 
-/// Scenario: With no native waiter, queue mail for a runs_in-placed Substrate editor before it reports Idle. Unknown status must suppress automatic typing; once Idle and a fresh clean raw prompt are attested, the host must allow one fixed doorbell carrying no task body, just as in the local control.
+/// Scenario: With no native waiter, queue mail for an editor on a cluster deck before it reports Idle. Unknown status must suppress automatic typing; once Idle and a fresh clean raw prompt are attested, the host must allow one fixed doorbell carrying no task body, just as in the local control.
 #[spec("inbox/doorbell/001")]
 #[test]
 fn doorbell_001_substrate_needs_fresh_clean_host_evidence() {
@@ -2362,7 +2142,7 @@ fn doorbell_001_substrate_needs_fresh_clean_host_evidence() {
     }
 }
 
-/// Scenario: Type a human draft into the established local editor and a runs_in-placed Substrate editor, then queue mail while each is Idle and has no waiter. Both must keep the task queued and preserve exactly the draft bytes, without typing a doorbell or task body.
+/// Scenario: Type a human draft into an editor on a machine deck and one on a cluster deck, then queue mail while each is Idle and has no waiter. Both must keep the task queued and preserve exactly the draft bytes, without typing a doorbell or task body.
 #[spec("inbox/doorbell/010")]
 #[test]
 fn doorbell_010_substrate_human_draft_keeps_mail_queued() {
@@ -2389,7 +2169,7 @@ fn doorbell_lines(pane: &inbox::Pane, id: &str) -> usize {
         .count()
 }
 
-/// Scenario: Queue mail for a runs_in-placed Substrate editor whose agent host holds every answer to the deck's terminal-mode question past the freshness bound, then report Idle. Nothing is typed while every answer is stale; once the host answers promptly again, one fixed doorbell arrives.
+/// Scenario: Queue mail for an editor on a cluster deck whose agent host holds every answer to the deck's terminal-mode question past the freshness bound, then report Idle. Nothing is typed while every answer is stale; once the host answers promptly again, one fixed doorbell arrives.
 #[spec("substrate/doorbell/001")]
 #[test]
 #[cfg(target_os = "linux")]
@@ -2438,7 +2218,7 @@ fn make_cooked(pid: u32) {
     );
 }
 
-/// Scenario: Switch the terminal of a local stand-in editor and of a runs_in-placed Substrate one to cooked mode with echo, then queue mail and report Idle. Neither editor receives a doorbell or the task body while its terminal stays cooked, and the task stays queued.
+/// Scenario: Switch the terminal of a stand-in editor on a machine deck and of one on a cluster deck to cooked mode with echo, then queue mail and report Idle. Neither editor receives a doorbell or the task body while its terminal stays cooked, and the task stays queued.
 #[spec("substrate/doorbell/002")]
 #[test]
 #[cfg(target_os = "linux")]
@@ -2458,7 +2238,7 @@ fn substrate_doorbell_002_a_cooked_echoing_terminal_keeps_the_doorbell_shut() {
     }
 }
 
-/// Scenario: A runs_in-placed Substrate editor's agent host writes the keystrokes it receives but holds back its report that it wrote them. Queue mail and report Idle; once the doorbell line has shown in the editor for longer than the deck waits before pressing Enter, cut the link before the host reports the write. After the link and the report are released, the line was never submitted, the deck types no second doorbell, and the task stays queued.
+/// Scenario: The agent host of an editor on a cluster deck writes the keystrokes it receives but holds back its report that it wrote them. Queue mail and report Idle; once the doorbell line has shown in the editor for longer than the deck waits before pressing Enter, cut the link before the host reports the write. After the link and the report are released, the line was never submitted, the deck types no second doorbell, and the task stays queued.
 #[spec("substrate/doorbell/003")]
 #[test]
 #[cfg(target_os = "linux")]
@@ -2496,177 +2276,119 @@ fn substrate_doorbell_003_a_cut_before_the_host_confirms_the_ring_neither_retype
     inbox::state(&daemon, &pane, &id, "queued");
 }
 
-/// Scenario: A client starts a role of a team whose project config says runs_in = "substrate" for it, with no test placement switch in its start. The daemon reads the config and starts that role in an actor, while the orchestrator the same client starts stays local.
+/// Scenario: A person starts a team and a plain agent on a cluster deck, with nothing in the starts or the project config about where they run. All of them run in Substrate.
 #[spec("substrate/placement/003")]
 #[test]
-fn placement_003_a_clients_start_of_a_configured_role_runs_in_substrate() {
+fn placement_003_every_agent_of_a_cluster_deck_runs_in_substrate() {
     let plane = direct_plane();
-    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=false\nruns_in='substrate'\ncommand={}\n",
-        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
-    )).unwrap();
-    for (index, role) in ["orchestrator", "worker"].into_iter().enumerate() {
-        let mut membership = team_role(role, index);
-        membership["orchestration_cwd"] = json!(plane.repo);
-        let reply = plane.person(json!({"op":"start-agent", "command":plane.command,
-            "cwd":plane.repo, "display_name":role, "agent_type":"claude_code",
-            "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID",role]],
-            "tab_membership":membership}));
-        assert_eq!(reply["ok"], true, "{role} start: {reply}");
-        plane.ready(role);
-    }
-    let records = plane.records();
-    let placement = |pane: &str| {
-        records
-            .iter()
-            .find(|r| r["pane_id_env"] == pane)
-            .map(|r| r["placement"].clone())
-            .expect("the role is listed")
-    };
-    assert_eq!(
-        placement("worker")["runs_in"],
-        "substrate",
-        "the config's runs_in places a client-started role: {records:?}"
-    );
-    let orchestrator = placement("orchestrator");
-    assert!(
-        orchestrator.is_null() || orchestrator["runs_in"] == "local",
-        "a role without runs_in stays local: {orchestrator}"
-    );
+    placed_team(&plane);
+    plane.placed("plain", None);
 }
 
-/// Scenario: On a deck with no Substrate settings, an orchestrator runs pane spawn for a role whose config says runs_in = "substrate", and a client starts the same role. Both fail with a message naming runs_in, and no worker pane starts on the deck's machine.
+/// Scenario: A cluster deck runs a team and then can make no more sandboxes. A person's start of a plain agent, of a role and of a mode, the orchestrator's `pane spawn` and a dispatch are each refused or reported failed with the reason, and no agent starts on the deck's machine instead.
 #[spec("substrate/placement/003")]
 #[test]
-fn placement_003_a_configured_role_never_starts_locally_without_substrate() {
-    let plane = Plane::with_client(|_| "client.sock".into(), &[]);
-    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
-        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='substrate'\ncommand={}\n",
-        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
-    )).unwrap();
-    plane.daemon.approve_project_trust(&plane.repo);
-    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
-    let spawned = plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false);
-    assert_ne!(spawned["code"], 0, "pane spawn must fail: {spawned}");
+fn placement_003_a_start_the_cluster_cannot_take_is_refused_and_never_runs_on_the_deck() {
+    use std::os::unix::fs::PermissionsExt;
+    let plane = direct_plane();
+    placed_team(&plane);
+    let spare = plane.start_request("spare", Some(team_role("worker", 1)));
+    assert_eq!(spare["ok"], true, "{spare}");
+    plane.person(json!({"op":"stop-agent","id":spare["id"]}));
+    let hosts = plane.root.path().join("state/sd");
+    std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(hosts.join("probe"), "").is_ok() {
+        eprintln!("SKIP: the hosts' folder stays writable (running as root?)");
+        return;
+    }
+    let ids = || {
+        let mut ids: Vec<String> = plane
+            .records()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let before = ids();
+    let cannot = "the direct agent host: no directory";
+
+    for (pane, membership) in [("again", None), ("worker-b", Some(team_role("worker", 1)))] {
+        let refused = plane.start_request(pane, membership);
+        assert_ne!(refused["ok"], true, "{pane}: {refused}");
+        assert!(refused.to_string().contains(cannot), "{pane}: {refused}");
+    }
+    let mode = plane.start_request("mode", Some(json!({"kind":"mode","name":"review"})));
+    assert_ne!(mode["ok"], true, "{mode}");
     assert!(
-        spawned.to_string().contains("runs_in"),
-        "the failure names runs_in: {spawned}"
+        mode.to_string()
+            .contains("a mode works on the deck's own files"),
+        "{mode}"
     );
-    let mut membership = team_role("worker", 1);
-    membership["orchestration_cwd"] = json!(plane.repo);
-    let started = plane.person(json!({"op":"start-agent", "command":plane.command,
-        "cwd":plane.repo, "display_name":"worker", "agent_type":"claude_code",
-        "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
-        "tab_membership":membership}));
-    assert_ne!(
-        started["ok"], true,
-        "a client start must be refused: {started}"
-    );
-    assert!(
-        started.to_string().contains("runs_in"),
-        "the refusal names runs_in: {started}"
-    );
-    let workers: Vec<_> = plane
+
+    plane.person(json!({"op":"stop-agent","id":plane
         .records()
-        .into_iter()
-        .filter(|r| r["tab_membership"]["role_name"] == "worker")
-        .collect();
+        .iter()
+        .find(|r| r["pane_id_env"] == "worker")
+        .unwrap()["id"]}));
+    let before: Vec<String> = before.into_iter().filter(|id| ids().contains(id)).collect();
+    let spawned = plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false);
+    assert_ne!(spawned["code"], 0, "{spawned}");
+    assert!(spawned.to_string().contains(cannot), "{spawned}");
+
+    ok_cli(&plane.cli(
+        "orchestrator",
+        &[
+            "dispatch",
+            "n",
+            "--single",
+            "--command",
+            &plane.command,
+            "--agent",
+            "claude",
+            "--task",
+            "CANNOT-PLACE-2662",
+        ],
+        false,
+        false,
+    ));
     assert!(
-        workers.is_empty(),
-        "no worker starts on the deck's machine: {workers:?}"
+        common::wait_until(substrate::LIMIT, || pane_messages(&plane, "orchestrator")
+            .iter()
+            .any(|m| m.to_string().contains(cannot))),
+        "the dispatch reports why it started nothing: {:?}",
+        pane_messages(&plane, "orchestrator")
     );
+    assert_eq!(ids(), before, "nothing started on the deck's machine");
+    std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// Scenario: A deck advertises role placement on its Hello. A client then starts a worker role whose config does not parse, starts it expecting Substrate while the config says local, and starts it expecting local while the config says Substrate. Each start is refused with the reason and no worker starts on the deck's machine; the same start expecting the config's own local placement runs locally.
+/// Scenario: On a deck on this machine a person starts a role and a plain agent, and both run here. The same start asking for Substrate is refused, saying that agents run in Substrate only on a deck installed in the cluster, and starts nothing.
 #[spec("substrate/placement/004")]
 #[test]
-fn placement_004_a_role_start_refuses_an_unread_or_disagreeing_placement() {
-    let plane = Plane::with_client(|_| "client.sock".into(), &[]);
-    let hello = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
+fn placement_004_a_machine_deck_runs_its_agents_here_and_refuses_substrate() {
+    let plane = Plane::new();
+    placed_team(&plane);
+    plane.placed("plain", None);
+    let refused = plane.person(json!({"op":"start-agent", "command":plane.command,
+        "cwd":plane.repo, "rows":50, "cols":220, "runs_in":"substrate",
+        "env":[["DOT_AGENT_DECK_PANE_ID","asked"]]}));
+    assert_ne!(refused["ok"], true, "{refused}");
     assert!(
-        hello["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == "substrate-role-placement")),
-        "the deck advertises role placement: {hello}"
-    );
-    let config = |worker_in: &str| {
-        format!(
-            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={cmd}\n[[orchestrations.roles]]\nname='worker'\nclear=false\nruns_in='{worker_in}'\ncommand={cmd}\n",
-            cmd = toml::Value::String(plane.command.clone())
-        )
-    };
-    let start = |expected: Option<&str>| {
-        let mut membership = team_role("worker", 1);
-        membership["orchestration_cwd"] = json!(plane.repo);
-        let mut request = json!({"op":"start-agent", "command":plane.command,
-            "cwd":plane.repo, "display_name":"worker", "agent_type":"claude_code",
-            "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
-            "tab_membership":membership});
-        if let Some(expected) = expected {
-            request["runs_in"] = json!(expected);
-        }
-        plane.person(request)
-    };
-    let workers = || {
-        plane
-            .records()
-            .into_iter()
-            .filter(|r| r["tab_membership"]["role_name"] == "worker")
-            .count()
-    };
-    let config_path = plane.repo.join(".dot-agent-deck.toml");
-
-    std::fs::write(&config_path, "[[orchestrations]\nname='control-team'\n").unwrap();
-    let refused = start(None);
-    assert_ne!(refused["ok"], true, "an unread config refuses: {refused}");
-    assert!(
-        refused.to_string().contains("could not be read"),
-        "the refusal says the placement could not be read: {refused}"
-    );
-
-    std::fs::write(&config_path, config("local")).unwrap();
-    let refused = start(Some("substrate"));
-    assert_ne!(
-        refused["ok"], true,
-        "a config moved to local refuses: {refused}"
-    );
-    assert!(
-        refused.to_string().contains("where this start expected it"),
+        refused
+            .to_string()
+            .contains("Agents run in Substrate only on a deck installed in the cluster"),
         "{refused}"
     );
-
-    std::fs::write(&config_path, config("substrate")).unwrap();
-    let refused = start(Some("local"));
-    assert_ne!(
-        refused["ok"], true,
-        "a config moved to Substrate refuses: {refused}"
-    );
-    assert_eq!(workers(), 0, "no refused start runs a worker");
-
-    std::fs::write(&config_path, config("local")).unwrap();
-    let started = start(Some("local"));
-    assert_eq!(
-        started["ok"], true,
-        "the config's own placement starts: {started}"
-    );
-    plane.ready("worker");
-    let worker = plane
-        .records()
-        .into_iter()
-        .find(|r| r["tab_membership"]["role_name"] == "worker")
-        .expect("the worker is listed");
-    assert!(
-        worker["placement"].is_null() || worker["placement"]["runs_in"] == "local",
-        "{worker}"
-    );
+    assert_eq!(plane.records().len(), 3);
 }
 
-/// Scenario: An actor runs dispatch with no directory argument from an unrelated actor-local working directory. The daemon must cut the local unit from that pane's recorded project, and the unit's real work-done CLI must return its result to the actor's inbox.
+/// Scenario: An actor runs dispatch with no directory argument from an unrelated actor-local working directory. The daemon must cut the unit from that pane's recorded project, and the unit's real work-done CLI must return its result to the actor's inbox.
 #[spec("substrate/commands/002")]
 #[test]
 fn commands_002_actor_dispatch_uses_recorded_project_and_returns_its_result() {
     let plane = direct_plane();
-    plane.placed("actor-dispatcher", "substrate", None);
+    plane.placed("actor-dispatcher", None);
     let actor_cwd = plane.root.path().join("actor-only-directory");
     std::fs::create_dir(&actor_cwd).unwrap();
     let reply = plane.probe(
@@ -2694,10 +2416,7 @@ fn commands_002_actor_dispatch_uses_recorded_project_and_returns_its_result() {
         "a successful dispatch must create its unit from the recorded project: {reply}"
     );
     let unit = unit.into_inner().unwrap();
-    assert!(
-        unit["placement"].is_null() || unit["placement"]["runs_in"] == "local",
-        "{unit}"
-    );
+    plane.assert_place(&unit);
     let unit_pane = unit["pane_id_env"].as_str().unwrap();
     plane.ready(unit_pane);
     ok_cli(&plane.cli(
@@ -2722,13 +2441,13 @@ fn commands_002_actor_dispatch_uses_recorded_project_and_returns_its_result() {
     );
 }
 
-/// Scenario: A local orchestrator delegates to a worker, first locally and then on a direct agent host. The worker runs the real task-scoped work-done CLI, which confirms the task and sends one correlated report to its orchestrator, allowing a follow-up delegation.
+/// Scenario: An orchestrator delegates to a worker, first on a machine deck and then on a cluster deck. The worker runs the real task-scoped work-done CLI, which confirms the task and sends one correlated report to its orchestrator, allowing a follow-up delegation.
 #[spec("orchestration/work-done/033")]
 #[test]
 fn work_done_033_substrate_worker_reports_its_delegated_task() {
     for placement in ["local", "substrate"] {
-        let plane = direct_plane();
-        placed_team(&plane, "local", placement);
+        let plane = plane_in(placement);
+        placed_team(&plane);
         let delegated = plane.cli(
             "orchestrator",
             &["delegate", "--to", "worker", "--task", "ACTOR-TASK-2662"],
@@ -2788,13 +2507,13 @@ fn work_done_033_substrate_worker_reports_its_delegated_task() {
     }
 }
 
-/// Scenario: An orchestrator runs the real delegate CLI first in a local pane and then in a direct agent host. Each successful CLI response must correspond to exactly one task in the local worker's inbox, attributed to that orchestrator.
+/// Scenario: An orchestrator runs the real delegate CLI first on a machine deck and then on a cluster deck. Each successful CLI response must correspond to exactly one task in the worker's inbox, attributed to that orchestrator.
 #[spec("orchestration/delegate/001")]
 #[test]
-fn delegate_001_substrate_orchestrator_reaches_a_local_worker() {
+fn delegate_001_an_orchestrator_reaches_its_worker_on_either_deck() {
     for placement in ["local", "substrate"] {
-        let plane = direct_plane();
-        placed_team(&plane, placement, "local");
+        let plane = plane_in(placement);
+        placed_team(&plane);
         let reply = plane.cli(
             "orchestrator",
             &[
@@ -2828,13 +2547,13 @@ fn delegate_001_substrate_orchestrator_reaches_a_local_worker() {
     }
 }
 
-/// Scenario: A pane on a direct agent host sends addressed requests claiming a local sibling's pane, its token, or both, including after a follow-on Hello. The daemon must refuse and leave the recipient's inbox unchanged, and the real delegate CLI with those foreign claims must exit nonzero even when the hook connection closes without an answer; the sibling's own CLI remains able to send.
+/// Scenario: A pane on a direct agent host sends addressed requests claiming a sibling's pane, its token, or both, including after a follow-on Hello. The daemon must refuse and leave the recipient's inbox unchanged, and the real delegate CLI with those foreign claims must exit nonzero even when the hook connection closes without an answer; the sibling's own CLI remains able to send.
 #[spec("control-plane/origin/005")]
 #[test]
 fn control_plane_origin_005_actor_cannot_claim_a_siblings_identity() {
     let plane = direct_plane();
     let sibling = plane.start("sibling", false);
-    let actor = plane.placed("actor-sender", "substrate", None);
+    let actor = plane.placed("actor-sender", None);
     for ready in [&sibling, &actor] {
         assert!(
             ready["capability"].as_str().is_some_and(|s| !s.is_empty()),
@@ -2912,7 +2631,7 @@ fn control_plane_origin_005_actor_cannot_claim_a_siblings_identity() {
 #[test]
 fn control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused() {
     let plane = direct_plane();
-    plane.placed("actor-sender", "substrate", None);
+    plane.placed("actor-sender", None);
     let config = plane.repo.join(".dot-agent-deck.toml");
     std::fs::write(&config, "# daemon-local sentinel\n").unwrap();
     let actor_home = PathBuf::from(
@@ -2996,7 +2715,7 @@ fn control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused() {
 #[test]
 fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
     let plane = direct_plane();
-    plane.placed("actor-scheduler", "substrate", None);
+    plane.placed("actor-scheduler", None);
     let listed = plane.cli("actor-scheduler", &["schedule", "list"], false, false);
     let explanation = format!("{} {}", listed["stdout"], listed["stderr"]).to_lowercase();
     assert!(
@@ -3009,7 +2728,7 @@ fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
     let mut failures = Vec::new();
     for offline in [true, false] {
         let plane = direct_plane();
-        plane.placed("actor-scheduler", "substrate", None);
+        plane.placed("actor-scheduler", None);
         let paused = if offline {
             let host = PathBuf::from(
                 std::fs::read_to_string(plane.root.path().join("state/sd/actor-scheduler.current"))
@@ -3067,7 +2786,7 @@ fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
 #[test]
 fn control_plane_refuse_002_actor_stop_asks_the_person_without_signalling() {
     let plane = direct_plane();
-    let actor = plane.placed("actor-stopper", "substrate", None);
+    let actor = plane.placed("actor-stopper", None);
     let reply = plane.cli(
         "actor-stopper",
         &["daemon", "stop", "--force"],
@@ -3104,7 +2823,7 @@ fn control_plane_refuse_002_actor_stop_asks_the_person_without_signalling() {
 #[test]
 fn commands_001_disconnected_actor_delegate_never_reports_success() {
     let plane = direct_plane();
-    placed_team(&plane, "substrate", "local");
+    placed_team(&plane);
     let pointer = plane.root.path().join("state/sd/orchestrator.current");
     let host = PathBuf::from(std::fs::read_to_string(pointer).unwrap());
     substrate::cut(&host);
@@ -3167,7 +2886,7 @@ fn assert_unanswered_actor_command(command_index: usize) {
     let mut failures = Vec::new();
     for offline in [true, false] {
         let plane = direct_plane();
-        placed_team(&plane, "local", "substrate");
+        placed_team(&plane);
         ok_cli(&plane.cli(
             "orchestrator",
             &["delegate", "--to", "worker", "--task", "OFFLINE-TASK-2662"],
@@ -3973,14 +3692,11 @@ fn launch_record_with(plane: &Plane, marker: &str) -> Option<Value> {
     })
 }
 
-/// Scenario: With the lane-1 direct agent host standing in for Substrate, a person starts a plain sh command with Run in: Substrate and the same command locally. The Substrate pane receives a working actor-local endpoint that refuses client-only requests, while the local person's shell keeps the daemon's client endpoint.
+/// Scenario: A person starts the same plain sh command on a cluster deck, with the lane-1 direct agent host standing in for Substrate, and on a machine deck. The Substrate pane receives a working actor-local endpoint that refuses client-only requests, while the local person's shell keeps the daemon's client endpoint.
 #[spec("control-plane/kind/001")]
 #[test]
 fn control_plane_kind_001_substrate_shell_is_forced_agent() {
-    let plane = Plane::with_client(
-        |_| "client.sock".to_string(),
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
-    );
+    let (here, plane) = (Plane::new(), direct_plane());
     let mut seen = Vec::new();
     // The actor-local endpoint serves only the running generation's
     // processes (audit M1), so the read below goes through a relay the
@@ -3988,12 +3704,12 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
     let relay_script = plane.root.path().join("attach-relay.py");
     std::fs::write(&relay_script, ATTACH_RELAY_PY).unwrap();
     let relay = plane.root.path().join("attach-relay.sock");
-    for (marker, runs_in) in [
-        ("kind-substrate-shell", "substrate"),
-        ("kind-local-shell", "local"),
+    for (deck, marker) in [
+        (&plane, "kind-substrate-shell"),
+        (&here, "kind-local-shell"),
     ] {
-        let file = plane.root.path().join(marker);
-        let relayed = if runs_in == "substrate" {
+        let file = deck.root.path().join(marker);
+        let relayed = if deck.cluster {
             format!(
                 "python3 -u {} {} \"$DOT_AGENT_DECK_ATTACH_SOCKET\" & ",
                 quote(&relay_script),
@@ -4002,15 +3718,15 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
         } else {
             String::new()
         };
-        let reply = plane.person(json!({"op":"start-agent",
+        let reply = deck.person(json!({"op":"start-agent",
             "command":format!("{relayed}printf '%s' \"$DOT_AGENT_DECK_ATTACH_SOCKET\" > {}; exec cat", quote(&file)),
-            "cwd":plane.repo,"runs_in":runs_in,"rows":24,"cols":80,
+            "cwd":deck.repo,"rows":24,"cols":80,
             "env":[["DOT_AGENT_DECK_PANE_ID",marker]]}));
-        assert_eq!(reply["ok"], true, "{runs_in} start: {reply}");
+        assert_eq!(reply["ok"], true, "{marker}: {reply}");
         assert!(
             common::wait_until(common::child_boot_budget(), || std::fs::read(&file)
                 .is_ok_and(|b| !b.is_empty())),
-            "the {runs_in} shell must report its attach endpoint"
+            "{marker} must report its attach endpoint"
         );
         seen.push(std::fs::read_to_string(&file).unwrap());
     }
@@ -4020,7 +3736,7 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
     let local = RefCell::new(None);
     assert!(
         common::wait_until(common::child_boot_budget(), || {
-            *local.borrow_mut() = launch_record_with(&plane, "kind-local-shell");
+            *local.borrow_mut() = launch_record_with(&here, "kind-local-shell");
             local.borrow().is_some()
         }),
         "the local shell's launch record must be written"
@@ -4071,7 +3787,7 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
     );
     assert_eq!(
         Path::new(local_attach),
-        plane.daemon.attach_socket.as_path(),
+        here.daemon.attach_socket.as_path(),
         "control: a person's shell keeps the client endpoint"
     );
 }
@@ -4609,26 +4325,29 @@ fn control_plane_origin_002_force_stop_never_signals_from_either_agent_address()
     );
 }
 
-/// Scenario: Local panes on both endpoints and a pane on a direct agent host send a message to a standalone pane. The recipient's inbox must show the message attributed to the actual sending pane after its real CLI reports success.
+/// Scenario: A pane on a machine deck, through both endpoints, and a pane on a cluster deck each send a message to a standalone pane. The recipient's inbox must show the message attributed to the actual sending pane after its real CLI reports success.
 #[spec("orchestration/address/006")]
 #[test]
 fn orchestration_address_006_agent_endpoint_inbox_send_keeps_working() {
-    let plane = direct_plane();
-    plane.start("verb-sender", false);
-    let folder = plane.root.path().join("addressed-folder");
-    std::fs::create_dir(&folder).unwrap();
-    plane.start_in("verb-recipient", false, &folder);
-    plane.placed("actor-sender", "substrate", None);
-    for (sender, via_agent) in [
-        ("verb-sender", false),
-        ("verb-sender", true),
-        ("actor-sender", false),
+    let (here, cluster) = (Plane::new(), direct_plane());
+    let folders = [&here, &cluster].map(|plane| {
+        let folder = plane.root.path().join("addressed-folder");
+        std::fs::create_dir(&folder).unwrap();
+        plane.start_in("verb-recipient", false, &folder);
+        folder
+    });
+    here.placed("verb-sender", None);
+    cluster.placed("actor-sender", None);
+    for (plane, sender, via_agent) in [
+        (&here, "verb-sender", false),
+        (&here, "verb-sender", true),
+        (&cluster, "actor-sender", false),
     ] {
         let body = format!("CONTROL-PLANE-MESSAGE-1886-{sender}-{via_agent}");
         let address = if sender == "actor-sender" {
             ["--pane", "verb-recipient"]
         } else {
-            ["--folder", folder.to_str().unwrap()]
+            ["--folder", folders[0].to_str().unwrap()]
         };
         let reply = plane.cli(
             sender,
@@ -4637,7 +4356,7 @@ fn orchestration_address_006_agent_endpoint_inbox_send_keeps_working() {
             false,
         );
         ok_cli(&reply);
-        let messages = pane_messages(&plane, "verb-recipient");
+        let messages = pane_messages(plane, "verb-recipient");
         let message = messages
             .iter()
             .find(|m| m.to_string().contains(&body))
@@ -4650,17 +4369,17 @@ fn orchestration_address_006_agent_endpoint_inbox_send_keeps_working() {
     }
 }
 
-/// Scenario: A local pane on both attach endpoints and a pane on a direct agent host publish a numeric catalog field. Each sender's own card must contain its report and a numeric value, requiring the real CLI's catalog lookup and hook publication to succeed.
+/// Scenario: A pane on a machine deck, through both attach endpoints, and a pane on a cluster deck each publish a numeric catalog field. Each sender's own card must contain its report and a numeric value, requiring the real CLI's catalog lookup and hook publication to succeed.
 #[spec("agent-report/cli/001")]
 #[test]
 fn agent_report_cli_001_agent_endpoint_catalog_lookup_keeps_working() {
-    let plane = direct_plane();
-    plane.start("verb-sender", false);
-    plane.placed("actor-sender", "substrate", None);
-    for (sender, via_agent) in [
-        ("verb-sender", false),
-        ("verb-sender", true),
-        ("actor-sender", false),
+    let (here, cluster) = (Plane::new(), direct_plane());
+    here.placed("verb-sender", None);
+    cluster.placed("actor-sender", None);
+    for (plane, sender, via_agent) in [
+        (&here, "verb-sender", false),
+        (&here, "verb-sender", true),
+        (&cluster, "actor-sender", false),
     ] {
         let reply = plane.cli(
             sender,

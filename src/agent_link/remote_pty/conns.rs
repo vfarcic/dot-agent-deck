@@ -62,6 +62,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// seed, the fleet view — are refused for now.
 pub const COMMANDS: &[&str] = &[
     "delegate",
+    "delegate_addendum",
     "work_done",
     "work_done_task",
     "hook_capabilities",
@@ -69,10 +70,10 @@ pub const COMMANDS: &[&str] = &[
     "list_targets",
     "restart_role",
     "spawn_role",
+    "instance",
     "card_publish",
 ];
 
-/// What a refusal of a request naming a folder says.
 /// PRD #2662 M3: the inbox's one-shot receiver verbs, which an agent on an
 /// agent host sends once its host keeps a receipt spool beside it (link
 /// version [`MAIL_LINK_VERSION`] and later): whether the deck serves
@@ -1143,6 +1144,27 @@ mod tests {
             forwarded(&classify_line(status, &owner, None))["pane_id"],
             "p"
         );
+    }
+
+    /// Scenario: An orchestrator in Substrate gives a worker an addendum, and
+    /// lists and closes its on-demand instances. Each message goes to the
+    /// deck bound to the orchestrator's own pane.
+    #[test]
+    fn an_orchestrators_addendum_and_instance_commands_go_to_the_deck() {
+        for message in [
+            serde_json::json!({"message_type": "delegate_addendum", "task": "more", "to": ["worker"]}),
+            serde_json::json!({"message_type": "instance", "action": "list"}),
+            serde_json::json!({"message_type": "instance", "action": "close", "name": "worker-1", "agent_id": "a"}),
+        ] {
+            let mut message = message;
+            message["timestamp"] = serde_json::json!("2026-12-08T00:00:00Z");
+            let line = serde_json::to_vec(&message).unwrap();
+            let sent = forwarded(&classify_line(&line, &owner(), None));
+            assert_eq!(
+                (&sent["pane_id"], &sent["token"]),
+                (&"p".into(), &"t".into())
+            );
+        }
     }
 
     /// Scenario: Feed a hook connection's bytes in pieces: lines split across

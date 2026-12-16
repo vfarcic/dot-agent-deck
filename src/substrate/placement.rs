@@ -45,13 +45,6 @@ pub enum SetupState {
     Incomplete { missing: Vec<String> },
 }
 
-/// The refusal a Substrate start gets when it carries what M2 does not place
-/// in Substrate: a mode (an authoring seed), a role of an orchestration, or a
-/// prepared start. Delegation, mail and per-role placement are later
-/// milestones, so the start is refused rather than run with them missing.
-pub const NOT_FOR_MODES: &str = "only an agent with no mode can run in Substrate in this release; \
-     start it locally, or choose No mode. Nothing was started.";
-
 /// What a client says when its deck's daemon does not advertise Substrate
 /// agents by the time the start is sent (it was replaced by an older one
 /// since the form opened). Both clients show this sentence.
@@ -156,35 +149,6 @@ pub fn size_label(cpu_millicores: i64, memory_bytes: i64) -> String {
     format!("{cpu} CPU, {memory}")
 }
 
-/// What a Substrate start carries that M2 refuses, before anything starts.
-pub fn refusal(has_mode: bool, is_role: bool, is_prepared: bool) -> Option<&'static str> {
-    if !cfg!(unix) {
-        return Some(NOT_ON_THIS_PLATFORM);
-    }
-    (has_mode || is_role || is_prepared).then_some(NOT_FOR_MODES)
-}
-
-/// Why a Substrate start cannot go ahead with the settings as they stand, or
-/// `None` when they name everything it needs.
-pub fn settings_refusal(settings: &super::settings::SubstrateSettings) -> Option<String> {
-    let missing = settings.missing_required();
-    if !missing.is_empty() {
-        return Some(format!(
-            "Substrate is not set up on this deck: set {} in the Substrate settings. Nothing was \
-             started.",
-            missing.join(", ")
-        ));
-    }
-    let problems = settings.problems();
-    if !problems.is_empty() {
-        return Some(format!(
-            "the Substrate settings need fixing first: {}. Nothing was started.",
-            problems.join("; ")
-        ));
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,18 +163,5 @@ mod tests {
     fn an_incomplete_setup_offers_nothing_and_names_what_is_missing() {
         let settings = super::super::settings::parse("router = \"10.0.0.1:443\"\n").unwrap();
         assert_eq!(offer_for(&settings), None);
-        let why = settings_refusal(&settings).unwrap();
-        assert!(why.contains("control_api"), "{why}");
-        assert!(why.contains("image"), "{why}");
-    }
-
-    #[test]
-    fn a_mode_or_a_role_is_refused() {
-        if cfg!(unix) {
-            assert_eq!(refusal(false, false, false), None);
-            assert_eq!(refusal(true, false, false), Some(NOT_FOR_MODES));
-            assert_eq!(refusal(false, true, false), Some(NOT_FOR_MODES));
-            assert_eq!(refusal(false, false, true), Some(NOT_FOR_MODES));
-        }
     }
 }

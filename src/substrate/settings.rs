@@ -1736,7 +1736,7 @@ mod credential_settings_tests {
                 let check = serde_json::to_string(&super::super::check::settings_piece(&settings))
                     .expect("the piece serializes");
                 let setup = format!("{:?}", super::super::placement::setup_state(&settings));
-                let refusal = super::super::placement::settings_refusal(&settings)
+                let refusal = super::super::launch::settings_refusal(&settings)
                     .expect("an invalid credential setting refuses a start");
                 for (path, said) in [
                     ("view", &json),
@@ -1809,7 +1809,7 @@ mod credential_settings_tests {
             ),
             (
                 "start refusal",
-                super::super::placement::settings_refusal(settings).unwrap_or_default(),
+                super::super::launch::settings_refusal(settings).unwrap_or_default(),
             ),
         ]
     }

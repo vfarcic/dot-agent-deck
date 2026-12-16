@@ -92,7 +92,7 @@ fn spawn_daemon() -> common::DaemonProc {
         None,
         "0",
         &[
-            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all"),
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
             (
                 "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
@@ -109,21 +109,16 @@ fn start(daemon: &common::DaemonProc, fixture: &Path, pane: &str) -> String {
     runtime()
         .block_on(
             DaemonClient::new(daemon.attach_socket.clone()).start_agent(StartAgentOptions {
+                // In the command: the sandbox gets none of the deck's other
+                // variables.
                 command: Some(format!(
-                    "sh {}",
+                    "env FIXTURE={} sh {}",
+                    shlex::try_quote(&fixture.to_string_lossy()).unwrap(),
                     shlex::try_quote(&script.to_string_lossy()).unwrap()
                 )),
                 cwd: Some(fixture.to_string_lossy().into()),
                 agent_type: Some(AgentType::Pi),
-                env: vec![
-                    ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
-                    // No role names it, so the test stands in for one.
-                    (
-                        dot_agent_deck::agent_link::direct::ENV_PASSTHROUGH_ENV.into(),
-                        "FIXTURE".into(),
-                    ),
-                    ("FIXTURE".into(), fixture.to_string_lossy().into()),
-                ],
+                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
                 rows: PANE_SIZE.0,
                 cols: PANE_SIZE.1,
                 ..Default::default()
@@ -397,7 +392,7 @@ fn sleep_011_a_failed_wake_says_why_and_typing_tries_again() {
     rt.block_on(client.stop_agent(&id)).unwrap();
 }
 
-/// Scenario: Open a mixed team in the attached TUI and leave its idle Substrate worker undrawn until its card says asleep and its host is suspended. Showing it wakes it and keeps it awake; input sent while it sleeps arrives once, and a refused wake displays its reason in the card and pane. Remove the refusal and type through the TUI to retry, checking the worker received each line exactly once.
+/// Scenario: Open a team on a cluster deck in the attached TUI and leave its idle worker undrawn until its card says asleep and its host is suspended. Showing it wakes it and keeps it awake; input sent while it sleeps arrives once, and a refused wake displays its reason in the card and pane. Remove the refusal and type through the TUI to retry, checking the worker received each line exactly once.
 #[spec("substrate/sleep/009")]
 #[test]
 fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
@@ -434,7 +429,7 @@ fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
     let _host_log = HostLogOnPanic(host.clone());
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
-    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    team::badge(&deck, "orchestrator", "TEAM-READY:");
     let asleep = || {
         deck.wait_until_grid("the undrawn worker's card says asleep", |grid| {
             grid.contains("Substrate · asleep")
@@ -443,7 +438,7 @@ fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
     };
     asleep();
 
-    team::badge(&deck, "worker", true, "SLEEP-009-READY");
+    team::badge(&deck, "worker", "SLEEP-009-READY");
     wait_sleep_state(&host, "running", LIMIT, "showing the pane wakes it");
     deck.wait_until_grid("the awake worker's badge clears", |grid| {
         !grid.contains("Substrate · asleep") && !grid.contains("Substrate · waking")
@@ -454,7 +449,7 @@ fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
         deck.snapshot_grid()
     );
 
-    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    team::badge(&deck, "orchestrator", "TEAM-READY:");
     asleep();
     // Keep this viewer hidden: opening the worker in the TUI would itself
     // wake it before the input could exercise the sleeping writer.
@@ -472,9 +467,9 @@ fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
         LIMIT,
         "input into a sleeping pane wakes it",
     );
-    team::badge(&deck, "worker", true, "RECEIVED:sleep-009-once");
+    team::badge(&deck, "worker", "RECEIVED:sleep-009-once");
 
-    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    team::badge(&deck, "orchestrator", "TEAM-READY:");
     asleep();
     let why = "the cluster has no room for the agent";
     std::fs::write(host.join(RESUME_FAIL_FILE), why).unwrap();

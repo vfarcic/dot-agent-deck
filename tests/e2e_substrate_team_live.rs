@@ -17,7 +17,7 @@ const SENTINEL: &str = "substrate-team-haiku-2662-e4b7c9.txt";
 const NONCE: &str = "SUBSTRATE_TEAM_HAIKU_E4B7C9";
 const TURN: Duration = Duration::from_secs(180);
 
-/// Scenario: Attach the TUI to a local shell orchestrator and a configured Substrate worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel, read its content during the turn, and receive work-done with a descriptive summary rather than the file's nonce; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
+/// Scenario: Attach the TUI to a cluster deck's team, a shell orchestrator and a worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel, read its content during the turn, and receive work-done with a descriptive summary rather than the file's nonce; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
 #[spec("substrate/live/002")]
 #[test]
 fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
@@ -81,7 +81,7 @@ fn haiku_delegate(sleepy: bool) {
     team::wait_output(&deck, &worker, "Claude Code", team::LIMIT);
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
-    team::badge(&deck, "worker", true, "Claude Code");
+    team::badge(&deck, "worker", "Claude Code");
     if sleepy {
         // A genuine first turn establishes Idle through Claude's own hook.
         // The visible status order distinguishes the answer from its prompt.
@@ -103,12 +103,7 @@ fn haiku_delegate(sleepy: bool) {
         deck.send_keys(b"\x04");
         deck.wait_for_string("[Back to Pane");
     }
-    team::badge(
-        &deck,
-        "orchestrator",
-        false,
-        &format!("TEAM-READY:{orchestrator}"),
-    );
+    team::badge(&deck, "orchestrator", &format!("TEAM-READY:{orchestrator}"));
     if sleepy {
         let sleep_state =
             || std::fs::read_to_string(host.join("e2e-sleep-state")).unwrap_or_default();
@@ -166,7 +161,7 @@ fn haiku_delegate(sleepy: bool) {
             "the delegate must wake Haiku before focusing its pane: {}",
             team::role(&deck, "worker")
         );
-        team::badge(&deck, "worker", true, "Claude Code");
+        team::badge(&deck, "worker", "Claude Code");
     }
     // Observe the task's result before waiting for Idle: Haiku can clean up
     // the sentinel alongside its report after work-done, before the turn ends.
@@ -224,11 +219,11 @@ fn haiku_delegate(sleepy: bool) {
         .as_str()
         .expect("the report has a message id")
         .to_owned();
-    // The local shell has no inbox waiter or agent header for a doorbell;
+    // The shell has no inbox waiter or agent header for a doorbell;
     // fetch explicitly, then show this report in its rendered terminal.
     team::type_line(&deck, &orchestrator, "\"$DOT_AGENT_DECK_EXE\" inbox fetch");
     team::wait_output(&deck, &orchestrator, &report_id, team::LIMIT);
-    team::badge(&deck, "orchestrator", false, &report_id);
+    team::badge(&deck, "orchestrator", &report_id);
     assert_eq!(
         team::role(&deck, "worker")["id"],
         worker,

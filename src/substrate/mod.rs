@@ -31,6 +31,8 @@ pub mod deck_network;
 pub mod discovery;
 pub mod egress;
 pub mod kube;
+#[cfg(unix)]
+pub mod launch;
 pub mod placement;
 pub mod router;
 pub mod saved_work;

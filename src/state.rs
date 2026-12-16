@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{RwLock, broadcast};
 use tracing::warn;
 
-use crate::agent_pty::AgentPtyRegistry;
+use crate::agent_pty::{AgentPtyRegistry, RoleAccess};
 use crate::config_validation::{escape_id_for_log, sanitize_role_name};
 use crate::daemon_client::Incarnation;
 pub use crate::event::BackgroundWork;
@@ -7197,7 +7197,6 @@ async fn dispatch_one_owned(
                 crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
                 pane_id.clone(),
             )],
-            runs_in: role.runs_in,
             // PRD #2662 M5a (audit A10-1, A10-2): from the read the trust
             // check above passed.
             network: role.network.clone(),
@@ -14562,7 +14561,6 @@ pub async fn handle_restart_role_with_state(
             crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
             resolved.pane_id.clone(),
         )],
-        runs_in: resolved.role_config.runs_in,
         network: resolved.role_config.network.clone(),
         env_passthrough: resolved.role_config.env_passthrough.clone(),
     };
@@ -14866,31 +14864,17 @@ pub async fn handle_spawn_role_with_state(
     // role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL` override when
     // the command needs shell-wrapping, which orchestration role commands
     // never do — `pin_sh: false` matches that path exactly).
-    let mut env = crate::spawn::pane_env(&pane_id, false);
-    let placement = match place_worker(
-        &resolved.role_config,
-        resolved.cwd.as_deref(),
-        &mut env,
-        registry,
-    )
-    .await
-    {
-        Ok(placement) => placement,
-        Err(why) => {
-            return SpawnRoleResponse {
-                spawned: false,
-                error: Some(format!("failed to spawn role `{}`: {why}", signal.role)),
-                ..Default::default()
-            };
-        }
-    };
+    let env = crate::spawn::pane_env(&pane_id, false);
 
     let spawn_result = registry.spawn_agent(crate::agent_pty::SpawnOptions {
         command: Some(resolved.role_config.command.as_str()),
         cwd: resolved.cwd.as_deref(),
         display_name: Some(&signal.role),
         env,
-        placement,
+        role_access: RoleAccess {
+            network: resolved.role_config.network.clone(),
+            env_passthrough: resolved.role_config.env_passthrough.clone(),
+        },
         tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
             name: resolved.identity.name().to_string(),
             role_index: resolved.role_index,
@@ -15012,43 +14996,6 @@ pub async fn handle_spawn_role_with_state(
         error: None,
         ..Default::default()
     }
-}
-
-/// PRD #2662 M3: where a worker started into a running orchestration (`pane
-/// spawn`, or issue #929's on-demand instance) runs, from its role's
-/// `runs_in`, `network` and `env_passthrough`, with what that place adds to
-/// `env`. A Substrate role the deck cannot start there is refused, never
-/// started on this machine instead. Off the runtime: it reads the settings.
-async fn place_worker(
-    role: &OrchestrationRoleConfig,
-    cwd: Option<&str>,
-    env: &mut Vec<(String, String)>,
-    registry: &Arc<AgentPtyRegistry>,
-) -> Result<crate::agent_pty::Placement, String> {
-    let registry = Arc::clone(registry);
-    let runs_in = role.runs_in;
-    let sandbox = crate::daemon_protocol::SandboxStart {
-        network: role.network.clone(),
-        env_passthrough: role.env_passthrough.clone(),
-        cwd: cwd.map(str::to_string),
-    };
-    let (agent_type, command) = (role.resolved_agent_type(), role.command.clone());
-    let mut placing = std::mem::take(env);
-    let (placed_env, placed) = tokio::task::spawn_blocking(move || {
-        let placed = crate::daemon_protocol::role_placement(
-            runs_in,
-            &sandbox,
-            &mut placing,
-            &registry,
-            agent_type,
-            Some(&command),
-        );
-        (placing, placed)
-    })
-    .await
-    .map_err(|_| "deciding where it runs did not finish".to_string())?;
-    *env = placed_env;
-    placed
 }
 
 impl AppState {

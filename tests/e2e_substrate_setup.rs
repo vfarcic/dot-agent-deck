@@ -9,7 +9,7 @@ dot_agent_deck_test_harness::link!();
 mod substrate_kind;
 
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
-use serde_json::{Value, json};
+use serde_json::Value;
 use spec::spec;
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -201,111 +201,6 @@ fn setup_008_an_agent_cannot_run_the_persons_setup_guide() {
     assert_eq!(
         serde_json::from_slice::<Value>(&before.stdout).unwrap(),
         serde_json::from_slice::<Value>(&after.stdout).unwrap()
-    );
-    rt.block_on(client.stop_agent(&agent)).unwrap();
-}
-
-/// Scenario: Choose Substrate as the deck's default, then start agents over the daemon's socket. A plain start that names no place still prints the daemon's HOME, as it did before the setting existed; only the New agent form's explicit Substrate choice prints the direct host's HOME, while an explicit Local choice and an orchestration role with no runs_in stay on this machine.
-#[spec("substrate/setup/009")]
-#[test]
-fn setup_009_an_unspecified_start_stays_local_whatever_the_deck_default() {
-    let daemon = common::spawn_daemon_serve_with_env(
-        None,
-        "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
-    );
-    let saved = daemon.run_deck_cli(
-        &daemon.home,
-        &["substrate", "set", "default_runs_in", "substrate"],
-    );
-    assert!(
-        saved.status.success(),
-        "the person can set default_runs_in: {saved:?}"
-    );
-    let rt = runtime();
-    let client = DaemonClient::new(daemon.attach_socket.clone());
-    for (pane, runs_in, remote) in [
-        ("setup-default", None, false),
-        (
-            "setup-local",
-            Some(dot_agent_deck::daemon_protocol::RunsIn::Local),
-            false,
-        ),
-        (
-            "setup-substrate",
-            Some(dot_agent_deck::daemon_protocol::RunsIn::Substrate),
-            true,
-        ),
-    ] {
-        let output = daemon.home.join(format!("{pane}.seen"));
-        let command = format!(
-            "printf '%s' \"$HOME\" > {}; exec cat",
-            shlex::try_quote(&output.to_string_lossy()).unwrap()
-        );
-        let options = StartAgentOptions {
-            command: Some(command),
-            cwd: Some(daemon.home.to_string_lossy().into()),
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
-            ..Default::default()
-        };
-        let agent = match runs_in {
-            None => rt.block_on(client.start_agent(options)).unwrap(),
-            Some(place) => match rt
-                .block_on(client.start_placed_form_agent(options, place))
-                .unwrap()
-            {
-                GatedQuery::Answered(start) => start.agent_id,
-                GatedQuery::Unsupported => panic!("the current daemon supports placement"),
-            },
-        };
-        assert!(
-            common::wait_for_path(&output, std::time::Duration::from_secs(30)),
-            "the shell started and reported its HOME"
-        );
-        let home = std::fs::read_to_string(&output).unwrap();
-        assert_eq!(
-            home != daemon.home.to_string_lossy(),
-            remote,
-            "{pane} ran in {home}"
-        );
-        rt.block_on(client.stop_agent(&agent)).unwrap();
-    }
-    let output = daemon.home.join("setup-role.seen");
-    let command = format!(
-        "printf '%s' \"$HOME\" > {}; exec cat",
-        shlex::try_quote(&output.to_string_lossy()).unwrap()
-    );
-    std::fs::write(
-        daemon.home.join(".dot-agent-deck.toml"),
-        format!(
-            "[[orchestrations]]\nname='setup-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand={}\n",
-            toml::Value::String(command.clone())
-        ),
-    ).unwrap();
-    daemon.approve_project_trust(&daemon.home);
-    let membership = serde_json::from_value(json!({
-        "kind":"orchestration", "name":"setup-team", "role_index":0,
-        "role_name":"orchestrator", "is_start_role":true,
-        "orchestration_id":"setup-role-instance", "orchestration_cwd":daemon.home
-    }))
-    .unwrap();
-    let agent = rt
-        .block_on(client.start_agent(StartAgentOptions {
-            command: Some(command),
-            cwd: Some(daemon.home.to_string_lossy().into()),
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "setup-role".into())],
-            tab_membership: Some(membership),
-            ..Default::default()
-        }))
-        .unwrap();
-    assert!(common::wait_for_path(
-        &output,
-        std::time::Duration::from_secs(30)
-    ));
-    assert_eq!(
-        std::fs::read_to_string(output).unwrap(),
-        daemon.home.to_string_lossy(),
-        "the deck default must not move an orchestration role with no runs_in"
     );
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }

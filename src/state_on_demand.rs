@@ -1093,19 +1093,17 @@ async fn start_instance(
             crate::untrusted_text::escape_control_and_bidi(&instance.name)
         )
     };
-    let mut env = crate::spawn::pane_env(&pane_id, false);
-    // PRD #2662 M3: an instance runs where its declared role's `runs_in` says,
-    // from the same read the trust check in `start_on_demand_instances` passed.
-    let placement = place_worker(&plan.role_config, Some(seat.cwd), &mut env, registry)
-        .await
-        .map_err(|why| not_started(&why))?;
+    let env = crate::spawn::pane_env(&pane_id, false);
     let agent_id = registry
         .spawn_agent(crate::agent_pty::SpawnOptions {
             command: Some(plan.role_config.command.as_str()),
             cwd: Some(seat.cwd),
             display_name: Some(&instance.name),
             env,
-            placement,
+            role_access: crate::agent_pty::RoleAccess {
+                network: plan.role_config.network.clone(),
+                env_passthrough: plan.role_config.env_passthrough.clone(),
+            },
             tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
                 name: identity.name().to_string(),
                 role_index: plan.role_index,
@@ -2233,14 +2231,14 @@ mod tests {
         assert_eq!(started.as_deref(), Ok("reviewer-3"));
     }
 
-    /// PRD #2662 M3: an instance of a role whose `runs_in` is Substrate, which
-    /// the deck cannot start there, is refused, naming `runs_in`, and no agent
-    /// starts on this machine instead. Which refusal comes first depends on
-    /// whether the machine has Substrate settings; either will do.
+    /// PRD #2662: an instance a cluster deck cannot place in Substrate, here
+    /// for want of an agent image, is refused with the reason, and no agent
+    /// starts on the deck's own machine instead.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_instance_substrate_cannot_place_is_refused_and_not_started_here() {
-        let registry = Arc::new(AgentPtyRegistry::new());
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
         let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
         let (event_tx, _) = broadcast::channel(16);
         let a = identity("a");
@@ -2261,9 +2259,7 @@ mod tests {
             names: &declared,
             reserved: &reserved,
         };
-        let mut plan = reviewer_plan("sleep 30");
-        plan.role_config.runs_in = crate::daemon_protocol::RunsIn::Substrate;
-        plan.role_config.env_passthrough = vec!["GITHUB_TOKEN".into()];
+        let plan = reviewer_plan("sleep 30");
         let refused = start_instance(&plan, &seat, &state, &registry, &event_tx).await;
         let live = registry.live_pane_agents();
         for (_, agent) in &live {
@@ -2271,8 +2267,7 @@ mod tests {
         }
         let refused = refused.expect_err("the instance is refused");
         assert!(
-            refused.contains("failed to start `reviewer-1`")
-                && refused.contains("runs_in = \"substrate\""),
+            refused.contains("failed to start `reviewer-1`") && refused.contains("set image"),
             "{refused}"
         );
         assert!(live.is_empty(), "nothing started here: {live:?}");

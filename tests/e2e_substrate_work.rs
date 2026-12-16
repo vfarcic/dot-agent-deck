@@ -90,7 +90,7 @@ fn host_dir(deck: &common::TuiDeck, pane: &str) -> PathBuf {
 fn work_001_the_deck_starts_an_agent_in_a_checkout_of_its_project() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let project = project(&deck, "widgets");
@@ -217,7 +217,7 @@ fn record(deck: &common::TuiDeck, agent: &str) -> Option<dot_agent_deck::agent_p
 fn work_002_an_agents_work_comes_back_when_its_turn_ends() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let project = project(&deck, "widgets");
@@ -313,7 +313,7 @@ fn work_002_an_agents_work_comes_back_when_its_turn_ends() {
 fn work_003_the_tui_asks_before_a_close_that_loses_work() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let project = project(&deck, "widgets");
@@ -479,7 +479,7 @@ fn assert_the_draft_is_kept(project: &Path) {
 fn work_005_stopping_the_daemon_saves_its_agents_work_first() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let rt = runtime();
@@ -500,7 +500,7 @@ fn work_005_stopping_the_daemon_saves_its_agents_work_first() {
 fn work_006_restarting_the_daemon_saves_its_agents_work_first() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let rt = runtime();

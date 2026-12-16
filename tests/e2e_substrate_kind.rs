@@ -404,10 +404,10 @@ done"#;
     );
 }
 
-/// Scenario: Attach the TUI to a local orchestrator and a configured Substrate shell worker on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, fetch its report with substantial history already in the orchestrator's terminal; the report must still appear, and the worker's fresh pane and card still say Substrate and use the same actor. Stopping the worker deletes that actor; prints SKIP without the cluster or image.
+/// Scenario: Attach the TUI to a team of two shells on a cluster deck on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, fetch its report with substantial history already in the orchestrator's terminal; the report must still appear, and the worker's fresh pane and card still say Substrate and use the same actor. Stopping the worker deletes that actor; prints SKIP without the cluster or image.
 #[spec("substrate/kind/002")]
 #[test]
-fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
+fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
     // Audit L2-1: dummy credentials only; never the host's Claude token.
     common::dummy_credentials_only();
     let Some(cluster) = kind_cluster() else {
@@ -436,7 +436,7 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
     let command = team::shell_command();
     team::configure(&deck, &command, true);
     let orchestrator = team::start(&deck, "orchestrator", &command);
-    team::wait_output(&deck, &orchestrator, "TEAM-READY:", team::LIMIT);
+    team::wait_output(&deck, &orchestrator, "TEAM-READY:", remaining(FIRST_START));
     let worker = team::start(&deck, "worker", &command);
     team::wait_output(&deck, &worker, "TEAM-READY:", remaining(FIRST_START));
     let actor = team::role(&deck, "worker")["placement"]["actor"]
@@ -445,13 +445,8 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
         .to_string();
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
-    team::badge(&deck, "worker", true, &format!("TEAM-READY:{worker}"));
-    team::badge(
-        &deck,
-        "orchestrator",
-        false,
-        &format!("TEAM-READY:{orchestrator}"),
-    );
+    team::badge(&deck, "worker", &format!("TEAM-READY:{worker}"));
+    team::badge(&deck, "orchestrator", &format!("TEAM-READY:{orchestrator}"));
     let mut current = worker;
     for marker in ["KIND-TEAM-FIRST-2662", "KIND-TEAM-CLEAR-2662"] {
         team::idle(&deck, &current);
@@ -508,7 +503,7 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
                         && m.to_string().contains(&format!("REPORT-{marker}"))
                 })
             }),
-            "the worker's correlated work-done must arrive at the local orchestrator"
+            "the worker's correlated work-done must arrive at the orchestrator"
         );
         if marker == "KIND-TEAM-CLEAR-2662" {
             // Exercise the second report with substantial terminal history.
@@ -560,7 +555,7 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
             "printf 'KIND-WORKER-SHOWN:%s\\n' \"$DOT_AGENT_DECK_AGENT_ID\"",
         );
         team::wait_output(&deck, &current, &shown, remaining(team::LIMIT));
-        team::badge(&deck, "worker", true, &shown);
+        team::badge(&deck, "worker", &shown);
     }
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(DaemonClient::new(deck.attach_socket_path().into()).stop_agent(&current))

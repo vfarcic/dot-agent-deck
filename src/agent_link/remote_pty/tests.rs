@@ -1986,7 +1986,7 @@ fn the_cleanup_can_use_what_the_run_left_on_its_runtime() {
 /// host starts anything, and leaves a local spawn's kind as asked.
 #[test]
 fn a_pane_on_an_agent_host_is_spawned_as_an_agent_pane() {
-    use crate::agent_pty::{AgentPtyRegistry, Placement, SpawnOptions};
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
     use crate::control_plane::PaneKind;
 
     let served = serve_host();
@@ -1997,11 +1997,11 @@ fn a_pane_on_an_agent_host_is_spawned_as_an_agent_pane() {
         None,
         Box::new(|| {}),
     );
+    registry.run_next_agent_on(launch);
     let remote = registry
         .spawn_agent(SpawnOptions {
             command: Some("exec cat"),
             env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "kind-remote".into())],
-            placement: Placement::Remote(Arc::new(launch)),
             pane_kind: Some(PaneKind::PersonShell),
             ..SpawnOptions::default()
         })

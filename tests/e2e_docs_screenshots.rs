@@ -4887,10 +4887,8 @@ fn docs_screenshot_substrate_reconnecting() {
     });
 }
 
-/// PRD #2662 M3: the mixed team the `substrate-team*` scenes start from the
-/// docs project's config. `orchestrator` runs on this machine and `coder` and
-/// `reviewer` run in Substrate (`runs_in`), placed on the deck's direct test
-/// host. Each stand-in prints one line of work and reports itself working.
+/// PRD #2662 M3: the team the `substrate-team*` scenes start from the docs
+/// project's config, on a cluster deck, each role on a direct test host. Each stand-in prints one line of work and reports itself working.
 /// The desktop fixture's `substrate-team` state shows the same roles
 /// (`substrateTeamAgents` in `desktop/src/data/fixture.ts`); change the
 /// two together.
@@ -4904,12 +4902,10 @@ command = "sh -c 'printf \"Planning the checkout retry\\n\"; exec sleep 600'"
 
 [[orchestrations.roles]]
 name = "coder"
-runs_in = "substrate"
 command = "sh -c 'printf \"Implementing the checkout retry\\n\"; exec sleep 600'"
 
 [[orchestrations.roles]]
 name = "reviewer"
-runs_in = "substrate"
 command = "sh -c 'printf \"Reviewing the checkout retry\\n\"; exec sleep 600'"
 "#;
 
@@ -5040,7 +5036,7 @@ fn substrate_team_on(
     });
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
     std::fs::write(project.join(".dot-agent-deck.toml"), SUBSTRATE_TEAM_CONFIG)
-        .expect("write the mixed team's config");
+        .expect("write the team's config");
     deck.approve_project_trust(&project);
     deck.wait_for_string("No active agents");
     prepare(&deck);
@@ -5130,12 +5126,10 @@ fn wears_mark(card: &[String], badge: &str) -> bool {
     shown && (badge.contains('·') || !card.iter().any(|row| row.contains("Substrate ·")))
 }
 
-/// Whether the team's cards read `orchestrator` with no Substrate mark and
-/// `coder` and `reviewer` with the given badges.
+/// Whether the team's cards read `orchestrator` with a plain Substrate mark
+/// and `coder` and `reviewer` with the given badges.
 fn substrate_team_cards(grid: &str, coder: &str, reviewer: &str) -> bool {
-    let orchestrator = substrate_team_card(grid, "orchestrator");
-    !orchestrator.is_empty()
-        && !orchestrator.iter().any(|row| row.contains("Substrate"))
+    wears_mark(&substrate_team_card(grid, "orchestrator"), "Substrate")
         && wears_mark(&substrate_team_card(grid, "coder"), coder)
         && wears_mark(&substrate_team_card(grid, "reviewer"), reviewer)
 }

@@ -58,26 +58,17 @@ fn start(
     runtime()
         .block_on(
             DaemonClient::new(daemon.attach_socket.clone()).start_agent(StartAgentOptions {
+                // In the command: the sandbox gets none of the deck's other
+                // variables.
                 command: Some(format!(
-                    "sh {}",
+                    "env FIXTURE={} START_MARKER=from-start OFFLINE_PRODUCER={} sh {}",
+                    shlex::try_quote(&fixture.to_string_lossy()).unwrap(),
+                    u8::from(offline),
                     shlex::try_quote(&script.to_string_lossy()).unwrap()
                 )),
                 cwd: Some(fixture.to_string_lossy().into()),
                 agent_type: Some(AgentType::Pi),
-                env: vec![
-                    ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
-                    // No role names these, so the test stands in for one.
-                    (
-                        dot_agent_deck::agent_link::direct::ENV_PASSTHROUGH_ENV.into(),
-                        "FIXTURE,START_MARKER,OFFLINE_PRODUCER".into(),
-                    ),
-                    ("FIXTURE".into(), fixture.to_string_lossy().into()),
-                    ("START_MARKER".into(), "from-start-env".into()),
-                    (
-                        "OFFLINE_PRODUCER".into(),
-                        if offline { "1" } else { "0" }.into(),
-                    ),
-                ],
+                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
                 ..Default::default()
             }),
         )
@@ -162,7 +153,7 @@ fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")],
+        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
     );
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-002", false);
@@ -172,11 +163,7 @@ fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
     let client = DaemonClient::new(daemon.attach_socket.clone());
     let mut attached = rt.block_on(client.attach(&id)).unwrap();
     let mut output = String::new();
-    rt.block_on(output_until(
-        &mut attached,
-        &mut output,
-        "READY:from-start-env",
-    ));
+    rt.block_on(output_until(&mut attached, &mut output, "READY:from-start"));
     rt.block_on(attached.write_input(b"running\n")).unwrap();
     rt.block_on(output_until(&mut attached, &mut output, "INPUT:running"));
     let event = events.wait_for(
@@ -201,7 +188,7 @@ fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
         common::wait_until(LIMIT, || unsafe { libc::kill(pid, 0) } == -1),
         "the host's agent must end on StopAgent"
     );
-    assert_once_in_order(&output, &["READY:from-start-env", "INPUT:running"]);
+    assert_once_in_order(&output, &["READY:from-start", "INPUT:running"]);
 }
 
 /// Scenario: Cut an attached pane's host link while a stand-in keeps emitting three sentinel lines and hook statuses, then type two lines while disconnected. Restore the link and verify that the attached client receives each output line, status and queued input once, in order, before stopping the pane.
@@ -212,7 +199,7 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")],
+        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
     );
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-003", true);
@@ -224,11 +211,7 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     let client = DaemonClient::new(daemon.attach_socket.clone());
     let mut attached = rt.block_on(client.attach(&id)).unwrap();
     let mut output = String::new();
-    rt.block_on(output_until(
-        &mut attached,
-        &mut output,
-        "READY:from-start-env",
-    ));
+    rt.block_on(output_until(&mut attached, &mut output, "READY:from-start"));
     let before = cut(&host);
     let mut input = common::AttachInput::attach(&daemon.attach_socket, &id);
     input.write("queued-a\nqueued-b\n");
@@ -272,7 +255,7 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     assert_once_in_order(
         &output,
         &[
-            "READY:from-start-env",
+            "READY:from-start",
             "OFFLINE:running",
             "OFFLINE:waiting",
             "OFFLINE:finished",

@@ -5,9 +5,9 @@
 //! the hook relay, both clients — is the production path, so lane 1 runs a
 //! real agent host without a cluster.
 //!
-//! - [`DIRECT_ENV`] in the DAEMON's environment turns it on: `all` places
-//!   every agent the daemon starts on a direct host; `1` places only an
-//!   agent whose own environment carries [`RUNS_IN_ENV`]` = substrate`.
+//! - [`DIRECT_ENV`]` = 1` in the DAEMON's environment turns it on: the daemon
+//!   is a cluster deck ([`crate::substrate::cluster_deck::DeckKind::Direct`])
+//!   that runs every agent it starts on a direct host.
 //! - Each host's directory is `<state dir>/sd/<pane>` for a pane's first
 //!   launch and `<state dir>/sd/<pane>-<n>` after it (`<pane>` is the
 //!   pane's `DOT_AGENT_DECK_PANE_ID`, or the agent id without one, with any
@@ -54,26 +54,8 @@ use super::remote_pty::RemoteLaunch;
 use super::transport::DirectTransport;
 use crate::agent_pty::AgentPtyError;
 
-/// In the daemon's environment: `all` or `1` (see the module docs).
+/// In the daemon's environment: `1` (see the module docs).
 pub const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
-
-/// In an agent's environment: `substrate` places it on a direct host when
-/// [`DIRECT_ENV`] is `1`.
-pub const RUNS_IN_ENV: &str = "DOT_AGENT_DECK_E2E_RUNS_IN";
-
-/// In an agent's environment, PRD #2662 M5a: the role `network` its
-/// placement was given, comma-separated. A direct host's agent has no egress
-/// policy, so this is how the stand-in learns the role's hosts and hands them
-/// to its host as a real actor's allow list would be (the host's e2e status
-/// file shows them). The last one in the environment counts, as a respawn's
-/// placement appends its own after the predecessor's.
-pub const ROLE_NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_ROLE_NETWORK";
-
-/// In an agent's environment, PRD #2662 M5a: the `env_passthrough` names its
-/// placement was given, comma-separated, as [`ROLE_NETWORK_ENV`] is for its
-/// hosts. A test that starts a direct host's agent without a role names its
-/// fixture's variables here.
-pub const ENV_PASSTHROUGH_ENV: &str = "DOT_AGENT_DECK_E2E_ENV_PASSTHROUGH";
 
 /// In the daemon's environment: any value gives each direct host the stand-in
 /// egress policy (see the module docs).
@@ -87,31 +69,6 @@ pub const NET_REFUSE_FILE: &str = "e2e-net-refuse";
 /// In a host's directory, written by a test: a write of the agent's egress
 /// policy waits while the file exists.
 pub const NET_HOLD_FILE: &str = "e2e-net-hold";
-
-/// The role `network` [`ROLE_NETWORK_ENV`] names in `env`.
-pub fn role_network(env: &[(String, String)]) -> Vec<String> {
-    list_in(env, ROLE_NETWORK_ENV)
-}
-
-/// The variables [`ENV_PASSTHROUGH_ENV`] names in `env`.
-pub fn env_passthrough(env: &[(String, String)]) -> Vec<String> {
-    list_in(env, ENV_PASSTHROUGH_ENV)
-}
-
-/// The comma-separated list `name` last holds in `env`.
-fn list_in(env: &[(String, String)], name: &str) -> Vec<String> {
-    env.iter()
-        .rev()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 /// In the daemon's environment: any value holds every direct host's first
 /// attach (see the module docs).
@@ -135,23 +92,9 @@ pub const HOSTS_DIR: &str = "sd";
 /// How long the host has to start listening.
 const LISTEN_LIMIT: Duration = Duration::from_secs(15);
 
-/// Whether the daemon's environment turns the direct provisioner on at all,
-/// so the deck offers "Run in: Substrate" without a cluster.
+/// Whether the daemon's environment turns the direct provisioner on.
 pub fn enabled() -> bool {
-    matches!(std::env::var(DIRECT_ENV).as_deref(), Ok("all") | Ok("1"))
-}
-
-/// Whether this spawn runs on a direct host.
-pub fn wants_direct(env: &[(String, String)]) -> bool {
-    match std::env::var(DIRECT_ENV).as_deref() {
-        Ok("all") => true,
-        Ok("1") => env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == RUNS_IN_ENV)
-            .is_some_and(|(_, v)| v == "substrate"),
-        _ => false,
-    }
+    std::env::var(DIRECT_ENV).as_deref() == Ok("1")
 }
 
 /// `pane` as a file name.
@@ -167,15 +110,20 @@ pub fn host_key(pane: &str) -> String {
         .collect()
 }
 
+/// How much of a key names its host's directory.
+const HOST_DIR_NAME: usize = 24;
+
 /// A fresh directory for `key`'s next host, recorded as its current one.
 fn host_dir(root: &Path, key: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(root)?;
+    // The host's sockets are in it, and a unix socket's path is short.
+    let short: String = key.chars().take(HOST_DIR_NAME).collect();
     let mut n = 1u32;
     let dir = loop {
         let name = if n == 1 {
-            key.to_string()
+            short.clone()
         } else {
-            format!("{key}-{n}")
+            format!("{short}-{n}")
         };
         let dir = root.join(&name);
         match std::fs::create_dir(&dir) {

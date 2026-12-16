@@ -11427,6 +11427,7 @@ mod hook_ingestion_tests {
         )
         .in_actor("test-atespace".into(), "test-actor".into());
         let registry = Arc::new(AgentPtyRegistry::new());
+        registry.run_next_agent_on(launch);
         let remote_owner = registry
             .spawn_agent(SpawnOptions {
                 command: Some("/bin/cat"),
@@ -11435,7 +11436,6 @@ mod hook_ingestion_tests {
                     "codex-arm".to_string(),
                 )]),
                 agent_type: Some(AgentType::Codex),
-                placement: crate::agent_pty::Placement::Remote(Arc::new(launch)),
                 ..SpawnOptions::default()
             })
             .expect("reserve the remote pane without connecting to a host");

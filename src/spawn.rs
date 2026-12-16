@@ -39,7 +39,8 @@ use tokio::sync::broadcast;
 use chrono::Utc;
 
 use crate::agent_pty::{
-    AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions, TabMembership, command_needs_shell_wrap,
+    AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, RoleAccess, SpawnOptions, TabMembership,
+    command_needs_shell_wrap,
 };
 use crate::event::{AgentEvent, AgentType, BroadcastMsg, DISPLAY_NAME_METADATA_KEY, EventType};
 use crate::project_config::{
@@ -919,9 +920,7 @@ async fn spawn_with_unit(
                 unit_origin,
                 req.work_id.clone(),
                 // A single agent has no role, so nothing places it elsewhere.
-                crate::daemon_protocol::RunsIn::Local,
-                &[],
-                &[],
+                RoleAccess::default(),
             )
             .inspect_err(|error| announce_spawn_failed(notifier, &req.task_name, error))?;
             // Issue #454: a single-agent spawn registers NOTHING in the
@@ -1252,9 +1251,10 @@ async fn spawn_with_unit(
                     None,
                     unit_origin,
                     req.work_id.clone(),
-                    role.runs_in,
-                    &role.network,
-                    &role.env_passthrough,
+                    RoleAccess {
+                        network: role.network.clone(),
+                        env_passthrough: role.env_passthrough.clone(),
+                    },
                 );
                 // Issue #600: an orchestration spawn is ALL-OR-NOTHING. This used
                 // to be a bare `?`, which returned the error while every role
@@ -1834,34 +1834,15 @@ fn spawn_one(
     origin: crate::hook_provenance::InstanceOrigin,
     // PRD #1889: the work the spawn serves (`SpawnRequest::work_id`).
     work_id: Option<crate::work_journal::WorkId>,
-    // PRD #2662 M3: where the pane runs, from its role's `runs_in`.
-    runs_in: crate::daemon_protocol::RunsIn,
-    // PRD #2662 M5a (audit A10-1): the role's `network`, from the
-    // configuration the spawn was approved with.
-    role_network: &[String],
-    // PRD #2662 M5a (audit A18-1): its `env_passthrough`, likewise.
-    env_passthrough: &[String],
+    // PRD #2662 M5a (audits A10-1, A18-1): the role's `network` and
+    // `env_passthrough`, from the configuration the spawn was approved with.
+    role_access: RoleAccess,
 ) -> Result<String, SpawnError> {
     let mut env = pane_env(pane_id, false);
     if let Some(shell) = shell {
         env.push(("SHELL".to_string(), shell));
     }
     let agent_type = agent_type.or_else(|| AgentType::from_command(command));
-    // PRD #2662 M3: a role in Substrate the deck cannot start there is a
-    // failed spawn, never a pane started on this machine instead.
-    let placement = crate::daemon_protocol::role_placement(
-        runs_in,
-        &crate::daemon_protocol::SandboxStart {
-            network: role_network.to_vec(),
-            env_passthrough: env_passthrough.to_vec(),
-            cwd: Some(cwd.to_string()),
-        },
-        &mut env,
-        registry,
-        agent_type.clone(),
-        command,
-    )
-    .map_err(SpawnError::Agent)?;
     let opts = SpawnOptions {
         command,
         cwd: Some(cwd),
@@ -1885,7 +1866,7 @@ fn spawn_one(
         // dispatched spawn rather than reading "No agent" until its first task.
         agent_type,
         work_id,
-        placement,
+        role_access,
         // PRD #1886 (design 2.3): a dispatched unit, an orchestration role and
         // a schedule fire all run an agent, whatever their command looks like.
         pane_kind: Some(crate::control_plane::PaneKind::Agent),
@@ -4249,6 +4230,40 @@ mod tests {
             "and say so: {seen:?}"
         );
         assert_eq!(records, 0, "no agent is left running without its task");
+    }
+
+    /// Scenario: a schedule fires on a deck installed in a cluster that names no agent image, so nothing can be placed in Substrate. The fire fails and the failure is announced with the setting that is missing; no agent starts on the deck's own machine instead.
+    #[cfg(unix)]
+    #[spec::spec("substrate/placement/003")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn placement_003_a_schedules_run_substrate_cannot_place_fails_and_runs_nothing_here() {
+        let dir = crate::test_temp::tempdir().expect("tempdir for the fire's cwd");
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let notifier = RecordingNotifier::default();
+        let request = SpawnRequest {
+            work_id: None,
+            task_name: "nightly".to_string(),
+            working_dir: dir.path().to_string_lossy().into_owned(),
+            command: Some("cat".to_string()),
+            prompt: "unused".to_string(),
+            resolved_target: Some(SpawnTarget::SingleAgent {
+                command: Some("cat".to_string()),
+                inherited: None,
+            }),
+            compose_orchestrator_context: None,
+            seed_reason: None,
+        };
+        let outcome = spawn(request, &registry, &notifier, None, true, None).await;
+        let seen = notifier.0.lock().expect("notifier mutex").clone();
+        assert!(outcome.is_err(), "the fire fails");
+        assert!(
+            format!("{seen:?}").contains("set image")
+                && seen
+                    .iter()
+                    .any(|e| matches!(e, NotifyEvent::SpawnFailed { .. })),
+            "the failure is announced with its reason: {seen:?}"
+        );
+        assert!(registry.agent_records().is_empty(), "nothing runs here");
     }
 
     /// Scenario: a scheduled single-agent fire lands while a daemon restart

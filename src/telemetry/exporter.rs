@@ -5000,26 +5000,16 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_substrate_run_never_attributes_a_daemon_local_claude_transcript() {
-        use crate::agent_link::remote_pty::RemoteLaunch;
-        use crate::agent_link::transport::DirectTransport;
-        use crate::agent_pty::{Placement, SpawnOptions};
+        use crate::agent_pty::SpawnOptions;
         use crate::telemetry::accounting::AccountingKey;
 
         let config = tempfile::tempdir().unwrap();
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (tx, events) = broadcast::channel(16);
         telemetry.subscribe(events);
-        // Preparing a placement never starts its transport or an agent.
-        let launch = RemoteLaunch::new(
-            Arc::new(DirectTransport::Unix(config.path().join("unused.sock"))),
-            false,
-            None,
-            Box::new(|| {}),
-        )
-        .in_actor("test-atespace".into(), "test-actor".into());
-        for (pane, placement) in [
-            ("local", Placement::Local),
-            ("substrate", Placement::Remote(Arc::new(launch))),
+        for (pane, host) in [
+            ("local", AgentHost::Daemon),
+            ("substrate", AgentHost::Remote),
         ] {
             let mut opts = SpawnOptions {
                 agent_type: Some(AgentType::ClaudeCode),
@@ -5027,7 +5017,6 @@ mod tests {
                     "CLAUDE_CONFIG_DIR".into(),
                     config.path().to_str().unwrap().into(),
                 )],
-                placement,
                 ..Default::default()
             };
             super::super::prepare_spawn(
@@ -5036,6 +5025,7 @@ mod tests {
                 pane,
                 &mut opts,
                 None,
+                host,
             )
             .expect("a run is prepared for either placement")
             .commit();
@@ -5127,9 +5117,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_substrate_run_never_attributes_daemon_local_git_context() {
-        use crate::agent_link::remote_pty::RemoteLaunch;
-        use crate::agent_link::transport::DirectTransport;
-        use crate::agent_pty::{Placement, SpawnOptions};
+        use crate::agent_pty::SpawnOptions;
 
         let scratch = crate::test_temp::tempdir().unwrap();
         let cwd = scratch.path().join("shared-path");
@@ -5167,20 +5155,12 @@ mod tests {
         ]);
         let commit = git(&["rev-parse", "HEAD"]);
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
-        let launch = RemoteLaunch::new(
-            Arc::new(DirectTransport::Unix(scratch.path().join("unused.sock"))),
-            false,
-            None,
-            Box::new(|| {}),
-        )
-        .in_actor("test-atespace".into(), "test-actor".into());
-        for (pane, placement) in [
-            ("local-git", Placement::Local),
-            ("substrate-git", Placement::Remote(Arc::new(launch))),
+        for (pane, host) in [
+            ("local-git", AgentHost::Daemon),
+            ("substrate-git", AgentHost::Remote),
         ] {
             let mut opts = SpawnOptions {
                 cwd: Some(cwd.to_str().unwrap()),
-                placement,
                 ..Default::default()
             };
             super::super::prepare_spawn(
@@ -5189,6 +5169,7 @@ mod tests {
                 pane,
                 &mut opts,
                 None,
+                host,
             )
             .unwrap()
             .commit();

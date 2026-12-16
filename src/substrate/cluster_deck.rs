@@ -50,6 +50,15 @@ pub const KUBERNETES_TOKEN_FILE: &str = "kubernetes-token";
 /// client, and refused by a set ([`FIXED_AT_INSTALL`]).
 pub const INSTALL_KEYS: [&str; 3] = ["control_api", "router", "atespace"];
 
+/// Why a deck on a machine does nothing with Substrate.
+pub const ONLY_IN_A_CLUSTER: &str =
+    "Agents run in Substrate only on a deck installed in the cluster";
+
+/// Why a cluster deck starts no mode, whose prompt works on files of the
+/// deck's own machine.
+pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Substrate, and a mode \
+     works on the deck's own files. Start an agent with no mode instead. Nothing was started.";
+
 /// Why a cluster deck refuses to change one of [`INSTALL_KEYS`].
 pub const FIXED_AT_INSTALL: &str = "is fixed when the deck is installed in its cluster";
 
@@ -249,13 +258,24 @@ pub enum DeckKind {
     Machine,
     /// In a cluster: its agents run in Substrate.
     Cluster(Arc<ClusterDeck>),
+    /// In an `e2e` build: a cluster deck with no cluster, whose agents run on
+    /// agent hosts on this machine ([`crate::agent_link::direct`]).
+    #[cfg(all(unix, feature = "e2e"))]
+    Direct,
 }
 
 impl DeckKind {
     /// Blocking: the kind `daemon serve` makes, with `--cluster` or without.
     pub fn at_start(cluster: bool) -> Result<Self, String> {
+        #[cfg(all(unix, feature = "e2e"))]
+        if crate::agent_link::direct::enabled() {
+            return Ok(Self::Direct);
+        }
         if !cluster {
             return Ok(Self::Machine);
+        }
+        if !cfg!(unix) {
+            return Err("a deck in a cluster cannot run on Windows".into());
         }
         ClusterDeck::load(&cluster_dir())
             .map(|deck| Self::Cluster(Arc::new(deck)))
@@ -274,6 +294,8 @@ impl DeckKind {
         match self {
             Self::Machine => None,
             Self::Cluster(deck) => Some(deck),
+            #[cfg(all(unix, feature = "e2e"))]
+            Self::Direct => None,
         }
     }
 
@@ -286,8 +308,9 @@ impl DeckKind {
     }
 }
 
+/// A cluster deck's files, for this crate's tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixture {
     use super::*;
 
     fn pem(label: &str, der: &[u8]) -> String {
@@ -296,8 +319,8 @@ mod tests {
     }
 
     /// A cluster deck's files, complete, with a certificate of their own.
-    fn files() -> tempfile::TempDir {
-        let dir = crate::test_temp::tempdir().unwrap();
+    pub(crate) fn files_in(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = rcgen::CertificateParams::new(vec!["deck.test".to_string()])
             .unwrap()
@@ -318,8 +341,24 @@ mod tests {
             (KUBERNETES_CA_FILE, cert.clone()),
             (KUBERNETES_TOKEN_FILE, "kubernetes-token\n".to_string()),
         ] {
-            std::fs::write(dir.path().join(name), content).unwrap();
+            std::fs::write(dir.join(name), content).unwrap();
         }
+    }
+
+    /// The kind of a deck whose files are in `dir`.
+    pub(crate) fn kind(dir: &Path) -> DeckKind {
+        files_in(dir);
+        DeckKind::Cluster(Arc::new(ClusterDeck::load(dir).unwrap()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files() -> tempfile::TempDir {
+        let dir = crate::test_temp::tempdir().unwrap();
+        fixture::files_in(dir.path());
         dir
     }
 

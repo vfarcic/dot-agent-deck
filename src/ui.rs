@@ -25770,7 +25770,12 @@ fn render_frame(
     let pane_status: HashMap<&str, SessionStatus> = build_pane_status(state);
     // PRD #2662 M2: a Substrate agent's pane carries its placement badge after
     // its name on the top border, the words its card shows.
-    let pane_titles = pane_titles_with_placement(&ui.pane_display_names, state, ui);
+    let pane_titles = pane_titles_with_placement(
+        &ui.pane_display_names,
+        &pane_controller.list_panes().unwrap_or_default(),
+        state,
+        ui,
+    );
 
     // Destructure the content the layout pass resolved: dashboard and
     // orchestration tabs both render as the card grid.
@@ -26949,9 +26954,11 @@ fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
 
 /// PRD #2662 M2: `names` with each Substrate agent's placement badge after
 /// its pane's name (`name · Substrate · reconnecting`), so the pane's top
-/// border says where the agent runs and how its link is.
+/// border says where the agent runs and how its link is. A pane `names` does
+/// not name takes its title in `panes`, as the border of an unbadged one does.
 fn pane_titles_with_placement(
     names: &HashMap<String, String>,
+    panes: &[crate::pane::PaneInfo],
     state: &AppState,
     ui: &UiState,
 ) -> HashMap<String, String> {
@@ -26959,6 +26966,12 @@ fn pane_titles_with_placement(
     for (pane_id, badge) in state.placement_badges() {
         let name = names
             .get(pane_id)
+            .or_else(|| {
+                panes
+                    .iter()
+                    .find(|p| p.pane_id == pane_id && !p.title.is_empty())
+                    .map(|p| &p.title)
+            })
             .cloned()
             .unwrap_or_else(|| format!("pane {pane_id}"));
         titles.insert(pane_id.to_string(), format!("{name} · {badge}"));
@@ -46911,7 +46924,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let titles = pane_titles_with_placement(&names, &st, &ui);
+        let titles = pane_titles_with_placement(&names, &[], &st, &ui);
         assert_eq!(
             titles.get("7").map(String::as_str),
             Some("coder · Substrate · link lost")

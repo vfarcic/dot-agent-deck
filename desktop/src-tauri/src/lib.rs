@@ -7553,9 +7553,6 @@ async fn start_agent_action(
         runs_in,
     } = request;
     let runs_in = runs_in.unwrap_or_default();
-    if runs_in == dot_agent_deck::daemon_protocol::RunsIn::Substrate && authoring_kind.is_some() {
-        return Err(dot_agent_deck::substrate::placement::NOT_FOR_MODES.to_string());
-    }
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
         cwd.as_deref(),
