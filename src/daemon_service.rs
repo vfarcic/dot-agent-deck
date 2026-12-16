@@ -976,9 +976,12 @@ fn task_removal_advice(name: &str) -> String {
 }
 
 /// Refuse to update or delete the task `name` when someone else could edit it.
-/// Replacing a task's definition is not known to take it away from whoever
-/// registered it, and whoever can edit it chooses what runs at this user's
-/// logon.
+///
+/// Replacing a task's definition leaves its owner and permissions as they
+/// were (`service_009` measures it), so the account that registered it first
+/// would keep full rights over the task that starts this user's daemon. In that
+/// test it could not register a definition that runs as this user again; the
+/// check does not rest on that holding for every route.
 fn refuse_foreign_task(name: &str) -> Result<(), String> {
     match foreign_task(name)? {
         None => Ok(()),
@@ -1947,7 +1950,7 @@ mod tests {
     fn service_009_a_task_another_account_registered_is_refused_second_account() {
         use crate::platform::second_account::SecondAccount;
         use crate::platform::task_scheduler::{
-            register_here, security_descriptor, security_descriptor_here,
+            disable_then_delete_here, register_here, security_descriptor, security_descriptor_here,
         };
 
         struct Delete(String);
@@ -1986,14 +1989,24 @@ mod tests {
                 "{case}: the user reads {:?}",
                 user.run(|| security_descriptor_here(&name))
             );
+            let replaced = user.run(|| register_here(&name, &task_for(&user), None));
+            eprintln!("{case}: the user replaces it: {replaced:?}");
+            let after = security_descriptor(&name);
+            eprintln!("{case}: it is then {after:?}");
+            if replaced.is_ok() {
+                let refusal = refuse_foreign_task(&name).unwrap_err();
+                assert!(
+                    refusal.contains(other.name()),
+                    "it is the other account's even after the user replaced it: {refusal}"
+                );
+            }
             eprintln!(
-                "{case}: the user replaces it: {:?}",
-                user.run(|| register_here(&name, &task_for(&user), None))
-            );
-            eprintln!("{case}: it is then {:?}", security_descriptor(&name));
-            eprintln!(
-                "{case}: the other account changes it again: {:?}",
+                "{case}: the other account registers it to run as the user: {:?}",
                 other.run(|| register_here(&name, &task_for(&user), None))
+            );
+            eprintln!(
+                "{case}: the other account disables, then deletes it: {:?}",
+                other.run(|| disable_then_delete_here(&name))
             );
         }
     }

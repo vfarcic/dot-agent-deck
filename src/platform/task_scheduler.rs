@@ -108,3 +108,18 @@ pub(crate) fn register_here(name: &str, xml: &str, sddl: Option<&str>) -> io::Re
         .map(drop)
     })
 }
+
+/// Disable the task `name`, then delete it, each as [`register_here`] would:
+/// whether each was allowed.
+#[cfg(test)]
+pub(crate) fn disable_then_delete_here(name: &str) -> (io::Result<()>, io::Result<()>) {
+    let path = BSTR::from(format!("\\{name}"));
+    // SAFETY (both): the interface pointers are live and the string outlives
+    // each call.
+    let disabled = with_root_folder(|root| unsafe {
+        root.GetTask(&path)?
+            .SetEnabled(windows::Win32::Foundation::VARIANT_FALSE)
+    });
+    let deleted = with_root_folder(|root| unsafe { root.DeleteTask(&path, 0) });
+    (disabled, deleted)
+}
