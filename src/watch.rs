@@ -48,10 +48,12 @@ fn run_once<W: Write + Send>(command: &str, sink: &Mutex<W>) {
     // POSIX command line, so Unix keeps the deterministic `sh -c …` rather
     // than switching to `$SHELL`.
     let shell = crate::platform::shell::fixed_command_shell("sh");
-    let spawned = crate::platform::shell::shell_command(&shell, command)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+    let spawned = crate::platform::shell::shell_command(&shell, command).and_then(|mut command| {
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    });
 
     let mut child = match spawned {
         Ok(child) => child,

@@ -417,10 +417,7 @@ fn the_decks_own_shell_and_version_check_skip_the_project_folder() {
         .env_remove(NO_WORKING_DIRECTORY_SEARCH);
     assert!(same_file(&ran(by_hand).program, &impostor));
 
-    let decks = ran(shell_command(
-        &default_shell(None),
-        r#"agent "fix the bug" "%CD%""#,
-    ));
+    let decks = ran(shell_command(&default_shell(None), r#"agent "fix the bug" "%CD%""#).unwrap());
     assert!(same_file(&decks.program, &agent), "{decks:?}");
     assert_eq!(decks.args, ["fix the bug", project.to_str().unwrap()]);
 
@@ -590,45 +587,41 @@ fn an_agent_started_through_the_decks_wrapper_skips_the_project_folder() {
     );
 }
 
-/// TEMPORARY, for one CI run: what `cmd.exe` does with a line break.
+/// Scenario: Hand `cmd.exe` two lines, which runs the first and drops the second
+/// without saying so. Start the same command as an agent, and through the shell
+/// `dot-agent-deck watch` uses: both must refuse it and say why. A line break
+/// before or after the command changes nothing.
 #[test]
-fn probe_a_line_break_in_a_command() {
-    let mut report = Vec::new();
-    for command in [
-        "agent \"one x\"\necho \"two & x\"> second.txt",
-        "agent \"one x\"\r\necho \"two & x\"> second.txt",
-        "agent \"one x\"\recho \"two & x\"> second.txt",
-        "echo first> first.txt\nagent \"one x\"",
-        "agent \"a b\nc d\" e",
-        "agent \"a b\r\nc d\" e",
-        "agent \"a b\rc d\" e",
-        "agent ^\n\"one x\"",
-        "(agent \"one x\"\n)",
-        "agent \"one x\"\n",
-        "agent \"one x\"\r\n",
-        "\nagent \"one x\"",
-        "agent\n",
-    ] {
-        for by_deck in [false, true] {
-            let machine = Machine::new();
-            let tools = machine.folder("tools");
-            put(&tools, "agent", Kind::Exe);
-            let ran = if by_deck {
-                machine.start(&[&tools], command)
-            } else {
-                machine.typed(&[&tools], command)
-            };
-            std::thread::sleep(Duration::from_millis(500));
-            let read = |name: &str| std::fs::read_to_string(machine.project().join(name)).ok();
-            report.push(format!(
-                "PROBE {command:?} deck={by_deck}: {:?}; first.txt {:?}; second.txt {:?}",
-                ran.map(|record| record.args),
-                read("first.txt"),
-                read("second.txt"),
-            ));
+fn a_command_of_more_than_one_line_is_refused() {
+    use dot_agent_deck::platform::shell::{default_shell, shell_command};
+
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    let agent = put(&tools, "agent", Kind::Exe);
+    let second = machine.project().join("second.txt");
+    for line_break in ["\n", "\r\n"] {
+        let command = format!(r#"agent "one x"{line_break}echo "two"> second.txt"#);
+        let typed = machine.typed(&[&tools], &command).unwrap();
+        assert_eq!(typed.args, ["one x"], "{command:?}");
+        assert!(!second.exists(), "{command:?}: cmd.exe ran the second line");
+
+        for refused in [
+            machine.start(&[&tools], &command).map(|_| ()).unwrap_err(),
+            shell_command(&default_shell(None), &command)
+                .map(|_| ())
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(refused.contains("more than one line"), "{refused}");
+        }
+        for command in [
+            format!(r#"{line_break}agent "one x"{line_break}"#),
+            format!(r#"agent "one x"{line_break}{line_break}"#),
+        ] {
+            let failure = expect(&machine, &[&tools], &command, &agent, &["one x"]);
+            assert_eq!(failure, None);
         }
     }
-    panic!("{}", report.join("\n"));
 }
 
 /// Scenario: Turn `cmd.exe`'s delayed expansion on, as a user's registry can,

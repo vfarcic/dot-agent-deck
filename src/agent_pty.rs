@@ -2227,7 +2227,7 @@ fn start_windows_command(
         }
     };
     let mut argv = vec![shell.into()];
-    argv.extend(line.args.map(Into::into));
+    argv.extend(line.args.into_iter().map(Into::into));
     *cmd.get_argv_mut() = argv;
     for (name, value) in line.env {
         cmd.env(name, value);
@@ -2264,6 +2264,17 @@ fn spawn_with_dir(
             opts.rows, opts.cols
         )));
     }
+    // PRD #164: here rather than where the line is built, so that it holds for
+    // every way a command is started.
+    #[cfg(windows)]
+    let opts = SpawnOptions {
+        command: opts
+            .command
+            .map(crate::platform::shell::one_cmd_exe_line)
+            .transpose()
+            .map_err(|why| AgentPtyError::Spawn(why.to_string()))?,
+        ..opts
+    };
     // Issue #747: through the shared helper, so this stays a mirror of
     // `resize` by construction rather than by two copies staying in step.
     let (rows, cols) = clamp_pty_dims(opts.rows, opts.cols);

@@ -108,16 +108,19 @@ pub fn skip_working_directory(command: &mut std::process::Command) {
 /// character it stands for.
 const CMD_QUOTE: (&str, &str) = ("DAD_Q", "\"");
 const CMD_PERCENT: (&str, &str) = ("DAD_PCT", "%");
+/// Written by [`cmd_exe_path`] alone, so it also says that the line holds a
+/// path with a `!` that the deck put there.
+const CMD_BANG: (&str, &str) = ("DAD_BANG", "!");
 
 /// The names of the variables a [`CmdExeLine`] may set, for a caller that
 /// clears inherited ones.
-pub const CMD_LINE_VARIABLES: [&str; 2] = [CMD_QUOTE.0, CMD_PERCENT.0];
+pub const CMD_LINE_VARIABLES: [&str; 3] = [CMD_QUOTE.0, CMD_PERCENT.0, CMD_BANG.0];
 
 /// How `cmd.exe` is started so that it runs a command line as typed:
 /// [`cmd_exe_line`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CmdExeLine {
-    pub args: [String; 3],
+    pub args: Vec<String>,
     /// Set for `cmd.exe` itself, and cleared by the line before the command
     /// runs.
     pub env: Vec<(&'static str, &'static str)>,
@@ -139,9 +142,16 @@ pub struct CmdExeLine {
 ///
 /// `/S` makes `cmd.exe` always take the outer quotes off. Without it, a file
 /// whose name is the whole command (`agent --model haiku.exe`) would run.
+///
+/// `/V:OFF` is there only for a path with a `!` from [`cmd_exe_path`]. A user's
+/// registry can turn delayed expansion on, which reads `!NAME!` as a variable
+/// inside quotes too, and a command that is only what the user typed keeps
+/// whatever they chose.
+///
+/// `command` is one line ([`one_cmd_exe_line`]).
 pub fn cmd_exe_line(command: &str) -> CmdExeLine {
     let typed = command.replace('"', &format!("%{}%", CMD_QUOTE.0));
-    let env: Vec<_> = [CMD_QUOTE, CMD_PERCENT]
+    let env: Vec<_> = [CMD_QUOTE, CMD_PERCENT, CMD_BANG]
         .into_iter()
         .filter(|(name, _)| typed.contains(&format!("%{name}%")))
         .collect();
@@ -154,31 +164,55 @@ pub fn cmd_exe_line(command: &str) -> CmdExeLine {
     if line.ends_with('\\') {
         line.push(' ');
     }
-    CmdExeLine {
-        args: ["/S".into(), "/C".into(), line],
-        env,
+    let mut args = Vec::new();
+    if env.contains(&CMD_BANG) {
+        args.push("/V:OFF".into());
     }
+    args.extend(["/S".into(), "/C".into(), line]);
+    CmdExeLine { args, env }
 }
 
 /// `path` as one word of a [`cmd_exe_line`], naming that file whatever it
-/// holds: in quotes, `cmd.exe` gives a meaning only to `%`, and a Windows path
-/// cannot hold a `"`.
+/// holds. In quotes, `cmd.exe` gives a meaning to `%` and, where delayed
+/// expansion is on, to `!` and to a `^` beside one; a Windows path cannot hold a
+/// `"`. So `%` is written as a variable, and `!` as one that makes the line turn
+/// delayed expansion off.
 pub fn cmd_exe_path(path: &str) -> String {
-    format!("\"{}\"", path.replace('%', &format!("%{}%", CMD_PERCENT.0)))
+    let path = path
+        .replace('%', &format!("%{}%", CMD_PERCENT.0))
+        .replace('!', &format!("%{}%", CMD_BANG.0));
+    format!("\"{path}\"")
+}
+
+/// `command` without the line breaks around it, or why `cmd.exe` cannot run it.
+///
+/// `cmd.exe /C` runs the first line and drops the others without a word, and it
+/// joins the words on either side of a lone carriage return. A command that
+/// opens with a line break runs nothing.
+pub fn one_cmd_exe_line(command: &str) -> Result<&str, &'static str> {
+    let line = command.trim_matches(['\r', '\n']);
+    if line.contains(['\r', '\n']) {
+        return Err(
+            "the command has more than one line, and Windows' `cmd.exe` runs only the first. \
+             Put it on one line, with `&&` between the commands, or in a `.cmd` file",
+        );
+    }
+    Ok(line)
 }
 
 /// `shell`, ready to run the command line `command`: `<shell> -c <command>` on
-/// Unix, and `cmd.exe` with [`cmd_exe_line`] on Windows.
-pub fn shell_command(shell: &str, command: &str) -> std::process::Command {
+/// Unix, and `cmd.exe` with [`cmd_exe_line`] on Windows, which refuses a command
+/// of more than one line ([`one_cmd_exe_line`]).
+pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process::Command> {
     let mut started = std::process::Command::new(shell);
     if cfg!(windows) {
-        let line = cmd_exe_line(command);
+        let line = cmd_exe_line(one_cmd_exe_line(command).map_err(std::io::Error::other)?);
         started.args(line.args).envs(line.env);
     } else {
         started.arg(shell_command_flag()).arg(command);
     }
     skip_working_directory(&mut started);
-    started
+    Ok(started)
 }
 
 #[cfg(test)]
@@ -188,9 +222,18 @@ mod tests {
     /// What `cmd.exe` is asked to run, and the variables it starts with.
     fn line(command: &str) -> (String, Vec<&'static str>) {
         let CmdExeLine { args, env } = cmd_exe_line(command);
-        let [s, c, line] = args;
-        assert_eq!((s.as_str(), c.as_str()), ("/S", "/C"));
-        (line, env.into_iter().map(|(name, _)| name).collect())
+        let (line, switches) = args.split_last().unwrap();
+        let off = env.iter().any(|(name, _)| *name == "DAD_BANG");
+        let expected: &[_] = if off {
+            &["/V:OFF", "/S", "/C"]
+        } else {
+            &["/S", "/C"]
+        };
+        assert_eq!(switches, expected, "{command}");
+        (
+            line.clone(),
+            env.into_iter().map(|(name, _)| name).collect(),
+        )
     }
 
     #[test]
@@ -208,11 +251,31 @@ mod tests {
                 r"set DAD_Q=&set DAD_PCT=&%DAD_Q%C:\100%DAD_PCT% r&d\agent.cmd%DAD_Q% go",
                 vec!["DAD_Q", "DAD_PCT"],
             ),
+            (
+                &format!("{} !X!", cmd_exe_path(r"C:\a!\agent.cmd")),
+                r"set DAD_Q=&set DAD_BANG=&%DAD_Q%C:\a%DAD_BANG%\agent.cmd%DAD_Q% !X!",
+                vec!["DAD_Q", "DAD_BANG"],
+            ),
+            ("agent !X!", "agent !X!", vec![]),
         ] {
             assert_eq!(line(command), (expected.to_string(), set), "{command}");
         }
-        for (name, _) in cmd_exe_line(&cmd_exe_path("%")).env {
+        for (name, _) in cmd_exe_line(&cmd_exe_path("%!")).env {
             assert!(CMD_LINE_VARIABLES.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_line_break_between_words_makes_a_second_line() {
+        for (command, line) in [
+            ("agent go", "agent go"),
+            ("\nagent go\n", "agent go"),
+            ("agent\r\n", "agent"),
+        ] {
+            assert_eq!(one_cmd_exe_line(command), Ok(line), "{command:?}");
+        }
+        for command in ["agent\ngo", "agent\r\ngo", "agent\rgo", "agent \"a\nb\"\n"] {
+            assert!(one_cmd_exe_line(command).is_err(), "{command:?}");
         }
     }
 }
