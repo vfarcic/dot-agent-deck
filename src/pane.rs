@@ -591,6 +591,11 @@ pub trait PaneController: Send + Sync {
     fn pane_agent_id(&self, _pane_id: &str) -> Option<String> {
         None
     }
+    /// PRD #2662: whether the daemon behind this controller is a deck in a
+    /// cluster, whose agents each run in a sandbox of their own.
+    fn deck_in_cluster(&self) -> bool {
+        false
+    }
     /// Issue #929: whether an orchestration with `on_demand` set to
     /// `on_demand` may be opened through this controller —
     /// [`crate::daemon_client::DaemonCapabilities::require_on_demand_orchestration`]

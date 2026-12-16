@@ -102,7 +102,8 @@ fn on_demand_009_context_explains_instances_and_shared_worktrees() {
     .expect("parse the on-demand fixture");
     let mut orchestration = config.orchestrations[0].clone();
     orchestration.on_demand = false;
-    let ordinary = dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration);
+    let ordinary =
+        dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration, false);
     for absent in [
         "<role>-N",
         "instance list",
@@ -118,7 +119,8 @@ fn on_demand_009_context_explains_instances_and_shared_worktrees() {
     assert!(ordinary.contains("starts fresh for every task"));
 
     orchestration.on_demand = true;
-    let context = dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration);
+    let context =
+        dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration, false);
     let lower = context.to_lowercase();
     let bin = dot_agent_deck::platform::paths::binary_name();
     let checks = [

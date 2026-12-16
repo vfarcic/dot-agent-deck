@@ -11556,6 +11556,7 @@ async fn handle_connection(
                     let deadline =
                         tokio::time::Instant::now() + crate::project_resolve::PREPARE_DEADLINE;
                     let work_deadline = deadline.into_std();
+                    let sandboxed = registry.deck_kind().is_cluster();
                     match crate::project_resolve::run_bounded_answer(deadline, move |latch| {
                         crate::project_resolve::prepare_orchestration_before(
                             &path,
@@ -11566,6 +11567,7 @@ async fn handle_connection(
                             Some(work_deadline),
                             &std::time::Instant::now,
                             Some(latch),
+                            sandboxed,
                         )
                     })
                     .await
@@ -15029,12 +15031,17 @@ mod tests {
                 clear: false,
             }],
         };
-        let startup =
-            prepare_orchestrator_prompt(&config, &cwd, Some("TASK-ALPHA"), Attendance::Unattended)
-                .expect("published")
-                .context_path;
+        let startup = prepare_orchestrator_prompt(
+            &config,
+            &cwd,
+            Some("TASK-ALPHA"),
+            Attendance::Unattended,
+            false,
+        )
+        .expect("published")
+        .context_path;
         let rearm = |known: &std::path::Path| {
-            reassert_orchestrator_prompt(&config, &cwd, Some(known))
+            reassert_orchestrator_prompt(&config, &cwd, Some(known), false)
                 .expect("re-armed")
                 .context_path
         };

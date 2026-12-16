@@ -1256,6 +1256,7 @@ pub fn prepare_orchestration_for_wire(
         None,
         &std::time::Instant::now,
         None,
+        false,
     )
 }
 
@@ -1272,7 +1273,8 @@ pub fn prepare_orchestration_for_wire(
 /// abandoned, the token is revoked ([`crate::prep_token::revoke`]) and the file
 /// withdrawn. Every one of those answers [`preparation_expired_refusal`]. `now`
 /// is a parameter so a test can expire
-/// the deadline at exactly one of those points.
+/// the deadline at exactly one of those points. `sandboxed` is
+/// [`crate::orchestrator_context::build_orchestrator_context`]'s.
 ///
 /// **Blocking**, like [`prepare_orchestration_for_wire`].
 #[allow(clippy::too_many_arguments)]
@@ -1285,6 +1287,7 @@ pub fn prepare_orchestration_before(
     deadline: Option<std::time::Instant>,
     now: &dyn Fn() -> std::time::Instant,
     latch: Option<&ReplyLatch>,
+    sandboxed: bool,
 ) -> Result<crate::event::PreparedOrchestration, String> {
     let expired = || deadline.is_some_and(|deadline| now() >= deadline);
     if expired() {
@@ -1422,6 +1425,7 @@ pub fn prepare_orchestration_before(
         &dir,
         Some(task),
         crate::orchestrator_context::Attendance::Attended,
+        sandboxed,
     )
     .map_err(|err| {
         // The directory is named in the daemon-local log as well as in the
@@ -3296,6 +3300,7 @@ command = "cat"
             Some(now),
             &|| now,
             None,
+            false,
         )
         .expect_err("an expired deadline must be refused");
         assert!(
@@ -3331,6 +3336,7 @@ command = "cat"
             Some(deadline),
             &clock,
             None,
+            false,
         )
         .expect_err("a deadline passing during the publish must be refused");
         assert!(
@@ -3361,6 +3367,7 @@ command = "cat"
             Some(deadline),
             &|| start,
             None,
+            false,
         )
         .expect("a preparation inside its deadline succeeds");
         assert_eq!(
@@ -3392,6 +3399,7 @@ command = "cat"
             Some(deadline),
             &clock,
             None,
+            false,
         )
         .expect_err("a deadline passing during the issue must be refused");
         assert!(
@@ -3434,6 +3442,7 @@ command = "cat"
             Some(start + Duration::from_secs(10)),
             &|| start,
             Some(&latch),
+            false,
         )
         .expect_err("an abandoned reply must not be answered");
         assert!(
@@ -3454,6 +3463,7 @@ command = "cat"
             Some(start + Duration::from_secs(10)),
             &|| start,
             Some(&latch),
+            false,
         )
         .expect("an open latch commits");
         assert!(

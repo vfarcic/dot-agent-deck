@@ -5159,6 +5159,7 @@ fn drive_orchestrator_remits(
                     &split_instance_roles(config, instance_names).0,
                     cwd,
                     context_path.as_deref(),
+                    pane.deck_in_cluster(),
                 ) {
                     Some(published) => {
                         report_rearm_without_brief(
@@ -5319,6 +5320,7 @@ fn drive_orchestrator_remits(
                         &split_instance_roles(config, instance_names).0,
                         cwd,
                         context_path.as_deref(),
+                        pane.deck_in_cluster(),
                     ) {
                         report_rearm_without_brief(
                             ui,
@@ -14524,6 +14526,7 @@ fn dispatch_action(
                         &dir_str,
                         None,
                         Attendance::Attended,
+                        pane.deck_in_cluster(),
                     );
                     // Issue #1233: the tab keeps the file its prompt names, so
                     // a compaction or `/clear` re-arm reads the task back from
@@ -43068,7 +43071,7 @@ mod tests {
             ],
         };
 
-        let content = build_orchestrator_context(&config);
+        let content = build_orchestrator_context(&config, false);
 
         // Contains the orchestrator's own template.
         assert!(content.contains("You coordinate the team."));
@@ -43232,7 +43235,7 @@ mod tests {
             ],
         };
 
-        let content = build_orchestrator_context(&config);
+        let content = build_orchestrator_context(&config, false);
         // Starts directly with available agents (no template preamble).
         assert!(content.starts_with("## Available agents"));
         assert!(content.contains("**worker**: Does work"));
@@ -43270,7 +43273,7 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
-        let prompt = prepare_orchestrator_prompt(&config, cwd, None, Attendance::Attended);
+        let prompt = prepare_orchestrator_prompt(&config, cwd, None, Attendance::Attended, false);
         assert!(prompt.is_some());
         let published = prompt.unwrap();
         let prompt = published.prompt;
@@ -43313,13 +43316,15 @@ mod tests {
                 clear: true,
             }],
         };
-        let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
-            .expect("first publish");
+        let first =
+            prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended, false)
+                .expect("first publish");
         let mut slot = Some(first.context_path.clone());
         let rearmed = crate::orchestrator_context::reassert_orchestrator_prompt(
             &config,
             cwd,
             slot.as_deref(),
+            false,
         )
         .expect("re-armed");
         assert_ne!(rearmed.context_path, first.context_path);

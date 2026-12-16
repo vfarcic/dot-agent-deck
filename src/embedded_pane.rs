@@ -5880,6 +5880,17 @@ impl PaneController for EmbeddedPaneController {
         removed.is_some()
     }
 
+    /// Asked through the capability handshake (cached per endpoint). A daemon
+    /// that does not answer in time reads as one on a machine.
+    fn deck_in_cluster(&self) -> bool {
+        let client = self.client.clone();
+        self.runtime.block_on(async move {
+            let capabilities =
+                tokio::time::timeout(TRUST_REQUEST_TIMEOUT, client.capabilities()).await;
+            matches!(capabilities, Ok(Ok(caps)) if caps.supports(crate::daemon_protocol::CAP_CLUSTER_DECK))
+        })
+    }
+
     /// Issue #929: asked of the daemon this controller attaches to, through
     /// its capability handshake (cached per endpoint), and only for an
     /// on-demand orchestration: an ordinary one opens exactly as before,

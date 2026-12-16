@@ -1092,6 +1092,7 @@ async fn spawn_with_unit(
                         Path::new(&req.working_dir),
                         Some(req.prompt.as_str()),
                         attendance,
+                        registry.deck_kind().is_cluster(),
                     )
                     .map_err(|e| {
                         // `error!`, not `warn!`: the old `warn!` inside
