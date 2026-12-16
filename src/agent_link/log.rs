@@ -294,11 +294,13 @@ impl OutLog {
     }
 
     /// The newest `seq` the peer acknowledged.
+    #[cfg(test)]
     pub fn acked(&self) -> u64 {
         self.acked
     }
 
     /// The bytes the kept entries weigh.
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -316,10 +318,12 @@ impl OutLog {
     }
 
     /// How many entries are kept.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

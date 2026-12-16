@@ -897,12 +897,11 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
 }
 
 /**
- * PRD #2662 M3 — the scene's ended roles: in `link-lost`, every role, each
+ * PRD #2662 M3 — the `link-lost` scene's ended roles: every role, each
  * ended when the deck gave up reaching its sandbox, in the daemon's words, and
  * marked as the daemon marks them.
  */
-export function substrateTeamEndedRoles(scene: SubstrateTeamScene): EndedRole[] {
-  if (scene !== "link-lost") return [];
+function substrateTeamEndedRoles(): EndedRole[] {
   return SUBSTRATE_TEAM_ROLES.map((seat, index) => ({
     paneId: `docs-pane-${seat.id}`,
     agentId: seat.id,
@@ -990,7 +989,6 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
       ...(started && !idle ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
     });
   });
-  /* PRD #2662 M5b — the work scene's daemon does batches, so its cards can be closed together. */
   return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true };
 }
 
@@ -1987,8 +1985,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     // The docs scenarios show the host panel the dashboard now carries; the
     // other single-deck states stay as the unit tests were written against.
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),
-    // PRD #2662 M3: the mixed team's roles that ended when the deck lost their links.
-    ...(state === "docs" && substrateTeamScene() === "link-lost" ? { endedRoles: substrateTeamEndedRoles("link-lost") } : {}),
+    // PRD #2662 M3: the team's roles that ended when the deck lost their links.
+    ...(state === "docs" && substrateTeamScene() === "link-lost" ? { endedRoles: substrateTeamEndedRoles() } : {}),
     ...(state === "docs" && onDemand === "crashed" ? { endedRoles: onDemandEndedRoles() } : {}),
   };
 }

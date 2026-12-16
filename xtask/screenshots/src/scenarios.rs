@@ -387,11 +387,6 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-disk",
-        description: "Editing size.disk in the Substrate connection settings, whose description says the deck does not apply it yet.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
         name: "substrate-saving",
         description: "The Substrate connection settings just after Save, before the daemon has answered: the edit can no longer be cancelled.",
         clients: &[Client::Tui, Client::Desktop],
@@ -414,11 +409,6 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-check-pass",
         description: "The Substrate connection check passing every piece, the router included, against a fixture cluster.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-check-disk",
-        description: "The Substrate connection check passing with size.disk set, its settings line saying the disk is not applied yet.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

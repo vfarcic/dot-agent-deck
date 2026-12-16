@@ -29,7 +29,6 @@ describe("the Substrate fixture (PRD #2662)", () => {
   it("answers the same check reports as the TUI's docs capture", () => {
     expect(FIXTURE_CHECK_REPORTS["router-pass"]).toEqual(reports["router-pass"]);
     expect(FIXTURE_CHECK_REPORTS["router-fail"]).toEqual(reports["router-fail"]);
-    expect(FIXTURE_CHECK_REPORTS["disk-not-applied"]).toEqual(reports["disk-not-applied"]);
     expect(FIXTURE_CHECK_REPORTS["credentials-granted"]).toEqual(reports["credentials-granted"]);
     expect(FIXTURE_CHECK_REPORTS["credentials-refused"]).toEqual(reports["credentials-refused"]);
   });

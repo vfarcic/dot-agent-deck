@@ -8,7 +8,7 @@ Whenever the TUI or the daemon starts, it installs the hooks for each agent it d
 
 | Agent | Installed when | What is written |
 |---|---|---|
-| Claude Code | `~/.claude` exists | Hook entries in `~/.claude/settings.json`. **Error** and **Blocked** need Claude Code 2.1.78 or newer. |
+| Claude Code | `~/.claude` exists | Hook entries in `~/.claude/settings.json`. The `StopFailure` hook (for **Error** and **Blocked**) and `PostToolUseFailure` only when `claude --version` reports 2.1.78 or newer. |
 | OpenCode | `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), `~/.opencode` or `$OPENCODE_CONFIG_DIR` exists, and every time the deck starts an OpenCode agent | The plugin `plugin/dot-agent-deck.js` in `$XDG_CONFIG_HOME/opencode` (and in `$OPENCODE_CONFIG_DIR` when it exists), plus `dot-agent-deck-tui.js` and `plugins/dot-agent-deck-tui/` for OpenCode's interface. See [OpenCode 1.x and 2.x](#opencode-1x-and-2x). |
 | Codex | `codex` is on the daemon's `PATH` | Hooks in `$CODEX_HOME/hooks.json` (default `~/.codex`), and trust for those hooks. |
 | Devin | `devin` is on the daemon's `PATH` | Hook entries in `$XDG_CONFIG_HOME/devin/config.json` (default `~/.config/devin/config.json`). |

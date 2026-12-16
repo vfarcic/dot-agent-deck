@@ -88,7 +88,7 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     // has no keyboard chord to conflict with this command-mode shortcut.
     deck.send_keys(b",");
     deck.wait_for_string("Substrate connection");
-    deck.wait_for_string("size.disk");
+    deck.wait_for_string("sleep_after");
     let grid = deck.snapshot_grid();
     assert!(
         grid.contains(file),
@@ -101,7 +101,6 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
         "image",
         "size.cpu",
         "size.memory",
-        "size.disk",
     ] {
         let _ = row(&grid, key);
     }

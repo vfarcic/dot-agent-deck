@@ -6,7 +6,7 @@ import {
   Star as StarIcon,
   X,
   } from "lucide-react";
-import { AgentOverview, CONFIRMATION_ALREADY_OPEN, DASHBOARD_COVERED, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_FOR_THIS_AGENT, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, modalOpen, orchestrationOf, cardPlacement, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
+import { AgentOverview, CONFIRMATION_ALREADY_OPEN, DASHBOARD_COVERED, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_FOR_THIS_AGENT, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, modalOpen, orchestrationOf, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
 import { type WorktreeKeptEntry } from "./lib/worktreeClose";
 import { KeptWorktreeText } from "./components/KeptWorktreeText";
 import { NavigationRail, type RailContext } from "./components/NavigationRail";
@@ -1744,15 +1744,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           one live `TerminalViewport` for the agent, which is the property M3
           actually requires.
         */}
-        {/*
-          PRD #2662 M3: this pane mounts only for a card whose agent the deck no
-          longer lists, so `placementOf`, which reads placement from the listed
-          agents (`cardPlacement`), finds none for it. The pane then takes the
-          placement the daemon kept with the ended role (`endedFor(card)`), so
-          an ended Substrate role's header and Card tab keep its mark, as its
-          card and the TUI's do.
-        */}
-        {agentView && cardBackedPane && <EndedCardPane view={agentView} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} onTabShown={setPaneTab} onClose={closeAgentView} placementOf={(card) => (paneDeck ? cardPlacement(paneDeck.agents, card.entry) : undefined)} />}
+        {agentView && cardBackedPane && <EndedCardPane view={agentView} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} onTabShown={setPaneTab} onClose={closeAgentView} />}
         {agentView && paneDeck && paneAgentShown && !paneAgentReplaced && !cardBackedPane && <OverviewAgentPane runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgentView} stopContext={agentStopContext} generateConfig={paneGenerateConfig} onTabShown={setPaneTab} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} />}
         {/*
           PRD #1223 audit W2 — the runtime's last failure, on THIS screen too.

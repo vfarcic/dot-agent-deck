@@ -324,11 +324,11 @@ fn layout_008_each_role_in_substrate_carries_its_own_mark() {
         let placements = [
             Some(PlacementView {
                 link: LinkView::Connected,
-                ..PlacementView::starting_in_substrate()
+                ..PlacementView::default()
             }),
             Some(PlacementView {
                 link,
-                ..PlacementView::starting_in_substrate()
+                ..PlacementView::default()
             }),
         ];
         joined_rows(&render_orchestration_frame_with_placements_to_buffer(
@@ -400,11 +400,11 @@ fn layout_009_a_cramped_substrate_card_keeps_its_name_and_its_mark_whole() {
     let placements = [
         Some(PlacementView {
             link: LinkView::Reconnecting,
-            ..PlacementView::starting_in_substrate()
+            ..PlacementView::default()
         }),
         Some(PlacementView {
             link: LinkView::Connected,
-            ..PlacementView::starting_in_substrate()
+            ..PlacementView::default()
         }),
     ];
     let grid = joined_rows(&render_orchestration_frame_with_placements_to_buffer(

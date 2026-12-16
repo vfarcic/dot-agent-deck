@@ -294,7 +294,7 @@ impl Monitor {
         // Read after the answer: a waiter that connected meanwhile is in the
         // table, and its connection says it is the deck's.
         let deck_waiters = launch.deck_waiters();
-        let checked = sleep::check_except(
+        let checked = sleep::check(
             self.baselines.get(&candidate.agent_id),
             reply.as_ref(),
             &deck_waiters,

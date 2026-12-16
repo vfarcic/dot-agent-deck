@@ -230,16 +230,42 @@ fn inbox_cell(inbox: Option<&InboxSummary>) -> String {
     }
 }
 
+/// PRD #2662 M4: where `a` runs: the badge, with why a wake failed after it.
+fn place_cell(a: &StatusAgent) -> String {
+    match (&a.placement, &a.wake_error) {
+        (Some(badge), Some(why)) => format!("{badge}: {why}"),
+        (Some(badge), None) => badge.clone(),
+        (None, _) => DASH.to_string(),
+    }
+}
+
+/// PRD #2662 M5a: the hosts `a`'s network refused, as the card's line names
+/// them.
+fn blocked_cell(a: &StatusAgent) -> String {
+    match a.blocked.as_deref() {
+        Some([first]) => first.host.clone(),
+        Some([first, rest @ ..]) => format!("{} (+{} more)", first.host, rest.len()),
+        _ => DASH.to_string(),
+    }
+}
+
 /// Render the concise, one-row-per-agent human table. Never includes prompt
 /// text or scrollback (see the module docs for why) — only the diagnostic
 /// fields on [`StatusAgent`] are candidates for a column here, and the TOOL
-/// column deliberately shows the tool's name without its `detail`.
+/// column deliberately shows the tool's name without its `detail`. PLACE and
+/// BLOCKED (PRD #2662) are there only while an agent runs in Substrate, so a
+/// deck on a machine keeps its columns.
 pub fn format_human(agents: &[StatusAgent]) -> String {
     if agents.is_empty() {
         return "no managed agents\n".to_string();
     }
+    let in_substrate = agents.iter().any(|a| a.placement.is_some());
     let mut out = String::new();
-    out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tPLACE\tBLOCKED\tLABEL\tCWD\n");
+    out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\t");
+    if in_substrate {
+        out.push_str("PLACE\tBLOCKED\t");
+    }
+    out.push_str("LABEL\tCWD\n");
     for a in agents {
         let status = a
             .status
@@ -252,21 +278,8 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             .map(|t| t.name.as_str())
             .unwrap_or(DASH);
         let wake = a.inbox.as_ref().map_or(DASH, |i| i.wake.label());
-        // PRD #2662 M4: the badge, with why a wake failed after it.
-        let place = match (&a.placement, &a.wake_error) {
-            (Some(badge), Some(why)) => format!("{badge}: {why}"),
-            (Some(badge), None) => badge.clone(),
-            (None, _) => DASH.to_string(),
-        };
-        // PRD #2662 M5a: the hosts the network refused, as the card's line
-        // names them.
-        let blocked = match a.blocked.as_deref() {
-            Some([first]) => first.host.clone(),
-            Some([first, rest @ ..]) => format!("{} (+{} more)", first.host, rest.len()),
-            _ => DASH.to_string(),
-        };
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t",
             cell(&a.pane_id),
             a.agent_id,
             cell(&a.role),
@@ -274,11 +287,11 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             tool,
             inbox_cell(a.inbox.as_ref()),
             wake,
-            place,
-            blocked,
-            cell(&a.label),
-            cell(&a.cwd),
         ));
+        if in_substrate {
+            out.push_str(&format!("{}\t{}\t", place_cell(a), blocked_cell(a)));
+        }
+        out.push_str(&format!("{}\t{}\n", cell(&a.label), cell(&a.cwd)));
     }
     out
 }
@@ -292,7 +305,8 @@ mod tests {
     /// work, one asleep, and one the deck could not wake. The PLACE column
     /// reads `-`, `Substrate`, `Substrate · asleep` and
     /// `Substrate · wake failed: <why>`, and `--json` carries the badge and
-    /// the wake error as `placement` and `wake_error`.
+    /// the wake error as `placement` and `wake_error`. With no agent in
+    /// Substrate the table has neither PLACE nor BLOCKED.
     #[spec("substrate/sleep/014")]
     #[test]
     fn sleep_014_daemon_status_shows_where_an_agent_runs_and_whether_it_sleeps() {
@@ -301,7 +315,7 @@ mod tests {
             r.placement = link.map(|link| PlacementView {
                 link,
                 wake_error: why.map(str::to_string),
-                ..PlacementView::starting_in_substrate()
+                ..PlacementView::default()
             });
             r
         };
@@ -343,6 +357,13 @@ mod tests {
             json["agents"][3]["wake_error"],
             "the cluster has no room for the agent"
         );
+
+        let local = format_human(&build_status_agents(vec![placed("local", None, None)]));
+        assert_eq!(
+            local.lines().next(),
+            Some("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tLABEL\tCWD")
+        );
+        assert_eq!(local.lines().nth(1).unwrap().split('\t').count(), 9);
     }
     use crate::state::SessionSnapshot;
     use spec::spec;

@@ -1,7 +1,7 @@
 //! PRD #2662 M2: the host's HTTP port. `GET /readyz` answers `200 ok` as
 //! soon as the host listens (it boots empty, so it is ready at once: the
 //! actor template's wakeup probe). `GET /v1/link` upgrades to the link's
-//! WebSocket and hands it to [`Host::serve_link`].
+//! WebSocket and hands it to [`Host::serve_admitted_link`].
 //!
 //! Every connection holds a pre-attach slot ([`Admission`]) until its
 //! `ATTACH` is admitted or it ends, and at most [`PRE_AUTH_CONNECTIONS`] are
@@ -127,6 +127,7 @@ impl Admission {
     }
 
     /// How many slots are held.
+    #[cfg(test)]
     pub fn held(&self) -> usize {
         self.lock().held.len()
     }

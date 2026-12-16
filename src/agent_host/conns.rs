@@ -4,8 +4,7 @@
 //! The agent's `dot-agent-deck` commands connect to the host's hook socket
 //! (`DOT_AGENT_DECK_SOCKET`) and to its agent attach socket
 //! (`DOT_AGENT_DECK_ATTACH_SOCKET`), exactly as a local agent's connect to
-//! the daemon's. While a daemon on link version
-//! [`COMMANDS_LINK_VERSION`] or later is attached and a generation runs, each
+//! the daemon's. While a daemon is attached and a generation runs, each
 //! such connection becomes one logical connection: [`Sequenced::ConnOpen`],
 //! then its bytes both ways ([`Sequenced::ConnData`]), each side's
 //! half-close ([`Sequenced::ConnEof`]) and its end ([`Sequenced::ConnClose`]).
@@ -172,8 +171,8 @@ impl Conns {
 
 /// Serve the agent attach socket `listener` ([`super::hooks::bind_attach`]):
 /// each connection is a logical [`ConnKind::Attach`] connection, refused
-/// (closed with nothing written) when there is no daemon on link version
-/// [`COMMANDS_LINK_VERSION`] or later to carry it to, or no running agent.
+/// (closed with nothing written) when there is no daemon to carry it to, or
+/// no running agent.
 pub fn listen_attach(
     host: &Arc<Host>,
     listener: std::os::unix::net::UnixListener,
@@ -212,13 +211,13 @@ pub(crate) async fn serve(
     let Some(id) = admitted.filter(|id| id.live) else {
         return Err(NotCarried(stream));
     };
-    if !host.carries_conns() {
+    if !host.attached() {
         return Err(NotCarried(stream));
     }
     let generation = id.generation;
     // PRD #2662 M3: who opened a hook connection, read now, for the daemon
     // to admit the agent's receivers with.
-    let peer = (kind == ConnKind::Hook && host.carries_mail())
+    let peer = (kind == ConnKind::Hook)
         .then(|| {
             super::mail::peer_evidence(std::os::fd::AsRawFd::as_raw_fd(&stream), Some(id.leader))
         })
@@ -249,8 +248,8 @@ pub(crate) async fn serve(
         room = host.link.wait_conn_room(
             HOST_CONN_BYTES.saturating_sub(needed),
             tokio::time::Instant::now() + OPEN_WAIT,
-            || !host.carries_conns(),
-        ) => room.then_some(()).ok_or(if host.carries_conns() {
+            || !host.attached(),
+        ) => room.then_some(()).ok_or(if host.attached() {
             "the daemon has not acknowledged the connections' frames"
         } else {
             "no daemon carries it any more"
@@ -261,7 +260,7 @@ pub(crate) async fn serve(
     // detach, so who the connection is for and who carries it are read
     // again before it is opened.
     let room = room.and_then(|()| {
-        if !host.carries_conns() {
+        if !host.attached() {
             Err("no daemon carries it any more")
         } else if retired(host.agent.admission(), id) {
             Err("its generation is no longer the running one")
@@ -407,7 +406,7 @@ async fn pump(
                     host.push(Sequenced::ConnEof { conn });
                 }
                 Ok(n) => {
-                    if flush && host.carries_mail() {
+                    if flush {
                         host.mail.flush().await;
                     }
                     host.push(Sequenced::ConnData {
@@ -444,7 +443,7 @@ mod tests {
     use spec::spec;
 
     use super::*;
-    use crate::agent_link::frame::{MAIL_LINK_VERSION, Mail};
+    use crate::agent_link::frame::Mail;
 
     /// Scenario: A daemon is attached but acknowledges nothing (its link is starved), the host's log already holds nearly its bound of connection bytes, and the agent opens connection after connection, each ending at once. The connections' opens, peer evidence and ends kept for the daemon never pass the bound, and the connections that find no room are not carried; once the daemon acknowledges, the next connection is carried again.
     #[spec("substrate/host/012")]
@@ -463,10 +462,9 @@ mod tests {
             claim_file: None,
         };
         let (host, _inbound) = Host::new(options);
-        // A daemon on the newest link is attached, as the link's serve would
+        // A daemon is attached, as the link's serve would
         // mark it.
         host.attached.store(true, Ordering::SeqCst);
-        host.link_version.store(MAIL_LINK_VERSION, Ordering::SeqCst);
         // The test process stands in for the generation's leader, so each
         // connection is admitted with its peer evidence.
         let admitted = Some(super::super::agent::RunningId {
@@ -556,7 +554,6 @@ mod tests {
         let (host, _inbound) = Host::new(options);
         let attach = |host: &Host| {
             host.attached.store(true, Ordering::SeqCst);
-            host.link_version.store(MAIL_LINK_VERSION, Ordering::SeqCst);
         };
         attach(&host);
         let admitted = Some(super::super::agent::RunningId {
@@ -631,7 +628,6 @@ mod tests {
         };
         let (host, _inbound) = Host::new(options);
         host.attached.store(true, Ordering::SeqCst);
-        host.link_version.store(MAIL_LINK_VERSION, Ordering::SeqCst);
         host
     }
 

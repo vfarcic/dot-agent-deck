@@ -5599,7 +5599,7 @@ mod tests {
         local.has_worktree = true;
         let mut sandboxed = facts("2", "p2");
         sandboxed.has_worktree = true;
-        sandboxed.record.placement = Some(crate::agent_pty::PlacementView::starting_in_substrate());
+        sandboxed.record.placement = Some(crate::agent_pty::PlacementView::default());
         let entries = project_all(&[local, sandboxed], &HashMap::new(), &catalog, &[], "i");
         assert!(entries[0].action("close-keep-worktree").is_some());
         assert_eq!(entries[0].action("close").unwrap().confirm_detail, None);

@@ -398,14 +398,14 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
-    /// Connect this deck to an Agent Substrate cluster, which can run its
-    /// agents: `show` prints the settings, `set` changes one, `test` checks
-    /// the connection piece by piece. The settings belong to the deck's
-    /// daemon, which reaches the cluster from its own machine.
+    /// Agent Substrate, which runs the agents of a deck installed in a
+    /// Kubernetes cluster: `show` prints the settings, `set` changes one,
+    /// `test` checks the connection piece by piece. The settings belong to
+    /// the deck's daemon.
     ///
     /// Exit status: 0 done (for `test`: every piece passed); 1 refused, a
-    /// piece failed, or the daemon stopped answering; 2 the running daemon
-    /// does not support Substrate; 3 no deck daemon could be reached.
+    /// piece failed, or the daemon stopped answering; 2 the deck is
+    /// not installed in a cluster; 3 no deck daemon could be reached.
     Substrate {
         #[command(subcommand)]
         action: SubstrateAction,
@@ -1222,8 +1222,7 @@ enum SubstrateAction {
     /// anthropic_key_secret, claude_sign_in (api_key or subscription),
     /// claude_token_secret, openai_key_secret, git_token_secret, git_hosts,
     /// network.allow, network.defaults (on or off), size.cpu, size.memory,
-    /// size.disk, checkout.max_bundle (256Mi),
-    /// sleep_after (90s, 5m, 1h or off).
+    /// checkout.max_bundle (256Mi), sleep_after (90s, 5m, 1h or off).
     /// No key holds a secret (the *_secret keys name a Kubernetes Secret).
     Set {
         /// The setting to change.

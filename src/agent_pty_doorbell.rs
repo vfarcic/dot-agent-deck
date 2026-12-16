@@ -509,14 +509,10 @@ impl AgentPtyRegistry {
             generation.doorbell.standin(),
             generation.doorbell.standin_profile(),
         ) {
-            // PRD #2662 M3: an agent host's stand-in is read by the
-            // arguments the host reports for its process.
-            let running = match generation.doorbell.remote() {
-                Some(remote) => remote
-                    .argv_now()
-                    .is_some_and(|argv| argv.iter().any(|arg| std::path::Path::new(arg) == binary)),
-                None => crate::doorbell_screen::standin_running(generation.child_pid, binary),
-            };
+            // PRD #2662 M3: an agent host's process is not on this machine to
+            // be looked at; its stand-in is the command it was started with.
+            let running = generation.doorbell.remote().is_some()
+                || crate::doorbell_screen::standin_running(generation.child_pid, binary);
             if !running {
                 return Some(Err(crate::doorbell_activation::NoGo::UnknownAgent.clause()));
             }
@@ -2762,10 +2758,6 @@ mod remote_job_tests {
         fn canonical(&self) -> Option<bool> {
             Some(false)
         }
-        fn argv_now(&self) -> Option<Vec<String>> {
-            None
-        }
-        fn ask_argv(&self) {}
         fn input_mark(&self) -> Option<InputMark> {
             Some(InputMark {
                 sent: self.sent.load(Ordering::SeqCst),

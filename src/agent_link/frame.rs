@@ -15,59 +15,7 @@ use serde::{Deserialize, Serialize};
 /// The link protocol version this build speaks. Separate from the
 /// TUI↔daemon `PROTOCOL_VERSION`: an agent image's deck need not be the
 /// daemon's build, only speak an overlapping link version.
-///
-/// - 1: the first link.
-/// - 2: the host reports the keystrokes it is done with
-///   ([`Frame::InputDone`]), and the daemon keeps at most a window of them
-///   outstanding. A version-1 peer drops the frame (it is optional) and the
-///   daemon sends without the window.
-/// - 3: the host carries the agent's own connections to the deck — its hook
-///   socket's and its agent attach endpoint's — as logical connections
-///   ([`Sequenced::ConnOpen`] and the frames after it), full duplex, so the
-///   deck's commands work from inside the host. A version-2 peer's hooks
-///   still travel as [`Event::Hook`], status only.
-/// - 4: the deck's mail reaches an agent in the host with its receipts
-///   ([`Sequenced::Mail`]): the daemon mirrors an attempt's caps, revokes and
-///   removals into a receipt spool the host keeps beside the agent, the host
-///   carries back each receipt record the agent publishes there and who
-///   opened each hook connection. A version-3 peer is sent none of it, and
-///   its agent's mail verbs stay refused. The daemon also asks the host for
-///   the running generation's terminal mode ([`Frame::Mode`]), which the
-///   deck's doorbell needs before it types into the agent: a version-3 peer
-///   is never asked, so the doorbell does not type into its agent.
-///
-/// PRD #2662 M4 added [`ProcsReply::host_pid`] without a bump: an optional
-/// field of a link-version-1 frame's JSON body, which an older host omits
-/// (the daemon then keeps its agent awake) and an older daemon ignores. It
-/// added [`ProcsReply::deck_pids`] and [`PeerProc::start_ticks`] the same
-/// way (review A5-2): without them the daemon exempts no inbox waiter from
-/// its sleep check, so the agent stays awake while one is parked.
-pub const LINK_VERSION: u32 = 4;
-
-/// The first link version whose host sends [`Frame::InputDone`].
-pub const INPUT_DONE_LINK_VERSION: u32 = 2;
-
-/// The first link version that carries logical connections
-/// ([`Sequenced::ConnOpen`]): the deck's commands from inside the host.
-pub const COMMANDS_LINK_VERSION: u32 = 3;
-
-/// The first link version that carries the deck's mail with its receipts
-/// ([`Sequenced::Mail`]).
-pub const MAIL_LINK_VERSION: u32 = 4;
-
-/// The first link version whose host answers [`Frame::Mode`].
-pub const MODE_LINK_VERSION: u32 = 4;
-
-/// The first link version a host must speak to run an orchestration role:
-/// the deck's commands ([`COMMANDS_LINK_VERSION`]), its mail with receipts
-/// ([`MAIL_LINK_VERSION`]) and the doorbell's terminal mode
-/// ([`MODE_LINK_VERSION`]). An older host is refused before the role starts.
-pub const ROLE_LINK_VERSION: u32 = 4;
-const _: () = assert!(
-    ROLE_LINK_VERSION >= COMMANDS_LINK_VERSION
-        && ROLE_LINK_VERSION >= MAIL_LINK_VERSION
-        && ROLE_LINK_VERSION >= MODE_LINK_VERSION
-);
+pub const LINK_VERSION: u32 = 1;
 
 /// The oldest link version this build still speaks.
 pub const MIN_LINK_VERSION: u32 = 1;
@@ -125,8 +73,7 @@ pub enum ConnKind {
     Attach = 2,
     /// PRD #2662 M5b: the host asks for the bundle of the checkout its
     /// `START` named ([`Checkout::bundle`]): the daemon sends its bytes and
-    /// half-closes. Opened only for a `START` that says there is one, so a
-    /// daemon that does not know the kind never meets it.
+    /// half-closes. Opened only for a `START` that says there is one.
     BundleIn = 3,
 }
 
@@ -169,18 +116,18 @@ pub enum Frame {
     ProcsReply(ProcsReply),
     /// Either: the link cannot go on; the sender closes after it.
     Error(LinkError),
-    /// Host→daemon, link version 2 and up, optional: how many bytes of
+    /// Host→daemon, optional: how many bytes of
     /// `IN` the host is done with since it started, counted once each is
     /// written to the agent's terminal or discarded with a generation that
     /// ended. The daemon keeps at most a window of keystrokes past it.
     InputDone(u64),
-    /// Host→daemon, link version 4 and up, optional: how many of the bytes
+    /// Host→daemon, optional: how many of the bytes
     /// [`Frame::InputDone`] counts were discarded with a generation that
     /// ended rather than written. Sent ahead of the `InputDone` that first
     /// counts them, so the daemon never reads a discard as a write (review
-    /// Q8). A daemon that does not know it drops it.
+    /// Q8).
     InputDiscarded(u64),
-    /// Daemon→host, link version 4 and up, optional: read the running
+    /// Daemon→host, optional: read the running
     /// generation's terminal mode now ([`ModeAsk`]).
     Mode(ModeAsk),
     /// Host→daemon, optional: the answer to [`Frame::Mode`].
@@ -188,13 +135,11 @@ pub enum Frame {
     /// Host→daemon, optional (PRD #2662 M5a): the names the agent looked up
     /// that its network refused, as the host's DNS stub counted them since
     /// it started — the whole table each time, so a lost frame is made good
-    /// by the next. A daemon that does not know it drops it, and shows no
-    /// blocked hosts.
+    /// by the next.
     NetBlocked(NetBlocked),
     /// Daemon→host, optional (PRD #2662 M5a): what the agent may reach now,
     /// the whole list each time, in place of the one the start or an earlier
-    /// frame gave, unless that one is newer ([`ListStamp`]). The host counts refusals against it; a host that does not
-    /// know it drops it.
+    /// frame gave, unless that one is newer ([`ListStamp`]). The host counts refusals against it.
     NetAllow(NetAllow),
 }
 
@@ -253,10 +198,6 @@ pub struct ModeAsk {
     /// Numbered by the daemon; the reply names it, and the daemon dates the
     /// reply by when it sent this, never by the host's clock.
     pub req: u32,
-    /// Also report the arguments of the generation's first process (the
-    /// e2e build's stand-in editor check); `false` in a production deck.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub argv: bool,
 }
 
 /// The host's answer to a [`ModeAsk`]: the terminal mode of the running
@@ -274,9 +215,6 @@ pub struct ModeReply {
     pub icanon: Option<bool>,
     #[serde(default)]
     pub echo: Option<bool>,
-    /// The generation's first process's arguments, when asked and readable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argv: Option<Vec<String>>,
 }
 
 /// The frames of a direction's ordered log. Host→daemon: `Out` and `Event`.
@@ -293,7 +231,7 @@ pub enum Sequenced {
     Out { generation: u32, bytes: Vec<u8> },
     /// Everything else the host reports, in order with the output.
     Event(Event),
-    /// Host→daemon, link version 3 and up: while generation `generation`
+    /// Host→daemon: while generation `generation`
     /// ran and a daemon was attached, the agent opened connection `conn`
     /// (numbered by the host, once per host process) to the host's `kind`
     /// endpoint.
@@ -310,7 +248,7 @@ pub enum Sequenced {
     /// Either way: `conn` is over, whatever was in flight (a cancel, a
     /// refusal, a connection that ended without its half-closes).
     ConnClose { conn: u32 },
-    /// Link version 4 and up: the deck's mail receipts ([`Mail`]).
+    /// The deck's mail receipts ([`Mail`]).
     Mail(Mail),
 }
 
@@ -405,9 +343,8 @@ pub struct PeerProc {
     /// PRD #2662 M4 (review A5-2): when it started, as the host's process
     /// table counts it ([`ProcInfo::start_ticks`]), read at the accept, so
     /// the daemon tells this process from a later one given the same pid.
-    /// Optional and additive within link version 4: an older host, or one
-    /// that cannot say, omits it, and the daemon then takes the connection
-    /// for a command, not the deck's own waiter.
+    /// A host that cannot say omits it, and the daemon then takes the
+    /// connection for a command, not the deck's own waiter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_ticks: Option<u64>,
 }
@@ -504,19 +441,6 @@ pub struct Hello {
     /// The newest daemon→host `seq` the host applied: the daemon replays
     /// from the one after it.
     pub in_applied: u64,
-    /// PRD #2662 M5b: what this host does beyond its link version, by name
-    /// ([`FEATURE_CHECKOUT`]). Empty for a host from before there were any.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub features: Vec<String>,
-}
-
-/// PRD #2662 M5b: the host checks out the project a `START` names
-/// ([`StartSpec::checkout`]) before it starts the agent.
-pub const FEATURE_CHECKOUT: &str = "checkout";
-
-/// What this build's agent host does ([`Hello::features`]).
-pub fn host_features() -> Vec<String> {
-    vec![FEATURE_CHECKOUT.to_string()]
 }
 
 /// The daemon's greeting.
@@ -563,18 +487,13 @@ pub struct StartSpec {
     pub role: Option<serde_json::Value>,
     /// PRD #2662 M5a: the host patterns the agent's network allows, for the
     /// host's DNS stub to tell a refused name from one the network merely
-    /// does not know. Optional and additive within link version 4: an older
-    /// host ignores it and reports no blocked names; empty off a cluster.
+    /// does not know. Empty off a cluster.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
-    /// The revision of `allow` ([`Self::allow_stamp`]); as optional and
-    /// additive as the list.
+    /// The revision of `allow` ([`Self::allow_stamp`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub allow_revision: u64,
-    /// PRD #2662 M5b: the project to give the agent before it starts. The
-    /// daemon sends it only to a host whose [`Hello::features`] names
-    /// [`FEATURE_CHECKOUT`]; an older host would ignore it and start the
-    /// agent in an empty folder.
+    /// PRD #2662 M5b: the project to give the agent before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
 }
@@ -626,8 +545,7 @@ pub enum Event {
         conn: u32,
         data: String,
         /// The generation the host admitted the connection for (review
-        /// SF1); `None` from an older host, or for a connection made before
-        /// any generation started. The daemon drops a hook whose generation
+        /// SF1); `None` for a connection made before any generation started. The daemon drops a hook whose generation
         /// is not the one it runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u32>,
@@ -662,6 +580,7 @@ pub enum Event {
 
 impl Event {
     /// A hook event carrying `bytes`.
+    #[cfg(test)]
     pub fn hook(conn: u32, bytes: &[u8]) -> Self {
         Self::hook_of(conn, bytes, None)
     }
@@ -706,17 +625,15 @@ pub struct ProcsReply {
     #[serde(default)]
     pub agent_pgid: Option<i32>,
     /// PRD #2662 M4: the host's own pid, so the daemon's sleep check scopes
-    /// to the host's descendants. Optional and additive on a link-v1 frame
-    /// (no [`LINK_VERSION`] bump): an older host omits it, and the daemon
-    /// then keeps its agent awake.
+    /// to the host's descendants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<u32>,
     /// PRD #2662 M4 (review A5-2): the host's descendants in `procs` that
     /// run the deck's own binary as the host reads it now (the same file
     /// as the host's own executable or the one the agent's hooks run), so
-    /// a deck waiter that `exec`s something else is no longer one. Optional
-    /// and additive within link version 4: `None` from an older host or one
-    /// that cannot tell (no `/proc`), and the daemon then exempts no waiter.
+    /// a deck waiter that `exec`s something else is no longer one. `None`
+    /// from a host that cannot tell (no `/proc`), and the daemon then exempts
+    /// no waiter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deck_pids: Option<Vec<u32>>,
 }
@@ -760,11 +677,10 @@ pub enum FrameError {
     BadBody { ty: u8, why: String },
 }
 
-/// The link versions both sides speak, or `None`: the newest version in the
-/// overlap of `[ours_min, ours]` and `[theirs_min, theirs]`.
-pub fn negotiate(ours: u32, ours_min: u32, theirs: u32, theirs_min: u32) -> Option<u32> {
-    let top = ours.min(theirs);
-    (top >= ours_min.max(theirs_min)).then_some(top)
+/// Whether this build and a peer that speaks `theirs_min..=theirs` share a
+/// link version.
+pub fn shares_a_version(theirs: u32, theirs_min: u32) -> bool {
+    LINK_VERSION.min(theirs) >= MIN_LINK_VERSION.max(theirs_min)
 }
 
 impl Frame {
@@ -848,7 +764,6 @@ impl Frame {
             Frame::ProcsReply(reply) => json_frame(&mut out, T_PROCS_REPLY, reply),
             Frame::Error(error) => json_frame(&mut out, T_ERROR, error),
             Frame::InputDone(bytes) => {
-                // Optional: a version-1 daemon drops it.
                 out.extend_from_slice(&[T_INPUT_DONE, FLAG_OPTIONAL]);
                 out.extend_from_slice(&bytes.to_be_bytes());
             }
@@ -1066,7 +981,6 @@ mod tests {
                 out_head: 5,
                 out_tail: 9,
                 in_applied: 4,
-                features: vec![FEATURE_CHECKOUT.into()],
             }),
             Frame::Attach(Attach {
                 link: 1,
@@ -1152,22 +1066,34 @@ mod tests {
                 deck_pids: Some(vec![10]),
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
+            Frame::NetBlocked(NetBlocked {
+                hosts: vec![BlockedHost {
+                    name: "pypi.org".into(),
+                    count: 3,
+                    last: 1_800_000_000,
+                }],
+            }),
+            Frame::NetAllow(NetAllow {
+                hosts: vec!["pypi.org".into()],
+                stamp: ListStamp {
+                    generation: 2,
+                    revision: 7,
+                },
+            }),
             Frame::InputDone(1 << 40),
             Frame::InputDiscarded(1 << 33),
-            Frame::Mode(ModeAsk { req: 9, argv: true }),
+            Frame::Mode(ModeAsk { req: 9 }),
             Frame::ModeReply(ModeReply {
                 req: 9,
                 generation: Some(2),
                 icanon: Some(false),
                 echo: Some(true),
-                argv: Some(vec!["python3".into(), "/x/stand-in.py".into()]),
             }),
             Frame::ModeReply(ModeReply {
                 req: 10,
                 generation: None,
                 icanon: None,
                 echo: None,
-                argv: None,
             }),
             Frame::Seq(
                 7,
@@ -1285,32 +1211,18 @@ mod tests {
         );
     }
 
-    /// `INPUT_DONE` is sent optional, so a version-1 peer, which does not
-    /// know the type, drops it rather than failing the link.
-    #[test]
-    fn input_done_is_optional_on_the_wire() {
-        let bytes = Frame::InputDone(7).encode();
-        assert_eq!(bytes[0], T_INPUT_DONE);
-        assert_eq!(bytes[1] & FLAG_OPTIONAL, FLAG_OPTIONAL);
-    }
-
     /// The mode question and its answer are sent optional, so a peer that
     /// does not know them drops them; the daemon then has no answer, and its
     /// doorbell does not type.
     #[test]
     fn mode_frames_are_optional_on_the_wire() {
-        let ask = Frame::Mode(ModeAsk {
-            req: 1,
-            argv: false,
-        })
-        .encode();
+        let ask = Frame::Mode(ModeAsk { req: 1 }).encode();
         assert_eq!((ask[0], ask[1] & FLAG_OPTIONAL), (T_MODE, FLAG_OPTIONAL));
         let reply = Frame::ModeReply(ModeReply {
             req: 1,
             generation: None,
             icanon: None,
             echo: None,
-            argv: None,
         })
         .encode();
         assert_eq!(
@@ -1319,82 +1231,11 @@ mod tests {
         );
     }
 
-    /// Scenario: Encode the blocked-names frame and the allow frame, decode them back, and decode them again as a reader that knows neither type would see them; decode a start that carries an allow list as an older host's start, and the agent's placement with and without blocked hosts as an older client reads it. The frames round-trip, an older reader drops them instead of failing the link, an older host's start ignores the allow list, and an older client reads a placement with no blocked hosts as before.
+    /// Scenario: Write an agent's placement with no blocked hosts and with one, and read it back. With none the field is left out and reads back as none; with one the card's line names the host.
     #[spec("substrate/net/003")]
     #[test]
-    fn net_003_network_frames_are_optional_and_fields_additive() {
-        let table = Frame::NetBlocked(NetBlocked {
-            hosts: vec![BlockedHost {
-                name: "pypi.org".into(),
-                count: 3,
-                last: 1_800_000_000,
-            }],
-        });
-        let allow = Frame::NetAllow(NetAllow {
-            hosts: vec!["pypi.org".into()],
-            stamp: ListStamp {
-                generation: 2,
-                revision: 7,
-            },
-        });
-        for (frame, ty) in [(table, T_NET_BLOCKED), (allow, T_NET_ALLOW)] {
-            let bytes = frame.encode();
-            assert_eq!((bytes[0], bytes[1] & FLAG_OPTIONAL), (ty, FLAG_OPTIONAL));
-            assert_eq!(Frame::decode(&bytes), Ok(Some(frame.clone())));
-            // A reader that does not know the type: the same bytes under a
-            // type number nothing uses are dropped, not an error.
-            let mut unknown = bytes.clone();
-            unknown[0] = 250;
-            assert_eq!(Frame::decode(&unknown), Ok(None), "{frame:?}");
-        }
-        assert_eq!((T_NET_BLOCKED, T_NET_ALLOW), (23, 24));
-        assert_eq!(LINK_VERSION, 4, "additive within link version 4");
-
-        // START's allow list: omitted when empty, ignored by an older host
-        // (its StartSpec has no such field; serde skips it), absent from an
-        // older daemon's start.
-        let spec = StartSpec {
-            generation: 1,
-            agent_type: None,
-            command: Some("claude".into()),
-            shell: None,
-            cwd: None,
-            env: Vec::new(),
-            rows: 24,
-            cols: 80,
-            role: None,
-            allow: vec!["registry.npmjs.org".into()],
-            allow_revision: 3,
-            checkout: None,
-        };
-        let json = serde_json::to_value(&spec).unwrap();
-        assert_eq!(json["allow"][0], "registry.npmjs.org");
-        assert_eq!(json["allow_revision"], 3);
-        #[derive(serde::Deserialize)]
-        #[allow(dead_code)]
-        struct OlderStart {
-            generation: u32,
-            command: Option<String>,
-            rows: u16,
-            cols: u16,
-        }
-        let older: OlderStart = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(older.command.as_deref(), Some("claude"));
-        let mut without = json;
-        without.as_object_mut().unwrap().remove("allow");
-        let read: StartSpec = serde_json::from_value(without).unwrap();
-        assert!(read.allow.is_empty());
-        let empty = StartSpec {
-            allow: Vec::new(),
-            allow_revision: 0,
-            checkout: None,
-            ..spec
-        };
-        assert!(serde_json::to_value(&empty).unwrap().get("allow").is_none());
-
-        // The placement: no blocked hosts is no field, as an older daemon
-        // sends it; blocked hosts are a field an older client skips.
-        let mut placement = crate::agent_pty::PlacementView::starting_in_substrate();
+    fn net_003_a_placement_names_its_blocked_hosts() {
+        let mut placement = crate::agent_pty::PlacementView::default();
         let plain = serde_json::to_value(&placement).unwrap();
         assert!(plain.get("blocked").is_none());
         placement.blocked = Some(vec![crate::agent_pty::BlockedView {
@@ -1433,12 +1274,12 @@ mod tests {
         );
     }
 
-    /// The newest common version, or none.
+    /// Two ranges share a version exactly when they overlap.
     #[test]
-    fn versions_negotiate_to_the_newest_in_the_overlap() {
-        assert_eq!(negotiate(1, 1, 1, 1), Some(1));
-        assert_eq!(negotiate(3, 1, 2, 2), Some(2));
-        assert_eq!(negotiate(1, 1, 3, 2), None);
+    fn a_version_is_shared_only_where_the_ranges_overlap() {
+        assert!(shares_a_version(LINK_VERSION, MIN_LINK_VERSION));
+        assert!(shares_a_version(LINK_VERSION + 2, LINK_VERSION));
+        assert!(!shares_a_version(LINK_VERSION + 2, LINK_VERSION + 1));
     }
 
     /// The largest hook a relayed connection may carry still fits in one
@@ -1468,40 +1309,5 @@ mod tests {
     fn hook_bytes_round_trip() {
         let raw = [0u8, 10, 255, b'{'];
         assert_eq!(Event::hook(1, &raw).hook_bytes(), Some(raw.to_vec()));
-    }
-
-    /// Scenario: Read a process list and a connection opener's ancestry from a host that predates the waiter's identity, and write ones that carry it. The older host's words read as "cannot say" (no deck binary named, no start times), and a host that cannot say writes exactly what an older host would, so either side of the link reads the other within link version 4.
-    #[spec("substrate/sleep/029")]
-    #[test]
-    fn sleep_029_the_waiters_identity_is_additive_on_the_link() {
-        let older_reply = r#"{"req":3,"procs":[],"agent_pgid":10,"host_pid":1}"#;
-        let reply: ProcsReply = serde_json::from_str(older_reply).unwrap();
-        assert_eq!(reply.deck_pids, None);
-        assert_eq!(serde_json::to_string(&reply).unwrap(), older_reply);
-        let newer = ProcsReply {
-            deck_pids: Some(vec![61]),
-            ..reply
-        };
-        let encoded = serde_json::to_value(&newer).unwrap();
-        assert_eq!(encoded["deck_pids"], serde_json::json!([61]));
-        assert_eq!(
-            serde_json::from_value::<ProcsReply>(encoded).unwrap(),
-            newer
-        );
-
-        let older_proc = r#"{"pid":61,"ppid":60,"exe":"/usr/local/bin/dot-agent-deck"}"#;
-        let proc: PeerProc = serde_json::from_str(older_proc).unwrap();
-        assert_eq!(proc.start_ticks, None);
-        assert_eq!(serde_json::to_string(&proc).unwrap(), older_proc);
-        let stamped = PeerProc {
-            start_ticks: Some(12345),
-            ..proc
-        };
-        let encoded = serde_json::to_value(&stamped).unwrap();
-        assert_eq!(encoded["start_ticks"], 12345);
-        assert_eq!(
-            serde_json::from_value::<PeerProc>(encoded).unwrap(),
-            stamped
-        );
     }
 }

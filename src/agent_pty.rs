@@ -5162,7 +5162,7 @@ impl crate::hook_provenance::HookTokenDirectory for AgentPtyRegistry {
 
 /// PRD #2662 M2: an agent that runs in Substrate and how its link stands, as
 /// both clients show it ([`AgentRecord::placement`], [`PlacementNotice`]).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlacementView {
     /// The atespace of the agent's actor; `None` off a cluster (the e2e
     /// direct host).
@@ -5173,19 +5173,17 @@ pub struct PlacementView {
     pub actor: Option<String>,
     pub link: LinkView,
     /// PRD #2662 M4: why the deck could not wake the agent, while
-    /// [`LinkView::WakeFailed`]. Additive: a client predating it ignores it.
+    /// [`LinkView::WakeFailed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_error: Option<String>,
     /// PRD #2662 M5a: the hosts the agent's network refused, the most
-    /// recent first; `None` when there are none. Additive: a client predating
-    /// it ignores it, and a daemon predating it never sends it.
+    /// recent first; `None` when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Vec<BlockedView>>,
     /// PRD #2662 M5a (audit A12-1, A12-2): what the deck asked of the
     /// agent's network and could not put in force (a deck network change it
     /// missed, a refused restart's network that could not be put back), as a
-    /// sentence both clients show; `None` when nothing. Additive, as
-    /// `blocked` is.
+    /// sentence both clients show; `None` when nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
 }
@@ -5239,19 +5237,6 @@ impl PlacementView {
         }
     }
 
-    /// A Substrate agent the deck has not reached yet — what a client shows
-    /// between its start and the daemon's first placement notice.
-    pub fn starting_in_substrate() -> Self {
-        Self {
-            atespace: None,
-            actor: None,
-            link: LinkView::Starting,
-            wake_error: None,
-            blocked: None,
-            network_note: None,
-        }
-    }
-
     /// The badge both clients show: `Substrate`, `Substrate · starting`,
     /// `Substrate · reconnecting`, `Substrate · link lost`, and (PRD #2662
     /// M4) `Substrate · asleep`, `Substrate · waking` or
@@ -5269,10 +5254,11 @@ impl PlacementView {
 }
 
 /// PRD #2662 M2: the state of a remote agent's link, as the clients show it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LinkView {
     /// The deck has not reached the agent's host yet.
+    #[default]
     Starting,
     Connected,
     /// The link dropped; the deck is reaching the host again, and the agent
@@ -5281,8 +5267,7 @@ pub enum LinkView {
     /// The host refused the deck for good.
     Failed,
     /// PRD #2662 M4: the agent sleeps (its actor is suspended); mail,
-    /// typing in its pane or showing it wakes it. A client predating it
-    /// reads [`LinkView::Unknown`] and shows a plain `Substrate`.
+    /// typing in its pane or showing it wakes it.
     Asleep,
     /// PRD #2662 M4: the deck is waking the agent.
     Waking,
@@ -5318,26 +5303,6 @@ pub struct PlacementNotice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<String>,
     pub placement: PlacementView,
-}
-
-/// PRD #2662 M4: what asks a sleeping agent to wake, as the registry names
-/// it on every platform ([`AgentPtyRegistry::wake_agent`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeReason {
-    /// A person: a client showing the pane.
-    Person,
-    /// Work for the agent: queued mail, a typed press.
-    Delivery,
-}
-
-impl WakeReason {
-    #[cfg(unix)]
-    fn trigger(self) -> crate::agent_link::remote_pty::WakeTrigger {
-        match self {
-            WakeReason::Person => crate::agent_link::remote_pty::WakeTrigger::Person,
-            WakeReason::Delivery => crate::agent_link::remote_pty::WakeTrigger::Delivery,
-        }
-    }
 }
 
 /// PRD #2662 M2: what a running agent's placement answers for its record.
@@ -17904,14 +17869,6 @@ impl AgentPtyRegistry {
         )
         .with_switch(doorbell_switch)
         .with_remote(remote_terminal);
-        // The e2e stand-in check reads an agent host's process by the
-        // arguments the host reports.
-        #[cfg(feature = "e2e")]
-        if standin.is_some()
-            && let Some(remote) = doorbell.remote()
-        {
-            remote.ask_argv();
-        }
         #[cfg(feature = "e2e")]
         let doorbell = doorbell.with_standin(standin);
         let doorbell = Arc::new(doorbell);
@@ -20292,7 +20249,7 @@ impl AgentPtyRegistry {
         let handle =
             self.subscribe_shown_locked(id, viewport, geometry_updates, client_id, shown)?;
         if shown != Some(false) {
-            self.wake_agent(id, WakeReason::Person);
+            self.wake_agent(id);
         }
         Ok(handle)
     }
@@ -20553,7 +20510,7 @@ impl AgentPtyRegistry {
             agent.viewing.changed_at = Some(std::time::Instant::now());
         }
         if shown {
-            self.wake_agent(id, WakeReason::Person);
+            self.wake_agent(id);
         } else {
             // Review R5-2: a change either way is activity, so a sleep the
             // monitor decided before it is not acted on.
@@ -20593,15 +20550,15 @@ impl AgentPtyRegistry {
             .map(|at| at.elapsed())
     }
 
-    /// PRD #2662 M4: ask agent `id`'s host to wake, when it runs on one that
-    /// sleeps; nothing for a local agent.
-    pub fn wake_agent(&self, id: &str, reason: WakeReason) {
+    /// PRD #2662 M4: a person wants agent `id`: ask its host to wake, when it
+    /// runs on one that sleeps; nothing for a local agent.
+    fn wake_agent(&self, id: &str) {
         #[cfg(unix)]
         if let Some(launch) = self.remote_launch_of(id) {
-            launch.wake(reason.trigger());
+            launch.wake(crate::agent_link::remote_pty::WakeTrigger::Person);
         }
         #[cfg(not(unix))]
-        let _ = (id, reason);
+        let _ = id;
     }
 
     /// PRD #2662 M4 (audit A7-3): whether any work for agent `agent_id` in
@@ -20619,7 +20576,7 @@ impl AgentPtyRegistry {
     }
 
     /// PRD #2662 M4: work for agent `agent_id` in pane `pane_id` waits for
-    /// it ([`WakeReason::Delivery`]): a sleeping agent wakes, and its link
+    /// it: a sleeping agent wakes, and its link
     /// retries a failed wake by itself once the backoff ends only while that
     /// work, or other work for the agent, still needs the host (audit A7-3,
     /// [`Self::delivery_needs_host`]).
@@ -27139,7 +27096,7 @@ mod spawn_tests {
         let set = |link| {
             Arc::new(SetPlacement(std::sync::Mutex::new(PlacementView {
                 link,
-                ..PlacementView::starting_in_substrate()
+                ..PlacementView::default()
             })))
         };
         let lost_link = set(LinkView::Failed);
@@ -27186,7 +27143,7 @@ mod spawn_tests {
         // A link lost after the role ended did not end it.
         *other_link.0.lock().unwrap() = PlacementView {
             link: LinkView::Failed,
-            ..PlacementView::starting_in_substrate()
+            ..PlacementView::default()
         };
         assert_eq!(
             badge(&registry.ended_roles(), &other).as_deref(),
@@ -43753,34 +43710,14 @@ mod sleep_view_tests {
     use super::{LinkView, PlacementView};
     use spec::spec;
 
-    /// What a client predating PRD #2662 M4 reads a link state as: this
-    /// build's [`LinkView`] before `asleep`, `waking` and `wake-failed`.
-    #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
-    #[serde(rename_all = "kebab-case")]
-    enum OlderLinkView {
-        Starting,
-        Connected,
-        Reconnecting,
-        Failed,
-        #[serde(other)]
-        Unknown,
-    }
-
-    /// The placement an older client reads: no `wake_error`.
-    #[derive(Debug, serde::Deserialize)]
-    #[allow(dead_code)]
-    struct OlderPlacementView {
-        link: OlderLinkView,
-    }
-
-    /// Scenario: Encode a Substrate placement for each of the three sleep states, read it back as this build and as a client predating them, and render its badge and its ended-role mark. The new states travel as `asleep`, `waking` and `wake-failed`, an older client reads them as an unknown state and a plain `Substrate` badge, the badge says `asleep`, `waking` or `wake failed`, a wake error rides along only when there is one, and an ended role keeps no sleep word.
+    /// Scenario: Encode a Substrate placement for each of the three sleep states, read it back, and render its badge and its ended-role mark; then read a state this build does not know. The three travel as `asleep`, `waking` and `wake-failed`, the badge says `asleep`, `waking` or `wake failed`, a wake error rides along only when there is one, an ended role keeps no sleep word, and an unknown state reads as a plain `Substrate`.
     #[spec("substrate/sleep/005")]
     #[test]
-    fn sleep_005_the_sleep_states_are_additive_on_the_wire() {
+    fn sleep_005_the_sleep_states_read_back_and_an_unknown_one_is_plain() {
         let placement = |link, wake_error: Option<&str>| PlacementView {
             link,
             wake_error: wake_error.map(str::to_string),
-            ..PlacementView::starting_in_substrate()
+            ..PlacementView::default()
         };
         for (link, wire, badge) in [
             (LinkView::Asleep, "asleep", "Substrate · asleep"),
@@ -43795,10 +43732,8 @@ mod sleep_view_tests {
             let encoded = serde_json::to_value(&view).unwrap();
             assert_eq!(encoded["link"], wire, "{encoded}");
             assert!(encoded.get("wake_error").is_none(), "{encoded}");
-            let back: PlacementView = serde_json::from_value(encoded.clone()).unwrap();
+            let back: PlacementView = serde_json::from_value(encoded).unwrap();
             assert_eq!(back, view);
-            let older: OlderPlacementView = serde_json::from_value(encoded).unwrap();
-            assert_eq!(older.link, OlderLinkView::Unknown, "{wire}");
             assert_eq!(view.badge(), badge);
             assert_eq!(
                 crate::ended_role::placement_at_end(Some(view))
@@ -43808,11 +43743,10 @@ mod sleep_view_tests {
                 "an agent stopped while {wire} ended normally"
             );
         }
-        assert_eq!(
-            placement(LinkView::Unknown, None).badge(),
-            "Substrate",
-            "an older client shows a plain badge"
-        );
+        let later: PlacementView =
+            serde_json::from_value(serde_json::json!({ "link": "a-later-state" })).unwrap();
+        assert_eq!(later.link, LinkView::Unknown);
+        assert_eq!(later.badge(), "Substrate");
 
         let failed = placement(
             LinkView::WakeFailed,
@@ -43823,8 +43757,6 @@ mod sleep_view_tests {
             encoded["wake_error"], "the cluster has no room for the agent",
             "{encoded}"
         );
-        let older: OlderPlacementView = serde_json::from_value(encoded.clone()).unwrap();
-        assert_eq!(older.link, OlderLinkView::Unknown);
         assert_eq!(
             serde_json::from_value::<PlacementView>(encoded).unwrap(),
             failed

@@ -33,11 +33,11 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 | **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified | Unverified |
 | The question and its options known, so it can be [answered by voice](desktop/voice-typing.md#which-questions-each-agent-can-answer-by-voice) | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
 
-- **Claude Code**: Error and Blocked need Claude Code 2.1.78 or newer, and the question and its options 2.1.136 or newer (older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
+- **Claude Code**: Error and Blocked need the `StopFailure` hook (2.1.78 or newer), and the question and its options need the `PermissionRequest` hook (2.1.136 or newer; older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
 - **Codex** follows its hooks like Claude Code, once the deck's Codex hooks are trusted ([Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)); untrusted, the card shows only **Thinking** while the screen changes and **Idle** otherwise, so a waiting permission prompt reads **Idle**. Run Codex through a launcher only if it starts Codex without its shared background server ([Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one)).
 - **Antigravity** shows `agy`'s own words beside **Needs Input** and **Error**, such as `Approve Bash: rm -f probe.txt` or `Sign in required` (on the desktop tile, under `Dir:` in the TUI). It never shows **Blocked**. An `agy` started from a shell is read from its first prompt on ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
 - **OpenCode 2**: a form in `opencode mini`, or with conditional, hidden or prefilled fields, is answered in OpenCode's pane ([OpenCode 1.x and 2.x](agent-hooks.md#opencode-1x-and-2x)). An Anthropic "credit balance is too low" error reached through OpenCode does not turn the card Blocked.
-- **Pi**'s dialogs may stop working in a Pi release later than 0.87.1.
+- **Pi**'s dialogs were checked with Pi 0.87.1 and may stop working in a later Pi release.
 - While the main agent's prompt or another subagent's also waits, the card stays on **Needs Input** until each is settled.
 
 ### When a question waits
@@ -56,7 +56,7 @@ Each client notifies on its own, so with both open you get two. Restarting a cli
 
 Limits:
 
-- **Claude Code:** the deck can answer for about 24 days of waiting; after that, answer in the pane.
+- **Claude Code:** the deck can answer for about 24 days of waiting; after that, answer in the pane. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so the hook gets the longer wait.
 - **An `agy` started from a shell inside a pane:** answer in the pane; start `agy` as the pane's command to answer from the deck.
 - **More than 64 questions waiting at once:** the rest show **Needs Input** without the badge or notification.
 
@@ -70,8 +70,9 @@ Background: 2 commands, 1 subagent · 3h 12m
 
 The time is the oldest one's; it shows counts only when the time is unknown. The line goes when the last one ends, and is hidden during a turn. In the desktop app it is in the agent's pane; in the TUI, on the card under `Dir:`.
 
-- **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn (not one it starts itself to report finished background work). So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
+- **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn (turns the agent starts by itself to report finished background work do not count). So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
 - **Idle** with the line shows when everything still running was started in an earlier turn.
+- A helper the deck already saw running before the agent's conversation started, such as an MCP server OpenCode starts with itself, counts as an earlier turn's command: the card reads **Idle** with the line, not **Waiting**. A helper the agent starts during a turn counts as that turn's.
 
 While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command or subagent, ask the agent or stop it in the pane.
 
@@ -169,7 +170,7 @@ Press `o` on the selected card to open the pull request in your browser (`open_p
 
 *This section is about the TUI. The desktop app lists only the agents the daemon started.*
 
-An agent you start outside the deck gets a card when its hooks report to the deck (not Antigravity, whose hook does nothing outside the deck). The card goes when that session ends.
+An agent you start outside the deck gets a card when its hooks report to the deck (not Antigravity, whose hook does nothing outside the deck). The card goes when that session ends. Up to 256 such cards are kept; beyond that the one quiet longest is removed until that agent next starts a session.
 
 ## Check the machine a deck runs on
 
@@ -237,7 +238,7 @@ When the agents are still running, reattaching returns you to the tab and focuse
 
 ### Your setup stays up to date
 
-The workspace is saved as you change it and when you disconnect, so after an unexpected shutdown you come back to your latest setup. A rename made in another TUI or in the desktop app shows on the TUI's card straight away and is saved; clearing a name restores the default.
+The workspace is saved after every new agent, rename, tab change and agent change, and when you disconnect, so after an unexpected shutdown you come back to your latest setup. A rename made in another TUI or in the desktop app shows on the TUI's card straight away and is saved; clearing a name restores the default.
 
 ### Orchestration tabs come back too
 

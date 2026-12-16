@@ -61,10 +61,6 @@ pub trait RemoteTerminal: Send + Sync {
     fn mode_now(&self) -> Result<(), crate::input_mode::ModeClause>;
     /// `ICANON` as a fresh answer read it.
     fn canonical(&self) -> Option<bool>;
-    /// The generation's first process's arguments, as a fresh answer read
-    /// them, once [`Self::ask_argv`] was called.
-    fn argv_now(&self) -> Option<Vec<String>>;
-    fn ask_argv(&self);
     /// Where the keystrokes sent so far end, on the live connection; `None`
     /// while the link is down.
     fn input_mark(&self) -> Option<InputMark>;

@@ -62,13 +62,12 @@ Every client shows where each value comes from: **installed** (decided when the 
 | `control_api` | installed | — | The address (`host:port`) of Substrate's control API. |
 | `router` | installed | — | The address (`host:port`) of Substrate's router. |
 | `atespace` | installed | — | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
-| `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
+| `image` | yes | — | The container image an agent runs in, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
 | `checkout.max_bundle` | no | `256Mi` | The most that commits you have not pushed may take when an agent starts ([The size limit](substrate-work.md#the-size-limit)). |
-| `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
-| `size.memory` | no | `4Gi` | Each agent's memory by default. |
-| `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
+| `size.cpu` | no | `2` | Each agent's CPU, in cores (`2`) or millicores (`500m`). |
+| `size.memory` | no | `4Gi` | Each agent's memory. |
 | `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
 ## The connection check
@@ -134,7 +133,7 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 
 ## Sleeping agents
 
-An idle agent in Substrate goes to sleep after a while, so it holds no CPU or memory in the cluster while nobody needs it, and wakes up where it left off when somebody does. Its card and pane read `Substrate · asleep`, as does the `PLACE` column of `dot-agent-deck daemon status`, and nothing else changes: its conversation, files and running state are all there when it wakes. Only agents in Substrate sleep: an agent on this machine or over SSH never does.
+An idle agent in Substrate goes to sleep after a while, so it holds no CPU or memory in the cluster while nobody needs it, and wakes up where it left off when somebody does. Its card and pane read `Substrate · asleep`, and so does the `PLACE` column of `dot-agent-deck daemon status`. Nothing else changes: its conversation, files and running state are all there when it wakes. Only agents in Substrate sleep: an agent on this machine or over SSH never does.
 
 The deck puts an agent to sleep once all of these have held for the `sleep_after` delay (five minutes unless you change it):
 

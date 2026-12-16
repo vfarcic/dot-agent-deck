@@ -47,8 +47,8 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 
 use crate::agent_link::frame::{
-    Attach, COMMANDS_LINK_VERSION, Frame, Hello, HostState, LINK_VERSION, LinkError,
-    MAIL_LINK_VERSION, MIN_LINK_VERSION, Sequenced, negotiate,
+    Attach, Frame, Hello, HostState, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced,
+    shares_a_version,
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
@@ -187,8 +187,6 @@ pub struct Host {
     conns: conns::Conns,
     /// PRD #2662 M5b: the bundles arriving for checkouts.
     bundles: checkout::Bundles,
-    /// The link version agreed with the attached daemon.
-    link_version: AtomicU32,
     next_conn: AtomicU32,
     /// The connections not yet past their `ATTACH` ([`server::Admission`]).
     pub(crate) admission: Arc<server::Admission>,
@@ -235,7 +233,6 @@ impl Host {
             hooks: hooks::Pending::default(),
             conns: conns::Conns::default(),
             bundles: checkout::Bundles::default(),
-            link_version: AtomicU32::new(0),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
             mail,
@@ -267,19 +264,6 @@ impl Host {
         self.attached.load(Ordering::SeqCst)
     }
 
-    /// Whether the agent's connections are carried to the daemon whole
-    /// ([`conns`]): a daemon is attached, on link version
-    /// [`COMMANDS_LINK_VERSION`] or later.
-    pub fn carries_conns(&self) -> bool {
-        self.attached() && self.link_version.load(Ordering::SeqCst) >= COMMANDS_LINK_VERSION
-    }
-
-    /// Whether the daemon last attached takes the deck's mail from here
-    /// ([`mail`]): link version [`MAIL_LINK_VERSION`] or later.
-    pub fn carries_mail(&self) -> bool {
-        self.link_version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION
-    }
-
     /// Append to the outbound log.
     pub(crate) fn push(&self, body: Sequenced) {
         // The host's bound never refuses: it drops the oldest output.
@@ -291,16 +275,8 @@ impl Host {
     }
 
     /// Serve one upgraded link connection until it ends or a newer one
-    /// replaces it.
-    pub async fn serve_link<S>(self: &Arc<Self>, ws: LinkSocket<S>)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
-    {
-        self.serve_admitted_link(ws, None).await;
-    }
-
-    /// [`Self::serve_link`] for a connection holding a pre-attach slot
-    /// ([`server::Admission`]): evicted before its `ATTACH` is admitted, it
+    /// replaces it. One holding a pre-attach slot
+    /// ([`server::Admission`]) and evicted before its `ATTACH` is admitted, it
     /// ends; admitted, it gives the slot back.
     pub(crate) async fn serve_admitted_link<S>(
         self: &Arc<Self>,
@@ -354,8 +330,6 @@ impl Host {
             refuse(&mut ws, pre_auth.as_ref(), code, message).await;
             return;
         }
-        let link_version =
-            negotiate(LINK_VERSION, MIN_LINK_VERSION, attach.link, attach.min_link).unwrap_or(0);
         // Past its `ATTACH`: no longer one of the connections the admission
         // bound counts.
         drop(pre_auth);
@@ -389,7 +363,6 @@ impl Host {
             out_head,
             out_tail,
             in_applied: self.link.applied(),
-            features: crate::agent_link::frame::host_features(),
         };
         if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
             return;
@@ -400,7 +373,6 @@ impl Host {
                 // A newer attach replaced this one while it greeted.
                 return;
             }
-            self.link_version.store(link_version, Ordering::SeqCst);
             self.attached.store(true, Ordering::SeqCst);
         }
         self.attaches.fetch_add(1, Ordering::SeqCst);
@@ -432,6 +404,7 @@ impl Host {
     }
 
     /// Drop the live connection, if any (the e2e link cut).
+    #[cfg(any(test, feature = "e2e"))]
     pub fn drop_link(&self) {
         let mut current = self.lock_current();
         if let Some(cancel) = current.take() {
@@ -453,7 +426,7 @@ impl Host {
     /// Whether `attach` may attach: a link version both speak, and the
     /// session key that claimed the host (the first attach claims it).
     fn admit(&self, attach: &Attach) -> Result<(), (&'static str, String)> {
-        if negotiate(LINK_VERSION, MIN_LINK_VERSION, attach.link, attach.min_link).is_none() {
+        if !shares_a_version(attach.link, attach.min_link) {
             return Err((
                 LinkError::INCOMPATIBLE,
                 format!(
@@ -550,20 +523,17 @@ impl Host {
                         stamp: spec.allow_stamp(),
                         hosts: std::mem::take(&mut spec.allow),
                     });
-                    // A spool for the generation's receivers, when the daemon
-                    // takes their receipts from here.
-                    if self.carries_mail() {
-                        let owner = crate::agent_link::remote_pty_owner(&spec.env);
-                        if let (Some(pane), Some(agent)) = owner
-                            && let Some(path) = self.mail.open(spec.generation, pane, agent).await
-                        {
-                            spec.env
-                                .retain(|(k, _)| k != crate::inbox_receipt::ENV_INBOX_SPOOL);
-                            spec.env.push((
-                                crate::inbox_receipt::ENV_INBOX_SPOOL.to_string(),
-                                path.to_string_lossy().into_owned(),
-                            ));
-                        }
+                    // A spool for the generation's receivers.
+                    let owner = crate::agent_link::remote_pty_owner(&spec.env);
+                    if let (Some(pane), Some(agent)) = owner
+                        && let Some(path) = self.mail.open(spec.generation, pane, agent).await
+                    {
+                        spec.env
+                            .retain(|(k, _)| k != crate::inbox_receipt::ENV_INBOX_SPOOL);
+                        spec.env.push((
+                            crate::inbox_receipt::ENV_INBOX_SPOOL.to_string(),
+                            path.to_string_lossy().into_owned(),
+                        ));
                     }
                     // PRD #2662 M5b: its project first, which may take
                     // minutes, so not here.
@@ -634,7 +604,7 @@ impl Host {
                         }));
                 }
                 Inbound::Control(Frame::Mode(ask)) => {
-                    let reply = self.agent.mode(ask.req, ask.argv);
+                    let reply = self.agent.mode(ask.req);
                     let delay = e2e_mode_delay(&self);
                     if delay.is_zero() {
                         self.link.control(Frame::ModeReply(reply));
@@ -764,6 +734,7 @@ impl Listeners {
 /// consumer. Returns only on a setup error. Binds the agent's sockets
 /// itself, for a host that does not run its agent as another uid (the
 /// tests').
+#[cfg(test)]
 pub async fn serve(options: HostOptions) -> std::io::Result<()> {
     let listeners = Listeners::bind(&options)?;
     serve_bound(options, listeners).await
@@ -819,9 +790,7 @@ async fn send_blocked(host: Arc<Host>) {
 async fn flush_mail(host: Arc<Host>) {
     loop {
         tokio::time::sleep(mail::FLUSH_EVERY).await;
-        if host.carries_mail() {
-            host.mail.flush().await;
-        }
+        host.mail.flush().await;
     }
 }
 
@@ -1162,7 +1131,8 @@ mod tests {
 
         let (mut daemon, host_end) = ws_pair().await;
         let first_host = Arc::clone(&host);
-        let first = tokio::spawn(async move { first_host.serve_link(host_end).await });
+        let first =
+            tokio::spawn(async move { first_host.serve_admitted_link(host_end, None).await });
         session::send(&mut daemon, &Frame::Attach(attach(&key, 1, 1)))
             .await
             .unwrap();
@@ -1183,7 +1153,7 @@ mod tests {
             .await
             .unwrap();
         drop(gone);
-        host.serve_link(host_end).await;
+        host.serve_admitted_link(host_end, None).await;
         tokio::time::timeout(Duration::from_secs(5), first)
             .await
             .expect("the displaced connection ends")

@@ -12,7 +12,7 @@
 //!   [`IN_WINDOW`] bytes past what the host reports it is done with, and
 //!   waits for room past that, as a write to a local terminal waits on an
 //!   agent that is not reading; it fails once the generation or the session
-//!   ended (and, to a host on link version 1, when the log is full);
+//!   ended;
 //! - the master's `resize` sends `RESIZE` (re-sent after every attach);
 //! - the child answers the teardown's signal request
 //!   ([`crate::platform::proc::answer_signal_request`]) with a `SIGNAL`, and
@@ -27,20 +27,17 @@
 //! 5 s, with jitter), one connection attempt per wait.
 //!
 //! The connections the agent makes inside the host to its hook socket and
-//! its agent attach socket reach this daemon two ways. From a host on link
-//! version [`super::frame::COMMANDS_LINK_VERSION`] or later, while the link is up, each is
+//! its agent attach socket reach this daemon two ways. While the link is up, each is
 //! a logical connection ([`conns`]) handed to this daemon's own hook socket
 //! or AGENT attach endpoint, bound to the pane the daemon started the agent
 //! in: the deck's commands work from the actor, through the same request
 //! gate and handlers as a local agent's, and nothing in them may speak for
-//! another pane or name a folder on this machine. Otherwise — an older host,
-//! or a hook the host took while no daemon was attached — a hook connection
+//! another pane or name a folder on this machine. A hook
+//! the host took while no daemon was attached
 //! arrives whole as an `EVENT{hook}`, and carries the agent's **status**
 //! only: the relay hands this daemon's own hook socket the bare status
 //! events it holds ([`relayable`]) and refuses every other message with a
-//! warning. The socket's reply goes back as `HOOK_REPLY`. An agent whose
-//! role needs the deck's commands is refused before it starts by a host that
-//! cannot carry them.
+//! warning. The socket's reply goes back as `HOOK_REPLY`.
 //!
 //! What a remote pane may hold of the daemon's memory is bounded: the pump
 //! hands its consumer at most [`session::DELIVER_QUEUE`] frames, the reader
@@ -62,8 +59,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::frame::{
-    Attach, Event, FEATURE_CHECKOUT, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError,
-    MIN_LINK_VERSION, ROLE_LINK_VERSION, Sequenced, StartSpec, negotiate,
+    Attach, Event, Frame, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced, StartSpec,
+    shares_a_version,
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
@@ -152,8 +149,7 @@ pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(120);
 #[cfg(test)]
 pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(4);
 
-/// How many keystroke bytes the daemon keeps outstanding at most on a host
-/// that reports what it is done with (link version 2): past it the pane's
+/// How many keystroke bytes the daemon keeps outstanding at most: past it the pane's
 /// writer waits, as it waits on a local terminal whose agent is not reading.
 /// Smaller than the host's own room for them
 /// ([`crate::agent_host::agent::INPUT_BYTES`]), so the host never waits for
@@ -374,12 +370,6 @@ impl RemoteLaunch {
         self
     }
 
-    /// PRD #2662 M5a (audit A11-2): the deck network revision the policy in
-    /// force was written from, at least.
-    pub fn deck_revision(&self) -> u64 {
-        self.net.deck_revision()
-    }
-
     /// PRD #2662 M5a (audit A12-1, A12-2): what the deck asked of this
     /// agent's network and could not put in force; `None` when nothing.
     pub fn network_note(&self) -> Option<String> {
@@ -401,6 +391,7 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M5a: what the agent's network allows.
+    #[cfg(test)]
     pub fn allow_list(&self) -> Vec<String> {
         self.net.allow_list()
     }
@@ -485,14 +476,6 @@ impl RemoteLaunch {
         self
     }
 
-    /// PRD #2662 M4: ask the link to put the host to sleep, once its
-    /// connection is idle. `false` when it cannot (no sleeper, not
-    /// connected, already sleeping or asked).
-    pub fn try_sleep(&self) -> bool {
-        self.live_session()
-            .is_some_and(|s| s.core.ask_sleep(s.core.activity_mark()))
-    }
-
     /// PRD #2662 M4 (review R5-2, A5-3): the link's activity count now, to
     /// pass to [`Self::try_sleep_since`] once a decision to sleep taken from
     /// what the pane looks like now is made. `None` when the session is not
@@ -501,9 +484,11 @@ impl RemoteLaunch {
         self.live_session().map(|s| s.core.activity_mark())
     }
 
-    /// PRD #2662 M4 (review R5-2, A5-3): [`Self::try_sleep`] for a decision
-    /// taken at activity count `mark` ([`Self::activity_mark`]): refused when
-    /// anything counted since (a wake, a shown pane, mail, output, a hook, a
+    /// PRD #2662 M4 (review R5-2, A5-3): ask the link to put the host to
+    /// sleep, once its connection is idle, for a decision taken at activity
+    /// count `mark` ([`Self::activity_mark`]). `false` when it cannot (no
+    /// sleeper, not connected, already sleeping or asked) and when anything
+    /// counted since (a wake, a shown pane, mail, output, a hook, a
     /// command, [`Self::note_activity`]), and cancelled by anything counted
     /// after it and before the suspend.
     pub fn try_sleep_since(&self, mark: u64) -> bool {
@@ -570,22 +555,13 @@ impl RemoteLaunch {
         }
     }
 
-    /// PRD #2662 M4: the outstanding connection-level state the daemon
-    /// cannot see from its own registry: whether a `dot-agent-deck` command
-    /// from the agent is in flight, or keystrokes are not yet written.
-    pub fn link_busy(&self) -> bool {
-        self.live_session().is_some_and(|s| !s.core.link_quiet())
-    }
-
-    /// PRD #2662 M4 (review R5-9): the first half of [`Self::link_busy`]:
-    /// a `dot-agent-deck` command from the agent is in flight (the deck's
+    /// PRD #2662 M4 (review R5-9): a `dot-agent-deck` command from the agent is in flight (the deck's
     /// own admitted inbox waiter is not one).
     pub fn commands_open(&self) -> bool {
         self.live_session().is_some_and(|s| s.core.commands_open())
     }
 
-    /// PRD #2662 M4 (review R5-9): the second half of [`Self::link_busy`]:
-    /// keystrokes the host has not written to the agent yet.
+    /// PRD #2662 M4 (review R5-9): keystrokes the host has not written to the agent yet.
     pub fn input_outstanding(&self) -> bool {
         self.live_session()
             .is_some_and(|s| s.core.input_outstanding())
@@ -604,14 +580,6 @@ impl RemoteLaunch {
         self.live_session()
             .map(|s| s.core.deck_waiters())
             .unwrap_or_default()
-    }
-
-    /// The pids [`Self::deck_waiters`] name.
-    pub fn deck_waiter_pids(&self) -> Vec<u32> {
-        self.deck_waiters()
-            .iter()
-            .flat_map(|w| w.pids().collect::<Vec<_>>())
-            .collect()
     }
 
     fn live_session(&self) -> Option<Arc<LinkSession>> {
@@ -698,11 +666,6 @@ impl RemoteLaunch {
         session.procs().await
     }
 
-    /// Where the host is, for messages.
-    pub fn describe(&self) -> String {
-        self.transport.describe()
-    }
-
     /// Keep this launch's session (and so its host, or its actor) alive while
     /// a restart replaces the agent on it: dropping the outgoing generation's
     /// child would otherwise end the session ([`RemoteChild`]). `None` when
@@ -752,9 +715,6 @@ impl RemoteLaunch {
             (start.rows, start.cols),
             Arc::clone(&self.watcher),
             self.session_key.clone(),
-            // Review B1: known before the link thread can admit a host, so a
-            // host too old for a role is refused at its first `Hello`.
-            start.role.is_some(),
             self.sleeper.clone(),
             Arc::clone(&self.net),
             self.project.clone(),
@@ -897,10 +857,6 @@ struct Core {
     /// PRD #2662 M5b: the project the agent is given, whose bundle the host
     /// asks for ([`Core::push_bundle`]).
     project: Option<Arc<checkout::Project>>,
-    /// Whether the host reports the keystrokes it is done with, so the
-    /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
-    /// otherwise (a link-version-1 host), it does.
-    input_window: AtomicBool,
     /// The keystroke bytes pushed to the log since the session opened.
     in_sent: Mutex<u64>,
     /// The daemon's AGENT attach endpoint, for the agent's attach
@@ -908,23 +864,13 @@ struct Core {
     attach_service: Mutex<Option<AgentAttachService>>,
     /// The logical connections open now, by the host's number.
     conns: Mutex<HashMap<u32, conns::OpenConn>>,
-    /// Whether the agent needs the deck's commands (it holds a role): a host
-    /// that cannot carry them is refused before the agent starts.
-    needs_commands: AtomicBool,
     /// What keeps the session alive: one for each generation's child the
     /// deck still holds ([`RemoteChild`]) and each restart's
     /// [`SessionHold`]. The last to let go ends the session.
     keepers: Mutex<u32>,
-    /// The link version agreed with the host at the latest attach; `0`
-    /// before the first.
-    link_version: Arc<std::sync::atomic::AtomicU32>,
-    /// Held while `needs_commands` is raised and the agreed version read
-    /// (`LinkSession::start_generation`), and while a greeting's version is
-    /// checked against `needs_commands` and published (`Core::connect`), so
-    /// each is one step (re-audit R4): either the greeting sees the role's
-    /// need and refuses the host, or the role sees the host's version and is
-    /// refused before its `START`.
-    negotiation: Mutex<()>,
+    /// Whether the host was ever attached: until then it is sent no mail
+    /// ([`super::mail::MailLink`]).
+    greeted: Arc<AtomicBool>,
     /// PRD #2662 M3: each running generation's receipts
     /// ([`super::mail::MailLink`]), by generation.
     mails: Mutex<HashMap<u32, Arc<super::mail::MailLink>>>,
@@ -1163,7 +1109,7 @@ struct Identity {
 /// The generation a hook or connection the host admitted for `tagged` is
 /// bound to, if it may reach the daemon. Tagged (review SF1): that
 /// generation, only while it is the newest the daemon started and has not
-/// exited. Untagged (an older host, which does not say): the newest
+/// exited. Untagged (made before any generation started): the newest
 /// generation still running, if any.
 fn live_generation(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> Option<&Gen> {
     match tagged {
@@ -1178,14 +1124,6 @@ fn live_generation(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> Option<&Gen
     }
 }
 
-/// The refusal of a role on a host whose link, `agreed`, is older than
-/// [`ROLE_LINK_VERSION`].
-fn role_link_refusal(agreed: u32) -> String {
-    format!(
-        "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {agreed}) cannot carry: rebuild the agent image"
-    )
-}
-
 impl LinkSession {
     #[allow(clippy::too_many_arguments)]
     fn open(
@@ -1196,7 +1134,6 @@ impl LinkSession {
         size: (u16, u16),
         watcher: Arc<Mutex<Option<LinkWatcher>>>,
         session_key: Option<String>,
-        needs_commands: bool,
         sleeper: Option<Arc<dyn Sleeper>>,
         net: Arc<NetState>,
         project: Option<Arc<checkout::Project>>,
@@ -1206,11 +1143,7 @@ impl LinkSession {
             None => super::random_hex(32)?,
         };
         let end = Arc::new(LinkEnd::new(Bound::DAEMON));
-        let link_version = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let mode = Arc::new(mode::ModeEvidence::new(
-            Arc::clone(&end),
-            Arc::clone(&link_version),
-        ));
+        let mode = Arc::new(mode::ModeEvidence::new(Arc::clone(&end)));
         let procs = Arc::new(procs::ProcsAsker::new(Arc::clone(&end)));
         let core = Arc::new(Core {
             transport,
@@ -1228,14 +1161,11 @@ impl LinkSession {
             failed: Mutex::new(None),
             cleanup: Mutex::new(Some(cleanup)),
             watcher,
-            input_window: AtomicBool::new(true),
             in_sent: Mutex::new(0),
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
-            needs_commands: AtomicBool::new(needs_commands),
-            negotiation: Mutex::new(()),
             keepers: Mutex::new(0),
-            link_version,
+            greeted: Arc::new(AtomicBool::new(false)),
             mails: Mutex::new(HashMap::new()),
             pump_up: AtomicBool::new(false),
             #[cfg(test)]
@@ -1317,27 +1247,11 @@ impl LinkSession {
         spec: StartSpec,
         receipt_spool: Option<PathBuf>,
     ) -> Result<RemoteReader, AgentPtyError> {
-        // Review B1: a role on a session whose host already agreed a link
-        // too old for one is refused here, before its START is sent.
-        if spec.role.is_some() {
-            let _negotiation = self
-                .core
-                .negotiation
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            // Review N-R2-2: checked before the need is raised, so a role
-            // refused here leaves a plain session's next greeting alone.
-            let agreed = self.core.link_version.load(Ordering::SeqCst);
-            if agreed != 0 && agreed < ROLE_LINK_VERSION {
-                return Err(AgentPtyError::Spawn(role_link_refusal(agreed)));
-            }
-            self.core.needs_commands.store(true, Ordering::SeqCst);
-        }
         let owner = StatusOwner::of(&spec.env);
         if let (Some(pane_id), Some(agent_id)) = (owner.pane_id.clone(), owner.agent_id.clone()) {
             let mail = super::mail::MailLink::new(
                 Arc::clone(&self.core.end),
-                Arc::clone(&self.core.link_version),
+                Arc::clone(&self.core.greeted),
                 spec.generation,
                 pane_id,
                 agent_id,
@@ -1516,11 +1430,6 @@ impl Core {
 
     /// Keystrokes pushed that the host has not reported written.
     fn input_outstanding(&self) -> bool {
-        // A host on link version 1 does not report what it wrote; its
-        // keystrokes are taken as written once pushed.
-        if !self.input_window.load(Ordering::SeqCst) {
-            return false;
-        }
         let sent = *self.in_sent.lock().unwrap_or_else(|e| e.into_inner());
         sent > self.end.peer_input_done()
     }
@@ -2357,41 +2266,13 @@ impl Core {
         .map_err(|e| ConnectError::Retry(format!("{e:?}")))?;
         match session::recv(&mut ws).await {
             Ok(Frame::Hello(hello)) => {
-                let Some(link) =
-                    negotiate(LINK_VERSION, MIN_LINK_VERSION, hello.link, hello.min_link)
-                else {
+                if !shares_a_version(hello.link, hello.min_link) {
                     return Err(ConnectError::Fatal(incompatible(
                         hello.min_link,
                         hello.link,
                     )));
-                };
-                // Audit L1: a role needs the commands, the mail and the
-                // doorbell's mode, so the floor is the newest of the three.
-                // Checked and published as one step against a role's start
-                // (re-audit R4, review NN3).
-                {
-                    let _negotiation = self.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-                    if link < ROLE_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
-                        return Err(ConnectError::Fatal(format!(
-                            "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
-                            hello.min_link, hello.link
-                        )));
-                    }
-                    // PRD #2662 M5b: an image from before projects were
-                    // checked out would ignore it and start the agent in an
-                    // empty folder.
-                    if self.project.is_some()
-                        && !hello.features.iter().any(|f| f == FEATURE_CHECKOUT)
-                    {
-                        return Err(ConnectError::Fatal(
-                            "this agent image is too old to work on a project: rebuild it"
-                                .to_string(),
-                        ));
-                    }
-                    self.input_window
-                        .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
-                    self.link_version.store(link, Ordering::SeqCst);
                 }
+                self.greeted.store(true, Ordering::SeqCst);
                 self.end.wake_input_waiters();
                 let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
                 match boot.as_deref() {
@@ -3001,37 +2882,22 @@ impl Write for RemoteWriter {
                     "the agent link has ended; the keystrokes were not sent",
                 ));
             }
-            let windowed = core.input_window.load(Ordering::SeqCst);
             let mut sent = core.in_sent.lock().unwrap_or_else(|e| e.into_inner());
             let done = core.end.peer_input_done();
-            let room = if windowed {
-                IN_WINDOW.saturating_sub(sent.saturating_sub(done))
-            } else {
-                u64::MAX
-            };
+            let room = IN_WINDOW.saturating_sub(sent.saturating_sub(done));
             if room > 0 {
                 let n = buf
                     .len()
                     .min(IN_CHUNK)
                     .min(usize::try_from(room).unwrap_or(usize::MAX));
-                match core.end.push(Sequenced::In(buf[..n].to_vec())) {
-                    Ok(_) => {
-                        *sent += n as u64;
-                        drop(sent);
-                        core.bump_activity();
-                        return Ok(n);
-                    }
-                    // A host on link version 1 reports nothing to wait for:
-                    // as before, a full log refuses the write.
-                    Err(_) if !windowed => {
-                        return Err(std::io::Error::other(
-                            "the agent is reconnecting; the keystrokes were not sent",
-                        ));
-                    }
-                    // The keystrokes' half of the log is full of frames the
-                    // host has not acknowledged yet (the link is down):
-                    // wait, as for the window.
-                    Err(_) => {}
+                // A refusal is the keystrokes' half of the log, full of frames
+                // the host has not acknowledged yet (the link is down): wait,
+                // as for the window.
+                if core.end.push(Sequenced::In(buf[..n].to_vec())).is_ok() {
+                    *sent += n as u64;
+                    drop(sent);
+                    core.bump_activity();
+                    return Ok(n);
                 }
             }
             drop(sent);

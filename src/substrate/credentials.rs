@@ -21,8 +21,8 @@
 //! Each placeholder starts with its kind's prefix ([`ANTHROPIC_PLACEHOLDER`],
 //! [`CLAUDE_TOKEN_PLACEHOLDER`], [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`]),
 //! which is how
-//! [`strip_placeholders`] takes them out of an environment again when a role
-//! moves back to this machine (design finding 8: a fresh random value never
+//! [`strip_placeholders`] takes them out of an environment again when a
+//! restarted agent signs in with something else (design finding 8: a fresh random value never
 //! equals the one the agent was given, so matching the value missed).
 //!
 //! Pure: nothing here reads a Secret, the cluster or the process.
@@ -661,7 +661,7 @@ mod tests {
         assert!(!is_placeholder("sk-proj-real"));
     }
 
-    /// Scenario: Start from an environment Substrate placement filled with placeholders, beside a person's own values, and strip it as the deck does when a role moves back to this machine. Every placeholder, the `GIT_CONFIG_*` header entries among them, is removed by its prefix, and the person's real key and their own git config stay.
+    /// Scenario: Start from an environment Substrate placement filled with placeholders, beside a person's own values, and strip it as the deck does before it fills a restarted agent's again. Every placeholder, the `GIT_CONFIG_*` header entries among them, is removed by its prefix, and the person's real key and their own git config stay.
     #[spec("substrate/creds/002")]
     #[test]
     fn creds_002_strip_removes_every_placeholder_by_prefix() {

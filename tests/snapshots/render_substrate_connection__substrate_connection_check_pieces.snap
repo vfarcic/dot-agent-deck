@@ -25,7 +25,6 @@ expression: checked
     │   network.defaults      on                                                                  default          │    
     │   size.cpu              2                                                                   default          │    
     │   size.memory           4Gi                                                                 default          │    
-    │   size.disk             20Gi                                                                default          │    
     │   checkout.max_bundle   256Mi                                                               default          │    
     │   sleep_after           5m                                                                  default          │    
     │                                                                                                              │    

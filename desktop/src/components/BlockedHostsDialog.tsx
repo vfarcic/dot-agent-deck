@@ -8,7 +8,7 @@ import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 /** PRD #2662 M5a — the words both clients use (the TUI's `ui_blocked.rs`). */
 export const ALLOW_AGENT = "Allow for this agent";
 export const ALLOW_DECK = "Allow on this deck";
-export const NOTHING_BLOCKED = "Nothing this agent looked up was blocked.";
+const NOTHING_BLOCKED = "Nothing this agent looked up was blocked.";
 
 /**
  * The sentence after an allow that did not simply succeed, as the TUI's list
@@ -21,7 +21,7 @@ export function refusedWords(host: string, why: string): string {
 }
 
 /** How long ago `last` (Unix seconds) was, as the TUI's list words it. */
-export function ago(last: number, now: number): string {
+function ago(last: number, now: number): string {
   const secs = Math.max(0, Math.floor(now - last));
   if (secs < 60) return `${secs}s ago`;
   if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
@@ -30,7 +30,7 @@ export function ago(last: number, now: number): string {
 }
 
 /** One host's row text, as the TUI's list words it. */
-export function blockedRow(host: BlockedHost, now: number): string {
+function blockedRow(host: BlockedHost, now: number): string {
   return `${host.host}  ${host.count === 1 ? "1 time" : `${host.count} times`}, last ${ago(host.last, now)}`;
 }
 

@@ -101,6 +101,7 @@ impl NetWatch {
     }
 
     /// The allow list now.
+    #[cfg(any(test, feature = "e2e"))]
     pub fn allow_list(&self) -> Vec<String> {
         self.lock().allow.clone()
     }
@@ -249,13 +250,11 @@ pub fn repoint(path: &Path, upstream: &Upstream) -> std::io::Result<()> {
 }
 
 /// Whether this host runs the stub: as root, in an actor (it has a claim
-/// file), unless `DOT_AGENT_DECK_HOST_DNS=off`.
+/// file).
 pub fn stub_wanted(in_actor: bool) -> bool {
     // SAFETY: `geteuid(2)` has no preconditions.
     let root = unsafe { libc::geteuid() } == 0;
-    in_actor
-        && root
-        && !std::env::var("DOT_AGENT_DECK_HOST_DNS").is_ok_and(|v| v.eq_ignore_ascii_case("off"))
+    in_actor && root
 }
 
 /// Where queries go: the nameserver `resolv.conf` named before the stub.

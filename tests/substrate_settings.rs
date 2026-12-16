@@ -4,8 +4,8 @@
 
 use dot_agent_deck::substrate::cluster_deck::Install;
 use dot_agent_deck::substrate::settings::{
-    self, SettingSource, SubstrateSettingEdit, SubstrateSettings, apply_edit_to_text, parse,
-    parse_bytes, parse_cpu_millicores, resolve, validate_value, view,
+    self, SettingSource, SubstrateSettingEdit, SubstrateSettings, parse, parse_bytes,
+    parse_cpu_millicores, resolve, validate_value, view,
 };
 use spec::spec;
 use std::path::Path;
@@ -25,13 +25,18 @@ fn install() -> Install {
 }
 
 fn edit(text: &str, key: &str, value: &str) -> Result<String, String> {
-    apply_edit_to_text(
-        text,
+    let dir = test_temp::tempdir().unwrap();
+    let file = dir.path().join("substrate.toml");
+    std::fs::write(&file, text).unwrap();
+    settings::edit_at_checked(
+        &file,
         &SubstrateSettingEdit {
             key: key.into(),
             value: value.into(),
         },
-    )
+        |_, _| Ok(()),
+    )?;
+    Ok(std::fs::read_to_string(&file).unwrap())
 }
 
 /// Scenario: set every key of an empty settings file one after another, read
@@ -52,7 +57,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         ("claude_token_secret", "dad-secrets/claude/token"),
         ("size.cpu", "500m"),
         ("size.memory", "8Gi"),
-        ("size.disk", "40Gi"),
         // PRD #2662 M4: a top-level key set after the `[size]` table.
         ("sleep_after", "10m"),
         // PRD #2662 M5a: the other credentials and the network.
@@ -93,7 +97,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
 
     // Clearing the last [size] key drops the empty table.
     let text = edit(&text, "size.memory", "").unwrap();
-    let text = edit(&text, "size.disk", "").unwrap();
     assert!(!text.contains("[size]"), "{text}");
 }
 
@@ -138,10 +141,6 @@ fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
     assert_eq!(
         shown.entry("size.memory").unwrap().value.as_deref(),
         Some("4Gi")
-    );
-    assert_eq!(
-        shown.entry("size.disk").unwrap().value.as_deref(),
-        Some("20Gi")
     );
     assert_eq!(
         shown
@@ -211,7 +210,7 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("size.cpu", "1e300", "more CPU than"),
         ("size.cpu", "-1", "more than zero"),
         ("size.memory", "4GB", "size"),
-        ("size.disk", "0Gi", "usable"),
+        ("size.memory", "0Gi", "usable"),
         ("checkout.max_bundle", "big", "size"),
         ("colour", "blue", "unknown Substrate setting"),
         ("control_api", "api:443", "unknown Substrate setting"),
@@ -269,25 +268,27 @@ fn settings_003_validation_refuses_with_a_reason() {
     // cannot be edited is named, to be fixed by hand.
     let dir = test_temp::tempdir().unwrap();
     let path = dir.path().join("substrate.toml");
-    let refused = settings::edit_at(
+    let refused = settings::edit_at_checked(
         &path,
         &SubstrateSettingEdit {
             key: "size.memory".into(),
             value: "lots".into(),
         },
+        |_, _| Ok(()),
     )
     .unwrap_err();
     // MD1 fix round 3: the reason, never the value.
     assert!(refused.starts_with("it is not a size"), "{refused}");
     assert!(!refused.contains("lots"), "{refused}");
     std::fs::write(&path, "size = \"not a table\"\n").unwrap();
-    let broken = settings::edit_at(
+    let broken = settings::edit_at_checked(
         &path,
         &SubstrateSettingEdit {
             key: "image".into(),
             value: "img@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
                 .into(),
         },
+        |_, _| Ok(()),
     )
     .unwrap_err();
     assert!(broken.contains("fix it by hand first"), "{broken}");

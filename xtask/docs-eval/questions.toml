@@ -932,7 +932,7 @@ regex = ['\bpmset\b.{0,30}\bsleep\s+0\b']
 [[question]]
 id = "substrate-01"
 page = "substrate"
-question = "Which dot-agent-deck command checks whether my deck can reach the Agent Substrate cluster it is configured for?"
+question = "Which dot-agent-deck command checks whether a deck in a Kubernetes cluster can reach Agent Substrate?"
 all = ["dot-agent-deck substrate test"]
 any = []
 none = []

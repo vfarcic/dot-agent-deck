@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { BellRing, ChevronLeft, ChevronRight, IdCard, SquareTerminal, Unplug, X } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
-import { cardStatusClass, cardStatusLabel, type PlacedCard } from "../lib/agentCards";
+import { cardStatusClass, cardStatusLabel } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity } from "../lib/displayText";
 import { usePaneCards, type PaneCardsChannel } from "../lib/paneCards";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -32,7 +32,7 @@ import { AgentCardPanel } from "./AgentCardPanel";
  * While the card's daemon is not answering, the Card tab stays and says the
  * card is not available (J2), under the name it last showed.
  */
-export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, onClose, placementOf }: {
+export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, onClose }: {
   view: Extract<DeckView, { kind: "agent" }>;
   paneCards: PaneCardsChannel;
   /** The shell's tab for this opening: Card unless the user switched to Terminal. */
@@ -41,8 +41,6 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   /** Reports the tab shown, for voice's "close the card" (see `paneTab` in `DeckShell`). */
   onTabShown?: (tab: PanelTab) => void;
   onClose: () => void;
-  /** PRD #2662 — where the card's agent runs, as the Cards view finds it for the same card; absent for a local agent. */
-  placementOf?: (card: PlacedCard) => string | undefined;
 }) {
   const paneRef = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.pane);
   const cards = usePaneCards(paneCards);
@@ -52,7 +50,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   if (card) last.current = { name: displayIdentity(card.entry.name, DISPLAY_LIMITS.name, card.entry.pane_id), status: card.entry.status };
   const { name, status } = last.current;
   /* PRD #2662 M3: once the deck no longer lists the agent, its ended role says where it ran. */
-  const placement = card ? placementOf?.(card) ?? cards?.endedFor(card)?.placement : undefined;
+  const placement = card ? cards?.endedFor(card)?.placement : undefined;
   const controls = cards?.controls;
   /* The panel's members with every card action refused (audit M1): the moves and the references still work. */
   const readOnlyControls = useMemo(() => (controls ? { ...controls, runCardAction: () => `${name} has ended, so nothing was sent.` } : undefined), [controls, name]);

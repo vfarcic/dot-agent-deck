@@ -58,7 +58,7 @@ function paneCards(shown: PlacedCard, ended?: EndedRole) {
   return channel;
 }
 
-function renderEndedPane(shown: PlacedCard, placementOf?: (card: PlacedCard) => string | undefined, ended?: EndedRole) {
+function renderEndedPane(shown: PlacedCard, ended?: EndedRole) {
   render(
     <EndedCardPane
       view={{ kind: "agent", deckId: shown.deckId, agentId: shown.entry.agent_id, from: "overview", incarnation: shown.entry.instance_id }}
@@ -66,7 +66,6 @@ function renderEndedPane(shown: PlacedCard, placementOf?: (card: PlacedCard) => 
       tab="card"
       onTabChange={vi.fn()}
       onClose={vi.fn()}
-      placementOf={placementOf}
     />,
   );
 }
@@ -91,38 +90,19 @@ describe("the Substrate mark on the Card tab and the ended pane (PRD #2662, find
     expect(document.querySelector(".placement-badge")).toBeNull();
   });
 
-  /// Scenario: The ended pane of a kept card whose agent ran in Substrate is open on its Card tab. Its header carries the same
-  /// Substrate mark as a live pane's header, and the Card tab's status line carries it too; both hovers say where it ran, in the
-  /// past tense the ended row's mark uses (badge review N-1).
-  it("marks a Substrate agent's ended pane in its header and its Card tab", () => {
-    const reviewer = card("4", "reviewer");
-    const placementOf = vi.fn((shown: PlacedCard) => (shown.entry.agent_id === "4" ? "Substrate" : undefined));
-    renderEndedPane(reviewer, placementOf);
-    const pane = screen.getByTestId("ended-card-pane");
-    const header = pane.querySelector("header")!;
-    const badge = within(header).getByTestId("placement-badge-4");
-    expect(badge).toHaveClass("placement-badge");
-    expect(badge).toHaveTextContent("Substrate");
-    expect(badge).toHaveAttribute("title", "Ran in Substrate");
-    const panelBadge = within(pane).getByTestId("agent-card-panel-placement");
-    expect(panelBadge).toHaveTextContent("Substrate");
-    expect(panelBadge).toHaveAttribute("title", "Ran in Substrate");
-    expect(placementOf).toHaveBeenCalledWith(reviewer);
-  });
-
   /// Scenario: The ended pane of a kept card whose agent ran locally is open. Neither its header nor its Card tab shows a
   /// placement mark.
   it("shows no mark on a local agent's ended pane", () => {
-    renderEndedPane(card("4", "reviewer"), () => undefined);
+    renderEndedPane(card("4", "reviewer"));
     const pane = screen.getByTestId("ended-card-pane");
     expect(within(pane).queryByTestId("placement-badge-4")).toBeNull();
     expect(within(pane).queryByTestId("agent-card-panel-placement")).toBeNull();
     expect(pane.querySelector(".placement-badge")).toBeNull();
   });
 
-  /// Scenario: The Cards view and the ended pane look up a card's placement the same way: a card of a listed Substrate agent
+  /// Scenario: The Cards view looks up a card's placement in the deck's listing: a card of a listed Substrate agent
   /// gets its badge, a local agent's card none, and a card of another daemon process's agent with the same id none.
-  it("finds a card's placement from the deck's listing, as the Cards view does", () => {
+  it("finds a card's placement from the deck's listing", () => {
     const agents = [
       { id: "4", incarnation: "daemon-instance-a", placement: "Substrate" },
       { id: "5", incarnation: "daemon-instance-a" },
@@ -164,11 +144,14 @@ describe("an ended Substrate role keeps its mark (PRD #2662 M3)", () => {
   });
 
   /// Scenario: The ended pane of that coder's kept card is open on its Card tab. The deck no longer lists the agent, so the
-  /// ended role says where it ran: its header and its Card tab both carry Substrate · link lost.
+  /// ended role says where it ran: its header and its Card tab both carry Substrate · link lost, and both hovers say it in the past tense.
   it("marks an ended Substrate role's pane link lost in its header and its Card tab", () => {
-    renderEndedPane(card("7", "coder"), () => undefined, LOST_CODER);
+    renderEndedPane(card("7", "coder"), LOST_CODER);
     const pane = screen.getByTestId("ended-card-pane");
-    expect(within(pane.querySelector("header")!).getByTestId("placement-badge-7")).toHaveTextContent("Substrate · link lost");
-    expect(within(pane).getByTestId("agent-card-panel-placement")).toHaveTextContent("Substrate · link lost");
+    const badges = [within(pane.querySelector("header")!).getByTestId("placement-badge-7"), within(pane).getByTestId("agent-card-panel-placement")];
+    for (const badge of badges) {
+      expect(badge).toHaveTextContent("Substrate · link lost");
+      expect(badge).toHaveAttribute("title", "Ran in Substrate · link lost");
+    }
   });
 });

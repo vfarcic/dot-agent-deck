@@ -45,7 +45,7 @@ Desktop-only: one Dashboard over several [daemons](daemons.md), [voice control](
 
 ## Upgrade the app
 
-The app checks for a newer release when it starts and regularly while it runs. When the app is behind, an upgrade button (an arrow in a circle) appears at the bottom of the rail, showing for example `DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)`, and a banner with **Upgrade…** appears on the Dashboard. Dismissing the banner hides it until a newer release or a restart. After the app has upgraded itself, both say `DOT Deck v<new> is installed. Relaunch to run it.` with **Relaunch…**.
+The app checks for a newer release when it starts, every 6 hours while it runs, and when you return to its window after an hour or more without a check. When the app is behind, an upgrade button (an arrow in a circle) appears at the bottom of the rail, showing for example `DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)`, and a banner with **Upgrade…** appears on the Dashboard. Dismissing the banner hides it until a newer release or a restart. After the app has upgraded itself, both say `DOT Deck v<new> is installed. Relaunch to run it.` with **Relaunch…**.
 
 When the app is current but the `dot-agent-deck` CLI (the copy the TUI, your commands and agent hooks run) is behind, the **Local daemon** section offers **Upgrade** instead ([Daemons → Upgrade the CLI and the daemon on this machine](daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)). The TUI shows the same notice in its footer, and `u` opens its upgrade dialog ([Upgrading → Upgrade from the TUI](../upgrading.md#upgrade-from-the-tui)).
 

@@ -34,11 +34,11 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use super::frame::{MAIL_LINK_VERSION, Mail, PeerProc, Sequenced};
+use super::frame::{Mail, PeerProc, Sequenced};
 use super::session::LinkEnd;
 use crate::inbox_receipt::{
     Admission, AttemptCaps, Cap, GenerationSpool, RecordBody, RecordCheck, SpoolMirror,
@@ -47,8 +47,8 @@ use crate::inbox_receipt::{
 /// The far copy of one generation's spool, on the host its agent runs on.
 pub struct MailLink {
     end: Arc<LinkEnd>,
-    /// The link version agreed with the host, `0` before the first attach.
-    version: Arc<AtomicU32>,
+    /// Whether the host was ever attached.
+    greeted: Arc<AtomicBool>,
     generation: u32,
     pane_id: String,
     agent_id: String,
@@ -149,7 +149,7 @@ impl MailLink {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         end: Arc<LinkEnd>,
-        version: Arc<AtomicU32>,
+        greeted: Arc<AtomicBool>,
         generation: u32,
         pane_id: String,
         agent_id: String,
@@ -157,7 +157,7 @@ impl MailLink {
     ) -> Arc<Self> {
         let link = Arc::new(Self {
             end,
-            version,
+            greeted,
             generation,
             pane_id,
             agent_id,
@@ -173,10 +173,9 @@ impl MailLink {
         link
     }
 
-    /// Whether the host takes the deck's mail: link version
-    /// [`MAIL_LINK_VERSION`] or later.
+    /// Whether the host can be sent the deck's mail: it was attached.
     pub fn carried(&self) -> bool {
-        self.version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION
+        self.greeted.load(Ordering::SeqCst)
     }
 
     fn push(&self, mail: Mail) -> io::Result<()> {
@@ -190,11 +189,6 @@ impl MailLink {
             .push(Sequenced::Mail(mail))
             .map(|_| ())
             .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e.to_string()))
-    }
-
-    /// This generation's number on its link.
-    pub fn generation(&self) -> u32 {
-        self.generation
     }
 
     /// The link carries frames to the host (`up`: a pump runs on a
@@ -612,28 +606,23 @@ pub fn copy_for(
     }
 }
 
-/// Whether `agent_id` in `pane_id` runs on an agent host whose link takes
-/// the deck's mail.
-pub fn carried_for(pane_id: &str, agent_id: &str) -> bool {
-    link_for(pane_id, agent_id).is_some_and(|link| link.carried())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent_link::log::Bound;
     use spec::spec;
 
-    fn link(version: u32) -> (Arc<MailLink>, Arc<LinkEnd>) {
+    fn carried_for(pane_id: &str, agent_id: &str) -> bool {
+        link_for(pane_id, agent_id).is_some_and(|link| link.carried())
+    }
+
+    fn link(greeted: bool) -> (Arc<MailLink>, Arc<LinkEnd>) {
         let end = Arc::new(LinkEnd::new(Bound::DAEMON));
         let link = MailLink::new(
             Arc::clone(&end),
-            Arc::new(AtomicU32::new(version)),
+            Arc::new(AtomicBool::new(greeted)),
             2,
-            format!(
-                "pane-{version}-{}",
-                crate::agent_link::random_hex(4).unwrap()
-            ),
+            format!("pane-{}", crate::agent_link::random_hex(4).unwrap()),
             "agent".into(),
             None,
         );
@@ -656,7 +645,7 @@ mod tests {
     /// ask.
     #[test]
     fn absence_waits_for_a_sync_sent_after_the_first_ask() {
-        let (link, end) = link(MAIL_LINK_VERSION);
+        let (link, end) = link(true);
         let t0 = Instant::now();
         assert!(!link.covers("m-1", 1, 1, t0));
         assert!(!link.covers("m-1", 1, 1, t0 + std::time::Duration::from_millis(5)));
@@ -675,11 +664,11 @@ mod tests {
         assert!(!link.covers("m-2", 1, 1, later));
     }
 
-    /// A host on an older link version is sent no mail, and a write for the
+    /// A host not attached yet is sent no mail, and a write for the
     /// agent fails rather than claiming to have reached it.
     #[test]
-    fn an_older_host_is_sent_no_mail() {
-        let (link, end) = link(3);
+    fn a_host_not_attached_yet_is_sent_no_mail() {
+        let (link, end) = link(false);
         let caps = AttemptCaps {
             handed: Cap([1; 16]),
             commit: Cap([2; 16]),
@@ -697,7 +686,7 @@ mod tests {
     /// sent and no file is named.
     #[test]
     fn a_copy_goes_once_and_names_the_hosts_file() {
-        let (link, end) = link(MAIL_LINK_VERSION);
+        let (link, end) = link(true);
         assert_eq!(link.copy("m-1", || "whole".into()), None);
         assert!(sent(&end).is_empty());
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
@@ -721,10 +710,10 @@ mod tests {
         );
     }
 
-    /// A host on an older link version is sent no copy, and none is named.
+    /// A host not attached yet is sent no copy, and none is named.
     #[test]
-    fn an_older_host_is_sent_no_copy() {
-        let (link, end) = link(3);
+    fn a_host_not_attached_yet_is_sent_no_copy() {
+        let (link, end) = link(false);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         assert_eq!(link.copy("m-1", || "whole".into()), None);
         assert!(sent(&end).is_empty());
@@ -734,7 +723,7 @@ mod tests {
     #[spec("substrate/mail/014")]
     #[test]
     fn mail_014_a_copy_is_named_only_once_the_host_says_it_is_there() {
-        let (link, end) = link(MAIL_LINK_VERSION);
+        let (link, end) = link(true);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         let pane = link.pane_id.clone();
         let file = PathBuf::from("/home/agent/.dot-agent-deck/inbox-message-m-1.md");
@@ -791,7 +780,7 @@ mod tests {
     /// Scenario: A long message is handed to an agent in Substrate whose host is asleep. Its copy is sent ahead and the hand-over waits for the host's answer for as long as the host is asleep or waking, however long that takes; once the link is up again the host has its usual few seconds to answer, after which the hand-over names no file (Qodo finding 13).
     #[test]
     fn a_copys_wait_starts_once_the_link_can_carry_it() {
-        let (link, _end) = link(MAIL_LINK_VERSION);
+        let (link, _end) = link(true);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         let start = Instant::now();
         link.set_link_up(false, start);
@@ -827,7 +816,7 @@ mod tests {
     #[spec("substrate/mail/017")]
     #[test]
     fn mail_017_a_hand_over_holding_the_last_handle_does_not_lock_up() {
-        let (link, _end) = link(MAIL_LINK_VERSION);
+        let (link, _end) = link(true);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         let pane = link.pane_id.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -854,7 +843,7 @@ mod tests {
     #[spec("substrate/mail/018")]
     #[test]
     fn mail_018_a_failure_for_a_copy_never_sent_is_ignored() {
-        let (link, _end) = link(MAIL_LINK_VERSION);
+        let (link, _end) = link(true);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         assert!(link.copy("m-1", || "whole".into()).is_some());
         link.copied("m-1", false);
@@ -882,7 +871,7 @@ mod tests {
     /// lives, and forgets it after.
     #[test]
     fn the_mirror_is_found_while_the_link_lives() {
-        let (link, _end) = link(MAIL_LINK_VERSION);
+        let (link, _end) = link(true);
         let pane = link.pane_id.clone();
         assert!(mirror_for(&pane, "agent").is_some());
         assert!(carried_for(&pane, "agent"));
@@ -904,7 +893,7 @@ mod tests {
     fn mail_006_a_copy_too_big_for_the_link_is_not_sent() {
         use crate::agent_link::frame::{Frame, MAX_FRAME_BYTES};
         use crate::agent_link::log::DAEMON_LOG_BYTES;
-        let (link, end) = link(MAIL_LINK_VERSION);
+        let (link, end) = link(true);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         let heavy = "x".repeat(DAEMON_LOG_BYTES + 1);
         assert_eq!(link.copy("m-heavy", || heavy), None);
@@ -949,7 +938,7 @@ mod tests {
         let pane = format!("pane-{}", crate::agent_link::random_hex(4).unwrap());
         let link = MailLink::new(
             Arc::clone(&end),
-            Arc::new(AtomicU32::new(MAIL_LINK_VERSION)),
+            Arc::new(AtomicBool::new(true)),
             2,
             pane.clone(),
             "agent".into(),

@@ -36401,8 +36401,8 @@ pub fn render_host_metrics_overlay_to_buffer(
 
 /// PRD #2662 L1 seam: the Substrate connection form as the live form draws
 /// it ([`substrate_view::render`]), over a form holding `settings`, `report`
-/// and `refusal`; `supported = false` draws what a daemon that predates the
-/// settings gets.
+/// and `refusal`; `supported = false` draws what a deck outside a
+/// cluster gets.
 #[doc(hidden)]
 pub fn render_substrate_connection_to_buffer(
     settings: Option<&crate::substrate::settings::SubstrateSettingsView>,
@@ -45597,7 +45597,7 @@ mod tests {
             last_output: vec![format!("[dot-agent-deck] {reason}")],
             placement: crate::ended_role::placement_at_end(Some(crate::agent_pty::PlacementView {
                 link,
-                ..crate::agent_pty::PlacementView::starting_in_substrate()
+                ..crate::agent_pty::PlacementView::default()
             })),
             ..ended_reviewer()
         }

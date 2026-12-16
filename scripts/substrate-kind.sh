@@ -4,7 +4,7 @@
 # deck is tested against (PRD #2662). Developer tooling only: nothing in CI
 # runs it, and the deck never installs Substrate for a user.
 #
-# Usage: scripts/substrate-kind.sh up|down [--purge]|status|env|claim|atespace <name>
+# Usage: scripts/substrate-kind.sh up|down [--purge]|status|env
 #                                   |image|workerpool|secret [--dummy]
 #                                   |secret-delete [--dummy]|stub|stub-delete
 #                                   |cluster-dir <dir>
@@ -20,10 +20,6 @@
 #   status    say whether the cluster exists, whether this script created it,
 #             and print the env file
 #   env       print the env file
-#   claim     record a cluster an earlier version of this script created (its
-#             env file and its labelled NodePort Service must be there), so
-#             up and down will act on it
-#   atespace  create another atespace in the cluster
 #   image     build the image an agent runs in (images/agent/Dockerfile),
 #             push it to the local registry and record its digest in the env
 #             file (DAD_SUBSTRATE_KIND_IMAGE); up runs it too
@@ -73,9 +69,9 @@
 # Platform: Linux with Docker Engine only. The deck reaches the control API
 # and the router at the KinD node's address on the kind network, which Docker
 # Engine on Linux routes to the host; Docker Desktop (macOS, and Docker
-# Desktop on Linux or Windows) keeps that network inside its own VM. `up` and
-# `atespace` refuse another OS, and a Docker engine that is Docker Desktop or
-# is not on this machine, before they create or change anything; `up` also
+# Desktop on Linux or Windows) keeps that network inside its own VM. `up`
+# refuses another OS, and a Docker engine that is Docker Desktop or
+# is not on this machine, before it creates or changes anything; it also
 # refuses, before writing the env file, a node address this machine cannot
 # reach.
 #
@@ -141,7 +137,7 @@ kubectl_sha256() {
 # not collide on them.
 API_NODE_PORT=30443
 ROUTER_NODE_PORT=30844
-# The router identity a daemon outside the cluster presents. The install
+# The router identity a deck presents. The install
 # allows exactly this SPIFFE ID at the router (`kubectl ate` uses the same).
 INGRESS_SPIFFE_ID="spiffe://cluster.local/ns/ate-system/sa/atenet-client"
 
@@ -190,8 +186,7 @@ refuse_unsupported_docker() {
     die "the active Docker engine runs ${ostype:-an unknown OS}, not Linux; this script needs a local Docker Engine on Linux (docs/develop/substrate-kind.md)"
   # The endpoint of the context the Docker CLI resolves itself, so its own
   # precedence between DOCKER_HOST, DOCKER_CONTEXT and `docker context use`
-  # decides which engine is checked, and that is the engine up and atespace
-  # would change. (Docker 29 resolves the default context from DOCKER_HOST
+  # decides which engine is checked, and that is the engine up would change. (Docker 29 resolves the default context from DOCKER_HOST
   # whenever DOCKER_HOST is set, whatever DOCKER_CONTEXT names.)
   endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
   case "${endpoint}" in
@@ -322,7 +317,7 @@ node=%s
 }
 
 not_owned_message() {
-  printf '%s' "cluster ${CLUSTER} exists, and this script has no record of creating it (${OWNER_FILE} is missing or names another node container), so it will not $1 it. Choose another name with DAD_SUBSTRATE_KIND_CLUSTER; for a cluster an earlier version of this script created, run '$0 claim' first; otherwise remove it yourself."
+  printf '%s' "cluster ${CLUSTER} exists, and this script has no record of creating it (${OWNER_FILE} is missing or names another node container), so it will not $1 it. Choose another name with DAD_SUBSTRATE_KIND_CLUSTER; otherwise remove it yourself."
 }
 
 registry_id() {
@@ -467,8 +462,6 @@ DAD_SUBSTRATE_KIND_CONTEXT=${CONTEXT}
 DAD_SUBSTRATE_KIND_CONTROL_API=${ip}:${API_NODE_PORT}
 DAD_SUBSTRATE_KIND_ROUTER=${ip}:${ROUTER_NODE_PORT}
 DAD_SUBSTRATE_KIND_ATESPACE=${ATESPACE}
-DAD_SUBSTRATE_KIND_REGISTRY=localhost:${REGISTRY_PORT}
-DAD_SUBSTRATE_KIND_SUBSTRATE_VERSION=${SUBSTRATE_VERSION}
 EOF
   chmod 600 "${ENV_FILE}" "${KUBECONFIG}"
   log "wrote ${ENV_FILE}"
@@ -556,24 +549,6 @@ cmd_down() {
     log "removing ${BIN} and ${SRC}"
     rm -rf "${BIN}" "${SRC}"
   fi
-}
-
-# Record a cluster an earlier version of this script created, before it
-# kept ownership records: its env file names this cluster's kubeconfig, and
-# the cluster holds the NodePort Service this script labels.
-cmd_claim() {
-  export PATH="${BIN}:${PATH}"
-  command -v kind >/dev/null 2>&1 && cluster_exists || die "no cluster named ${CLUSTER}"
-  if owned; then
-    log "this script's record of ${CLUSTER} is already there (${OWNER_FILE})"
-    return 0
-  fi
-  [[ -f "${ENV_FILE}" ]] && grep -qx "DAD_SUBSTRATE_KIND_KUBECONFIG=${KUBECONFIG}" "${ENV_FILE}" ||
-    die "no env file of this script names ${CLUSTER} (${ENV_FILE}); it was not created by this script, so it is not claimed"
-  [[ "$(kubectl --context "${CONTEXT}" -n ate-system get service dad-api-nodeport \
-    -o jsonpath='{.metadata.labels.created-by}' 2>/dev/null || true)" == "dot-agent-deck-substrate-kind" ]] ||
-    die "${CLUSTER} has no dad-api-nodeport Service labelled created-by=dot-agent-deck-substrate-kind; it is not claimed"
-  record_owner
 }
 
 cmd_status() {
@@ -1234,18 +1209,7 @@ case "${1:-}" in
   up) cmd_up ;;
   down) shift; cmd_down "$@" ;;
   status) cmd_status ;;
-  claim) cmd_claim ;;
   env) [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"; grep -v '^#' "${ENV_FILE}" ;;
-  atespace)
-    [[ -n "${2:-}" ]] || die "usage: $0 atespace <name>"
-    refuse_non_linux
-    refuse_unsupported_docker
-    ensure_tools
-    ensure_source
-    cluster_exists || die "no cluster named ${CLUSTER}; run up first"
-    owned || die "$(not_owned_message "create an atespace in")"
-    ensure_atespace "$2"
-    ;;
   image) cmd_image ;;
   workerpool) cmd_workerpool ;;
   secret | secret-delete)
@@ -1264,5 +1228,5 @@ case "${1:-}" in
     ;;
   stub-delete) cmd_stub_delete ;;
   -h | --help | help) sed -n '2,/^# docs\/develop/p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete|cluster-dir <dir>" ;;
+  *) die "usage: $0 up|down [--purge]|status|env|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete|cluster-dir <dir>" ;;
 esac

@@ -14449,7 +14449,12 @@ mod tests {
         )
         .await;
         assert!(!failed.ok);
-        crate::substrate::settings::edit_at(&path, &edit("docs.example.com")).unwrap();
+        crate::substrate::settings::edit_at_checked(
+            &path,
+            &edit("docs.example.com"),
+            |_, _| Ok(()),
+        )
+        .unwrap();
         start("net-013-after-hand-edit");
         eventually("the file as it stands reaches the running agent", || {
             recorder.in_force().deck == ["docs.example.com"] && note().is_none()
@@ -14491,7 +14496,7 @@ mod tests {
         .await;
 
         let by_hand = "d1.example.com,d2.example.com,d3.example.com";
-        crate::substrate::settings::edit_at(&path, &edit(by_hand)).unwrap();
+        crate::substrate::settings::edit_at_checked(&path, &edit(by_hand), |_, _| Ok(())).unwrap();
         edit_substrate_setting(&registry, &edit("d2.example.com,d3.example.com"))
             .expect("taking a site out is never refused");
         eventually("the site taken out is withdrawn", || {

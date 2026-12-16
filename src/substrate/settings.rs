@@ -15,7 +15,6 @@
 //! [size]
 //! cpu = "2"
 //! memory = "4Gi"
-//! disk = "20Gi"
 //!
 //! [checkout]
 //! max_bundle = "1Gi"
@@ -34,8 +33,6 @@ pub const SETTINGS_FILE: &str = "substrate.toml";
 pub const DEFAULT_CPU: &str = "2";
 /// The default memory of an agent's actor.
 pub const DEFAULT_MEMORY: &str = "4Gi";
-/// The default disk of an agent's actor.
-pub const DEFAULT_DISK: &str = "20Gi";
 /// PRD #2662 M5b: the default of `checkout.max_bundle`
 /// ([`super::work::DEFAULT_MAX_BUNDLE`]).
 pub const DEFAULT_MAX_BUNDLE: &str = "256Mi";
@@ -54,7 +51,6 @@ pub const KEYS: &[&str] = &[
     "network.defaults",
     "size.cpu",
     "size.memory",
-    "size.disk",
     "checkout.max_bundle",
     "sleep_after",
 ];
@@ -74,7 +70,7 @@ pub fn describe(key: &str) -> &'static str {
         }
         "atespace" => "The atespace that holds this deck's agents, one per deck.",
         "image" => {
-            "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."
+            "The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires."
         }
         "anthropic_key_secret" => {
             "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
@@ -100,11 +96,8 @@ pub fn describe(key: &str) -> &'static str {
         "network.defaults" => {
             "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."
         }
-        "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
-        "size.memory" => "The memory of each agent by default (4Gi).",
-        "size.disk" => {
-            "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."
-        }
+        "size.cpu" => "The CPU of each agent, in cores (2) or millicores (500m).",
+        "size.memory" => "The memory of each agent (4Gi).",
         "sleep_after" => {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
         }
@@ -182,8 +175,6 @@ pub struct SizeSettings {
     pub cpu: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk: Option<String>,
 }
 
 /// PRD #2662 M5a: the `[network]` table.
@@ -203,7 +194,7 @@ impl NetworkSettings {
 
 impl SizeSettings {
     fn is_empty(&self) -> bool {
-        self.cpu.is_none() && self.memory.is_none() && self.disk.is_none()
+        self.cpu.is_none() && self.memory.is_none()
     }
 }
 
@@ -222,7 +213,6 @@ impl SubstrateSettings {
             "network.defaults" => self.network.defaults.as_deref(),
             "size.cpu" => self.size.cpu.as_deref(),
             "size.memory" => self.size.memory.as_deref(),
-            "size.disk" => self.size.disk.as_deref(),
             "sleep_after" => self.sleep_after.as_deref(),
             "checkout.max_bundle" => self.checkout.max_bundle.as_deref(),
             _ => None,
@@ -242,7 +232,6 @@ impl SubstrateSettings {
             "network.defaults" => &mut self.network.defaults,
             "size.cpu" => &mut self.size.cpu,
             "size.memory" => &mut self.size.memory,
-            "size.disk" => &mut self.size.disk,
             "sleep_after" => &mut self.sleep_after,
             "checkout.max_bundle" => &mut self.checkout.max_bundle,
             _ => return None,
@@ -332,18 +321,6 @@ fn unknown_key(key: &str) -> String {
         KEYS.join(", ")
     )
 }
-
-/// PRD #2662 MD1 fix round 1 (audit A1-1, A1-2): the settings that name a
-/// credential's Secret, or choose which credential Claude Code uses. Since
-/// fix round 3 the rule that withholds a value is not a list of settings:
-/// every setting's invalid value is withheld ([`withholds`]).
-pub const CREDENTIAL_KEYS: [&str; 5] = [
-    "anthropic_key_secret",
-    "claude_sign_in",
-    "claude_token_secret",
-    "openai_key_secret",
-    "git_token_secret",
-];
 
 /// What a client is shown in place of a saved value that is withheld
 /// ([`withholds`]).
@@ -501,9 +478,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
             _ => Err("it is not on or off".into()),
         },
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
-        "size.memory" | "size.disk" | "checkout.max_bundle" => {
-            parse_bytes(value).map(|_| value.to_string())
-        }
+        "size.memory" | "checkout.max_bundle" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
     }
@@ -712,7 +687,7 @@ pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
     Ok(millicores)
 }
 
-/// Memory or disk as Kubernetes writes it (`4Gi`, `512Mi`, `1G`, or plain
+/// A size as Kubernetes writes it (`4Gi`, `512Mi`, `1G`, or plain
 /// bytes), in bytes, the unit Substrate's API takes.
 pub fn parse_bytes(value: &str) -> Result<i64, String> {
     let refuse = || "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar".to_string();
@@ -801,7 +776,6 @@ fn default_for(key: &str) -> Option<String> {
     match key {
         "size.cpu" => Some(DEFAULT_CPU.into()),
         "size.memory" => Some(DEFAULT_MEMORY.into()),
-        "size.disk" => Some(DEFAULT_DISK.into()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
         "checkout.max_bundle" => Some(DEFAULT_MAX_BUNDLE.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
@@ -898,7 +872,7 @@ pub fn settings_path() -> PathBuf {
 }
 
 /// Parse a settings file's text. Keys this build does not know are ignored
-/// here (and kept by [`edit_at`]).
+/// here (and kept by [`edit_at_checked`]).
 pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
     // MD1 fix round 2 (A2-2): the line and the setting, never the parser's
     // message, which can quote the value it could not read.
@@ -984,13 +958,7 @@ enum EditRefusal {
 }
 
 /// `text` (a settings file, possibly empty) with `edit` applied, keeping
-/// every other key and comment as it was. Pure: [`edit_at`] does the I/O.
-pub fn apply_edit_to_text(text: &str, edit: &SubstrateSettingEdit) -> Result<String, String> {
-    apply_edit(text, edit).map_err(|refusal| match refusal {
-        EditRefusal::File(why) | EditRefusal::Value(why) => why,
-    })
-}
-
+/// every other key and comment as it was.
 fn apply_edit(text: &str, edit: &SubstrateSettingEdit) -> Result<String, EditRefusal> {
     let mut check = parse(text).map_err(EditRefusal::File)?;
     check
@@ -1037,13 +1005,9 @@ fn apply_edit(text: &str, edit: &SubstrateSettingEdit) -> Result<String, EditRef
 
 /// Apply `edit` to the settings file at `path`: validated first, then under
 /// the lock the daemon's other config writers take, written atomically.
-/// Nothing is written when the edit is refused.
-pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSettings, String> {
-    edit_at_checked(path, edit, |_, _| Ok(()))
-}
-
-/// [`edit_at`], with `check` handed the settings as the file has them and as
-/// they would be saved, under the file's lock; its refusal saves nothing.
+/// `check` is handed the settings as the file has them and as they would be
+/// saved, under that lock. A refused edit, or a refusal by `check`, writes
+/// nothing.
 pub fn edit_at_checked(
     path: &Path,
     edit: &SubstrateSettingEdit,
@@ -1088,7 +1052,7 @@ pub fn allow_at(
     )
 }
 
-/// [`edit_at`] with the edit made from the file's text, read under the lock,
+/// [`edit_at_checked`] with the edit made from the file's text, read under the lock,
 /// and `check` asked about the settings before it and those it makes before
 /// they are written.
 fn edit_at_with(
@@ -1180,6 +1144,12 @@ pub fn sleep_after(settings: &SubstrateSettings) -> Option<std::time::Duration> 
         .as_deref()
         .and_then(|value| parse_sleep_after(value).ok())
         .unwrap_or_else(|| parse_sleep_after(DEFAULT_SLEEP_AFTER).expect("the default parses"))
+}
+
+/// [`edit_at_checked`] with nothing to check.
+#[cfg(test)]
+fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSettings, String> {
+    edit_at_checked(path, edit, |_, _| Ok(()))
 }
 
 #[cfg(test)]
@@ -1314,6 +1284,16 @@ mod credential_settings_tests {
     use super::super::cluster_deck::fixture::install;
     use super::*;
     use spec::spec;
+
+    /// The settings that name a credential's Secret, or choose which
+    /// credential Claude Code uses.
+    const CREDENTIAL_KEYS: [&str; 5] = [
+        "anthropic_key_secret",
+        "claude_sign_in",
+        "claude_token_secret",
+        "openai_key_secret",
+        "git_token_secret",
+    ];
 
     /// A fabricated token, never a real one: shaped and as long as a Claude
     /// subscription token (MD1 fix round 3: the token check knows real
@@ -1569,15 +1549,6 @@ mod credential_settings_tests {
             .expect_err("an unreadable file is not edited");
             assert!(!why.contains("FAKEtoken"), "{text:?}: {why}");
             assert!(why.contains(&file.display().to_string()), "{why}");
-            let why = apply_edit_to_text(
-                &text,
-                &SubstrateSettingEdit {
-                    key: "size.cpu".into(),
-                    value: "2".into(),
-                },
-            )
-            .expect_err("an unreadable file is not edited");
-            assert!(!why.contains("FAKEtoken"), "{text:?}: {why}");
         }
     }
 

@@ -2024,6 +2024,7 @@ span.agent-card-blocked-line { cursor: default; }
    with an ellipsis; the line's label and title name it whole. An ended role's reason fills what room is left on its line when that
    leaves it room for its first words (96px), and otherwise wraps onto a line of its own, so it is never squeezed to a sliver; a card
    narrower than that cuts it with an ellipsis (badge review SF-4, desktop/agent-cards/147). */
+.agent-card-meta-row:has(> .has-placement) { height: auto; min-height: 18px; }
 .agent-card-meta.has-placement { flex-wrap: wrap; row-gap: 2px; height: auto; min-height: 18px; }
 .agent-card-meta > .placement-badge { flex: 0 0 auto; max-width: 100%; font-size: var(--text-xs); line-height: 14px; }
 .agent-card-meta.has-placement > .agent-card-ended { flex: 1 1 96px; max-width: 100%; }

@@ -1943,7 +1943,7 @@ test.describe("desktop/agent-cards/088 — action icons are grouped in a box tha
  */
 test.describe("desktop/agent-cards/147 — a long Substrate mark stays whole on the card, on a line of its own when it must", () => {
   for (const width of [375, 1440] as const) {
-    /// Scenario: At this width, open the mixed team's Cards view (a local orchestrator, a coder in Substrate whose deck is reconnecting to it, a reviewer in Substrate) and its orchestrator's tree. The coder's status is drawn whole and its mark `Substrate · reconnecting` is drawn whole inside its card, on the status line or wrapped onto a line of its own below it, with nothing cut; the page never scrolls sideways.
+    /// Scenario: At this width, open the Cards view of a team in Substrate, the deck reconnecting to its coder, and its orchestrator's tree. The coder's status is drawn whole and its mark `Substrate · reconnecting` is drawn whole inside its card, on the status line or wrapped onto a line of its own below it, with nothing cut; the page never scrolls sideways.
     test(`the coder's Substrate · reconnecting mark is drawn whole inside its card at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/?fixture=1&state=docs&substrate-team=reconnecting");
@@ -1976,7 +1976,7 @@ test.describe("desktop/agent-cards/147 — a long Substrate mark stays whole on 
       await expectNoSidewaysScroll(page);
     });
 
-    /// Scenario: At this width, open the Cards view of the mixed team after the deck lost the Substrate roles' sandboxes, and the orchestrator's tree. The ended coder's card shows its `Substrate · link lost` mark whole, and its ended reason is readable: either beside the rest of the status line with room for its words, or wrapped onto a line of its own, never squeezed to a sliver (badge review SF-4).
+    /// Scenario: At this width, open the Cards view of the team after the deck lost the Substrate roles' sandboxes, and the orchestrator's tree. The ended coder's card shows its `Substrate · link lost` mark whole, and its ended reason is readable: either beside the rest of the status line with room for its words, or wrapped onto a line of its own, never squeezed to a sliver (badge review SF-4).
     test(`the ended coder's reason is readable beside its Substrate · link lost mark at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/?fixture=1&state=docs&substrate-team=link-lost");

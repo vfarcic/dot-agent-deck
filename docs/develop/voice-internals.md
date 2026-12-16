@@ -19,7 +19,6 @@ Before a command the Commands service worked out runs, a separate check asks whe
 
 - **It is given the user's words and not the observed names.** Agent labels, folder names, orchestration titles and daemon names are chosen by whoever started the agent or made the folder, and could be crafted to look like an instruction. Keeping them out of the check means a name cannot talk the check into approving a command; a command runs only when the check judges that the user's words ask for it. [voice-first-design.md](voice-first-design.md#6-observed-names-are-untrusted) has the wider rule.
 - **It runs concurrently with intent resolution.** The two check requests go out at the same moment as the request that resolves the command, so with the default Commands service the check adds little or no latency. The user page's "What is sent where" lists what those requests carry; a test (`desktop/src/components/VoicePanel.test.tsx`, "keeps the full detail of what is sent on the docs page") pins that list's sentences.
-- **It can be wrong**, which is why stopping an agent waits for the user to confirm and typing into an agent shows a countdown (said on the user page until PRD #2662's third trim).
 - **It fails closed.** If the Commands service is slow, unreachable or answers with something unreadable, the command is refused ("could not check that this asks to …"), not run.
 - Utterances decided locally (send phrases, numbers, reading switches and the rest of the "Decided on this machine" list) skip the check.
 
@@ -69,17 +68,3 @@ Detail the user pages stated and no longer carry, because it describes mechanism
 - **Antigravity reading.** The summary comes from the transcript `agy` keeps under `~/.gemini/antigravity-cli/`; an `agy` that keeps it elsewhere gets no summary. A turn that goes on with a deck message is announced once it ends after that message.
 - **Retrying or cancelling deck messages by voice.** A message that has run out of attempts is left out of a retry. Closing the confirmation while it works, or choosing another daemon, stops it before the next message, and the app says how many it reached.
 - **Clearing the prompt in Claude Code.** Typing during a clear stops it, and a pending "send it" is cancelled rather than pressing Enter on a half-cleared prompt; once the prompt changed after a clear, Undo types nothing.
-
-## Moved in the third trim (PRD #2662)
-
-A third trim made room under the `llms-full.txt` cap for PRD #2662's pages. These points left the voice pages; they still describe the behaviour.
-
-- **Staleness and the command's own changes.** What the user's own spoken command changes, such as the question it asks or the list it shows again, does not count against what they say next, once that change is on screen. The window a change is checked over is while the words were said and while the app worked out what was said.
-- **Names over modes.** A name the screen shows wins over a mode of the same name.
-- **Command text.** "Set the command to …" puts the words into **Command** exactly as heard, minus a final full stop and surrounding quotes.
-- **Scrolling a Devin pane** by voice has not been checked.
-- **Send it and the user's own keys.** If the user types or presses `Enter` just after "send it", the app cancels its own `Enter` and says so.
-- **Matching an answer** to a question's options, and the Claude Code 2.1.337 **Type something.** label, are in [agent-questions.md](agent-questions.md); the clear's reach of about 1,280 characters in Claude Code is in [voice-first-design.md](voice-first-design.md).
-- **Reading needs turn reports.** Reading needs a daemon that reports finished turns ([turn-replies.md](turn-replies.md)).
-- **Changed under the user.** If the user switches daemons, or the agent is replaced under the same name, while the app is working out what was said, the command runs nothing and the app says why; the Voice Commands troubleshooting row keeps the fix.
-- **Choosing by start time.** "When it started" in a list of matches needs a daemon that reports start times.

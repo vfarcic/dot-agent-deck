@@ -22,6 +22,7 @@ To dictate a longer prompt, open the agent's pane and say "type on" on its own (
 - **Typing to** *agent* shows at the top of the window and beside the Voice button, with a **Stop typing** button.
 - **Nothing is sent until you say "send it"** (or another send phrase) on its own, or press `Enter`. Typing mode stays on for the next prompt.
 - **"Send it" as a last sentence** also works with "send", "submit" or "press enter": "What's the weather over there? Send it." types the question and sends it. Other send phrases send only on their own, so "Fix the tests. Go ahead." is typed in full.
+- If you type or press `Enter` yourself just after "send it", the app cancels its own `Enter` and says so.
 - After four seconds of silence with unsent words, “send it” is highlighted as a reminder.
 - **Only these phrases act as commands**, said on their own: "type off" (or "typing off", "stop typing", "dictation off", "stop dictation", "done typing", "talking off", "stop talking", "speaking off", "stop speaking", "dictate off", "writing off", "stop writing"), the send phrases, "voice off" (or "turn voice off", "stop listening", "stop voice control", "mute", "mic off"), [interrupt, clear and scratch that](#interrupt-clear-and-scratch-that), and reading's switches and "quiet" ([Stop the speech, or reading](voice-reading.md#stop-the-speech-or-reading)). Everything else, "close this agent" included, is typed.
 - Speaking for 30 seconds without a pause still types what you said, and the app says it reached the limit.
@@ -45,7 +46,7 @@ The row says what happened, such as *Removed “run the tests” from Desktop im
 **They work only in typing mode.** With typing off, they run nothing and the app says to say "typing on" first. In a pane with typing off, a bare "stop" or "stop the agent" opens the **Close agent** confirmation instead. While the app is speaking or reading is on, "stop" first silences it ([Stop the speech, or reading](voice-reading.md#stop-the-speech-or-reading)).
 
 - **Interrupt** is sent only while the agent shows **Thinking**, **Working** or **Compacting**. Another interrupt is refused until the agent has started something new, and within three seconds of the last. An agent interrupted before writing anything may put your prompt back in its input box.
-- **Clear** offers **Undo** for ten seconds when the whole prompt was dictated by voice; Undo types the words back without sending. A clear reaches about 16 lines; for longer, or prompts you typed yourself, the row says some may remain.
+- **Clear** offers **Undo** for ten seconds when the whole prompt was dictated by voice; Undo types the words back without sending. A clear reaches about 16 lines (in Claude Code about 1,280 characters of plain English); for longer, or prompts you typed yourself, the row says some may remain.
 - **Scratch that** removes only words the app typed, most recent first. It refuses once you have typed or clicked in the agent's terminal, the prompt was sent or cleared, or the dictation is over 800 characters or contains characters such as emoji; edit the prompt yourself or say "clear the prompt". In Antigravity it takes a few seconds for a long dictation.
 - **One at a time**: a second command for the same agent waits for the first (*already has a voice command pending*).
 
@@ -60,6 +61,8 @@ When an agent stops to ask you something (a permission prompt, a menu of options
 - **By what you mean** (typing mode off): "go ahead" allows once, "don't" denies, "always allow" chooses the "always" option after you confirm it.
 - **A form:** answer one question at a time in order, or several at once ("red for colour and large for size"); for several answers to one question, "one and three". The row names the next question and its options.
 - **Your own words:** choose an option such as Claude Code's "Type something else", then say the answer.
+
+When what you say begins several options, the whole label wins ("yes" is **Yes**), then the one that allows once; otherwise the row lists the candidates and nothing is chosen.
 
 ### The answer's countdown
 
@@ -79,13 +82,13 @@ Other commands work as usual, except anything that would type or press keys in t
 
 ### When the answer is not sent
 
-Nothing is sent, and the row says why, when the question was answered or changed first, you left the pane or a confirmation opened during the countdown, your words match no option or several, the option or agent must be answered by keyboard, the daemon is older than the app (upgrade it), or another answer to that agent is still being sent. For Codex, Devin and Antigravity, it also refuses once you started answering by keyboard. If the row says the answer *may have been sent*, check the pane before answering again.
+Nothing is sent, and the row says why, when the question was answered or changed first, you left the pane or a confirmation opened during the countdown, your words match no option or several, the option or agent must be answered by keyboard, the daemon is older than the app (upgrade it), or another answer to that agent is still being sent. For Codex, Devin and Antigravity, which the deck answers by pressing keys, it also refuses once you started answering by keyboard. If the row says the answer *may have been sent*, check the pane before answering again.
 
 ### Which questions each agent can answer by voice
 
 | Agent | By voice | By keyboard only |
 | --- | --- | --- |
-| Claude Code 2.1.136 or newer | Permission prompts: **Yes**, the "always" option, **No**. Multiple-choice questions and forms, including several answers and **Type something else**. Plan approval on 2.1.x. | Plan approval on a newer minor or major; **Yes, and switch to auto mode**; **Chat about this**; **Tell Claude what to change**; over 16 options or over eight questions; forms from MCP servers; the folder-trust question. |
+| Claude Code 2.1.136 or newer | Permission prompts: **Yes**, the "always" option, **No**. Multiple-choice questions and forms, including several answers and **Type something else** (**Type something.** on Claude Code 2.1.337 or older, which the deck still lists as Type something else). Plan approval on 2.1.x. | Plan approval on a newer minor or major; **Yes, and switch to auto mode**; **Chat about this**, which only Claude Code 2.1.337 or older draws and the deck does not list; **Tell Claude what to change**; over 16 options or over eight questions; forms from MCP servers; the folder-trust question. |
 | Codex | On 0.160.x: command approvals (**Yes, proceed**, "don't ask again", **No**) and Plan-mode questions and forms, one answer each. | Newer minor or major; **None of the above**; over nine options or over eight questions; the folder-trust question. |
 | OpenCode | Permission prompts (**Allow once**, **Allow always**, **Reject**), question menus and forms, including several answers and **Type your own answer**. On OpenCode 2, forms in `opencode`. | Over 16 options or over eight questions. On OpenCode 2: forms in `opencode mini`, and forms with conditional, hidden or prefilled fields. |
 | Pi | Dialogs other Pi extensions show: a list, a yes-or-no, a text box. | Over 16 choices; other dialogs such as an editor. |
@@ -94,7 +97,7 @@ Nothing is sent, and the row says why, when the question was answered or changed
 
 - **Claude Code older than 2.1.136**: answer in the pane. After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon), then restart Claude Code.
 - **Codex** questions need the deck's hooks installed and trusted ([Codex events not showing](../troubleshooting-agents.md#codex-events-not-showing)); run `dot-agent-deck hooks install --agent codex` or restart the daemon, then restart running Codex sessions.
-- **Pi** was checked with Pi 0.87.1; a later release may need answering in the pane.
+- **Antigravity** was checked with `agy` 1.5.9 and **Pi** with Pi 0.87.1; a later release may need answering in the pane.
 - **Newer agent versions**: on a later minor or major than listed, these questions are answered by keyboard until a deck update verifies them. When the deck cannot tell the version, check the pane before the countdown ends.
 
 ## When typing or answering does not work

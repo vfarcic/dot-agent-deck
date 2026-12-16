@@ -415,8 +415,8 @@ describe("Settings → Substrate (PRD #2662)", () => {
 
     fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
 
-    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires.");
-    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires.");
+    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires.");
+    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires.");
   });
 
   /** Scenario: a window with no deck bridge says it cannot reach a deck rather than rendering controls that do nothing. */

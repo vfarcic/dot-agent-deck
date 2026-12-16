@@ -52,7 +52,7 @@ What you can do by voice:
 
 Say what you want the way you would say it to a person. The app goes by meaning, not particular words: "get rid of the tester agent" asks to stop the tester, and "narrate future agent updates aloud" turns [reading](voice-reading.md) on. Phrases on the voice pages are examples, except where a section says only the listed words work, as in [typing mode](voice-typing.md#typing-mode).
 
-**Before a command runs, the app checks that your words ask for it.** If not, nothing happens and the row says what it would have done, often with a phrasing that works: *Heard: “…” — nothing in that asks to stop an agent, so nothing was done; try “stop tester”.* The check can be wrong, so look at what happened. If the Commands service is slow or unreachable, the command is refused: *could not check that this asks to …, so nothing was done.*
+**Before a command runs, the app checks that your words ask for it.** If not, nothing happens and the row says what it would have done, often with a phrasing that works: *Heard: “…” — nothing in that asks to stop an agent, so nothing was done; try “stop tester”.* The check can be wrong, so look at what happened; that is also why stopping an agent waits for you to confirm and typing into an agent shows a countdown. If the Commands service is slow or unreachable, the command is refused: *could not check that this asks to …, so nothing was done.*
 
 **Some actions must be asked for on their own:** sending the agent's prompt, discarding the New agent form, starting or stopping typing mode, interrupting, clearing the prompt, "scratch that", turning reading on or off, silencing the app, and, in the New agent dialog, closing it. "send it, the meeting is at noon" is refused with *needs to be said on its own*. Typing is the other way round: start by asking to type, and the rest of the sentence is typed.
 
@@ -103,7 +103,7 @@ The panel's values are stored in the `[voice]` table of the [settings file](sett
 | `speech` | `"auto"`, `"provider"` or `"system"` |
 | `[voice.read_aloud]` | `route` (`"auto"`, `"chat_audio"` or `"audio_speech"`), `model`, `voice` |
 
-An endpoint or model left out takes the backend's default. A `"local"` speech backend with an endpoint off this machine makes the whole file unreadable. A retired OpenAI Commands or Speech model the app recognises takes the default instead. OpenAI retires `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` on 26 February 2027: change either to `gpt-transcribe` before then.
+An endpoint or model left out takes the backend's default. A `"local"` speech backend with an endpoint off this machine makes the whole file unreadable. At OpenAI's endpoints, a Commands model of `gpt-5-mini` is used as `gpt-6-luna`, and a Speech model of `whisper-1` as `gpt-transcribe`. OpenAI retires `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` on 26 February 2027: change either to `gpt-transcribe` before then.
 
 ## What is sent where
 

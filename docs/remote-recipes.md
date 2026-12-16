@@ -82,7 +82,7 @@ On a home network, the host's mDNS name (`hostname.local`) works as the address;
 
 ## Reaching networks only your laptop can see
 
-When your laptop reaches an internal git server or package registry (over a corporate VPN, say) and the host does not, agents start fine and the first `git clone` fails. A `Host` block in your laptop's `~/.ssh/config` can lend the host your laptop's network through a reverse tunnel, with nothing to configure in the deck: `connect` and the desktop app's connection to that host both use it. The tunnel works while one of them is connected ([Limits](#limits)).
+When your laptop reaches an internal git server or package registry (over a corporate VPN, say) and the host does not, agents start fine and the first `git clone` fails. A `Host` block in your laptop's `~/.ssh/config` can lend the host your laptop's network through a reverse tunnel, with nothing to configure in the deck: `connect` and the desktop app's connection to that host both use it. The tunnel works while one of them is connected ([Limits](#limits)). It has been tested with a service reachable only from the laptop, not against a real corporate VPN.
 
 **On the host**, sshd must allow TCP forwarding (`AllowTcpForwarding yes`), OpenSSH's default, which some distributions (Alpine among them) and hardening baselines turn off. Check with `sudo sshd -T | grep allowtcpforwarding`, or `dot-agent-deck remote doctor <name>`. sshd uses the **first** value it finds, so edit an existing line rather than appending one, then reload sshd.
 
@@ -149,7 +149,7 @@ The tunnel carries traffic, not credentials:
 dot-agent-deck remote doctor deck-vm
 ```
 
-`remote doctor` runs ten checks and prints each as `PASS`, `WARN`, `FAIL` or `UNKNOWN`, with the fix under any that is not `PASS`, then an `Overall:` line. It changes nothing: no ssh config, `sshd_config`, registry entry or host file, and its sessions set up none of your forwards. As any ssh does, a first connection with `StrictHostKeyChecking accept-new` adds the host key to `known_hosts`.
+`remote doctor` runs ten checks and prints each as `PASS`, `WARN`, `FAIL` or `UNKNOWN`, with the fix under any that is not `PASS`, then an `Overall:` line. It changes nothing: no ssh config, `sshd_config`, registry entry or host file, and its sessions set up none of your forwards. As any ssh does, a first connection with `StrictHostKeyChecking accept-new` adds the host key to `known_hosts`. For a destination-less `RemoteForward`, `ForwardBound` sends the three-byte SOCKS5 greeting to that port on the host.
 
 | Status | Meaning |
 |---|---|

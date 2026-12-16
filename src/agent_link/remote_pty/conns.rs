@@ -30,9 +30,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 
 use super::{Core, Identity, RELAYS, StatusOwner};
-use crate::agent_link::frame::{
-    CONN_CHUNK, ConnKind, MAIL_LINK_VERSION, MAX_HOOK_BYTES, Mail, Sequenced,
-};
+use crate::agent_link::frame::{CONN_CHUNK, ConnKind, MAX_HOOK_BYTES, Mail, Sequenced};
 use crate::agent_link::mail::RemotePeer;
 use crate::control_plane::BoundCaller;
 use crate::substrate::sleep::DeckWaiter;
@@ -56,8 +54,7 @@ pub const CONN_LIFETIME: Duration = crate::agent_host::conns::CONN_LIFETIME;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The hook messages an agent on an agent host may send the deck: the
-/// orchestration commands, its report and its card, and (on link version
-/// [`MAIL_LINK_VERSION`] and later) [`MAIL_COMMANDS`]. The rest —
+/// orchestration commands, its report and its card, and [`MAIL_COMMANDS`]. The rest —
 /// acknowledgements, the stream waiters, the input mode, the composer, the
 /// seed, the fleet view — are refused for now.
 pub const COMMANDS: &[&str] = &[
@@ -75,8 +72,7 @@ pub const COMMANDS: &[&str] = &[
 ];
 
 /// PRD #2662 M3: the inbox's one-shot receiver verbs, which an agent on an
-/// agent host sends once its host keeps a receipt spool beside it (link
-/// version [`MAIL_LINK_VERSION`] and later): whether the deck serves
+/// agent host sends once its host keeps a receipt spool beside it: whether the deck serves
 /// receipts, Claude's once-waiter, a fetch, a prompt's commits, and the
 /// agent's own list. After a waiter's or a fetch's line, the connection
 /// carries that receiver's controls ([`crate::event::InboxStreamControl`]),
@@ -291,9 +287,7 @@ impl Core {
             self.lock_conns().remove(&conn);
             return refuse("its generation ended while it opened");
         }
-        let mail = self.link_version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION;
-        let filter =
-            (kind == ConnKind::Hook).then(|| LineFilter::new(owner, agent_type).mail(mail));
+        let filter = (kind == ConnKind::Hook).then(|| LineFilter::new(owner, agent_type).mail());
         tokio::spawn(relay(
             Arc::clone(self),
             conn,
@@ -727,8 +721,7 @@ pub(crate) struct LineFilter {
     owner: StatusOwner,
     agent_type: Option<String>,
     partial: Vec<u8>,
-    /// Whether [`MAIL_COMMANDS`] go too (link version
-    /// [`MAIL_LINK_VERSION`] and later).
+    /// Whether [`MAIL_COMMANDS`] go too.
     mail: bool,
     /// A receiver's request went: every later line is one of its controls.
     controls: bool,
@@ -766,8 +759,8 @@ impl LineFilter {
     }
 
     /// Let [`MAIL_COMMANDS`] through too.
-    pub(crate) fn mail(mut self, mail: bool) -> Self {
-        self.mail = mail;
+    pub(crate) fn mail(mut self) -> Self {
+        self.mail = true;
         self
     }
 
@@ -1197,7 +1190,7 @@ mod tests {
     #[test]
     fn mail_005_a_mail_verb_goes_only_on_a_connection_a_mail_verb_opened() {
         let mail = br#"{"message_type":"inbox_list"}"#;
-        let mut filter = LineFilter::new(owner(), None).mail(true);
+        let mut filter = LineFilter::new(owner(), None).mail();
         let mut input = mail.to_vec();
         input.push(b'\n');
         input.extend_from_slice(mail);
@@ -1215,7 +1208,7 @@ mod tests {
         );
 
         let status = br#"{"session_id":"s","agent_type":"claude_code","event_type":"thinking","timestamp":"2026-12-08T00:00:00Z"}"#;
-        let mut filter = LineFilter::new(owner(), None).mail(true);
+        let mut filter = LineFilter::new(owner(), None).mail();
         let mut input = status.to_vec();
         input.push(b'\n');
         input.extend_from_slice(mail);

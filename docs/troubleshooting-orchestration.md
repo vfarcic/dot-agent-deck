@@ -47,7 +47,7 @@ To keep a mixed install working meanwhile, start the daemon with `DOT_AGENT_DECK
 Error: delegate from pane sched-issue-work-17-r0 failed: the daemon holds no orchestration role for pane sched-issue-work-17-r0, so this action was routed nowhere. Only a pane spawned as part of an orchestration can delegate.
 ```
 
-A daemon restart (`daemon stop --force`, a version restart, a crash) loses the role of an agent that kept running through it: it still works and reports status, but cannot delegate or be delegated to. A team the deck brings back is registered again ([Teams after a restart](interrupted-work.md#teams-after-a-restart)). In the desktop app, `dot-agent-deck daemon status` shows no role for the pane; the TUI marks the card `orphaned` with `Orphaned — delegation unavailable`.
+The daemon holds roles in memory, so a restart (`daemon stop --force`, a version restart, a crash) loses them for an agent that kept running through it: it still works and reports status, but cannot delegate or be delegated to. A team the deck brings back is registered again ([Teams after a restart](interrupted-work.md#teams-after-a-restart)). In the desktop app, `dot-agent-deck daemon status` shows no role for the pane; the TUI marks the card `orphaned` with `Orphaned — delegation unavailable`.
 
 Close the orphaned panes and start the orchestration again. To avoid it, let orchestrations finish before restarting the daemon: `daemon stop` refuses while such roles are live, listing them (`daemon holds 2 live orchestration role(s):` … `pass --force to stop anyway`), and `--force` abandons those runs.
 
@@ -69,7 +69,7 @@ Close the orphaned panes and start the orchestration again. To avoid it, let orc
 
 ## Saved results and reports
 
-The deck saves each worker report it accepts, and each dispatch's start and failure message, so a report whose orchestrator or dispatcher has gone is kept.
+The deck saves each worker report it accepts, and each dispatch's start and failure message, so a report whose orchestrator or dispatcher has gone is kept rather than handed to whoever took over its pane.
 
 - **Read it:** [Interrupted Work](interrupted-work.md) lists it, and both clients and `dot-agent-deck interrupted show <id>` show its text. `work-done` prints the id.
 - **Where the files are:** `retained-reports/` in the state directory (`~/.local/state/dot-agent-deck`, `$XDG_STATE_HOME/dot-agent-deck`, or `DOT_AGENT_DECK_STATE_DIR`), named `r-<id>`, readable by your user only.

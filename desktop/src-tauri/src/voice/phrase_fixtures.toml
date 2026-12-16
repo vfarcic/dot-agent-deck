@@ -1313,9 +1313,6 @@ screen = "overview"
 action = "send_saved_task"
 outcome = "dispatch"
 
-# PRD #2662 M5b — save the work of an agent in Substrate now, with no agent
-# named: the one on the dashboard that works on a project there. Not yet
-# measured against a live backend.
 [[fixtures]]
 name = "close-counters-hide-stats"
 utterance = "hide the stats"

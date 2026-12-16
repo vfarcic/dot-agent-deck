@@ -73,19 +73,6 @@ async fn attach(
     crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
     Frame,
 ) {
-    attach_as(socket, key, out_acked, LINK_VERSION).await
-}
-
-/// [`attach`] as a daemon whose newest link version is `link`.
-async fn attach_as(
-    socket: &std::path::Path,
-    key: &str,
-    out_acked: u64,
-    link: u32,
-) -> (
-    crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
-    Frame,
-) {
     let io = DirectTransport::Unix(socket.to_path_buf())
         .dial()
         .await
@@ -94,7 +81,7 @@ async fn attach_as(
     session::send(
         &mut ws,
         &Frame::Attach(Attach {
-            link,
+            link: LINK_VERSION,
             min_link: MIN_LINK_VERSION,
             daemon_version: "test".into(),
             session_key: key.into(),
@@ -167,9 +154,7 @@ async fn readyz_answers_at_once() {
 /// The host boots empty; the first attach claims it and the START starts
 /// the agent, whose output, environment and exit arrive over the link; a
 /// later attach with the same key resumes without restarting it, a stranger's
-/// key is refused, keystrokes reach the agent, a SIGNAL ends it, and a hook
-/// connection inside the host arrives as one hook event with the daemon's
-/// reply written back to it.
+/// key is refused, keystrokes reach the agent, and a SIGNAL ends it.
 #[tokio::test]
 async fn the_first_attach_starts_and_a_second_resumes() {
     let served = serve_host().await;
@@ -183,15 +168,9 @@ async fn the_first_attach_starts_and_a_second_resumes() {
 
     let end = Arc::new(LinkEnd::new(Bound::DAEMON));
     let (tx, mut rx) = session::deliver_queue();
-    // The hook connection below comes from inside the generation, as an
-    // agent's does (audit M1): through a relay it runs.
-    let hook_relay = served.hook_socket.with_file_name("relay-hook.sock");
     end.push(start(
         1,
-        &format!(
-            "{}printf 'pane=%s home=%s\\n' \"$DOT_AGENT_DECK_PANE_ID\" \"$HOME\"; while read l; do echo \"got:$l\"; done",
-            super::test_support::relays(&[(&hook_relay, &served.hook_socket)])
-        ),
+        "printf 'pane=%s home=%s\\n' \"$DOT_AGENT_DECK_PANE_ID\" \"$HOME\"; while read l; do echo \"got:$l\"; done",
     ))
     .unwrap();
     let pump_end = Arc::clone(&end);
@@ -231,17 +210,8 @@ async fn the_first_attach_starts_and_a_second_resumes() {
         "{refused:?}"
     );
 
-    // The same key replaces the connection and finds the agent running. This
-    // daemon speaks link version 2, whose hooks arrive as hook events (from
-    // version 3 the host carries them as logical connections:
-    // `a_hook_and_an_attach_connection_are_carried_whole`).
-    let (ws, hello) = attach_as(
-        &served.socket,
-        &key,
-        end.applied(),
-        crate::agent_link::frame::INPUT_DONE_LINK_VERSION,
-    )
-    .await;
+    // The same key replaces the connection and finds the agent running.
+    let (ws, hello) = attach(&served.socket, &key, end.applied()).await;
     let Frame::Hello(hello) = hello else {
         panic!("hello: {hello:?}")
     };
@@ -264,35 +234,6 @@ async fn the_first_attach_starts_and_a_second_resumes() {
         s.contains("got:hello")
     })
     .await;
-
-    // A hook connection inside the host becomes one hook event, and the
-    // daemon's reply reaches the connection.
-    let hook = tokio::spawn(async move {
-        let mut stream = super::test_support::connect(&hook_relay).await;
-        stream.write_all(b"{\"event\":\"x\"}\n").await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).await.unwrap();
-        reply
-    });
-    output_until(&mut rx, &mut seen, &mut events, |_, e| {
-        e.iter().any(|e| matches!(e, Event::Hook { .. }))
-    })
-    .await;
-    let (conn, bytes) = events
-        .iter()
-        .find_map(|e| match e {
-            Event::Hook { conn, .. } => Some((*conn, e.hook_bytes().unwrap())),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(bytes, b"{\"event\":\"x\"}\n");
-    end.control(Frame::HookReply {
-        conn,
-        fin: true,
-        bytes: b"ack\n".to_vec(),
-    });
-    assert_eq!(hook.await.unwrap(), b"ack\n");
 
     end.push(Sequenced::Signal {
         generation: 1,
@@ -324,7 +265,7 @@ async fn next_conn_frame(rx: &mut mpsc::Receiver<Inbound>) -> Sequenced {
     }
 }
 
-/// PRD #2662 M3: to a daemon on link version 3, while the agent runs, a
+/// PRD #2662 M3: while a daemon is attached and the agent runs, a
 /// connection to the host's hook socket and one to its agent attach socket
 /// each arrive as a logical connection: opened for the running generation,
 /// their bytes in order, their half-close; and the daemon's bytes and
@@ -453,7 +394,8 @@ async fn an_oversized_hook_is_refused_and_the_next_one_arrives() {
         stream.write_all(b"{\"small\":1}\n").await.unwrap();
         stream.shutdown().await.unwrap();
         let mut reply = Vec::new();
-        let _ = stream.read_to_end(&mut reply).await;
+        stream.read_to_end(&mut reply).await.unwrap();
+        reply
     });
     let (mut seen, mut events) = (String::new(), Vec::new());
     output_until(&mut rx, &mut seen, &mut events, |_, e| {
@@ -476,9 +418,9 @@ async fn an_oversized_hook_is_refused_and_the_next_one_arrives() {
     end.control(Frame::HookReply {
         conn,
         fin: true,
-        bytes: Vec::new(),
+        bytes: b"ack\n".to_vec(),
     });
-    small.await.unwrap();
+    assert_eq!(small.await.unwrap(), b"ack\n", "the daemon's reply");
     pump.abort();
 }
 
@@ -910,77 +852,6 @@ async fn idle_generations_replaced_in_turn_release_their_writers() {
     }
     assert!(last.is_some_and(|r| !r()));
     host.agent.kill_all();
-}
-
-/// A daemon that speaks link version 1 attached to this host: the link
-/// runs at version 1, the agent's output arrives, and the `INPUT_DONE`
-/// frames this host still sends are marked optional, so a version-1
-/// decoder, which does not know their type, drops them rather than failing
-/// the link.
-#[tokio::test]
-async fn a_version_one_daemon_can_drop_every_input_done() {
-    use futures_util::StreamExt as _;
-    use tokio_tungstenite::tungstenite::Message;
-    let served = serve_host().await;
-    let io = DirectTransport::Unix(served.socket.clone())
-        .dial()
-        .await
-        .expect("dials");
-    let mut ws = open_link(io).await.expect("upgrades");
-    session::send(
-        &mut ws,
-        &Frame::Attach(Attach {
-            link: 1,
-            min_link: 1,
-            daemon_version: "old".into(),
-            session_key: "b".repeat(64),
-            out_acked: 0,
-        }),
-    )
-    .await
-    .unwrap();
-    let Frame::Hello(hello) = session::recv(&mut ws).await.expect("a hello") else {
-        panic!("not a hello")
-    };
-    assert!(hello.min_link <= 1, "{hello:?}");
-    session::send(&mut ws, &Frame::Seq(1, start(1, "exec cat")))
-        .await
-        .unwrap();
-    session::send(
-        &mut ws,
-        &Frame::Seq(2, Sequenced::In(b"typed-by-v1\n".to_vec())),
-    )
-    .await
-    .unwrap();
-    let (mut echoed, mut input_done) = (String::new(), 0usize);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while !(echoed.contains("typed-by-v1") && input_done > 0) {
-        let message = tokio::time::timeout_at(deadline, ws.next())
-            .await
-            .unwrap_or_else(|_| panic!("output {echoed:?}, {input_done} INPUT_DONE"))
-            .expect("the link is up")
-            .expect("reads");
-        let Message::Binary(bytes) = message else {
-            continue;
-        };
-        match Frame::decode(&bytes).expect("a frame") {
-            Some(Frame::InputDone(_)) => {
-                assert_eq!(
-                    bytes[1] & crate::agent_link::frame::FLAG_OPTIONAL,
-                    crate::agent_link::frame::FLAG_OPTIONAL
-                );
-                // What a version-1 decoder sees: a type it does not know.
-                let mut unknown = bytes.to_vec();
-                unknown[0] = 200;
-                assert_eq!(Frame::decode(&unknown), Ok(None));
-                input_done += 1;
-            }
-            Some(Frame::Seq(_, Sequenced::Out { bytes, .. })) => {
-                echoed.push_str(&String::from_utf8_lossy(&bytes))
-            }
-            _ => {}
-        }
-    }
 }
 
 /// PRD #2662 M4: the host answers `PROCS` with its own pid, the running

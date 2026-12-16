@@ -44,7 +44,3 @@ The issue #2664 second trim cut the published orchestration pages (`docs/orchest
 - `trust approve` approves nothing when the file changes between printing and the answer, and says to run it again. `trust revoke` exits non-zero when there was nothing to revoke.
 - A TUI restore approves and starts the roles that had a pane when the workspace was saved; the rest of the workspace is restored first, and an unanswered restore stays in the saved workspace.
 - An older TUI against a current daemon opens the orchestration, but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused.
-
-## Detail cut in the third trim (PRD #2662)
-
-- **Addendum ordering** (from `docs/orchestration-delegation.md`). An addendum sent right after a `delegate` waits for that task to reach the worker, which is how it always arrives after the task.

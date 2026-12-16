@@ -378,7 +378,7 @@ mod tests {
     }
 
     /// PRD #2662 M5c fix round 4 (R4-3, A4-4): `substrate set` escapes the
-    /// daemon's refusal and the value it echoes, as the guide does.
+    /// daemon's refusal and the value it echoes.
     #[test]
     fn substrate_set_escapes_the_refusal_and_the_saved_value() {
         let refused = set_output(

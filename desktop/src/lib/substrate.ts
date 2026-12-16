@@ -21,7 +21,7 @@ export function closingDeletes(team: boolean): string {
 }
 
 /** Where the value a deck uses for a setting came from. */
-export type SubstrateSource = "set" | "default" | "unset" | "installed";
+type SubstrateSource = "set" | "default" | "unset" | "installed";
 
 export interface SubstrateEntry {
   key: string;
@@ -40,9 +40,9 @@ export interface SubstrateSettingsView {
   problems: string[];
 }
 
-export type SubstratePieceState = "pass" | "fail" | "skipped" | "info";
+type SubstratePieceState = "pass" | "fail" | "skipped" | "info";
 
-export interface SubstratePiece {
+interface SubstratePiece {
   id: string;
   /** The CLI's label: `Control API`, `Router identity's reach`. */
   label: string;
@@ -62,14 +62,14 @@ export interface SubstrateReport {
 }
 
 /** A deck's answer, or that it is not a deck in a cluster (`message` says so). */
-export type SubstrateReply<T> = { state: "answered"; answer: T } | { state: "unsupported"; message: string };
+type SubstrateReply<T> = { state: "answered"; answer: T } | { state: "unsupported"; message: string };
 
 /**
  * A change's answer: also `unconfirmed` when the request went out and no
  * readable answer came back in time, so it may or may not have been saved
  * (`message` is the TUI's sentence for it).
  */
-export type SubstrateSetReply = SubstrateReply<SubstrateSettingsView> | { state: "unconfirmed"; message: string };
+type SubstrateSetReply = SubstrateReply<SubstrateSettingsView> | { state: "unconfirmed"; message: string };
 
 /** The daemon verbs, per deck. A refusal rejects with the daemon's reason. */
 export interface SubstrateApi {
@@ -145,7 +145,7 @@ function pieceOf(value: unknown): SubstratePiece | undefined {
 }
 
 /** A check report from the wire, or a throw. */
-export function normalizeReport(value: unknown): SubstrateReport {
+function normalizeReport(value: unknown): SubstrateReport {
   if (!isRecord(value) || !Array.isArray(value.pieces)) throw new Error("the deck answered no connection report");
   return {
     ok: value.ok === true,
@@ -156,7 +156,7 @@ export function normalizeReport(value: unknown): SubstrateReport {
 }
 
 /** A reply from the wire, with its answer normalized by `answer`. */
-export function normalizeReply<T>(value: unknown, answer: (value: unknown) => T): SubstrateReply<T> {
+function normalizeReply<T>(value: unknown, answer: (value: unknown) => T): SubstrateReply<T> {
   if (isRecord(value) && value.state === "unsupported") return { state: "unsupported", message: str(value.message) };
   if (isRecord(value) && value.state === "answered") return { state: "answered", answer: answer(value.answer) };
   throw new Error("the deck's answer could not be read");
@@ -197,7 +197,7 @@ const FIXTURE_INSTALL: ReadonlyArray<[string, string, string]> = [
 
 /** The keys in the order the daemon answers them, with the fixture's descriptions. */
 const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]> = [
-  ["image", true, undefined, "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."],
+  ["image", true, undefined, "The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires."],
   ["anthropic_key_secret", false, undefined, "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
   ["claude_sign_in", false, "api_key", "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode keeps anthropic_key_secret for Anthropic models. Applies from the next agent start. Default: api_key."],
   ["claude_token_secret", false, undefined, "The Kubernetes Secret holding a Claude subscription token made with claude setup-token, as namespace/secret/key, for Claude Code agents when claude_sign_in is subscription. Substrate's gateway adds it to the agent's requests to Anthropic; the agent itself never holds it."],
@@ -206,20 +206,19 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["git_hosts", false, "github.com", "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."],
   ["network.allow", false, undefined, "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."],
   ["network.defaults", false, "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."],
-  ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
-  ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
-  ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."],
-  ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
+  ["size.cpu", false, "2", "The CPU of each agent, in cores (2) or millicores (500m)."],
+  ["size.memory", false, "4Gi", "The memory of each agent (4Gi)."],
+  ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "claude_sign_in"]);
+const DEFAULTED = new Set(["size.cpu", "size.memory", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "claude_sign_in"]);
 
 /** The keys that name a Secret as namespace/secret/key. */
 const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
 
 /** The keys that take a size in bytes. */
-const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle"]);
+const SIZES = new Set(["size.memory", "checkout.max_bundle"]);
 
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
@@ -289,7 +288,7 @@ type DaemonPiece = { id: string; state: SubstratePieceState; message: string; re
 type DaemonReport = { ok: boolean; atespace: string; pieces: DaemonPiece[] };
 
 /** Names of the check reports the fixture can answer instead of its own (`substrate-check=<name>`). */
-export type FixtureCheckReport = "router-pass" | "router-fail" | "disk-not-applied" | "credentials-granted" | "credentials-refused";
+export type FixtureCheckReport = "router-pass" | "router-fail" | "credentials-granted" | "credentials-refused";
 
 const FIXTURE_ROUTER_IDENTITY = "spiffe://cluster.local/ns/ate-system/sa/atenet-client";
 const FIXTURE_PRINCIPAL = "system:serviceaccount:deck-k7m2q4xa:dot-agent-deck";
@@ -297,12 +296,6 @@ const FIXTURE_SCOPE: DaemonPiece = {
   id: "router_scope",
   state: "info",
   message: `The router identity (${FIXTURE_ROUTER_IDENTITY}) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it.`,
-};
-/** The settings piece when size.disk is set (`DISK_NOT_APPLIED` in src/substrate/check.rs). */
-const FIXTURE_DISK_NOT_APPLIED: DaemonPiece = {
-  id: "settings",
-  state: "pass",
-  message: "Every required setting is set. size.disk is not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default.",
 };
 /** The note every check ends with (`snapshots_piece` in src/substrate/check.rs). */
 const FIXTURE_SNAPSHOTS: DaemonPiece = {
@@ -355,12 +348,6 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
     ok: true,
     atespace: FIXTURE_ATESPACE,
     pieces: [...FIXTURE_REACHED_ROUTER, FIXTURE_ROUTER_PASS, FIXTURE_SCOPE],
-  },
-  // Every piece passing with size.disk set: the settings piece says the disk is not applied yet.
-  "disk-not-applied": {
-    ok: true,
-    atespace: FIXTURE_ATESPACE,
-    pieces: [FIXTURE_DISK_NOT_APPLIED, ...FIXTURE_REACHED_ROUTER.slice(1), FIXTURE_ROUTER_PASS, FIXTURE_SCOPE],
   },
   "router-fail": {
     ok: false,

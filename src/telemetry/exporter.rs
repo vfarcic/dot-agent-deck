@@ -833,7 +833,7 @@ pub enum AgentHost {
 }
 
 /// A run minted for a spawn that has not started its agent yet — see
-/// [`Telemetry::prepare_run`]. Dropping it without [`Self::commit`] forgets the
+/// [`Telemetry::prepare_run_on`]. Dropping it without [`Self::commit`] forgets the
 /// run: its agent never started.
 pub struct PreparedRun {
     /// The variables to add to the agent's environment.
@@ -1095,6 +1095,17 @@ impl Telemetry {
         self.exporting.is_some()
     }
 
+    /// [`Self::prepare_run_on`] for an agent on the daemon's machine.
+    #[cfg(test)]
+    pub(super) fn prepare_run(
+        self: &Arc<Self>,
+        start: RunStart,
+        spawn_env: &[(String, String)],
+        cwd: Option<PathBuf>,
+    ) -> Option<PreparedRun> {
+        self.prepare_run_on(start, spawn_env, cwd, AgentHost::Daemon)
+    }
+
     /// An agent is about to start: mint its run, prepare it in the tracker, and
     /// compute the variables to add to its environment. Call it before the
     /// agent process exists and [`PreparedRun::commit`] once it does; a spawn
@@ -1105,17 +1116,9 @@ impl Telemetry {
     /// this thread. The run id goes in as [`super::shim::RUN_ID_ENV`], and with
     /// the shim installed its directory goes first on the agent's `PATH` — the
     /// spawn's own, else the daemon's. `None` when telemetry is off.
-    pub fn prepare_run(
-        self: &Arc<Self>,
-        start: RunStart,
-        spawn_env: &[(String, String)],
-        cwd: Option<PathBuf>,
-    ) -> Option<PreparedRun> {
-        self.prepare_run_on(start, spawn_env, cwd, AgentHost::Daemon)
-    }
-
-    /// [`Self::prepare_run`] for an agent running on `host`. A run on an
-    /// agent host ([`AgentHost::Remote`]) is given no usage source on this
+    ///
+    /// The agent runs on `host`. A run on an agent host
+    /// ([`AgentHost::Remote`]) is given no usage source on this
     /// machine ([`Self::usage_dirs`]), so its usage is reported unavailable.
     pub fn prepare_run_on(
         self: &Arc<Self>,

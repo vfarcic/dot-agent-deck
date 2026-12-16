@@ -142,7 +142,7 @@ An agent has one screen size at a time, set by the client you used last; until o
 
 ### Scrolling back in a pane shows nothing after another client resized the agent
 
-History from before the resize is not shown; it fills in again as the agent works.
+A resize discards the history kept for clients that attach later, since it was drawn for the old size. It fills in again as the agent works.
 
 ### An agent has a pull request but no badge
 

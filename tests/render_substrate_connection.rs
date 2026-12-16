@@ -70,7 +70,6 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         "image",
         "size.cpu",
         "size.memory",
-        "size.disk",
         "registry.example.test/agent:1@sha256:",
         "4Gi",
         "default",

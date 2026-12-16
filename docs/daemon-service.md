@@ -69,7 +69,7 @@ Or point at a file only you can read (`chmod 600`) with `EnvironmentFile=/home/y
 
 ## macOS
 
-The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`, logging to `~/Library/Logs/dot-agent-deck.log`. If the service misbehaves, check `launchctl print` and that log, and please report it.
+The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`, logging to `~/Library/Logs/dot-agent-deck.log`. Coming back after a reboot has not been tested on a Mac yet; if the service misbehaves, check `launchctl print` and that log, and please report it.
 
 - **It starts at login, not at boot.** An unattended Mac needs automatic login to come back after a reboot, and FileVault asks for a password at startup before any automatic login.
 - **Running out of memory.** A build macOS kills stops only that build; launchd restarts the service only when the daemon itself ends.

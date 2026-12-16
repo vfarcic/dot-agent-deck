@@ -757,7 +757,6 @@ mod tests {
                 out_head: head,
                 out_tail: tail,
                 in_applied: host.applied(),
-                features: Vec::new(),
             }),
         )
         .await

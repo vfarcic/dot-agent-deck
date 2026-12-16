@@ -90,7 +90,7 @@ It reads the standard OpenTelemetry variables, the metrics form of each winning 
 | `OTEL_RESOURCE_ATTRIBUTES` | Your own `key=value` pairs; keys starting with `deck.` are dropped. |
 | `OTEL_SDK_DISABLED=true`, or `OTEL_METRICS_EXPORTER=none` | It sends nothing and exits. |
 
-**When a send fails.** A busy or unreachable backend is retried within the timeout and interval; a send that still fails is dropped and logged at most once a minute. An ended run's final figures are resent until one gets through, so they can arrive twice. With cumulative CPU (the default) a running run loses no CPU, since the next send carries the total; with `delta` or `lowmemory`, a dropped sample's CPU is lost. Memory, process and disk figures are always the latest.
+**When a send fails.** A busy or unreachable backend (HTTP 429, 502, 503, 504, no answer) is retried within the timeout and interval; a send that still fails is dropped and logged at most once a minute. An ended run's final figures are resent until one gets through, so they can arrive twice. With cumulative CPU (the default) a running run loses no CPU, since the next send carries the total; with `delta` or `lowmemory`, a dropped sample's CPU is lost. Memory, process and disk figures are always the latest.
 
 ## Read the figures
 
@@ -117,7 +117,7 @@ Everything it sends has `service.name`, `service.version`, `host.name`, `deck.co
 
 ### Disk per worktree
 
-Disk is per worktree, because several runs usually share one. A run's `deck.worktree.id` is the git worktree its agent was in when the collector first saw it. The figure is sent once per worktree, while a run works in it, and counts every file under it, build output included; a nested repository is measured on its own, and a main checkout includes its `.git` directory.
+Disk is per worktree, because several runs usually share one. A run's `deck.worktree.id` is the git worktree its agent was in when the collector first saw it. The figure is sent once per worktree, while a run works in it, and counts every file under it, build output included, without following symlinks or crossing mounts; a nested repository is measured on its own, and a main checkout includes its `.git` directory.
 
 **Very large worktrees.** A measurement stops after 10 minutes, 4 million entries, or 64 directories deep, and sends what it counted with `deck.worktree.disk.complete` = `false`. When adding up disk use, take one figure per worktree and do not mix incomplete and complete figures.
 
@@ -130,9 +130,11 @@ It samples every `--interval` seconds, so:
 - **Work that stays among the run's processes is counted**, short-lived children included.
 - **Work that detaches and finishes between samples is undercounted** in `deck.run.cpu.time`, and work that also clears its environment is unattributed; `deck.run.cgroup.cpu.time` counts both.
 - **The last interval of a run** (up to `--interval` seconds of CPU) is lost when its agent exits.
+- **At a 1-second interval** a process ending mid-sample can be counted twice.
+- **A process that hides itself from inspection**, as `ssh-agent` does, may have its memory unread.
 - **Other users' processes** are collected only with `--all-users`.
 
-**What it costs.** At the default interval, about 1.4% of one core and under 6 MB of memory on a busy machine; measuring large worktrees can take tens of seconds the first time.
+**What it costs.** On a busy 16-core machine with 14 runs, one sample took about 0.2 seconds of CPU: about 1.4% of one core at the default interval, under 6 MB of memory. Disk measurement depends on worktree size: nine worktrees of 185 GB took 26 seconds the first time and 2.3 seconds once cached.
 
 ## Count detached work exactly (Linux)
 
@@ -151,7 +153,7 @@ Numbers, and the ids and attributes on this page. It does not send process names
 
 By default it looks only at its own user's processes. With `--all-users`, as root, every user's runs (ids, panes, agents, roles, orchestration names, worktree ids) go to your backend, kept apart by `deck.run.uid`.
 
-The figures show where your agents' work went; they are not proof against a process that sets out to be counted under another run.
+A process's run is read from the run attributes in its environment, which a process can change, so the figures show where your agents' work went; they are not proof against a process that sets out to be counted elsewhere.
 
 ## macOS
 

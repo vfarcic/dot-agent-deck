@@ -2,13 +2,11 @@
 //! socket beside it.
 //!
 //! The agent's hooks run `dot-agent-deck` with `DOT_AGENT_DECK_SOCKET`
-//! pointing here, exactly as on the daemon's machine. While a daemon on link
-//! version [`crate::agent_link::frame::COMMANDS_LINK_VERSION`] or later is
+//! pointing here, exactly as on the daemon's machine. While a daemon is
 //! attached and the agent runs, each connection is carried to it whole, both
 //! ways, as a logical connection ([`super::conns`]), and the daemon's own
-//! hook socket answers it. Otherwise (no daemon attached, or an older one)
-//! each connection is one relayed hook connection, numbered `conn`, as in
-//! M2: the host reads it until its EOF (or its cap, or a deadline), appends
+//! hook socket answers it. Otherwise
+//! each connection is one relayed hook connection, numbered `conn`: the host reads it until its EOF (or its cap, or a deadline), appends
 //! one `EVENT{hook}` with what it read to the outbound log, and — while a
 //! daemon is attached — keeps the connection open up to
 //! [`crate::hook::SIGNAL_ACK_TIMEOUT`] for the daemon's `HOOK_REPLY`, which

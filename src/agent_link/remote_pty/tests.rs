@@ -17,6 +17,28 @@ struct Served {
     socket: std::path::PathBuf,
 }
 
+/// Shorthands the sleep tests share.
+impl RemoteLaunch {
+    /// Ask for a sleep from what the link shows now.
+    fn try_sleep(&self) -> bool {
+        self.activity_mark()
+            .is_some_and(|mark| self.try_sleep_since(mark))
+    }
+
+    /// The link holds something that keeps the agent awake.
+    fn link_busy(&self) -> bool {
+        self.live_session().is_some_and(|s| !s.core.link_quiet())
+    }
+
+    /// The pids [`Self::deck_waiters`] name.
+    fn deck_waiter_pids(&self) -> Vec<u32> {
+        self.deck_waiters()
+            .iter()
+            .flat_map(|w| w.pids().collect::<Vec<_>>())
+            .collect()
+    }
+}
+
 /// An agent host on a Unix socket, on its own runtime thread.
 fn serve_host() -> Served {
     let dir = crate::test_temp::tempdir().expect("a scratch dir");
@@ -1498,36 +1520,20 @@ fn a_field_the_owner_lacks_is_not_relayed() {
     assert!(line.get("token").is_none(), "{line}");
 }
 
-/// A host speaking only link version 1: it greets, acknowledges every
-/// sequenced frame at once, counts the keystroke bytes it receives, and
-/// never sends `INPUT_DONE`.
-fn serve_version_one_host() -> (
+/// A host that speaks only the link version after this build's: it greets,
+/// acknowledges every sequenced frame and counts the starts it is sent.
+fn serve_incompatible_host() -> (
     tempfile::TempDir,
     std::path::PathBuf,
     Arc<std::sync::atomic::AtomicUsize>,
-    Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    serve_old_host(1)
-}
-
-/// [`serve_version_one_host`], greeting with link version `link` (and no
-/// older), and counting the starts it is sent.
-fn serve_old_host(
-    link: u32,
-) -> (
-    tempfile::TempDir,
-    std::path::PathBuf,
-    Arc<std::sync::atomic::AtomicUsize>,
-    Arc<std::sync::atomic::AtomicUsize>,
-) {
-    use crate::agent_link::frame::{Frame, Hello, HostState, Sequenced};
+    use crate::agent_link::frame::{Frame, Hello, HostState, LINK_VERSION, Sequenced};
     use crate::agent_link::session;
     let dir = crate::test_temp::tempdir().expect("a scratch dir");
-    let socket = dir.path().join("v1.sock");
-    let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let socket = dir.path().join("host.sock");
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (bound_tx, bound_rx) = std::sync::mpsc::channel();
-    let (path, counted) = (socket.clone(), Arc::clone(&received));
+    let path = socket.clone();
     let started = Arc::clone(&starts);
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1539,7 +1545,6 @@ fn serve_old_host(
             bound_tx.send(()).unwrap();
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let counted = Arc::clone(&counted);
                 let started = Arc::clone(&started);
                 tokio::spawn(async move {
                     let Ok(mut ws) = tokio_tungstenite::accept_async(
@@ -1553,16 +1558,15 @@ fn serve_old_host(
                         return;
                     };
                     let hello = Frame::Hello(Hello {
-                        link,
-                        min_link: 1,
-                        host_version: "old".into(),
-                        boot_id: "v1-boot".into(),
+                        link: LINK_VERSION + 1,
+                        min_link: LINK_VERSION + 1,
+                        host_version: "other".into(),
+                        boot_id: "other-boot".into(),
                         state: HostState::Empty,
                         generation: 0,
                         out_head: 0,
                         out_tail: 0,
                         in_applied: 0,
-                        features: Vec::new(),
                     });
                     if session::send(&mut ws, &hello).await.is_err() {
                         return;
@@ -1571,9 +1575,6 @@ fn serve_old_host(
                         if let Frame::Seq(seq, body) = frame {
                             if matches!(&body, Sequenced::Start(_)) {
                                 started.fetch_add(1, Ordering::SeqCst);
-                            }
-                            if let Sequenced::In(bytes) = &body {
-                                counted.fetch_add(bytes.len(), Ordering::SeqCst);
                             }
                             if session::send(&mut ws, &Frame::Ack(seq)).await.is_err() {
                                 return;
@@ -1585,146 +1586,21 @@ fn serve_old_host(
         });
     });
     bound_rx.recv().unwrap();
-    (dir, socket, received, starts)
+    (dir, socket, starts)
 }
 
-/// Scenario: Attach a terminal-only pane to a version-1 host and write more than the modern input window. The legacy host receives all keystrokes without waiting for an INPUT_DONE message it cannot send.
-#[test]
-fn a_version_one_host_gets_keystrokes_past_the_window() {
-    let (_dir, socket, received, _starts) = serve_version_one_host();
-    let launch = RemoteLaunch::new(
-        Arc::new(DirectTransport::Unix(socket)),
-        false,
-        None,
-        Box::new(|| {}),
-    );
-    let pty = launch.start(start_command("exec cat")).expect("starts");
-    let crate::agent_pty::AgentPty {
-        child, mut writer, ..
-    } = pty;
-    let total = (super::IN_WINDOW as usize) * 4;
-    let chunk = vec![b'k'; super::IN_CHUNK];
-    let started = Instant::now();
-    let mut sent = 0;
-    while sent < total {
-        // A version-1 host's full log refuses a write rather than waiting
-        // (its acks free it): try again.
-        match writer.write(&chunk) {
-            Ok(n) => sent += n,
-            Err(e) => {
-                assert!(e.to_string().contains("reconnecting"), "{e}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{sent} of {total} written: the writer waited for a window"
-        );
-    }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while received.load(Ordering::SeqCst) < total {
-        assert!(
-            Instant::now() < deadline,
-            "{} arrived",
-            received.load(Ordering::SeqCst)
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    drop((child, writer));
-}
-
-/// Scenario: Start an orchestration role against a host which advertises only the terminal-era link version. The role must fail with an instruction to rebuild the agent image before the old host receives a start command.
-#[test]
-fn an_old_host_refuses_a_command_capable_role_before_starting_it() {
-    let (_dir, socket, _received, starts) = serve_version_one_host();
-    let launch = RemoteLaunch::new(
-        Arc::new(DirectTransport::Unix(socket)),
-        false,
-        None,
-        Box::new(|| {}),
-    );
-    let result = launch.start(RemoteStart {
-        agent_type: Some("claude_code".into()),
-        command: Some("must-not-start".into()),
-        shell: Some("/bin/sh".into()),
-        cwd: None,
-        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "old-role".into())],
-        rows: 24,
-        cols: 80,
-        role: Some(
-            serde_json::json!({"kind":"orchestration", "name":"old-team",
-            "role_name":"orchestrator", "role_index":0, "is_start_role":true}),
-        ),
-        receipt_spool: None,
-    });
-    let explanation = match result {
-        Err(error) => error.to_string(),
-        Ok(mut pty) => {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while pty.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert!(
-                pty.child.try_wait().unwrap().is_some(),
-                "an old image must refuse the role before start, not keep it running; link={:?}, starts={}",
-                launch.link_state(),
-                starts.load(Ordering::SeqCst)
-            );
-            assert!(
-                !pty.child.try_wait().unwrap().unwrap().success(),
-                "a refused old-image role must exit nonzero"
-            );
-            let mut output = String::new();
-            pty.reader.read_to_string(&mut output).unwrap();
-            output
-        }
-    };
-    assert_eq!(
-        starts.load(Ordering::SeqCst),
-        0,
-        "version refusal must precede START"
-    );
-    let explanation = explanation.to_lowercase();
-    assert!(
-        explanation.contains("rebuild") && explanation.contains("image"),
-        "old images need an actionable rebuild refusal: {explanation}"
-    );
-}
-
-/// A role's start spec, as an orchestration role's pane sends it.
-fn role_start(pane: &str) -> RemoteStart {
-    RemoteStart {
-        agent_type: Some("claude_code".into()),
-        command: Some("must-not-start".into()),
-        shell: Some("/bin/sh".into()),
-        cwd: None,
-        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
-        rows: 24,
-        cols: 80,
-        role: Some(
-            serde_json::json!({"kind":"orchestration", "name":"old-team",
-            "role_name":"worker", "role_index":1, "is_start_role":false}),
-        ),
-        receipt_spool: None,
-    }
-}
-
-/// `substrate/host/005`: a role needs link version 4 (the deck's commands,
-/// its mail and the doorbell's mode), so a version-3 host is refused before
-/// it is sent the role's start (audit L1).
-///
-/// Scenario: Start an orchestration role against a host whose link speaks version 3, which carries the deck's commands but not its mail or terminal mode. The role fails with an instruction to rebuild the agent image, and the host never receives a start.
+/// Scenario: Start an agent against a host whose dot-agent-deck speaks another version of the agent link. The start fails with an instruction to rebuild the agent image, and the host never receives it.
 #[spec("substrate/host/005")]
 #[test]
-fn host_005_a_version_three_host_refuses_a_role_before_starting_it() {
-    let (_dir, socket, _received, starts) = serve_old_host(3);
+fn host_005_a_host_of_another_link_version_is_refused_before_the_start() {
+    let (_dir, socket, starts) = serve_incompatible_host();
     let launch = RemoteLaunch::new(
         Arc::new(DirectTransport::Unix(socket)),
         false,
         None,
         Box::new(|| {}),
     );
-    let explanation = match launch.start(role_start("v3-role")) {
+    let explanation = match launch.start(start_command("must-not-start")) {
         Err(error) => error.to_string(),
         Ok(mut pty) => {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -1733,7 +1609,7 @@ fn host_005_a_version_three_host_refuses_a_role_before_starting_it() {
             }
             assert!(
                 pty.child.try_wait().unwrap().is_some(),
-                "a version-3 image must refuse the role, not keep it running"
+                "an incompatible image must be refused, not kept running"
             );
             let mut output = String::new();
             pty.reader.read_to_string(&mut output).unwrap();
@@ -1746,46 +1622,6 @@ fn host_005_a_version_three_host_refuses_a_role_before_starting_it() {
         explanation.contains("rebuild") && explanation.contains("image"),
         "{explanation}"
     );
-}
-
-/// `substrate/host/006`: a role started on a session whose host already
-/// agreed a link too old for a role is refused before its start is sent
-/// (review B1: the check no longer depends on the role being known before
-/// the host's greeting arrives).
-///
-/// Scenario: Start a plain agent on a version-3 host, wait until the host has received its start, hold the session and start an orchestration role on it as the next generation. The role is refused with an instruction to rebuild the agent image, and the host receives no second start.
-#[spec("substrate/host/006")]
-#[test]
-fn host_006_a_role_on_an_already_attached_old_host_is_refused_before_start() {
-    let (_dir, socket, _received, starts) = serve_old_host(3);
-    let launch = RemoteLaunch::new(
-        Arc::new(DirectTransport::Unix(socket)),
-        false,
-        None,
-        Box::new(|| {}),
-    );
-    let first = launch
-        .start(start_command("exec cat"))
-        .expect("a plain agent starts on a version-3 host");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while starts.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "the plain agent's start arrives");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let hold = launch.hold().expect("a live session can be held");
-    let refused = launch.start(role_start("v3-next-role"));
-    let why = match refused {
-        Err(error) => error.to_string().to_lowercase(),
-        Ok(_) => panic!("a role on a version-3 session must be refused"),
-    };
-    assert!(why.contains("rebuild") && why.contains("image"), "{why}");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(
-        starts.load(Ordering::SeqCst),
-        1,
-        "the old host is sent no start for the role"
-    );
-    drop((hold, first));
 }
 
 /// PRD #2662 with PRD #1886: a pane placed on an agent host is an agent's
@@ -1864,7 +1700,6 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         (24, 80),
         Arc::new(std::sync::Mutex::new(None)),
         None,
-        false,
         None,
         Arc::new(super::NetState::default()),
         None,
@@ -1946,11 +1781,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         generation(2),
         "the newest generation's hook"
     );
-    assert_eq!(
-        bound_to(hook(None)),
-        generation(2),
-        "an older host's untagged hook"
-    );
+    assert_eq!(bound_to(hook(None)), generation(2), "an untagged hook");
     session.core.finish(1, ExitStatus::with_exit_code(0), None);
     assert_eq!(
         bound_to(hook(Some(1))),
@@ -2044,7 +1875,6 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         (24, 80),
         Arc::new(std::sync::Mutex::new(None)),
         None,
-        false,
         None,
         Arc::new(super::NetState::default()),
         None,
@@ -2090,36 +1920,6 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
             .collect::<Vec<_>>(),
         vec![Some("token-2".to_string())],
         "the newest generation's connection is bound to its own capability"
-    );
-    session.end();
-}
-
-/// Review N-R2-2: a role refused on a session whose host already agreed a
-/// link too old for one leaves the session's need for the deck's commands
-/// as it was, so the plain session's next greeting is not refused for it.
-#[test]
-fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
-    let session = super::LinkSession::open(
-        Arc::new(NeverAnswers),
-        None,
-        None,
-        Box::new(|| {}),
-        (24, 80),
-        Arc::new(std::sync::Mutex::new(None)),
-        None,
-        false,
-        None,
-        Arc::new(super::NetState::default()),
-        None,
-    )
-    .expect("the session opens");
-    session.core.link_version.store(3, Ordering::SeqCst);
-    let mut spec = identity_spec(1, "p-n2", "agent-1", "token-1");
-    spec.role = Some(serde_json::json!({"role_name": "worker"}));
-    assert!(session.start_generation(spec, None).is_err(), "refused");
-    assert!(
-        !session.core.needs_commands.load(Ordering::SeqCst),
-        "the refused role raised the session's need"
     );
     session.end();
 }
@@ -3213,7 +3013,6 @@ fn a_mailbox_adopted_as_the_link_comes_up_is_told_it_is_up() {
         (24, 80),
         Arc::new(std::sync::Mutex::new(None)),
         None,
-        false,
         None,
         Arc::new(super::NetState::default()),
         None,
@@ -3742,7 +3541,6 @@ fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
             (24, 80),
             Arc::new(std::sync::Mutex::new(None)),
             None,
-            false,
             Some(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>),
             Arc::new(super::NetState::default()),
             None,
@@ -3776,60 +3574,6 @@ fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
     }
 }
 
-/// Scenario: Start an agent on a project against a host on the newest link version that does not say it can check a project out (an image from before it could). The start is refused with an instruction to rebuild the image and the host receives no start, so the agent does not run in an empty folder; the same host takes an agent with no project.
-#[spec("substrate/work/001")]
-#[test]
-fn work_001_a_host_that_cannot_check_out_is_refused_before_start() {
-    use crate::substrate::work::CheckoutPlan;
-    let spec = crate::agent_link::frame::Checkout {
-        name: "project".into(),
-        url: Some("https://github.com/o/project.git".into()),
-        commit: "0123456789abcdef0123456789abcdef01234567".into(),
-        branch: Some("main".into()),
-        bundle: None,
-        subdir: None,
-    };
-    let (_dir, socket, _received, starts) = serve_old_host(crate::agent_link::frame::LINK_VERSION);
-    let launch = |checkout: Option<CheckoutPlan>| {
-        let launch = RemoteLaunch::new(
-            Arc::new(DirectTransport::Unix(socket.clone())),
-            false,
-            None,
-            Box::new(|| {}),
-        );
-        match checkout {
-            Some(plan) => launch.with_checkout(plan),
-            None => launch,
-        }
-    };
-    let with = launch(Some(CheckoutPlan {
-        spec,
-        bundle: None,
-        repo: std::path::PathBuf::from("/nowhere"),
-    }));
-    let mut pty = with.start(start_command("must-not-start")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while pty.child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "it was not refused");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut output = String::new();
-    pty.reader.read_to_string(&mut output).unwrap();
-    assert!(
-        output.contains("too old to work on a project") && output.contains("rebuild"),
-        "{output}"
-    );
-    assert_eq!(starts.load(Ordering::SeqCst), 0, "refused before START");
-
-    let without = launch(None);
-    let _pty = without.start(start_command("cat")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while starts.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "control: a plain agent starts");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Scenario: A worker is restarted on its project: its START goes to a host that has not answered yet. Until the host says the agent started, or the start ends, the deck counts the project as on its way and does not put the agent to sleep; a start with no project counts nothing.
 #[spec("substrate/work/001")]
 #[test]
@@ -3842,7 +3586,6 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
         (24, 80),
         Arc::new(std::sync::Mutex::new(None)),
         None,
-        false,
         None,
         Arc::new(super::NetState::default()),
         None,
@@ -3900,7 +3643,6 @@ impl ProjectLink {
                 subdir: None,
             },
             bundle: Some(bundle),
-            repo,
         };
         let session = super::LinkSession::open(
             Arc::new(NeverAnswers),
@@ -3910,7 +3652,6 @@ impl ProjectLink {
             (24, 80),
             Arc::new(std::sync::Mutex::new(None)),
             None,
-            false,
             None,
             Arc::new(super::NetState::default()),
             Some(Arc::new(super::checkout::Project::new(plan))),

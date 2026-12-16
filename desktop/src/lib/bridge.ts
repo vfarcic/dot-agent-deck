@@ -490,7 +490,6 @@ export interface DesktopAgentDto {
   blockedLine?: string | null;
   /** PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force for the agent's network. */
   networkNote?: string | null;
-  /** PRD #2662 M5b — when the agent's work was last saved (Unix seconds), and why its latest is not. */
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2060,7 +2059,6 @@ type DesktopRunActionDto =
   | { type: "bootstrap"; startIfMissing?: boolean }
   | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
-  /* PRD #2662 M5b: with `work: "discard"`, `discard` names the agents whose loss the person was shown; the stop of any other agent in Substrate on a project still saves its work first. */
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }
@@ -3487,7 +3485,6 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
-    // PRD #2662 M5b — the agent's saved work.
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -3801,8 +3798,7 @@ class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
   /**
    * PRD #2662: an in-memory Substrate settings file per deck.
-   * `substrate-check=router-pass`, `router-fail` or `disk-not-applied` makes
-   * the check answer that report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
+   * `substrate-check=router-pass` or `router-fail` makes the check answer that report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
    * that key unanswered; `substrate-unanswered=<key>` stores a save of that
    * key and answers it as unconfirmed, as a lost reply leaves it;
    * `substrate-unsent=<key>` refuses a save of that key as never sent; and
@@ -5239,7 +5235,7 @@ export const CARD_CATALOG_DAEMON_REPLACED = "the deck's daemon was restarted sin
 /** PRD #2662 M4 (Qodo finding 11): the first wait before a failed shown update is sent again. */
 export const SHOWN_RETRY_FIRST_MS = 250;
 /** The longest wait between retries of a failed shown update. */
-export const SHOWN_RETRY_MAX_MS = 5_000;
+const SHOWN_RETRY_MAX_MS = 5_000;
 
 /** One session's {@link DesktopBridge}-side visibility worker state (Qodo findings 11 and 12). */
 interface ShownUpdate {

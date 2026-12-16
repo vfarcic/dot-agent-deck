@@ -3958,7 +3958,7 @@ fn open_substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBui
     deck.wait_for_string("No active agents");
     deck.send_keys(b",");
     deck.wait_for_string("Substrate connection");
-    deck.wait_for_string("size.disk");
+    deck.wait_for_string("sleep_after");
     deck
 }
 
@@ -4080,24 +4080,6 @@ fn docs_screenshot_substrate_edit() {
     deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
     capture_substrate(&deck, "substrate-edit", |grid| {
         grid.contains(SUBSTRATE_IMAGE_TAIL) && grid.contains("[Save Enter]")
-    });
-}
-
-/// Scenario: Launch the deck, press `,`, select
-/// size.disk and press Enter. Capture the form mid-edit with `40Gi` typed and
-/// the selected setting's description saying Substrate 1.0.1 does not apply
-/// it yet.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_disk() {
-    html_dir();
-    let deck = open_substrate_form();
-    substrate_select(&deck, "size.disk");
-    deck.send_keys(b"\r");
-    deck.wait_for_string("Enter save");
-    deck.send_keys(b"40Gi");
-    capture_substrate(&deck, "substrate-disk", |grid| {
-        grid.contains("40Gi") && grid.contains("[Save Enter]") && grid.contains("Not applied yet")
     });
 }
 
@@ -4245,17 +4227,7 @@ fn docs_screenshot_substrate_unconfirmed_unreadable() {
 /// `report` from `tests/fixtures/substrate-check-reports.json`, set every
 /// required setting, and press `t`.
 fn substrate_checked_against(report: &str) -> (TuiDeck, tempfile::TempDir) {
-    substrate_checked_with(report, None)
-}
-
-/// [`substrate_checked_against`], with size.disk also set to `disk` when it
-/// is given.
-fn substrate_checked_with(report: &str, disk: Option<&str>) -> (TuiDeck, tempfile::TempDir) {
     let (deck, scratch) = substrate_report_form(report);
-    if let Some(disk) = disk {
-        substrate_select(&deck, "size.disk");
-        substrate_set_selected(&deck, "size.disk", disk);
-    }
     deck.send_keys(b"t");
     (deck, scratch)
 }
@@ -4295,22 +4267,6 @@ fn docs_screenshot_substrate_check_pass() {
             && grid
                 .contains("[ok  ] Router: The router at atenet-router.ate-system.svc:8444 accepted")
             && grid.contains("[note] Router identity's reach:")
-            && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
-    });
-}
-
-/// Scenario: Launch the deck, press `,`, an
-/// image pinned by digest and size.disk, and press `t` against a fixture
-/// cluster that accepts the deck. Capture the check: every piece passes, and
-/// the settings line says size.disk is not applied yet.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_check_disk() {
-    html_dir();
-    let (deck, _scratch) = substrate_checked_with("disk-not-applied", Some("40Gi"));
-    capture_substrate(&deck, "substrate-check-disk", |grid| {
-        grid.contains("[ok  ] Settings:")
-            && grid.contains("not applied yet")
             && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
     });
 }

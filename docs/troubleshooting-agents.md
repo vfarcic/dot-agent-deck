@@ -110,7 +110,7 @@ At startup the same problems are only logged.
 hook socket: refused a status event whose hook capability token does not attest the pane it names … reason="missing_token"
 ```
 
-Fix it by the reason the line names:
+Status updates carry the same per-pane token as `work-done` and `delegate`:
 
 - **`missing_token`**: the `dot-agent-deck` on the pane's `PATH` is older than the daemon. [Recycle the daemon](troubleshooting.md#recycling-the-daemon) from that binary, or start it with `DOT_AGENT_DECK_HOOK_PROVENANCE=warn` ([the token table](troubleshooting-orchestration.md#work-done-dispatch-or-delegate-fails-with-refused--hook-capability-token)).
 - **`token_names_another_agent`**: run the agent with the environment the deck gave it.
@@ -138,7 +138,7 @@ While the notice stands, the agent's messages wait.
 - `the deck could not update this agent's deck integration: run dot-agent-deck hooks install --agent opencode to see why, then restart the agent` — the install prints the file it cannot write; fix its permissions.
 - `the deck could not update this agent's Pi extension: run dot-agent-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent` — run it with the agent's `HOME` and `PI_CODING_AGENT_DIR`; it names the unwritable directory or symlinked file.
 - `the dot-agent-deck command this agent runs does not support this deck's integration: upgrade dot-agent-deck, then restart the agent` — upgrade it, or point `DOT_AGENT_DECK_BIN` at the current one.
-- `this agent's deck hooks run a dot-agent-deck too old for its messages: run <command>, then restart the agent` — usually `dot-agent-deck hooks install --agent claude-code` or `--agent codex`. Restarting alone does not change the hooks. Hooks too old to show this notice at all need `dot-agent-deck hooks refresh`.
+- `this agent's deck hooks run a dot-agent-deck too old for its messages: run <command>, then restart the agent` — usually `dot-agent-deck hooks install --agent claude-code` or `--agent codex`. Restarting alone does not change the hooks. Hooks from a release before 0.47 still get messages through the doorbell's `inbox fetch`; hooks older still show no notice: run `dot-agent-deck hooks refresh`.
 - `this agent's deck integration has not connected yet; its messages wait until it does` — the agent is starting; it clears itself. If it stays, restart the agent, or run `dot-agent-deck hooks install --agent opencode` (OpenCode) or `dot-agent-deck orchestrator setup` (Pi).
 
 **A restart does not hand the agent the messages that were waiting**: they show as not delivered and an orchestrator is told about its tasks ([Restarting an agent ends delivery to it](orchestration-delivery.md#restarting-an-agent-ends-delivery-to-it)). After an upgrade, restart running agents so they load the new hooks ([Your agents' hooks after an upgrade](upgrading.md#your-agents-hooks-after-an-upgrade)).
@@ -158,7 +158,7 @@ A wrapper with no declared agent gets no notice until the plugin reports from it
 
 ### Codex events not showing
 
-Codex runs only hooks it trusts, and the deck marks its own hooks trusted. If a Codex card never shows a tool, a prompt or **Needs Input**, check in order:
+Codex runs only hooks it trusts; the deck records trust for its own hooks in the Codex home's `config.toml` at startup and whenever it starts a Codex pane, launchers included. If a Codex card never shows a tool, a prompt or **Needs Input**, check in order:
 
 1. **Is `codex` on the daemon's `PATH`?** `$SHELL -ilc 'command -v codex'`; if you installed Codex after the daemon started, [recycle the daemon](troubleshooting.md#recycling-the-daemon).
 2. **Does a launcher change `CODEX_HOME` or the start folder?** A launcher script that does is invisible to the deck, so the card stays **Idle** while Codex works. Remove the change, or make it in the pane's command (`CODEX_HOME=/elsewhere codex`, `cd project && codex`), which the deck sees.
@@ -169,7 +169,7 @@ A deck hook you turned off in Codex's `/hooks` list stays off, and the install n
 
 ### Two Codex panes report as one
 
-A Codex pane started with a direct `codex` command reports as itself (Codex may print a one-line notice about its shared background server). Panes can still share it and report as one when:
+A Codex pane started with a direct `codex` command reports as itself, because the deck starts it without Codex's shared background server (Codex may print a one-line notice about that). Panes can still share it and report as one when:
 
 - **A launcher, script or alias** starts Codex (`devbox run codex-big`, `FOO=1 codex`, a command with `&&` or `|`): add `--no-daemon` (Codex 0.156.0 or later), or `-c 'shell_environment_policy.set={}'` before Codex's other arguments, to the command the launcher runs.
 - **`--remote` or Codex's agents overview** is used, which share a server.

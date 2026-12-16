@@ -75,13 +75,13 @@ When the deck can tell an agent was started in a way a restore cannot use, its r
 
 > Won't come back after a restart: it was started outside the deck's launcher.
 
-It warns when your command or script calls the agent by its full path, replaces `PATH`, or puts a folder holding the agent in front of the others on `PATH`. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning is not guaranteed to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
+It warns when your command or script calls the agent by its full path, replaces `PATH`, or puts a folder holding the agent in front of the others on `PATH`, and when the deck program that put its folder on `PATH` is gone. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning is not guaranteed to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
 
 ### Things to know
 
 - **A restored unit reports only to the agent that dispatched it.** If that agent is gone, the report is kept and listed with the unit in Interrupted work.
 - **Claude Code may ask for permissions again** after a restore, even when started to skip them. Answer them in its pane.
-- **A restore empties Antigravity's `--log-file`**, as starting Antigravity does.
+- **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore, as Antigravity does when it starts.
 - **A prompt on the agent's command line is sent again**, such as `claude "fix the login tests"`.
 - **The old agent must be gone.** The deck restores only when it can confirm the stopped agent is no longer running, so two copies do not write to one conversation.
 - **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request.

@@ -507,6 +507,7 @@ impl NetState {
     }
 
     /// The deck network revision whose settings are in force.
+    #[cfg(test)]
     pub fn deck_revision(&self) -> u64 {
         self.lock().in_force.revision
     }
@@ -521,6 +522,7 @@ impl NetState {
     }
 
     /// What the policy grants.
+    #[cfg(test)]
     pub fn allow_list(&self) -> Vec<String> {
         Self::list(&self.lock())
     }
@@ -547,11 +549,6 @@ impl NetState {
     /// holds these placeholders, whatever a refused restart left in force.
     pub fn access(&self) -> Option<Access> {
         self.lock().settled.access.clone()
-    }
-
-    /// The hosts allowed for this agent alone.
-    pub fn agent_hosts(&self) -> Vec<String> {
-        self.lock().agent.clone()
     }
 
     /// The host's table, less what the allow list covers. Answers whether
@@ -1617,7 +1614,7 @@ mod tests {
         );
 
         net.allow("pypi.org", None).await.unwrap();
-        assert_eq!(net.agent_hosts(), ["pypi.org"]);
+        assert_eq!(net.lock().agent, ["pypi.org"]);
         assert_eq!(net.allow_list(), ["*.github.com", "pypi.org"]);
         let shown: Vec<String> = net.blocked().unwrap().into_iter().map(|b| b.host).collect();
         assert_eq!(shown, ["docs.example.com", "files.pythonhosted.org"]);
@@ -1627,7 +1624,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            net.agent_hosts(),
+            net.lock().agent,
             ["pypi.org"],
             "a deck allow is not the agent's own"
         );
@@ -1731,7 +1728,7 @@ mod refused_tests {
         let why = net.allow("pypi.org", None).await.unwrap_err();
         assert!(why.contains("257 hosts"), "the writer's reason: {why}");
         assert_eq!(blocked(&net), ["pypi.org"], "still blocked on the card");
-        assert!(net.agent_hosts().is_empty(), "not the agent's own host");
+        assert!(net.lock().agent.is_empty(), "not the agent's own host");
         assert_eq!(net.allow_list(), before, "the host is told nothing new");
 
         let deck = NetworkSettings {
@@ -1758,7 +1755,7 @@ mod refused_tests {
         );
         net.allow("pypi.org", None).await.unwrap();
         assert!(net.blocked().is_none(), "allowed once written");
-        assert_eq!(net.agent_hosts(), ["pypi.org"]);
+        assert_eq!(net.lock().agent, ["pypi.org"]);
         assert_eq!(net.allow_list(), ["github.com", "pypi.org"]);
         let written = accepting.writes.lock().unwrap().clone();
         assert_eq!(written.len(), 1);

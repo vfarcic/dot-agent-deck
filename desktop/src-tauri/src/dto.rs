@@ -4683,7 +4683,7 @@ mod tests {
             placement: dot_agent_deck::ended_role::placement_at_end(link.map(|link| {
                 PlacementView {
                     link,
-                    ..PlacementView::starting_in_substrate()
+                    ..PlacementView::default()
                 }
             })),
         };

@@ -16,7 +16,7 @@ Instead of a form, DOT Deck can start an agent on your laptop, where your ssh ke
 - **Desktop app:** press **Add a deck** at the bottom of the Dashboard, or say "add a deck" ("add a deck using codex" names the agent). [Daemons → Add a deck on another machine](desktop/daemons.md#add-a-deck-on-another-machine) has which agent starts and each step.
 - **Terminal:** `dot-agent-deck remote setup` starts it on the daemon running on your laptop, in your home directory, and prints where its pane is: a TUI attached to that daemon shows it as the `add a deck` card. `--command <cmd>` names the command; without it, it starts your `default_command` when set ([Configuration](configuration.md)), else the one supported agent installed on your laptop; with several it lists them and asks for `--command`, and with none it points to installing one or to `remote add`. With no daemon running, or one from a release before **add a deck**, it starts nothing and says why. If the agent stops as soon as it starts, for example a `default_command` that only works inside a project, it says so and names the command instead of printing where its pane is; run it again with `--command` to choose another agent.
 
-The TUI's New Agent form does not offer it; once the deck is added, `dot-agent-deck connect <name>` attaches the TUI to it. Never type an API key, token, password or recovery code into the agent's pane or into its command, where the agent can read it: sign the agent in from your own terminal. A deck added this way shows its version in `remote list`, and `remote upgrade` keeps it current.
+The TUI's New Agent form does not offer it, because the TUI shows one daemon at a time; once the deck is added, `dot-agent-deck connect <name>` attaches the TUI to it. Never type an API key, token, password or recovery code into the agent's pane or into its command, where the agent can read it: sign the agent in from your own terminal. A deck added this way shows its version in `remote list`, and `remote upgrade` keeps it current.
 
 ## Register a remote
 
@@ -103,7 +103,7 @@ Keep the CLI and the desktop app on the same release on each machine ([Keep the 
 dot-agent-deck connect my-vm
 ```
 
-With no name, `connect` uses the only registered remote, or lists them and reads a number. It first checks the host over ssh (`Connecting to 'my-vm'… checking the remote deck`, then `… waiting for the handshake`), then opens the host's TUI, attached to the host's daemon (starting one if none runs). It stays in the foreground and exits with the remote TUI's exit code.
+With no name, `connect` uses the only registered remote, or lists them and reads a number. It first checks the host over ssh (`Connecting to 'my-vm'… checking the remote deck`, then `… waiting for the handshake`): the binary must answer `--version` and the attach handshake. Then it runs `ssh -t` with the host's binary, so the TUI you see is the host's, attached to the host's daemon (starting one if none runs). It stays in the foreground and exits with the remote TUI's exit code.
 
 `connect` reads your `~/.ssh/config` (`Host` blocks, `ProxyJump`, forwards) but sets `ConnectTimeout`, `ServerAliveInterval=15` and `ServerAliveCountMax=3` itself. The checks use `BatchMode`, so a passphrase prompt or an untrusted host key fails the connect.
 
@@ -129,9 +129,9 @@ To come back, run `dot-agent-deck connect my-vm` again, from any laptop. The TUI
 
 ## Surviving sleep/wake
 
-A `connect` session recovers from your laptop sleeping or the network dropping. ssh notices a dead connection about 45 seconds after you wake; `connect` then prints `connection to 'my-vm' lost — reconnecting… (attempt 2/5)`, checks the host, and starts a new session attached to the same agents. After 5 sessions it prints `… could not be re-established after 5 attempts — giving up.` and exits with status 255. A first connect to a host not reachable yet retries the same way (`'my-vm' not reachable yet — retrying…`).
+A `connect` session recovers from your laptop sleeping or the network dropping. ssh notices a dead connection about 45 seconds after you wake (three missed 15-second probes); `connect` then prints `connection to 'my-vm' lost — reconnecting… (attempt 2/5)`, checks the host, and starts a new session attached to the same agents. After 5 sessions it prints `… could not be re-established after 5 attempts — giving up.` and exits with status 255. A first connect to a host not reachable yet retries the same way (`'my-vm' not reachable yet — retrying…`).
 
-A lost connection is retried; a Detach, a TUI crash, a missing binary, a failed handshake or a forward that could not bind ends `connect`. A host that sleeps suspends its agents; on a Mac host, prevent it with `pmset` ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)).
+Only a transport failure (ssh exit status 255) is retried; a Detach, a TUI crash, a missing binary, a failed handshake or a forward that could not bind ends `connect`. A host that sleeps suspends its agents; on a Mac host, prevent it with `pmset` ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)).
 
 ## Upgrade a remote
 
@@ -147,7 +147,7 @@ It installs a release (by default your laptop's) on the host and restarts the ho
 dot-agent-deck remote test my-vm
 ```
 
-`remote test` runs the desktop app's **Test connection** checks from your laptop: the daemon answers and is compatible. When it finds the daemon's socket, it saves it so the desktop app can connect, and prints `Recorded the daemon's socket <path> for my-vm.`
+`remote test` runs the desktop app's **Test connection** checks from your laptop: it finds where the host's daemon listens when no socket is saved, opens the same ssh tunnel, and checks the daemon answers and is compatible. When a daemon answered at a socket it found, it saves that socket (so the desktop app can connect) and prints `Recorded the daemon's socket <path> for my-vm.`; it never replaces a saved socket.
 
 The first line is `remote test my-vm: <result>`, followed by what it means, a command to run when there is one, and details:
 
@@ -236,7 +236,7 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 
 ## Hooks on the remote
 
-Status keeps updating on the host while you are disconnected. `remote add` and `remote upgrade` install Claude Code's hooks; each time the deck starts on the host, it writes hooks for each of Claude Code, OpenCode, Codex, Devin and Antigravity it finds there. Pi needs none.
+Agents report to the daemon on the same host over a local socket, so a dropped connection loses nothing. `remote add` and `remote upgrade` install Claude Code's hooks; each time the deck starts on the host, it writes hooks for each of Claude Code, OpenCode, Codex, Devin and Antigravity it finds there. Pi needs none.
 
 If you install an agent on the host while connected, reconnect, or install its hooks on the host directly:
 

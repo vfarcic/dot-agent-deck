@@ -337,11 +337,7 @@ mod tests {
     fn planned_again(plan: &CheckoutPlan) -> CheckoutPlan {
         let mut spec = plan.spec.clone();
         spec.bundle = None;
-        CheckoutPlan {
-            spec,
-            bundle: None,
-            repo: plan.repo.clone(),
-        }
+        CheckoutPlan { spec, bundle: None }
     }
 
     /// Scenario: A repository with no remote arrives whole in the bundle; a branch that is already pushed needs no bundle and follows its remote branch; and a detached HEAD is checked out detached.

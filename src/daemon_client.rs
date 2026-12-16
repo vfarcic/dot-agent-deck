@@ -5682,31 +5682,6 @@ impl DaemonClient {
         }
     }
 
-    /// PRD #2662: set one Substrate setting in the daemon's own settings
-    /// (`value` empty clears it), answering the settings after the write. A
-    /// refused value is [`ClientError::Server`] with the daemon's reason,
-    /// nothing written. **Withheld unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
-    ///
-    /// This is [`Self::substrate_set_unsendable`],
-    /// [`Self::substrate_set_connection`] and
-    /// [`SubstrateSetConnection::send`] in one; a caller that must tell a save
-    /// that never left from one that may have been written calls them in turn
-    /// ([`crate::substrate::save_within`]).
-    pub async fn set_substrate_setting(
-        &self,
-        key: &str,
-        value: &str,
-    ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
-        if let Some(error) = Self::substrate_set_unsendable(key, value) {
-            return Err(error);
-        }
-        match self.substrate_set_connection().await? {
-            None => Ok(GatedQuery::Unsupported),
-            Some(connection) => connection.send(key, value).await.map(GatedQuery::Answered),
-        }
-    }
-
     /// PRD #2662 (PR #2732 review): why a change of `key` to `value` would
     /// be refused before a byte of it is written — its frame is over
     /// [`crate::daemon_protocol::MAX_FRAME_LEN`], or it does not encode — or
@@ -5718,8 +5693,8 @@ impl DaemonClient {
         })
     }
 
-    /// PRD #2662 (PR #2732 review): [`Self::set_substrate_setting`]'s first
-    /// step — a connection whose `Hello` advertised
+    /// PRD #2662 (PR #2732 review): the first step of changing a setting: a
+    /// connection whose `Hello` advertised
     /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`], with nothing of
     /// the change written yet, or `None` when the daemon does not advertise
     /// it. A failure or a timeout here is a change that was never sent.
@@ -6382,18 +6357,6 @@ impl DaemonClient {
     /// would apply it as an unattributed override across every other client.
     pub async fn attach_pending_viewport(&self, id: &str) -> Result<AttachConnection, ClientError> {
         self.attach_inner(id, None, true, None).await
-    }
-
-    /// PRD #2662 M4: [`Self::attach_pending_viewport`], saying whether this
-    /// client shows the pane now (sent only to a daemon that advertises
-    /// [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]).
-    pub async fn attach_pending_viewport_shown(
-        &self,
-        id: &str,
-        shown: bool,
-    ) -> Result<AttachConnection, ClientError> {
-        let shown = self.viewer_shown_supported().await.then_some(shown);
-        self.attach_inner(id, None, true, shown).await
     }
 
     /// PRD #2662 M4: [`Self::attach_as_viewer`] with a viewport, saying

@@ -1066,13 +1066,13 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 # 300s in the test, then waits up to 90s for the stopped agent's actor to go.
 # The sequential waits share 420s; the daemon's explicit lifetime is 540s,
 # beyond this 480s nextest window and within the reaper's 900s ceiling.
-# M3's mixed-team kind/002 uses the same shared budget and lifetime.
+# kind/002 uses the same shared budget and lifetime.
 # kind/003 shares that budget across startup, a twenty-second suspension,
 # mail-triggered resume and deletion while asleep. kind/004 (PRD #2662 M5a)
 # shares it across startup, a real `claude -p` against the stub (bounded at
 # 65s), a refused lookup, an allow and the policy reaching the gateway.
 [[profile.default.overrides]]
-filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes) | test(kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed)'
+filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes) | test(kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a
@@ -1084,7 +1084,7 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 filter = 'test(live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
-# The direct-host Haiku mixed team needs no cluster startup. Its model turn
+# The direct-host Haiku team needs no cluster startup. Its model turn
 # has 180s; 480s leaves room for setup, under the daemon's 540s lifetime.
 # live/003 adds an initial short turn and four seconds held asleep before
 # the delegated turn; two 180s turn budgets still fit this window.
@@ -1134,5 +1134,5 @@ test-group = 'substrate-kind'
 # PRD #2662 M5b: `substrate/live/004` waits for a real model's turn (its own
 # bound is 240 s) after a start, a checkout and a prompt of up to 60 s each.
 [[profile.default.overrides]]
-filter = 'test(live_004_haiku_commits_in_its_checkout_and_the_work_comes_back)'
+filter = 'test(live_004_haiku_commits_in_its_own_checkout)'
 slow-timeout = { period = "60s", terminate-after = 8 }

@@ -10,7 +10,7 @@ For registering and connecting to a remote, see [Remote Environments](remote-env
 dot-agent-deck remote upgrade my-vm
 ```
 
-It repeats the install from `remote add`, records the new version in the registry, and restarts the host's daemon onto it. The desktop app's **Upgrade** button ([Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)) and answering `y` to the [upgrade offer on connect](#the-upgrade-offer-on-connect) do the same, with the same question.
+It repeats the install from `remote add` (arch check, install detection, download, version check, `hooks install`), records the new version in the registry, and restarts the host's daemon onto it. The desktop app's **Upgrade** button ([Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)) and answering `y` to the [upgrade offer on connect](#the-upgrade-offer-on-connect) do the same, with the same question.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -98,11 +98,11 @@ Without the offer, the TUI on the host finds a daemon from a different build at 
 
 ## Hosts where Homebrew installed the deck
 
-`remote add` and `remote upgrade` first look for a Homebrew formula on the host, `dot-agent-deck` or `dot-agent-deck-beta`. When one owns the install:
+`remote add` and `remote upgrade` first look for a Homebrew formula on the host, `dot-agent-deck` or `dot-agent-deck-beta`, on `PATH` or under `/opt/homebrew`, `/usr/local` or `/home/linuxbrew/.linuxbrew`. When one owns the install:
 
-- Nothing is downloaded. `connect`, `remote doctor` and `hooks install` run Homebrew's `dot-agent-deck` from then on.
+- Nothing is downloaded. The registry records `homebrew` and `<prefix>/bin/dot-agent-deck`, which `connect`, `remote doctor` and `hooks install` run.
 - `remote add` registers the version Homebrew reports, and says so if it differs from `--version`.
 - `remote upgrade` upgrades the formula, which installs the tap's latest release, so `--version` is not honoured; it records and reports the version that landed.
 - With `--no-install`, the Homebrew install must report exactly `--version`.
 
-If the host also has `~/.local/bin/dot-agent-deck`, the command uses Homebrew's and prints the `ssh … 'rm ~/.local/bin/dot-agent-deck'` command that removes the other copy; run it.
+If the host also has `~/.local/bin/dot-agent-deck`, the command uses Homebrew's and prints the `ssh … 'rm ~/.local/bin/dot-agent-deck'` command to remove the other; remove it, because an older client runs that path. When an entry has no recorded path and `~/.local/bin/dot-agent-deck` is gone, `connect` and the desktop app find and record the Homebrew binary.

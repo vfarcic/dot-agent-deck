@@ -61,7 +61,10 @@ Where there is no desktop app for the platform (Linux arm64, macOS Intel, WSL), 
 
 The CLI and the desktop app should run the same version. Whichever one you upgrade from offers to upgrade the other, the app first, each through its own install method; that keeps the app, the CLI and the daemon on one release.
 
-Each looks for the other in the usual install locations. Where the other copy cannot be upgraded from the client you are in, the plan shows its command.
+- The desktop app looks for `dot-agent-deck` on your login shell's `PATH`, then in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `/home/linuxbrew/.linuxbrew/bin`.
+- The TUI and `dot-agent-deck upgrade` look for the app in `/Applications` and `~/Applications` on macOS, and for the `agent-deck` package on Linux.
+
+Where the other copy cannot be upgraded from the client you are in, the plan shows its command.
 
 ## Beta and stable
 
@@ -124,7 +127,7 @@ If you upgrade the CLI another way (`brew upgrade` yourself, Nix, a package mana
 
 When either client or `dot-agent-deck upgrade` upgrades a downloaded CLI on Linux, it also upgrades the [resource collector](telemetry-resources.md) (`dot-agent-deck-collector`) in the CLI's directory, checked the same way, and restarts the `dot-agent-deck-collector.service` user service when it runs that file. Homebrew and Nix upgrade the collector with their package.
 
-When the CLI is already up to date but the collector in its directory is older, the collector is offered on its own:
+When the CLI is already up to date but the collector in its directory is older (for example, the CLI was upgraded by a release that did not upgrade the collector yet, or upgrading the collector failed), the collector is offered on its own:
 
 - **TUI** and **`dot-agent-deck upgrade`**: the notice and the plan read `Resource collector (dot-agent-deck-collector): update available: v<new> (current: v<old>)`, and the question is `Upgrade the resource collector (dot-agent-deck-collector) to v<new>?`.
 - **Desktop app**: the Dashboard's **Local daemon** section offers **Upgrade the resource collector on this machine** ([Desktop App → Daemons](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)).

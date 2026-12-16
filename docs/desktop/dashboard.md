@@ -22,7 +22,7 @@ Each daemon's section is headed with its name (**Local daemon** for this machine
 
 With more than one daemon on the Dashboard, put them in the order you want: drag a daemon by the handle at the left of its name (⋮⋮) and drop it on the upper or lower half of another daemon's section, choose **Move up** or **Move down** in its **⋯** menu, or `Tab` to its handle and press `↑` or `↓`. With voice on, say "move the build box up" ([Voice Control → Moving a daemon on the dashboard](voice-commands.md#moving-a-daemon-on-the-dashboard)).
 
-The order is kept by the app on this computer and survives a restart. A daemon you add appears at the bottom. A daemon you remove and later add back at the same address returns to the place it had. The TUI shows one daemon at a time, so it has no daemon order.
+The order is kept by the app on this computer and survives a restart. A daemon you add appears at the bottom. A daemon reconnecting, restarting or answering before the others, a **Refresh**, or adding or removing another daemon does not move the rest. A daemon you remove and later add back at the same address returns to the place it had. The TUI shows one daemon at a time, so it has no daemon order.
 
 ### Agents in a section
 

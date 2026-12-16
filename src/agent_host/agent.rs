@@ -29,7 +29,7 @@ const READ_CHUNK: usize = 32 << 10;
 
 /// How many bytes of keystrokes wait for the agent's PTY at most. Past it
 /// the host's inbound consumer waits for room, which stops the link's pump
-/// reading and so holds the daemon back. A daemon on link version 2 keeps
+/// reading and so holds the daemon back. A daemon keeps
 /// fewer than this outstanding ([`crate::agent_link::remote_pty::IN_WINDOW`]),
 /// so its keystrokes never wait here and a signal behind them is applied at
 /// once.
@@ -240,6 +240,7 @@ impl Input {
     }
 
     /// How many bytes wait for the PTY.
+    #[cfg(test)]
     pub fn queued_bytes(&self) -> u64 {
         self.ledger
             .state
@@ -487,6 +488,7 @@ impl AgentSlot {
     }
 
     /// The running generation's keystroke queue, if one runs.
+    #[cfg(test)]
     pub fn input(&self) -> Option<Input> {
         self.lock().running.as_ref().map(|r| r.input.clone())
     }
@@ -520,9 +522,8 @@ impl AgentSlot {
 
     /// PRD #2662 M3: the answer to the daemon's [`crate::agent_link::frame::ModeAsk`]
     /// `req`: the running generation's terminal mode, read now from the
-    /// host's own PTY master, and with `argv` its first process's
-    /// arguments.
-    pub fn mode(&self, req: u32, argv: bool) -> crate::agent_link::frame::ModeReply {
+    /// host's own PTY master.
+    pub fn mode(&self, req: u32) -> crate::agent_link::frame::ModeReply {
         let inner = self.lock();
         let running = inner
             .running
@@ -534,7 +535,6 @@ impl AgentSlot {
                 generation: None,
                 icanon: None,
                 echo: None,
-                argv: None,
             };
         };
         let bits = running.master.as_raw_fd().and_then(|fd| {
@@ -546,15 +546,11 @@ impl AgentSlot {
                 termios.c_lflag & libc::ECHO != 0,
             ))
         });
-        let argv = argv
-            .then(|| running.pgid.and_then(|pid| process_argv(pid as u32)))
-            .flatten();
         crate::agent_link::frame::ModeReply {
             req,
             generation: Some(running.generation),
             icanon: bits.map(|(icanon, _)| icanon),
             echo: bits.map(|(_, echo)| echo),
-            argv,
         }
     }
 
@@ -592,18 +588,6 @@ fn did_not_start(host: &Host, generation: u32, error: String) {
         signal: None,
         error: Some(error),
     }));
-}
-
-/// Process `pid`'s arguments, from `/proc`; `None` where it cannot be read.
-fn process_argv(pid: u32) -> Option<Vec<String>> {
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    Some(
-        cmdline
-            .split(|b| *b == 0)
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect(),
-    )
 }
 
 pub(super) fn signal_group(pgid: i32, signo: i32) {
@@ -1125,7 +1109,7 @@ pub(crate) fn report_exit(
     signal: Option<String>,
     error: Option<String>,
 ) {
-    if host.carries_mail() && !host.mail.flush_blocking(super::mail::EXIT_DRAIN) {
+    if !host.mail.flush_blocking(super::mail::EXIT_DRAIN) {
         tracing::warn!(
             generation,
             "agent host: the agent's receipt records were not all sent ahead of its exit"
@@ -1148,7 +1132,7 @@ mod tests {
     #[spec("substrate/mail/016")]
     #[tokio::test(flavor = "multi_thread")]
     async fn mail_016_a_record_published_just_before_exit_goes_ahead_of_the_exit() {
-        use crate::agent_link::frame::{MAIL_LINK_VERSION, Mail};
+        use crate::agent_link::frame::Mail;
         use crate::inbox_receipt::{AttemptCaps, Cap, RecordKey, RecordStage};
         let dir = crate::test_temp::tempdir().expect("a scratch dir");
         let base = dir.path().canonicalize().unwrap();
@@ -1165,8 +1149,6 @@ mod tests {
             claim_file: None,
         };
         let (host, _inbound) = Host::new(options);
-        host.link_version
-            .store(MAIL_LINK_VERSION, std::sync::atomic::Ordering::SeqCst);
         let instance = host
             .mail
             .open(1, "worker".into(), "agent-1".into())

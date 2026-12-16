@@ -847,7 +847,7 @@ mod tests {
                     })
                     .collect(),
             ),
-            ..PlacementView::starting_in_substrate()
+            ..PlacementView::default()
         };
         view.apply(&BroadcastMsg::Placement(
             dot_agent_deck::agent_pty::PlacementNotice {
@@ -882,7 +882,7 @@ mod tests {
 
         let none = tile_of(Some(PlacementView {
             link: LinkView::Connected,
-            ..PlacementView::starting_in_substrate()
+            ..PlacementView::default()
         }));
         assert!(
             none.get("blockedHosts").is_none() && none.get("blockedLine").is_none(),

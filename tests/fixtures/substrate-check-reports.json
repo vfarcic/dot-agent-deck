@@ -73,42 +73,6 @@
       }
     ]
   },
-  "disk-not-applied": {
-    "ok": true,
-    "atespace": "deck-k7m2q4xa",
-    "pieces": [
-      {
-        "id": "settings",
-        "state": "pass",
-        "message": "Every required setting is set. size.disk is not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."
-      },
-      {
-        "id": "control_api",
-        "state": "pass",
-        "message": "The control API at api.ate-system.svc:443 answered over verified TLS, authenticating as system:serviceaccount:deck-k7m2q4xa:dot-agent-deck."
-      },
-      {
-        "id": "atespace",
-        "state": "pass",
-        "message": "Atespace deck-k7m2q4xa exists (0 actors now) and system:serviceaccount:deck-k7m2q4xa:dot-agent-deck can create and manage actors in it (editor)."
-      },
-      {
-        "id": "router_identity",
-        "state": "pass",
-        "message": "The deck has its router certificate."
-      },
-      {
-        "id": "router",
-        "state": "pass",
-        "message": "The router at atenet-router.ate-system.svc:8444 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable."
-      },
-      {
-        "id": "router_scope",
-        "state": "info",
-        "message": "The router identity (spiffe://cluster.local/ns/ate-system/sa/atenet-client) reaches every actor in the cluster, in every atespace, not only this deck's (deck-k7m2q4xa): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it."
-      }
-    ]
-  },
   "credentials-granted": {
     "ok": true,
     "atespace": "deck-k7m2q4xa",

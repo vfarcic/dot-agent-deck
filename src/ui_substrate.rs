@@ -983,7 +983,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
         ]
     } else if !ready {
         // Nothing to edit or test until the daemon has answered with its
-        // settings: an older daemon never will.
+        // settings: a deck outside a cluster never will.
         vec![Button::new(
             "Close",
             "Esc",
@@ -1690,7 +1690,7 @@ mod tests {
     }
 
     /// Greptile's case on PR 2732: at 80x20 a settings file path that takes
-    /// two lines pushes `size.disk`, the last row, below the body. Choosing
+    /// two lines pushes the last row below the body. Choosing
     /// it with Down and pressing Enter shows the row and its editor, after a
     /// report had scrolled the body to its verdict as well.
     #[test]

@@ -123,8 +123,6 @@ pub struct CheckoutPlan {
     /// The commits the remote does not have, as a git bundle in a file that
     /// has no name left, so it goes with this plan whatever happens.
     pub bundle: Option<std::fs::File>,
-    /// The repository's work tree here, where the agent's work comes back.
-    pub repo: PathBuf,
 }
 
 /// A remote's URL as an actor reaches it ([`remote_for_actor`]).
@@ -346,7 +344,6 @@ pub fn plan(dir: &Path, max_bundle: u64, allow: &[String]) -> Result<Seed, Strin
                 subdir,
             },
             bundle: bundle.map(|(file, _)| file),
-            repo,
         })));
     }
     Err(
@@ -855,7 +852,6 @@ mod tests {
         std::fs::write(dir.join("secret.env"), "KEY=1").unwrap();
 
         let mut plan = checkout(&dir, &["github.com"]);
-        assert_eq!(plan.repo, dir);
         assert_eq!(plan.spec.url.as_deref(), Some("https://github.com/o/r.git"));
         assert_eq!(plan.spec.commit, local);
         assert_eq!(plan.spec.branch.as_deref(), Some("main"));
@@ -1025,7 +1021,6 @@ mod tests {
         let plan_of = |d: &Path| checkout(d, &[]);
         let inside = plan_of(&dir.join("pkg/a"));
         assert_eq!(inside.spec.subdir.as_deref(), Some("pkg/a"));
-        assert_eq!(inside.repo, dir);
         assert_eq!(inside.spec.commit, second);
 
         let linked = root.join("linked");

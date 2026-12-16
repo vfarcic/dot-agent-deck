@@ -112,10 +112,6 @@ pub fn allowed_by(list: &[String], name: &str) -> bool {
 }
 
 /// Whether the curated registries are on (`network.defaults`, default on).
-pub fn defaults_on(settings: &SubstrateSettings) -> bool {
-    registries_on(&settings.network)
-}
-
 fn registries_on(network: &NetworkSettings) -> bool {
     !network
         .defaults
@@ -620,8 +616,8 @@ mod tests {
 
         // Defaults off: the registries go, the git host stays.
         let off = settings(&[("network.defaults", "off")]);
-        assert!(!defaults_on(&off));
-        assert!(defaults_on(&SubstrateSettings::default()));
+        assert!(!registries_on(&off.network));
+        assert!(registries_on(&NetworkSettings::default()));
         let list = allow_list(Inputs {
             settings: &off,
             credentials: &[],

@@ -13,7 +13,7 @@ A card holds two kinds of information, labelled apart:
 
 An agent that has reported nothing still has a card, with its checked status, the deck's own actions and "No report from this agent yet." (`dot-agent-deck card publish --clear` returns a card to that).
 
-A card is marked **Needs you** while its agent waits on you to act: it asks a question, says it is waiting or failed, or is blocked; hover the mark to see which. A waiting or failed mark goes once you open the agent (in either client) or it starts working again; the report stays. An unanswered question and a block keep the mark while they last. A **done** report does not raise the mark by itself; a question or a block on the same agent still does. A stopped agent is never marked or counted, even with a question still open; its card reads **stopped**.
+A card is marked **Needs you** while its agent waits on you to act: it asks a question, says it is waiting or failed, or is blocked; hover the mark to see which. A waiting or failed mark goes once you open the agent (in either client) or it starts working again; the report stays. An unanswered question and a block keep the mark while they last. A **done** report does not raise the mark by itself, because the agent has finished rather than waiting on you; a question or a block on the same agent still does. A stopped agent is never marked or counted, even with a question still open, since it can no longer act on your answer; its card reads **stopped**.
 
 ## Switch between the table and the cards
 
@@ -101,7 +101,7 @@ The text is shown exactly as sent. Characters you could not otherwise see are sh
 
 **How a press reaches the agent.** It arrives as your own input, once the agent is idle, as a [Fleet view press](../fleet-view.md#how-a-press-reaches-the-dispatcher) does; on Devin, or an agent the deck cannot identify, it goes to the agent's inbox. **Sent from this card** shows where it is: **Waiting** (with why, and **Cancel**), **Typing into its input box…**, **Delivered**, **Typed, not confirmed — check its pane**, **Not confirmed: it may have reached** the agent (check the pane before pressing again), **Not sent** with why (such as **the text was left in its input box**), or **Cancelled: nothing was sent**; for the inbox, **Queued for the agent**, **Delivered to the agent**, **Not delivered** or **Delivery uncertain**. A press still waiting when the daemon restarts is dropped.
 
-An action goes only to the agent whose card it is on, with exactly the text you saw. If the agent's pane restarted or the daemon restarted since, it is refused. Read an agent-worded action before pressing it: it reaches the agent as your own words.
+An action goes only to the agent whose card it is on, with exactly the text you saw. If the agent's pane restarted or the daemon restarted since, it is refused. Read an agent-worded action before pressing it: it reaches the agent as your own words. The deck refuses a card whose action or answer starts with `/`, `!` or `#`, or that holds invisible or text-reordering characters.
 
 ## Send one action to many agents
 

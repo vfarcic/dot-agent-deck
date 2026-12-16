@@ -44,9 +44,6 @@ use crate::agent_link::transport::{BoxFuture, LinkIo, LinkTransport};
 /// The agent host's HTTP port in the actor: its link and its readiness.
 pub const HOST_PORT: u16 = 80;
 
-/// The uid the agent runs as in the actor (the image's `agent` user).
-pub const AGENT_UID: u32 = 1000;
-
 /// The durable directory every actor keeps: the agent's home, its working
 /// directory and the host's state.
 pub const DECK_DIR: &str = "/deck";
@@ -68,9 +65,6 @@ pub const ACTOR_NAME_FILE: &str = "/run/ate/actor/name";
 
 /// The trust bundles the actor trusts for outbound TLS through the gateway.
 pub const TRUST_BUNDLES: &[&str] = &["egress-mitm.ate.dev", "system-roots.ate.dev"];
-
-/// The name of the actor's egress policy.
-pub const EGRESS_POLICY: &str = super::egress::EGRESS_POLICY;
 
 /// How long the actor has to reach `RUNNING` after it is resumed. Its first
 /// use builds the template's golden snapshot, which took 16–25 s in the
@@ -129,11 +123,6 @@ pub fn owner_prefix(deck_id: &str) -> String {
         .take(12)
         .collect();
     format!("d{deck}-")
-}
-
-/// Whether the deck `deck_id` created the actor `name`.
-pub fn owned_by(name: &str, deck_id: &str) -> bool {
-    name.starts_with(&owner_prefix(deck_id)) && crate::agent_link::claim_in(name).is_some()
 }
 
 /// The actor name for the pane `pane` of the deck `deck_id`, whose host
@@ -287,8 +276,6 @@ pub fn template(
         status: None,
     }
 }
-
-pub use super::egress::credential_uri;
 
 /// What a Substrate start needs from the daemon, read before anything is
 /// created.
@@ -1531,9 +1518,6 @@ mod tests {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         );
         assert_eq!(crate::agent_link::claim_in(&name), Some(claim.as_str()));
-        assert!(owned_by(&name, "abcd2345"));
-        assert!(!owned_by(&name, "zzzz2345"));
-        assert!(!owned_by("dabcd2345-p1-0123", "abcd2345"));
         let long = actor_name("abcd2345", &"x".repeat(200), &claim);
         assert!(long.len() <= 63, "{long}");
         assert_eq!(crate::agent_link::claim_in(&long), Some(claim.as_str()));
@@ -1614,11 +1598,11 @@ mod tests {
     #[test]
     fn the_key_secret_becomes_a_credential_uri() {
         assert_eq!(
-            credential_uri("dad-secrets/anthropic/api-key").as_deref(),
+            crate::substrate::egress::credential_uri("dad-secrets/anthropic/api-key").as_deref(),
             Some("ate-secret://k8s.io/default/dad-secrets/anthropic/api-key")
         );
-        assert_eq!(credential_uri("only/two"), None);
-        assert_eq!(credential_uri("a/b/c?x"), None);
+        assert_eq!(crate::substrate::egress::credential_uri("only/two"), None);
+        assert_eq!(crate::substrate::egress::credential_uri("a/b/c?x"), None);
     }
 
     /// The deck's network for a policy at Substrate's rule limit: no curated

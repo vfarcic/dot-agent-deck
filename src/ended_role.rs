@@ -322,7 +322,7 @@ mod tests {
         let mut lost = role(None);
         lost.placement = placement_at_end(Some(crate::agent_pty::PlacementView {
             link: crate::agent_pty::LinkView::Failed,
-            ..crate::agent_pty::PlacementView::starting_in_substrate()
+            ..crate::agent_pty::PlacementView::default()
         }));
         let wire = serde_json::to_value(&lost).unwrap();
         assert_eq!(wire["placement"]["link"], "failed", "{wire}");

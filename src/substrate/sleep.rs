@@ -75,7 +75,7 @@ pub enum Awake {
     CheckingOut,
     /// A process outside its baseline is alive under the host.
     Processes(Vec<ProcInfo>),
-    /// The daemon cannot tell (no answer, an older host, no agent group).
+    /// The daemon cannot tell (no answer, a host that cannot say, no agent group).
     Unknown(&'static str),
 }
 
@@ -157,6 +157,7 @@ impl DeckWaiter {
     }
 
     /// The pids this waiter vouches for.
+    #[cfg(test)]
     pub fn pids(&self) -> impl Iterator<Item = u32> + '_ {
         self.procs.iter().map(|p| p.pid)
     }
@@ -233,18 +234,6 @@ pub struct Baseline {
     members: HashSet<(u32, u64)>,
 }
 
-impl Baseline {
-    /// How many processes it holds.
-    pub fn len(&self) -> usize {
-        self.members.len()
-    }
-
-    /// Whether it holds none.
-    pub fn is_empty(&self) -> bool {
-        self.members.is_empty()
-    }
-}
-
 /// Every process in `reply` that descends from `host_pid` (not the host),
 /// in the table's order. Review A5-1: one walk down from the host over a
 /// children index, each process visited once, so a deep or cyclic table
@@ -273,7 +262,7 @@ fn descendants(reply: &ProcsReply, host_pid: u32) -> Vec<&ProcInfo> {
 }
 
 /// The baseline a generation's first idle records, or `None` when the
-/// answer cannot give one: an older host (no `host_pid`), no agent running
+/// answer cannot give one: no `host_pid`, no agent running
 /// (no `agent_pgid`), or the agent's group leader missing from the table.
 pub fn baseline(reply: &ProcsReply) -> Option<Baseline> {
     if !well_formed(reply) {
@@ -295,19 +284,11 @@ pub fn baseline(reply: &ProcsReply) -> Option<Baseline> {
 }
 
 /// The live descendants of the host in `reply` that are not in `baseline`:
-/// what keeps the agent awake. A zombie is not live.
-pub fn blocking(baseline: &Baseline, reply: &ProcsReply) -> Vec<ProcInfo> {
-    blocking_except(baseline, reply, &[])
-}
-
-/// [`blocking`], not counting the processes `deck_waiters` vouch for: the
-/// deck's own inbox waiter for the pane and the processes between it and
-/// the agent, which wait for the agent's mail rather than do its work.
-fn blocking_except(
-    baseline: &Baseline,
-    reply: &ProcsReply,
-    deck_waiters: &[DeckWaiter],
-) -> Vec<ProcInfo> {
+/// what keeps the agent awake. A zombie is not live. The processes
+/// `deck_waiters` vouch for do not count: the deck's own inbox waiter for the
+/// pane and the processes between it and the agent, which wait for the
+/// agent's mail rather than do its work.
+fn blocking(baseline: &Baseline, reply: &ProcsReply, deck_waiters: &[DeckWaiter]) -> Vec<ProcInfo> {
     let exempt = vouched_for(reply, deck_waiters);
     descendants(reply, baseline.host_pid)
         .into_iter()
@@ -328,7 +309,7 @@ fn blocking_except(
 /// - the opener is not counted only while the host attests that it runs
 ///   the deck's own binary ([`ProcsReply::deck_pids`]), so one that `exec`s
 ///   something else in place is counted again, and so is every waiter when
-///   the host cannot say (an older host, or no `/proc`);
+///   the host cannot say (no `/proc`);
 /// - an ancestor (a hook's `sh -c` wrapper) is not counted only while every
 ///   live process under it is one of those not counted, so a wrapper that
 ///   also runs other work, or whose waiter has a child of its own, is.
@@ -407,18 +388,14 @@ fn vouched_for(reply: &ProcsReply, deck_waiters: &[DeckWaiter]) -> HashSet<u32> 
     exempt
 }
 
-/// The process check: `reply` (or no answer) against `baseline`.
-pub fn check(baseline: Option<&Baseline>, reply: Option<&ProcsReply>) -> Result<(), Awake> {
-    check_except(baseline, reply, &[])
-}
-
-/// [`check`], not counting the deck's own inbox waiter for the pane
-/// (`deck_waiters`: what the host attested for each admitted waiter's
-/// connection, [`crate::agent_link::remote_pty::RemoteLaunch::deck_waiters`],
-/// as far as this table bears it out). Claude Code runs its waiter as a hook
-/// command after every turn, so without this every idle Claude would hold a
-/// process the baseline does not know.
-pub fn check_except(
+/// The process check: `reply` (or no answer) against `baseline`, not
+/// counting the deck's own inbox waiter for the pane (`deck_waiters`: what the
+/// host attested for each admitted waiter's connection,
+/// [`crate::agent_link::remote_pty::RemoteLaunch::deck_waiters`], as far as
+/// this table bears it out). Claude Code runs its waiter as a hook command
+/// after every turn, so without this every idle Claude would hold a process
+/// the baseline does not know.
+pub fn check(
     baseline: Option<&Baseline>,
     reply: Option<&ProcsReply>,
     deck_waiters: &[DeckWaiter],
@@ -444,7 +421,7 @@ pub fn check_except(
     if reply.agent_pgid.is_none() {
         return Err(Awake::Unknown("no agent is running"));
     }
-    let blocking = blocking_except(baseline, reply, deck_waiters);
+    let blocking = blocking(baseline, reply, deck_waiters);
     if blocking.is_empty() {
         Ok(())
     } else {
@@ -641,13 +618,17 @@ mod tests {
         // turn left a dev server going) is not baselined.
         let first_idle = table(vec![proc(20, 10, 20, 20, "S", "npm")]);
         let base = baseline(&first_idle).expect("a baseline");
-        assert_eq!(base.len(), 2, "the agent and its MCP server: {base:?}");
         assert_eq!(
-            check(Some(&base), Some(&table(vec![]))),
+            base.members.len(),
+            2,
+            "the agent and its MCP server: {base:?}"
+        );
+        assert_eq!(
+            check(Some(&base), Some(&table(vec![])), &[]),
             Ok(()),
             "nothing beyond the agent itself"
         );
-        let Err(Awake::Processes(found)) = check(Some(&base), Some(&first_idle)) else {
+        let Err(Awake::Processes(found)) = check(Some(&base), Some(&first_idle), &[]) else {
             panic!("the setsid'd command blocks");
         };
         assert_eq!(
@@ -659,45 +640,51 @@ mod tests {
         // A new process in the agent's own session after the baseline.
         let later = table(vec![proc(30, 10, 10, 10, "S", "sleep")]);
         assert!(matches!(
-            check(Some(&base), Some(&later)),
+            check(Some(&base), Some(&later), &[]),
             Err(Awake::Processes(_))
         ));
         // An orphan that reparented to the host.
         let orphan = table(vec![proc(40, 1, 40, 40, "S", "server")]);
         assert!(matches!(
-            check(Some(&base), Some(&orphan)),
+            check(Some(&base), Some(&orphan), &[]),
             Err(Awake::Processes(_))
         ));
         // A zombie does not.
         let zombie = table(vec![proc(50, 10, 50, 50, "Z", "done")]);
-        assert_eq!(check(Some(&base), Some(&zombie)), Ok(()));
+        assert_eq!(check(Some(&base), Some(&zombie), &[]), Ok(()));
         // A pid the baseline holds, reused by another process (another start
         // time), is not the baselined one.
         let mut reused = table(vec![]);
         reused.procs[2].start_ticks += 1;
         assert!(matches!(
-            check(Some(&base), Some(&reused)),
+            check(Some(&base), Some(&reused), &[]),
             Err(Awake::Processes(_))
         ));
 
         // Anything unknown keeps it awake.
-        assert!(matches!(check(Some(&base), None), Err(Awake::Unknown(_))));
-        assert!(matches!(check(None, Some(&later)), Err(Awake::Unknown(_))));
+        assert!(matches!(
+            check(Some(&base), None, &[]),
+            Err(Awake::Unknown(_))
+        ));
+        assert!(matches!(
+            check(None, Some(&later), &[]),
+            Err(Awake::Unknown(_))
+        ));
         let mut no_pid = table(vec![]);
         no_pid.host_pid = None;
         assert!(
             baseline(&no_pid).is_none(),
-            "an older host gives no baseline"
+            "a host that gives no pid gives no baseline"
         );
         assert!(matches!(
-            check(Some(&base), Some(&no_pid)),
+            check(Some(&base), Some(&no_pid), &[]),
             Err(Awake::Unknown(_))
         ));
         let mut no_group = table(vec![]);
         no_group.agent_pgid = None;
         assert!(baseline(&no_group).is_none());
         assert!(matches!(
-            check(Some(&base), Some(&no_group)),
+            check(Some(&base), Some(&no_group), &[]),
             Err(Awake::Unknown(_))
         ));
         let mut no_leader = table(vec![]);
@@ -723,14 +710,17 @@ mod tests {
                 .expect("the waiter ends under the agent"),
         ];
         assert!(
-            matches!(check(Some(&base), Some(&idle)), Err(Awake::Processes(_))),
+            matches!(
+                check(Some(&base), Some(&idle), &[]),
+                Err(Awake::Processes(_))
+            ),
             "unnamed, the waiter keeps it awake"
         );
-        assert_eq!(check_except(Some(&base), Some(&idle), &named), Ok(()));
+        assert_eq!(check(Some(&base), Some(&idle), &named), Ok(()));
         // A command beside it, in its own session.
         let command = proc(70, 10, 70, 70, "S", "npm");
         let busy = attested(table(vec![wrapper.clone(), waiter.clone(), command]), &[61]);
-        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&busy), &named) else {
+        let Err(Awake::Processes(found)) = check(Some(&base), Some(&busy), &named) else {
             panic!("the command keeps it awake");
         };
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![70]);
@@ -738,7 +728,7 @@ mod tests {
         // (review A5-2) a wrapper running other work is not passive.
         let sibling = proc(62, 60, 62, 62, "S", "server");
         let shared = attested(table(vec![wrapper, waiter, sibling]), &[61]);
-        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&shared), &named) else {
+        let Err(Awake::Processes(found)) = check(Some(&base), Some(&shared), &named) else {
             panic!("the wrapper's other child keeps it awake");
         };
         assert_eq!(
@@ -747,7 +737,7 @@ mod tests {
         );
         // Naming does not stand in for an answer.
         assert!(matches!(
-            check_except(Some(&base), None, &named),
+            check(Some(&base), None, &named),
             Err(Awake::Unknown(_))
         ));
     }
@@ -758,7 +748,7 @@ mod tests {
     fn sleep_019_a_table_the_deck_does_not_read_keeps_the_agent_awake() {
         let base = baseline(&table(vec![])).expect("a baseline");
         let unknown = |reply: &ProcsReply| {
-            matches!(check(Some(&base), Some(reply)), Err(Awake::Unknown(_)))
+            matches!(check(Some(&base), Some(reply), &[]), Err(Awake::Unknown(_)))
                 && baseline(reply).is_none()
         };
         let long = table(
@@ -800,7 +790,7 @@ mod tests {
             .collect();
         deep.push(proc(9000, 4999, 9000, 9000, "S", "server"));
         let started = std::time::Instant::now();
-        let Err(Awake::Processes(found)) = check(Some(&base), Some(&table(deep))) else {
+        let Err(Awake::Processes(found)) = check(Some(&base), Some(&table(deep)), &[]) else {
             panic!("the deep chain's processes keep it awake");
         };
         assert!(found.iter().any(|p| p.pid == 9000));
@@ -814,7 +804,7 @@ mod tests {
             proc(80, 81, 80, 80, "S", "a"),
             proc(81, 80, 80, 80, "S", "b"),
         ]);
-        assert_eq!(check(Some(&base), Some(&cycle)), Ok(()));
+        assert_eq!(check(Some(&base), Some(&cycle), &[]), Ok(()));
     }
 
     /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter the host vouched for, against process tables that do and do not bear that word out. The waiter is not counted only while the table shows each process it names with the parent it was named with, under the running agent; a chain too long, broken, tied to another process, or contradicted by the table vouches for nothing, and the waiter keeps the agent awake.
@@ -829,7 +819,7 @@ mod tests {
             .expect("a waiter under the agent");
         assert_eq!(good.pids().collect::<Vec<_>>(), vec![61, 60]);
         assert_eq!(
-            check_except(Some(&base), Some(&idle), std::slice::from_ref(&good)),
+            check(Some(&base), Some(&idle), std::slice::from_ref(&good)),
             Ok(())
         );
 
@@ -862,7 +852,7 @@ mod tests {
         // A waiter the table contradicts vouches for nothing.
         let awake = |named: DeckWaiter, reply: &ProcsReply| {
             matches!(
-                check_except(Some(&base), Some(reply), &[named]),
+                check(Some(&base), Some(reply), &[named]),
                 Err(Awake::Processes(_))
             )
         };
@@ -884,7 +874,7 @@ mod tests {
         let mut no_agent = idle.clone();
         no_agent.agent_pgid = Some(-1);
         assert!(matches!(
-            check_except(Some(&base), Some(&no_agent), &[good]),
+            check(Some(&base), Some(&no_agent), &[good]),
             Err(Awake::Processes(_) | Awake::Unknown(_))
         ));
     }
@@ -892,7 +882,7 @@ mod tests {
     /// `named` not counted, or `Ok` when none does.
     fn blocking_pids(reply: &ProcsReply, named: &[DeckWaiter]) -> Result<Vec<u32>, Awake> {
         let base = baseline(&table(vec![])).expect("a baseline");
-        match check_except(Some(&base), Some(reply), named) {
+        match check(Some(&base), Some(reply), named) {
             Ok(()) => Ok(Vec::new()),
             Err(Awake::Processes(found)) => Ok(found.iter().map(|p| p.pid).collect()),
             Err(other) => Err(other),
@@ -912,7 +902,7 @@ mod tests {
         let idle = attested(table(vec![wrapper.clone(), opener.clone()]), &[61]);
         assert_eq!(blocking_pids(&idle, &named), Ok(vec![]));
 
-        // An older host says nothing of when they started: no waiter.
+        // A host that cannot say when they started: no waiter.
         let mut unstamped = chain(&[(61, 60), (60, 10), (10, 1)]);
         unstamped[1].start_ticks = None;
         assert_eq!(
@@ -945,7 +935,7 @@ mod tests {
         assert_eq!(blocking_pids(&later, &named), Ok(vec![60, 61]));
     }
 
-    /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter is still the same process, against what the host says each process runs now. The waiter is not counted only while the host says it runs the deck's own binary; once it has `exec`ed something else in place, or when the host cannot say (an older host, or a platform with no `/proc`), it keeps the agent awake, and so does its wrapper.
+    /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter is still the same process, against what the host says each process runs now. The waiter is not counted only while the host says it runs the deck's own binary; once it has `exec`ed something else in place, or when the host cannot say (a platform with no `/proc`), it keeps the agent awake, and so does its wrapper.
     #[spec("substrate/sleep/026")]
     #[test]
     fn sleep_026_the_opener_counts_as_a_waiter_only_while_it_runs_the_deck() {

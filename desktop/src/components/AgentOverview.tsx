@@ -833,7 +833,7 @@ const BlockedHostsContext = createContext<Pick<VoiceActionContext, "openBlockedH
 /** PRD #2662 M5a — what voice says when no agent on screen has a blocked host, or several do. */
 export const BLOCKED_NONE = "No agent on screen has a blocked host.";
 export const BLOCKED_SEVERAL = "More than one agent has a blocked hosts list to show: say which agent.";
-export const BLOCKED_COVERED = "Close the dialog that is open first.";
+const BLOCKED_COVERED = "Close the dialog that is open first.";
 
 /**
  * PR #1451 round 3, change 3 — the number each row shows while voice is on,
@@ -1499,7 +1499,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         clearError: runtime.clearError,
         listDirectories: runtime.listDirectories,
         newAgentOptions: runtime.newAgentOptions,
-        // PRD #2662 M5b — optional: a runtime without it shows no note under Run in.
+        // PRD #2662 M5b — optional: a runtime without it shows no note under the directory.
         ...(runtime.projectNote ? { projectNote: runtime.projectNote } : {}),
         // PRD #1223 M6 — optional: a runtime without it offers no orchestration chips.
         ...(runtime.newAgentOrchestrations ? { newAgentOrchestrations: runtime.newAgentOrchestrations } : {}),
@@ -3126,8 +3126,7 @@ function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, ag
 /**
  * PRD #2662 — where `entry`'s agent runs, as the deck lists that agent
  * (`Substrate`, `Substrate · reconnecting`, …); `undefined` for a local agent
- * and for a card whose agent the deck no longer lists. The Cards view and the
- * ended pane a card opens both read it, so they mark the same cards.
+ * and for a card whose agent the deck no longer lists.
  */
 export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "placement">[], entry: Pick<AgentCardEntry, "agent_id" | "instance_id">): string | undefined {
   return agents.find((candidate) => cardIsAgent(entry, candidate))?.placement;

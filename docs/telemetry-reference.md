@@ -71,7 +71,7 @@ The run also carries [what it used and how it ended](#what-a-run-used-and-how-it
 | `deck.ci.change` | `deck.ci.from`, `deck.ci.to`, `deck.pr.number` | The pull request's overall checks changed: `pending`, `passing` or `failing`. Sent once per pull request. |
 | `deck.model_usage` | see [What a run used and how it ended](#what-a-run-used-and-how-it-ended) | One per model the run used. |
 
-Every event also carries the run's `deck.agent`, `deck.role` and `deck.orchestration.id`.
+Every event also carries the run's `deck.agent`, `deck.role` and `deck.orchestration.id`. A run keeps its first 1024 events.
 
 **Intervention kinds.** Keystrokes less than about five seconds apart count as one intervention, of the strongest kind in it:
 
@@ -87,7 +87,7 @@ Only the kind is sent. Input the deck sends itself (a task, a message, a schedul
 
 ### Skill names
 
-`deck.skill.name` (such as `pr-create`) is sent only when a skill directory defines `<name>/SKILL.md`: a project's `.claude/skills`, `.agents/skills`, `.opencode/skills` or `.opencode/skill`, or your own `~/.claude/skills`, `~/.agents/skills` or `~/.config/opencode/skills`. Built-in and plugin skills have no name. Codex, Pi and Devin runs have no `deck.skill` events.
+`deck.skill.name` (such as `pr-create`) is sent only when a skill directory defines `<name>/SKILL.md`: a project's `.claude/skills`, `.agents/skills`, `.opencode/skills` or `.opencode/skill`, or your own `~/.claude/skills`, `~/.agents/skills` or `~/.config/opencode/skills`, and only for names of lowercase letters, digits, `-`, `_` and `.`, up to 64 characters. Built-in and plugin skills have no name. Codex, Pi and Devin runs have no `deck.skill` events.
 
 ## What a run used and how it ended
 
@@ -156,9 +156,9 @@ A run with no known usage has one event without a model. When models differ in p
 | Antigravity | `no_channel` | `no_channel` | `no_channel` | `unknown`, `measured` |
 | A command the deck does not recognise as an agent | `no_channel` | `no_channel` | `no_channel` | Its exit status, `measured`: `completed` for 0, `failed` with `error.type` `nonzero_exit` otherwise, `interrupted` when you closed its pane or the daemon stopped, `unknown` for a signal. |
 
-**Devin and Antigravity usage is not reported; a missing value is not zero.**
+**Devin usage is unavailable: its reported token counts have not been verified against a signed-in session; missing values are not zero.** The deck reads none of Antigravity's usage.
 
-An agent's own last turn decides `completed`, `failed` or `interrupted`; a run that ends mid-turn is `interrupted` when you closed it or the daemon stopped, and `unknown` otherwise, such as after a crash. OpenCode and Pi figures arrive only while telemetry is on.
+An agent's own last turn decides `completed`, `failed` or `interrupted`; a record that stops mid-turn gives `interrupted` for a run you closed or the daemon stopped, and `unknown` otherwise, so a crash mid-turn is `unknown`. OpenCode and Pi figures arrive only while telemetry is on. An agent started inside another agent's pane counts toward that pane's run only when it is the same agent.
 
 ## `agent.status`
 
@@ -184,7 +184,7 @@ The span does not say whether the command succeeded; the agent's own telemetry d
 
 The program and word describe the first command that does more than set up the next (`cd repo && cargo test` is `cargo test`), looking past `NAME=value` settings and `env`, `sudo`, `command`, `time` or `nice`. Nothing after the first argument is read; `bash -c 'cargo test'` is `cargo test`.
 
-- **Plain commands only.** A command with shell syntax up to its first argument (quotes, variables, substitutions, redirections, wildcards) or that is shell grammar, such as `if`, `for` or `eval`, has no program; `deck.operation.declined` says why.
+- **Plain commands only.** Up to the first argument, the command must be plain words of letters, digits and `/ . _ + : , @ % -`. Quotes, `$`, `$(…)`, backticks, comments, brackets, redirections, `~` or wildcards there, unknown prefix options, and shell grammar (`if`, `for`, `case`, `local`, `typeset`, `noglob`, `eval`, `exec` and the like) leave the command without a program.
 - **Shape.** Program and word are each sent only when they are lowercase letters, digits, `.`, `_` and `-`, start with a letter or digit, and are at most 32 characters. Paths, URLs, uppercase, `=` and spaces are left out.
 - **No word for these programs:** `echo`, `printf`, `cat`, `grep`, `rg`, `sed`, `awk`, `curl`, `wget`, `redis-cli`, `base64`, `head`, `tail`, `xargs`, `ssh`, `scp`, `sftp` and `rsync`.
 - **No word after an option**, since an option can take the next argument as its value: `sshpass -p <password> ssh host` and `mysql -u admin db` send the program only.
@@ -193,11 +193,11 @@ The same rules apply to every command in `deck.operation.commands` and to the wr
 
 ### Chained commands
 
-For a line joined with `&&`, `||`, `;` or `|`, `deck.operation.commands` lists the commands that shared the span's time, leaving out setup commands such as `cd`: `git commit -m 'Fix it' && git push` sends `git commit,git push`. The list can stop early, for example at a command with no program or after a redirection to a file: `cargo fmt > out.txt && cargo test` sends `cargo fmt`.
+For a line joined with `&&`, `||`, `;` or `|`, `deck.operation.commands` lists the commands that shared the span's time, leaving out setup commands such as `cd`. The list stops at a command that would have no program, and after a command followed by anything other than plain words, one simple quoted string, or a redirection to another output or `/dev/null`. So `git commit -m 'Fix it' && git push` sends `git commit,git push`, and `cargo fmt > out.txt && cargo test` sends `cargo fmt`.
 
 ### Wrapped commands
 
-`deck.operation.wrapped.*` is sent only for these wrappers: `timeout` (`timeout 600 cargo test`), `nohup`, `docker exec` (after its options and container), `kubectl exec` (after `--`), `nix develop` and `nix shell` (after `-c` or `--command`), and `devbox run` (after `--`). Any other wrapper, such as `uv run pytest`, is described as the wrapper alone.
+`deck.operation.wrapped.*` is sent only for these wrappers: `timeout` (`timeout 600 cargo test`), `nohup`, `docker exec` (after its options and container; not with a `NAME=value` option), `kubectl exec` (after `--`), `nix develop` and `nix shell` (after `-c` or `--command`), and `devbox run` (after `--`). Any other wrapper, such as `uv run pytest`, is described as the wrapper alone, and so is one with unknown options, `--help`, or shell syntax before the command.
 
 ### Why a command has no program
 
@@ -216,7 +216,11 @@ For a line joined with `&&`, `||`, `;` or `|`, `deck.operation.commands` lists t
 | `shell_script_syntax` | runs a `-c` script that is not one plain word or simple quoted string: `bash -c "make $TARGET"`. |
 | `program_shape` | names a program that is not a command word: `./Build.sh`. |
 | `argument_syntax` | has shell syntax up to its first non-option argument: `grep "x" file`. |
-| `codex_spacing`, `codex_shell`, `codex_syntax`, `codex_setup`, `codex_prefix` | (Codex) cannot be read from Codex's report of the command: a spacing, shell, syntax, setup or prefix problem. |
+| `codex_spacing` | (Codex) has an empty argument, or one starting or ending with a space. |
+| `codex_shell` | (Codex) runs a shell other than as `<shell> -c <script>`. |
+| `codex_syntax` | (Codex) names its program with shell syntax: `/bin/sh -lc 'cargo test'`. |
+| `codex_setup` | (Codex) only sets up the next, such as `cd`. |
+| `codex_prefix` | (Codex) is a prefix such as `sudo`, or a shell. |
 | `other` | none of the above, such as `bash -c` with no script. |
 
 For the `…_syntax` values, `deck.operation.declined.syntax` names the first character that is not plain: `quote`, `variable`, `substitution`, `heredoc`, `redirection`, `escape`, `group`, `glob`, `tilde`, `comment`, `equals` or `other`.
@@ -254,7 +258,7 @@ Events: `deck.handoff.taken` when the worker took the task, and `deck.handoff.re
 
 One span per report the orchestrator read, from its arrival to the orchestrator's `dot-agent-deck ack`, so its duration is how long the report waited. A child of the report's `agent.handoff`, with the same `deck.handoff.id`, `deck.run.id`, `deck.pane.id`, `deck.role` and `deck.orchestration.id`.
 
-Fetching without acknowledging is not a read, so a `reported` hand-off with no read is usually a report nobody read.
+Fetching without acknowledging is not a read. The deck forgets a report when the orchestrator's run ends, after a day, or past 256 waiting, so a `reported` hand-off with no read is usually a report nobody read.
 
 ## `daemon.health`
 
@@ -274,7 +278,7 @@ To change the interval, set `DOT_AGENT_DECK_TELEMETRY_HEALTH_INTERVAL_MS` in the
 
 ## The daemon's warnings and errors
 
-The daemon sends each warning and error it logs as an OTLP log record to `<OTEL_EXPORTER_OTLP_ENDPOINT>/v1/logs`, with the spans' resource attributes.
+The daemon sends each warning and error it logs as an OTLP log record to `<OTEL_EXPORTER_OTLP_ENDPOINT>/v1/logs`, every two seconds or so, with the spans' resource attributes.
 
 **To stop these log records alone while traces keep flowing, set `OTEL_LOGS_EXPORTER=none` in the daemon's environment.** `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL`, `OTEL_EXPORTER_OTLP_LOGS_HEADERS` and `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` override the general ones for them; `grpc` is not supported.
 
