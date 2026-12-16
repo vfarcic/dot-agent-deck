@@ -322,7 +322,12 @@ fn remember_number_within(
     let mut file =
         read_instance_numbers_within(state_dir, budget.bytes).map_err(std::io::Error::other)?;
     file.v = INSTANCE_NUMBERS_VERSION;
-    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+    // Later than every number written before, two in one millisecond included,
+    // so the oldest is always one orchestration.
+    let latest = file.orchestrations.values().map(|r| r.touched_ms).max();
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis())
+        .unwrap_or(0)
+        .max(latest.map_or(0, |latest| latest.saturating_add(1)));
     let remembered = file
         .orchestrations
         .entry(orchestration_id.to_string())
