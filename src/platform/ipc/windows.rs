@@ -870,9 +870,13 @@ mod tests {
             .create(pipe)
     }
 
-    /// Create `pipe` as the calling thread's account, open to everyone.
-    fn create_open_to_everyone(pipe: &Path) -> io::Result<NamedPipeServer> {
-        let descriptor = crate::platform::fsperm::security_descriptor_from_sddl("D:(A;;GA;;;WD)")?;
+    /// Create `pipe` open to everyone, owned by `owner`, which must be the
+    /// calling thread's account. Named, as the deck names it: an elevated
+    /// administrator's pipe otherwise belongs to the Administrators group.
+    fn create_open_to_everyone(pipe: &Path, owner: &str) -> io::Result<NamedPipeServer> {
+        let descriptor = crate::platform::fsperm::security_descriptor_from_sddl(&format!(
+            "O:{owner}D:(A;;GA;;;WD)"
+        ))?;
         let mut attrs = descriptor.security_attributes();
         // SAFETY: as in `create_secured_instance`: `attrs` points at
         // `descriptor`, which outlives the call, and neither is retained.
@@ -943,13 +947,13 @@ mod tests {
         // The second account can open a pipe that lets it, with the same calls.
         let control = unique_pipe();
         for access in ACCESS_RIGHTS.iter().take(3) {
-            let server = create_open_to_everyone(&control).expect("a pipe open to everyone");
+            let server = create_open_to_everyone(&control, &ours).expect("a pipe open to everyone");
             other
                 .run(|| open_raw(&control, access.1))
                 .unwrap_or_else(|err| panic!("the control, {}: {err}", access.0));
             drop(server);
         }
-        let server = create_open_to_everyone(&control).expect("a pipe open to everyone");
+        let server = create_open_to_everyone(&control, &ours).expect("a pipe open to everyone");
         other
             .run(|| IpcClient::connect(&control).map(drop))
             .expect("the control, with the deck's client");
@@ -1067,7 +1071,7 @@ mod tests {
             let server = other
                 .run(|| {
                     let _runtime = handle.enter();
-                    create_open_to_everyone(&pipe)
+                    create_open_to_everyone(&pipe, &theirs)
                 })
                 .expect("the second account creates the pipe first");
             (pipe, server)
