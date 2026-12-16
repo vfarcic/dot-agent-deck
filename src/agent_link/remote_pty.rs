@@ -168,15 +168,6 @@ pub const IN_WINDOW: u64 = 128 << 10;
 /// The most of one write sent as one `IN` frame.
 pub const IN_CHUNK: usize = 16 << 10;
 
-/// How long a session's thread waits for the cleanups its run left in the
-/// background before dropping its runtime: each is bounded by its own
-/// limit, and this bounds them all. The longest is the Substrate identity
-/// request's, whose create was never confirmed: looked for until
-/// [`crate::substrate::cluster::RECONCILE_LIMIT`] past its create, then
-/// deleted within [`crate::substrate::cluster::DELETE_TIMEOUT`]. The actor's
-/// own delete does not wait for this.
-const CLEANUP_SETTLE_LIMIT: Duration = Duration::from_secs(100);
-
 /// How often a writer waiting for room looks again at whether its
 /// generation or the session ended.
 const IN_WAIT_TICK: Duration = Duration::from_millis(250);
@@ -1297,39 +1288,10 @@ impl LinkSession {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take();
-                // The launch's cleanup (for Substrate, deleting the actor)
-                // starts at once, on a thread of its own (it runs its own
-                // runtime), while this one settles the cleanups the run left
-                // in the background (deleting an identity request it gave up
-                // waiting on): dropping the runtime would abort them, and a
-                // slow one must not hold up the actor's delete, which a
-                // daemon stop gives only a few seconds. This runtime is
-                // driven until the cleanup is done too: the cleanup may reuse
-                // a connection the run opened, whose tasks run here.
-                let cleanup = Mutex::new(cleanup);
-                let run_cleanup = || {
-                    if let Some(run) = cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        run();
-                    }
-                };
-                std::thread::scope(|scope| {
-                    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-                    let spawned = std::thread::Builder::new()
-                        .name("agent-link-cleanup".into())
-                        .spawn_scoped(scope, move || {
-                            run_cleanup();
-                            let _ = done_tx.send(());
-                        });
-                    if let Err(e) = &spawned {
-                        tracing::warn!(error = %e, "agent link: no thread for the cleanup");
-                    }
-                    // A thread that was not spawned dropped `done_tx`, which
-                    // ends this wait at once.
-                    runtime.block_on(async {
-                        let ((), _done) =
-                            tokio::join!(super::settle_cleanups(CLEANUP_SETTLE_LIMIT), done_rx);
-                    });
-                });
+                // For Substrate, deleting the actor: it runs its own runtime.
+                if let Some(cleanup) = cleanup {
+                    cleanup();
+                }
                 // Whatever else the run left (a pending relay), the session
                 // is over. Let go of without waiting for its blocking pool
                 // (Qodo 4885862221's pattern): a Substrate token read on a
@@ -1338,9 +1300,6 @@ impl LinkSession {
                 // for it, holding the session's end from the daemon's
                 // shutdown wait for as long as the mount stalls.
                 runtime.shutdown_background();
-                // Run here if no thread could be given to it, as before the
-                // runtime it no longer has.
-                run_cleanup();
                 cleanup_finished();
             });
         if let Err(e) = spawned {

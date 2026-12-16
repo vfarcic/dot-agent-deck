@@ -365,12 +365,11 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         // are the settings screen's (desktop Settings → Substrate, the TUI's
         // `,`) and the person's `dot-agent-deck substrate` command. Setting
         // one and testing the connection change or exercise the deck's
-        // cluster access (the check runs the kubeconfig's exec credential
-        // plugin), so they are the person's. Reading them is refused too: no
-        // released workflow has an agent read them (design section 6), and
-        // they are a client screen's read like `HostMetrics` or
+        // access to its cluster, so they are the person's. Reading them is
+        // refused too: no released workflow has an agent read them, and they
+        // are a client screen's read like `HostMetrics` or
         // `ProjectTrustState`, not one of the agent set's verbs; the settings
-        // hold paths and addresses, not secrets, so this is the model's
+        // hold addresses and names, not secrets, so this is the model's
         // default, not a secrecy claim. These three arms are the one check:
         // their handlers do not judge the caller again.
         // PRD #2662 M5a: allowing a host widens what agents may reach; a

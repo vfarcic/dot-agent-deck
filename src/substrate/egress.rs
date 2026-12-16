@@ -690,7 +690,7 @@ mod tests {
         let shown = super::super::cli::render_settings(&super::super::settings::view(
             &s,
             file,
-            "deck",
+            &super::super::cluster_deck::fixture::install(),
             Vec::new(),
         ));
         assert!(
@@ -702,7 +702,7 @@ mod tests {
         let shown_off = super::super::cli::render_settings(&super::super::settings::view(
             &off,
             file,
-            "deck",
+            &super::super::cluster_deck::fixture::install(),
             Vec::new(),
         ));
         assert!(

@@ -1239,15 +1239,13 @@ enum SubstrateAction {
         #[arg(long)]
         json: bool,
     },
-    /// Set one setting; an empty value clears it. Keys: control_api, router,
-    /// kubeconfig, context, token_file, atespace, image,
+    /// Set one setting; an empty value clears it. Keys: image,
     /// anthropic_key_secret, claude_sign_in (api_key or subscription),
     /// claude_token_secret, openai_key_secret, git_token_secret, git_hosts,
     /// network.allow, network.defaults (on or off), size.cpu, size.memory,
     /// size.disk, checkout.max_bundle (256Mi), checkout.import_memory (2Gi, or 0
     /// for no limit), sleep_after (90s, 5m, 1h or off).
-    /// Paths are on the daemon's machine; no key holds a secret (the
-    /// *_secret keys name a Kubernetes Secret).
+    /// No key holds a secret (the *_secret keys name a Kubernetes Secret).
     Set {
         /// The setting to change.
         key: String,
@@ -1271,12 +1269,10 @@ enum SubstrateAction {
         #[arg(long)]
         deck: bool,
     },
-    /// Check the connection from the daemon's machine: settings, kubeconfig,
-    /// cluster, control API, atespace, router identity and router, each with
-    /// what to do when it fails. It changes no setting and starts no actor;
-    /// in the cluster it has a control API token minted (unless token_file
-    /// is set) and creates a certificate request for the router identity,
-    /// which it deletes again. Refused from an agent's pane.
+    /// Check the deck's connection to Substrate: settings, control API,
+    /// atespace, credentials, router identity and router, each with what to
+    /// do when it fails. It changes nothing and starts no actor. Refused
+    /// from an agent's pane.
     Test {
         /// Print the report as JSON.
         #[arg(long)]

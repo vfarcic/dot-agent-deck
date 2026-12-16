@@ -4149,7 +4149,7 @@ impl DaemonClient {
             project: true,
         };
         match self
-            .substrate_request_gated(
+            .substrate_request(
                 &req,
                 "list-directories",
                 crate::daemon_protocol::CAP_SUBSTRATE_WORK,
@@ -5672,23 +5672,11 @@ impl DaemonClient {
     }
 
     /// PRD #2662: send one Substrate request on a connection whose `Hello`
-    /// advertised [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`],
-    /// answering [`GatedQuery::Unsupported`] without sending anything when
-    /// the daemon does not. Every failure after the request's first byte is
-    /// [`ClientError::Unanswered`]: a set may have been written whatever
-    /// became of the reply.
+    /// advertised `capability`, answering [`GatedQuery::Unsupported`] without
+    /// sending anything when the daemon does not. Every failure after the
+    /// request's first byte is [`ClientError::Unanswered`]: a set may have
+    /// been written whatever became of the reply.
     async fn substrate_request(
-        &self,
-        req: &AttachRequest,
-        what: &str,
-    ) -> Result<GatedQuery<AttachResponse>, ClientError> {
-        self.substrate_request_gated(req, what, crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
-            .await
-    }
-
-    /// [`Self::substrate_request`], withheld unless the daemon advertises
-    /// `capability`.
-    async fn substrate_request_gated(
         &self,
         req: &AttachRequest,
         what: &str,
@@ -5709,12 +5697,16 @@ impl DaemonClient {
     }
 
     /// PRD #2662: the daemon's Substrate settings. **Withheld unless the
-    /// daemon advertises [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    /// daemon advertises [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
     pub async fn substrate_settings(
         &self,
     ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
         match self
-            .substrate_request(&AttachRequest::GetSubstrateSettings, "substrate-settings")
+            .substrate_request(
+                &AttachRequest::GetSubstrateSettings,
+                "substrate-settings",
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
+            )
             .await?
         {
             GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
@@ -5731,7 +5723,7 @@ impl DaemonClient {
     /// (`value` empty clears it), answering the settings after the write. A
     /// refused value is [`ClientError::Server`] with the daemon's reason,
     /// nothing written. **Withheld unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
     ///
     /// This is [`Self::substrate_set_unsendable`],
     /// [`Self::substrate_set_connection`] and
@@ -5765,14 +5757,14 @@ impl DaemonClient {
 
     /// PRD #2662 (PR #2732 review): [`Self::set_substrate_setting`]'s first
     /// step — a connection whose `Hello` advertised
-    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`], with nothing of
+    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`], with nothing of
     /// the change written yet, or `None` when the daemon does not advertise
     /// it. A failure or a timeout here is a change that was never sent.
     pub async fn substrate_set_connection(
         &self,
     ) -> Result<Option<SubstrateSetConnection>, ClientError> {
         Ok(self
-            .follow_on_connection(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
+            .follow_on_connection(crate::daemon_protocol::CAP_CLUSTER_DECK)
             .await?
             .map(|(rd, wr, _)| SubstrateSetConnection { rd, wr }))
     }
@@ -5780,7 +5772,7 @@ impl DaemonClient {
     /// PRD #2662 M5a: allow `host` through agent `id`'s network (`scope`
     /// agent) or every agent's on the deck (`scope` deck). Answers the
     /// settings after a deck-wide allow. **Withheld unless the daemon
-    /// advertises [`crate::daemon_protocol::CAP_SUBSTRATE_NETWORK`].**
+    /// advertises [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
     pub async fn allow_substrate_host(
         &self,
         id: Option<&str>,
@@ -5794,10 +5786,10 @@ impl DaemonClient {
             scope,
         };
         match self
-            .substrate_request_gated(
+            .substrate_request(
                 &req,
                 "allow-substrate-host",
-                crate::daemon_protocol::CAP_SUBSTRATE_NETWORK,
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
             )
             .await?
         {
@@ -5819,7 +5811,7 @@ impl DaemonClient {
             fetch,
         };
         match self
-            .substrate_request_gated(
+            .substrate_request(
                 &req,
                 "fetch-agent-work",
                 crate::daemon_protocol::CAP_SUBSTRATE_WORK,
@@ -5850,7 +5842,7 @@ impl DaemonClient {
             discard_work: true,
         };
         match self
-            .substrate_request_gated(
+            .substrate_request(
                 &req,
                 "stop-agent",
                 crate::daemon_protocol::CAP_SUBSTRATE_WORK,
@@ -5867,7 +5859,7 @@ impl DaemonClient {
 
     /// PRD #2662: run the Substrate connection check on the daemon's
     /// machine. **Withheld unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
+    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
     pub async fn test_substrate_connection(
         &self,
     ) -> Result<GatedQuery<crate::substrate::check::SubstrateTestReport>, ClientError> {
@@ -5875,6 +5867,7 @@ impl DaemonClient {
             .substrate_request(
                 &AttachRequest::TestSubstrateConnection,
                 "test-substrate-connection",
+                crate::daemon_protocol::CAP_CLUSTER_DECK,
             )
             .await?
         {

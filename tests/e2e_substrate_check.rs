@@ -1,18 +1,20 @@
 #![cfg(feature = "e2e")]
 #![cfg(unix)]
 
-//! PRD #2662: `dot-agent-deck substrate show | set | test` against a real,
-//! isolated daemon and the developer KinD cluster that
-//! `scripts/substrate-kind.sh up` creates (docs/develop/substrate-kind.md).
+//! PRD #2662: `dot-agent-deck substrate show | set | test` against the real,
+//! isolated daemon of a deck in a cluster: one whose cluster does not answer,
+//! and the developer KinD cluster that `scripts/substrate-kind.sh up` creates
+//! (docs/develop/substrate-kind.md).
 //!
 //! Without that cluster — `DAD_SUBSTRATE_KIND_KUBECONFIG` unset, as in CI —
-//! the test prints `SKIP:` and returns, so lane 1 stays green without KinD;
+//! its test prints `SKIP:` and returns, so lane 1 stays green without KinD;
 //! with `DOT_AGENT_DECK_REQUIRE_REAL_E2E` set, it fails instead.
-//! No agent and no agent credential is involved: the kubeconfig is the local
-//! development cluster's own.
+//! No agent and no agent credential is involved.
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "../src/substrate/cluster_deck_files.rs"]
+mod cluster_deck_files;
 #[path = "support/substrate_kind.rs"]
 #[allow(dead_code)]
 mod substrate_kind;
@@ -32,11 +34,19 @@ fn skip_kind(why: &str) {
     eprintln!("SKIP: [e2e] {why}");
 }
 
-/// Scenario: Start an isolated daemon without a cluster and set an image pinned by digest through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings, a missing kubeconfig path with a remedy, skipped dependent checks and router-scope information.
+/// An install file whose addresses nothing listens on.
+const NOTHING_LISTENS: &str = "control_api = \"127.0.0.1:9\"\nrouter = \"127.0.0.1:9\"\natespace = \"deck-1\"\nkubernetes_api = \"https://127.0.0.1:9\"\n";
+
+/// Scenario: Start the daemon of a deck whose cluster does not answer and set an image pinned by digest through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, clear the image, and test the connection to see the missing image, the control API and the router that do not answer with a remedy each, the skipped atespace check and router-scope information.
 #[spec("substrate/cli/001")]
 #[test]
 fn cli_001_substrate_settings_round_trip_without_a_cluster() {
-    let daemon = common::spawn_daemon_serve(None, "0");
+    let mounts = common::harness_tempdir().expect("the deck's mounts");
+    cluster_deck_files::write(mounts.path(), NOTHING_LISTENS);
+    let daemon = common::spawn_cluster_daemon_serve(&[(
+        dot_agent_deck::substrate::cluster_deck::CLUSTER_DIR_ENV,
+        mounts.path().to_str().expect("a UTF-8 temp path"),
+    )]);
     let cli = |args: &[&str]| daemon.run_deck_cli(&daemon.home, args);
     let pinned_image = concat!(
         "registry.example.test/agent:cli@sha256:",
@@ -83,65 +93,35 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     );
     assert_eq!(std::fs::read_to_string(file).unwrap(), before);
 
+    let cleared = cli(&["substrate", "set", "image", ""]);
+    assert!(cleared.status.success(), "{}", text(&cleared));
     let tested = cli(&["substrate", "test", "--json"]);
     assert_eq!(tested.status.code(), Some(1), "{}", text(&tested));
     let report: serde_json::Value = serde_json::from_slice(&tested.stdout).expect("test JSON");
     assert_eq!(report["ok"], false, "{report:#}");
     let pieces = report["pieces"].as_array().unwrap();
-    let settings = pieces
-        .iter()
-        .find(|piece| piece["id"] == "settings")
-        .unwrap();
-    assert_eq!(settings["state"], "fail", "{report:#}");
-    assert_eq!(
-        settings["missing"],
-        serde_json::json!(["control_api", "router"])
-    );
-    let kubeconfig = pieces
-        .iter()
-        .find(|piece| piece["id"] == "kubeconfig")
-        .unwrap();
-    let missing_path = daemon.home.join(".kube/config");
-    assert_eq!(kubeconfig["state"], "fail", "{report:#}");
-    assert!(
-        kubeconfig["message"]
-            .as_str()
-            .unwrap()
-            .contains(missing_path.to_str().unwrap()),
-        "{report:#}"
-    );
-    assert!(
-        kubeconfig["remedy"]
-            .as_str()
-            .unwrap()
-            .contains("dot-agent-deck substrate set kubeconfig"),
-        "{report:#}"
-    );
-    let scope = pieces
-        .iter()
-        .find(|piece| piece["id"] == "router_scope")
-        .unwrap();
-    assert_eq!(scope["state"], "info", "{report:#}");
-    for id in [
-        "cluster",
-        "control_api",
-        "atespace",
-        "router_identity",
-        "router",
-    ] {
-        let piece = pieces.iter().find(|piece| piece["id"] == id).unwrap();
-        assert_eq!(piece["state"], "skipped", "{report:#}");
+    let piece = |id: &str| pieces.iter().find(|piece| piece["id"] == id).unwrap();
+    assert_eq!(piece("settings")["state"], "fail", "{report:#}");
+    assert_eq!(piece("settings")["missing"], serde_json::json!(["image"]));
+    for id in ["control_api", "router"] {
+        assert_eq!(piece(id)["state"], "fail", "{report:#}");
+        let message = piece(id)["message"].as_str().unwrap();
+        assert!(message.contains("127.0.0.1:9"), "{report:#}");
+        assert!(piece(id)["remedy"].is_string(), "{report:#}");
     }
+    assert_eq!(piece("atespace")["state"], "skipped", "{report:#}");
+    assert_eq!(piece("router_identity")["state"], "pass", "{report:#}");
+    assert_eq!(piece("router_scope")["state"], "info", "{report:#}");
     let human = cli(&["substrate", "test"]);
     let output = String::from_utf8_lossy(&human.stdout);
     assert_eq!(human.status.code(), Some(1));
     for expected in [
-        "[FAIL] Settings: Not set: control_api, router.",
+        "[FAIL] Settings: Not set: image.",
         "Set each one with",
-        "[FAIL] Kubeconfig: there is no kubeconfig at",
-        missing_path.to_str().unwrap(),
-        "dot-agent-deck substrate set kubeconfig",
-        "[skip] Cluster:",
+        "[FAIL] Control API: The control API at 127.0.0.1:9 did not answer",
+        "[skip] Atespace:",
+        "[ok  ] Router identity:",
+        "[FAIL] Router:",
         "[note] Router identity's reach:",
         "The deck cannot use Substrate yet:",
     ] {
@@ -302,7 +282,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
 
     // The router's pass depends on the identity: the same probe with no
     // client certificate is refused, and reads as a refused identity.
-    use dot_agent_deck::substrate::{cluster as ate, cluster_deck::ClusterDeck, router};
+    use dot_agent_deck::substrate::{cluster_deck::ClusterDeck, router};
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let anonymous = runtime.block_on(async {
         let ca = ClusterDeck::load(cluster.deck_dir())
@@ -312,7 +292,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
             router::tls_config(&ca, None).expect("a TLS config without a client certificate");
         router::probe(
             &cluster.router,
-            &ate::router_server_name(),
+            &router::router_server_name(),
             config,
             &cluster.atespace,
         )
@@ -324,13 +304,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
     );
 }
 
-/// Scenario: serve the attach protocol with a settings file whose kubeconfig
-/// runs an exec credential plugin that leaves a marker file, then ask for the
-/// connection check, a settings change and a settings read as a process the
-/// daemon cannot place (as an agent's pane that hid itself would be): all
-/// three are refused with PRD #1886's client-only refusal, the plugin never
-/// runs and the file is unchanged. The same check asked as a person runs, and
-/// the plugin's marker appears.
+/// Scenario: serve the attach protocol of a deck in a cluster whose control API is a listener of this test, then ask for the connection check, a settings change and a settings read as a process the daemon cannot place (as an agent's pane that hid itself would be): all three are refused with PRD #1886's client-only refusal, nothing reaches the control API and the settings file is unchanged. The same check asked as a person runs, and reaches it.
 #[spec("substrate/check/004")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
@@ -340,9 +314,10 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
     };
     use dot_agent_deck::platform::ipc::{IpcListener, IpcStream};
     use dot_agent_deck::request_origin::{Lookups, test_lookups};
+    use dot_agent_deck::substrate::cluster_deck::{ClusterDeck, DeckKind};
     use serde_json::{Value, json};
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn ask(endpoint: &Path, body: Value) -> Value {
         let mut stream = IpcStream::connect(endpoint).await.unwrap();
@@ -361,26 +336,28 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
 
     common::init_test_env();
     let dir = test_temp::tempdir().unwrap();
-    let marker = dir.path().join("plugin-ran");
-    let plugin = dir.path().join("plugin");
-    std::fs::write(
-        &plugin,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let kubeconfig = dir.path().join("kubeconfig");
-    std::fs::write(
-        &kubeconfig,
-        format!(
-            "apiVersion: v1\nkind: Config\ncurrent-context: c\ncontexts:\n- name: c\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster: {{server: \"https://127.0.0.1:9\"}}\nusers:\n- name: u\n  user:\n    exec: {{apiVersion: client.authentication.k8s.io/v1, command: {}}}\n",
-            plugin.display()
+    // Stands in for Substrate and counts who dials it, hanging up on each.
+    let substrate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = substrate.local_addr().unwrap();
+    let dialled = Arc::new(AtomicUsize::new(0));
+    let counted = dialled.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = substrate.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    let mounts = dir.path().join("mounts");
+    cluster_deck_files::write(
+        &mounts,
+        &format!(
+            "control_api = \"{address}\"\nrouter = \"{address}\"\natespace = \"deck-1\"\nkubernetes_api = \"https://{address}\"\n"
         ),
-    )
-    .unwrap();
+    );
+    let deck = Arc::new(ClusterDeck::load(&mounts).unwrap());
     let settings = dir.path().join("substrate.toml");
-    let stored = format!("kubeconfig = \"{}\"\n", kubeconfig.display());
-    std::fs::write(&settings, &stored).unwrap();
+    let stored = "sleep_after = \"5m\"\n";
+    std::fs::write(&settings, stored).unwrap();
     // SAFETY: nextest runs each test in its own process, and this is set
     // before the server or any thread that reads it starts.
     unsafe {
@@ -390,7 +367,7 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
     for person in [false, true] {
         let endpoint = dir.path().join(format!("attach-{person}.sock"));
         let listener = IpcListener::bind(&endpoint).unwrap();
-        let registry = Arc::new(AgentPtyRegistry::new());
+        let registry = Arc::new(AgentPtyRegistry::for_deck(DeckKind::Cluster(deck.clone())));
         let lookups = if person {
             Lookups {
                 session_of: |_| Some(1),
@@ -415,19 +392,19 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             let pieces = tested["substrate_test"]["pieces"]
                 .as_array()
                 .expect("a report");
-            let cluster = pieces.iter().find(|p| p["id"] == "cluster").unwrap();
-            assert_eq!(cluster["state"], "fail", "{tested}");
-            assert!(marker.exists(), "a person's check ran the plugin: {tested}");
+            let control = pieces.iter().find(|p| p["id"] == "control_api").unwrap();
+            assert_eq!(control["state"], "fail", "{tested}");
+            assert!(dialled.load(Ordering::SeqCst) > 0, "{tested}");
         } else {
             assert_eq!(tested["ok"], false, "{tested}");
             assert_eq!(tested["error"], CLIENT_ONLY_REFUSED_FROM_AGENT);
             assert!(tested.get("substrate_test").is_none(), "{tested}");
             let set = ask(
                 &endpoint,
-                // A value the handler would store (a valid router
-                // address), so the unchanged file below proves the gate
-                // held rather than the value's validation.
-                json!({"op": "set-substrate-setting", "key": "router", "value": "10.0.0.99:30844"}),
+                // A value the handler would store, so the unchanged file
+                // below proves the gate held rather than the value's
+                // validation.
+                json!({"op": "set-substrate-setting", "key": "sleep_after", "value": "off"}),
             )
             .await;
             assert_eq!(set["ok"], false, "{set}");
@@ -436,7 +413,11 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             assert_eq!(read["ok"], false, "{read}");
             assert_eq!(read["error"], CLIENT_ONLY_REFUSED_FROM_AGENT, "{read}");
             assert!(read.get("substrate_settings").is_none(), "{read}");
-            assert!(!marker.exists(), "an agent's request ran the exec plugin");
+            assert_eq!(
+                dialled.load(Ordering::SeqCst),
+                0,
+                "an agent's request reached Substrate"
+            );
             assert_eq!(std::fs::read_to_string(&settings).unwrap(), stored);
         }
         server.abort();

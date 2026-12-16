@@ -5,16 +5,14 @@ expression: checked
                                                                                                                         
                                                                                                                         
                                                                                                                         
+                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
     │   Setting                 Value                                                             Source           │    
-    │ › control_api             —                                                                 unset, required  │    
-    │   router                  —                                                                 unset, required  │    
-    │   kubeconfig              decided when connecting                                           default          │    
-    │   context                 decided when connecting                                           default          │    
-    │   token_file              decided when connecting                                           default          │    
-    │   atespace                dot-agent-deck-snapshot                                           default          │    
+    │ › control_api             api.ate-system.svc:443                                            installed        │    
+    │   router                  atenet-router.ate-system.svc:8444                                 installed        │    
+    │   atespace                deck-1                                                            installed        │    
     │   image                   registry.example.test/agent:1@sha256:0123456789abcdef0123456789…  set              │    
     │   anthropic_key_secret    —                                                                 unset            │    
     │   claude_sign_in          api_key                                                           default          │    
@@ -35,9 +33,9 @@ expression: checked
     │                                                                                                              │    
     │  Connection check                                                                                            │    
     │  [ok  ] Settings: Every required setting is set.                                                             │    
-    │  [FAIL] Cluster: The cluster refused this identity.                                                          │    
-    │         → Choose a kubeconfig that can reach the cluster.                                                    │    
-    │  [skip] Router: The cluster check failed.                                                                    │    
+    │  [FAIL] Control API: The control API did not answer.                                                         │    
+    │         → Check that Substrate's control API is running.                                                     │    
+    │  [skip] Router: The control API check failed.                                                                │    
     │  [note] Router identity's reach: The router identity reaches every actor in the cluster.                     │    
     │  The deck cannot use Substrate yet: fix what failed above, then test again.                                  │    
     │                                                                                                              │    

@@ -1,5 +1,7 @@
 /**
- * PRD #2662 — the Substrate section: connecting a deck to Agent Substrate.
+ * PRD #2662 — the Substrate section: the settings of a deck in a cluster,
+ * whose agents run in Agent Substrate. Settings shows it only when the app shows
+ * such a deck.
  *
  * The settings belong to the deck's daemon and live in its `substrate.toml`,
  * on the deck's own machine, so this panel reads and writes them through that
@@ -20,10 +22,10 @@
  *
  * What it shows is what the TUI's Substrate connection form shows, in the same
  * words: each setting with its value and where the value comes from (`set`,
- * `default`, `unset`, and `required` for a required one that is missing), the
+ * `default`, `unset`, `installed`, and `required` for a required one that is missing), the
  * daemon's own refusal when a value is refused, the connection check's lines
- * with the CLI's marks, labels and remedies, and the daemon's sentence when the
- * deck's daemon is too old for Substrate.
+ * with the CLI's marks, labels and remedies. What the installation fixed is
+ * shown without an Edit button.
  *
  * Its controls: Edit (`VOICE_ACTIONS.editSubstrateSetting`, off voice with its
  * reason) and Test connection (`VOICE_ACTIONS.testSubstrateConnection`, the
@@ -55,12 +57,6 @@ const reasonOf = (error: unknown) => (error instanceof Error ? error.message : S
 function sourceWords(entry: SubstrateEntry): string {
   if (entry.source === "unset" && entry.required) return "unset, required";
   return entry.source;
-}
-
-/** The value column for an entry not being edited. */
-function shownValue(entry: SubstrateEntry): string {
-  if (entry.value !== undefined) return entry.value;
-  return entry.source === "default" ? "decided when connecting" : "—";
 }
 
 export function SubstratePanel(_props: SettingsPanelProps) {
@@ -247,7 +243,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
 
   return (
     <div className="settings-body substrate-panel">
-      <p className="settings-hint">Connect a deck to Agent Substrate, a Kubernetes cluster that runs agents. These settings belong to the deck's daemon and are kept on the deck's machine.</p>
+      <p className="settings-hint">A deck in a cluster runs its agents in Agent Substrate. These settings belong to that deck and are kept on it.</p>
       {decks.length > 1 ? (
         <div className="settings-row">
           <label htmlFor="substrate-deck">Deck</label>
@@ -268,7 +264,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
 
       {loaded.state === "loading" && deck && <p className="settings-hint" role="status">Reading the deck's Substrate settings…</p>}
       {loaded.state === "unsupported" && (
-        <p className="settings-error" role="alert" data-testid="substrate-older-daemon">
+        <p className="settings-error" role="alert" data-testid="substrate-unsupported">
           <AlertTriangle size={13} />
           <span>{loaded.message}</span>
         </p>
@@ -345,7 +341,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                           <p className="substrate-description" data-testid="substrate-description">{entry.description}</p>
                         </form>
                       ) : (
-                        <span className={entry.source === "set" ? "substrate-value" : "substrate-value is-muted"}>{shownValue(entry)}</span>
+                        <span className={entry.source === "set" ? "substrate-value" : "substrate-value is-muted"}>{entry.value ?? "—"}</span>
                       )}
                       {editing?.refusal && (
                         <p className="settings-error substrate-refusal" role="alert">
@@ -357,16 +353,18 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                     {!editing && <td>{source}</td>}
                     {!editing && (
                       <td>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={`Edit ${entry.key}`}
-                          aria-describedby={`substrate-description-${entry.key}`}
-                          disabled={edit !== undefined || check.state === "running"}
-                          onClick={() => VOICE_ACTIONS.editSubstrateSetting.run(undefined, { begin: () => beginEdit(entry) })}
-                        >
-                          <Pencil size={13} />
-                        </button>
+                        {entry.source !== "installed" && (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`Edit ${entry.key}`}
+                            aria-describedby={`substrate-description-${entry.key}`}
+                            disabled={edit !== undefined || check.state === "running"}
+                            onClick={() => VOICE_ACTIONS.editSubstrateSetting.run(undefined, { begin: () => beginEdit(entry) })}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                        )}
                       </td>
                     )}
                   </tr>

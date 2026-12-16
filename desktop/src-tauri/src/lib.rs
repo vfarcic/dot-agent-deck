@@ -2354,8 +2354,8 @@ async fn fleet_control_answer(
 const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
 
 /// PRD #2662: deck `deck_id`'s Substrate settings, read from its own daemon.
-/// `unsupported` (with the sentence to show) when that daemon does not
-/// advertise `substrate-settings`.
+/// `unsupported` (with the sentence to show) when the deck is not one in a
+/// cluster.
 #[tauri::command]
 async fn substrate_settings(
     webview: Webview,

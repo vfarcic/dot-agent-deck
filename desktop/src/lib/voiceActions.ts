@@ -4,7 +4,7 @@ import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "
 import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
-import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
+import { requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
 import { SIGN_IN_NOT_HEARD, signInOf, type ClaudeSignIn } from "./claudeSignIn";
 import type { DeckMove } from "./deckOrder";
 
@@ -341,6 +341,11 @@ export type VoiceActionContext = {
    * shell, as {@link openAddDaemon} is.
    */
   openAddDeckWithAgent: (agent: string) => string | undefined;
+  /**
+   * PRD #2662 — open Settings on its Substrate section. Answers `undefined`
+   * when it opened, or why not: the app shows no deck in a cluster.
+   */
+  openSubstrateSettings: () => string | undefined;
   /**
    * PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic
    * (`claude_sign_in`), saved as the selected deck's setting. Answers
@@ -1490,30 +1495,27 @@ export const VOICE_ACTIONS = {
   openSubstrateSettings: {
     label: "Open Substrate settings",
     voice: true,
-    needs: ["openOverlay"],
-    run: (context: Pick<VoiceActionContext, "openOverlay">) => {
-      requestSettingsSection("substrate");
-      context.openOverlay("settings");
+    needs: ["openSubstrateSettings"],
+    run: (context: Pick<VoiceActionContext, "openSubstrateSettings"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.openSubstrateSettings();
+      if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
   /* PRD #2662 — the Substrate section's Test connection button and the
      `test_substrate_connection` row. It changes no deck setting and starts
-     no agent; in the cluster it has a short-lived control API token minted
-     and creates, then deletes, a certificate request. From voice it opens
+     no agent. From voice it opens
      Settings on the Substrate section first, and the check runs on the deck
      that section shows once it has read that deck's settings. The button calls it with the sheet already open, so
-     it passes no `openOverlay`. */
+     it passes no `openSubstrateSettings`. */
   testSubstrateConnection: {
     label: "Test the Substrate connection",
     voice: true,
-    needs: ["openOverlay"],
-    run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
-      requestSubstrateTest();
-      if (context.openOverlay) {
-        requestSettingsSection("substrate");
-        context.openOverlay("settings");
-      }
+    needs: ["openSubstrateSettings"],
+    run: (context: Partial<Pick<VoiceActionContext, "openSubstrateSettings" | "reportRefused">>) => {
+      const refused = context.openSubstrateSettings?.();
+      if (refused !== undefined) context.reportRefused?.(refused);
+      else requestSubstrateTest();
     },
   },
 
@@ -1527,14 +1529,14 @@ export const VOICE_ACTIONS = {
   setAgentSleep: {
     label: "Let agents in Substrate sleep after a delay, or keep them awake",
     voice: true,
-    needs: ["openOverlay"],
-    run: (context: Pick<VoiceActionContext, "openOverlay">, target?: Pick<VoiceDispatchTarget, "sleepAfter">) => {
-      requestSettingsSection("substrate");
-      if (target?.sleepAfter) requestSubstrateSleep(target.sleepAfter);
+    needs: ["openSubstrateSettings"],
+    run: (context: Pick<VoiceActionContext, "openSubstrateSettings"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "sleepAfter">) => {
       /* The section consumes the queued save once it is mounted, so it has to
          be opened: from the dashboard, with Settings closed, nothing else
          mounts it (Qodo finding 1). */
-      context.openOverlay("settings");
+      const refused = context.openSubstrateSettings();
+      if (refused !== undefined) context.reportRefused?.(refused);
+      else if (target?.sleepAfter) requestSubstrateSleep(target.sleepAfter);
     },
   },
 
@@ -1558,7 +1560,7 @@ export const VOICE_ACTIONS = {
      typing in place. */
   editSubstrateSetting: {
     label: "Edit a Substrate setting",
-    no_voice: "every value is free text a person types exactly — a host:port address, a file path on the deck's machine, a container image reference, a size such as 4Gi — and a transcription mangles exactly those (colons, slashes, dots, units), so a spoken edit would save a wrong address or path the check then fails on; the values are typed in the field, or set with `dot-agent-deck substrate set`",
+    no_voice: "every value is free text a person types exactly — a container image reference, a Secret's name, a host name, a size such as 4Gi — and a transcription mangles exactly those (colons, slashes, dots, units), so a spoken edit would save a wrong image or name that agents then fail to start with; the values are typed in the field, or set with `dot-agent-deck substrate set`",
     needs: [],
     run: (_context: unknown, target: { begin: () => void }) => target.begin(),
   },
@@ -3265,7 +3267,7 @@ export type VoicePanelChannel = { current: Partial<VoicePanelContext> | undefine
  * Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "openSubstrateSettings" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

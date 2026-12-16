@@ -1,10 +1,9 @@
 //! PRD #2662: the deck's client for Substrate's control API (gRPC on TLS,
-//! `api.ate-system.svc:443` inside the cluster, exposed to the daemon at the
-//! `control_api` address).
+//! `api.ate-system.svc:443` inside the cluster).
 //!
-//! The server's certificate is verified against the cluster's serving CA
-//! ([`super::cluster::serving_ca`]) for the Service's DNS name, whatever
-//! address the daemon dials, and only then is the bearer token sent: it is
+//! The server's certificate is verified against Substrate's CA
+//! ([`super::cluster_deck::ClusterDeck::substrate_ca`]) for the Service's DNS
+//! name, whatever address the daemon dials, and only then is the bearer token sent: it is
 //! never put on an unverified channel.
 
 use std::time::Duration;
@@ -12,8 +11,15 @@ use std::time::Duration;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
 use super::ateapi_v1 as api;
-use super::cluster::control_api_server_name;
 use crate::agent_link::transport::BoxFuture;
+
+/// Substrate's system namespace.
+pub const SYSTEM_NAMESPACE: &str = "ate-system";
+
+/// The DNS name on the control API's certificate: its Service's.
+pub fn control_api_server_name() -> String {
+    format!("api.{SYSTEM_NAMESPACE}.svc")
+}
 
 /// How long one control API call may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);

@@ -521,6 +521,11 @@ pub struct DesktopConnection {
     /// older daemon and a deck that is not answering. Always on the wire, like
     /// [`Self::listing_options`].
     pub fleet_view: bool,
+    /// PRD #2662: whether the deck is installed in a cluster and runs its
+    /// agents in Substrate (its daemon advertises `cluster-deck`), so Settings
+    /// has a Substrate section for it. Always on the wire, like
+    /// [`Self::listing_options`].
+    pub cluster_deck: bool,
     /// Whether to offer **Upgrade** for this deck (PRD #1487 D8), from
     /// `daemon_upgrade::upgrade_offer` over the handshake's daemon version —
     /// the one place the newer-only rule lives, so the webview never compares
@@ -4580,6 +4585,7 @@ pub(crate) fn disconnected_snapshot(
             new_agent_reason: None,
             listing_options: false,
             fleet_view: false,
+            cluster_deck: false,
             upgrade_offer: dot_agent_deck::daemon_upgrade::UpgradeOffer::Unknown,
             disconnected_reason: None,
             hook_binary_notices: Vec::new(),

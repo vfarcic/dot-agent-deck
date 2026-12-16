@@ -33,12 +33,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::ateapi_v1 as api;
-use super::check::CheckEnv;
-use super::cluster::{self, RouterIdentity};
 use super::cluster_deck::ClusterDeck;
 use super::control::Control;
 use super::credentials::Credential;
-use super::kube::{self, KubeClient};
+use super::kube;
+use super::router::{self, RouterIdentity};
 use super::settings::{Resolved, SubstrateSettings};
 use crate::agent_link::transport::{BoxFuture, LinkIo, LinkTransport};
 
@@ -78,12 +77,10 @@ pub const EGRESS_POLICY: &str = super::egress::EGRESS_POLICY;
 /// spike; the bound leaves room for a slow pull.
 pub const RUNNING_LIMIT: Duration = Duration::from_secs(300);
 
-/// How long a router identity is used before a fresh one is requested. The
-/// cluster issues them for up to a day.
+/// How long a router identity is used before its file is read again. The
+/// cluster issues them for up to a day, and the kubelet replaces the file
+/// well before one expires.
 pub const IDENTITY_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
-
-/// How long requesting a router identity may take.
-const IDENTITY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long deleting an actor may take when its pane ends.
 pub const DELETE_LIMIT: Duration = Duration::from_secs(15);
@@ -299,7 +296,8 @@ pub use super::egress::credential_uri;
 pub struct Plan {
     pub settings: SubstrateSettings,
     pub deck_id: String,
-    pub env: CheckEnv,
+    /// The deck's installation: how it reaches the cluster.
+    pub deck: Arc<ClusterDeck>,
     /// The pane's key (its `DOT_AGENT_DECK_PANE_ID`), for the actor's name.
     pub pane: String,
     /// The credentials the agent gets through the gateway (PRD #2662 M5a).
@@ -328,20 +326,13 @@ impl Plan {
     }
 }
 
-/// A connection to the cluster and its control API, with the settings
-/// resolved.
+/// How the deck reaches Substrate, with the settings resolved. The files the
+/// deck's pod mounts are read when they are used, so one the kubelet replaced
+/// is the one used next.
 pub struct Connection {
     pub resolved: Resolved,
-    access: Access,
-    token_file: Option<TokenRead>,
-}
-
-/// What a [`Connection`] reaches the cluster with.
-enum Access {
-    /// The kubeconfig's client, and Substrate's CA read through it.
-    Kubeconfig { kube: KubeClient, ca: Vec<u8> },
-    /// The files the pod of a deck installed in its cluster mounts.
-    Installed(Arc<ClusterDeck>),
+    deck: Arc<ClusterDeck>,
+    token_file: TokenRead,
 }
 
 /// How long a caller waits for the control API token's file (review R10-1).
@@ -435,60 +426,23 @@ enum TokenWait {
 }
 
 impl Connection {
-    /// Connect with the deck's settings, as the connection check does.
-    pub async fn open(plan: &Plan) -> Result<Self, String> {
-        let resolved =
-            super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref());
-        if let Some(deck) = &plan.env.cluster {
-            return Ok(Self {
-                resolved,
-                token_file: Some(TokenRead::new(deck.control_api_token_file())),
-                access: Access::Installed(Arc::clone(deck)),
-            });
+    fn new(plan: &Plan) -> Self {
+        Self {
+            resolved: super::settings::resolve(&plan.settings, plan.deck.install()),
+            token_file: TokenRead::new(plan.deck.control_api_token_file()),
+            deck: Arc::clone(&plan.deck),
         }
-        let paths = kube::kubeconfig_paths(
-            resolved.kubeconfig.as_deref(),
-            plan.env.kubeconfig_env.as_deref(),
-            plan.env.home.as_deref(),
-        );
-        if paths.is_empty() {
-            return Err("no kubeconfig is set and the daemon has no home folder to look in".into());
-        }
-        let context = resolved.context.clone();
-        let cfg =
-            tokio::task::spawn_blocking(move || kube::load_kubeconfigs(&paths, context.as_deref()))
-                .await
-                .map_err(|_| "reading the kubeconfig did not finish".to_string())?
-                .map_err(|e| format!("the kubeconfig is not usable: {e}"))?;
-        let kube = KubeClient::connect(&cfg)
-            .await
-            .map_err(|e| format!("the cluster did not answer: {e}"))?;
-        let ca = cluster::serving_ca(&kube)
-            .await
-            .map_err(|e| format!("the cluster's CA for Substrate could not be read: {e}"))?;
-        Ok(Self {
-            token_file: resolved.token_file.clone().map(TokenRead::new),
-            resolved,
-            access: Access::Kubeconfig { kube, ca },
-        })
     }
 
-    /// Substrate's CA: on a deck installed in its cluster read again each
-    /// time, since the kubelet replaces the file when the CA rotates.
+    /// Substrate's CA.
     async fn ca(&self) -> Result<Vec<u8>, String> {
-        match &self.access {
-            Access::Kubeconfig { ca, .. } => Ok(ca.clone()),
-            Access::Installed(deck) => {
-                let deck = Arc::clone(deck);
-                super::check::off_runtime(move || deck.substrate_ca())
-                    .await
-                    .unwrap_or_else(|stalled| Err(stalled.reason("Substrate's CA")))
-            }
-        }
+        let deck = Arc::clone(&self.deck);
+        super::check::off_runtime(move || deck.substrate_ca())
+            .await
+            .unwrap_or_else(|stalled| Err(stalled.reason("Substrate's CA")))
     }
 
-    /// A control API client, with a token read from the token file or
-    /// minted for this call (minted tokens last an hour).
+    /// A control API client, with the token read for this call.
     ///
     /// The token file is waited on for at most [`TOKEN_READ_LIMIT`]: this is
     /// for a caller with no deadline of its own (a provision, a suspend, a
@@ -509,50 +463,22 @@ impl Connection {
     }
 
     async fn control_reading(&self, wait: TokenWait) -> Result<Control, String> {
-        let address = self
-            .resolved
-            .control_api
-            .as_deref()
-            .ok_or("control_api is not set")?;
-        let token = match (&self.token_file, &self.access) {
-            (None, Access::Installed(deck)) => {
-                return Err(format!(
-                    "{} is not read",
-                    deck.control_api_token_file().display()
-                ));
-            }
-            (Some(file), _) => {
-                let bytes = match wait {
-                    TokenWait::Limited => file.read().await?,
-                    TokenWait::CallersDeadline => file.read_unbounded().await?,
-                };
-                String::from_utf8_lossy(&bytes).trim().to_string()
-            }
-            (None, Access::Kubeconfig { kube, .. }) => cluster::mint_control_api_token(kube)
-                .await
-                .map_err(|e| format!("no control API token could be minted: {e}"))?,
+        let bytes = match wait {
+            TokenWait::Limited => self.token_file.read().await?,
+            TokenWait::CallersDeadline => self.token_file.read_unbounded().await?,
         };
-        Control::connect(address, &self.ca().await?, &token)
+        let token = String::from_utf8_lossy(&bytes).trim().to_string();
+        Control::connect(&self.resolved.control_api, &self.ca().await?, &token)
             .await
             .map_err(|e| e.to_string())
     }
 
-    /// A fresh router identity.
+    /// The deck's router identity.
     pub async fn router_identity(&self) -> Result<RouterIdentity, String> {
-        match &self.access {
-            Access::Kubeconfig { kube, .. } => {
-                cluster::request_router_identity(kube, IDENTITY_TIMEOUT)
-                    .await
-                    .result
-                    .map_err(|e| super::check::identity_failure(&e).message)
-            }
-            Access::Installed(deck) => {
-                let deck = Arc::clone(deck);
-                super::check::off_runtime(move || deck.router_identity())
-                    .await
-                    .unwrap_or_else(|stalled| Err(stalled.reason("the router identity")))
-            }
-        }
+        let deck = Arc::clone(&self.deck);
+        super::check::off_runtime(move || deck.router_identity())
+            .await
+            .unwrap_or_else(|stalled| Err(stalled.reason("the router identity")))
     }
 }
 
@@ -689,26 +615,16 @@ async fn poll_running(
         })
 }
 
-/// The delete a pane's cleanup ([`SubstrateTransport::cleanup`]) runs, on
-/// the connection the session made (`held`) or a new one, bounded by the
-/// cleanup's deadline rather than here.
+/// The delete a pane's cleanup ([`SubstrateTransport::cleanup`]) runs,
+/// bounded by the cleanup's deadline rather than here.
 ///
 /// Qodo 4885169770: the token file is waited on for as long as that deadline
 /// allows ([`Connection::control_by_caller_deadline`]), not cut short at
 /// [`TOKEN_READ_LIMIT`]: this is the actor's only deletion attempt.
-async fn delete_actor(
-    held: Option<Arc<Connection>>,
-    plan: &Plan,
-    actor: &str,
-) -> Result<(), String> {
-    let conn = match held {
-        Some(conn) => conn,
-        None => Arc::new(Connection::open(plan).await?),
-    };
-    let atespace = conn.resolved.atespace.clone();
+async fn delete_actor(conn: &Connection, actor: &str) -> Result<(), String> {
     let mut control = conn.control_by_caller_deadline().await?;
     control
-        .delete_actor(&atespace, actor)
+        .delete_actor(&conn.resolved.atespace, actor)
         .await
         .map_err(|e| e.to_string())
 }
@@ -720,11 +636,13 @@ pub const WAKE_LIMIT: Duration = Duration::from_secs(60);
 /// `dial` reaches it through the router.
 pub struct SubstrateTransport {
     plan: Plan,
-    atespace: String,
+    conn: Arc<Connection>,
     actor: String,
-    ready: tokio::sync::OnceCell<Result<Arc<Ready>, String>>,
-    /// The connection, kept for the delete when the pane ends, once made.
-    conn: Arc<Mutex<Option<Arc<Connection>>>>,
+    /// Whether the start made the actor, once it was asked to.
+    made: tokio::sync::OnceCell<Result<(), String>>,
+    /// The router's TLS configuration with the deck's identity, and when its
+    /// files were read.
+    identity: tokio::sync::Mutex<Option<(Arc<rustls::ClientConfig>, Instant)>>,
     /// Whether the actor was asked for: until then there is nothing to
     /// delete, and the cleanup does not reach the cluster.
     attempted: Arc<AtomicBool>,
@@ -744,11 +662,6 @@ pub struct SubstrateTransport {
     access: Mutex<super::credentials::Access>,
 }
 
-struct Ready {
-    conn: Arc<Connection>,
-    identity: tokio::sync::Mutex<Option<(Arc<rustls::ClientConfig>, Instant)>>,
-}
-
 impl std::fmt::Debug for SubstrateTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubstrateTransport")
@@ -765,14 +678,11 @@ impl SubstrateTransport {
             &plan.pane,
             &crate::agent_link::claim_commitment(&session_key),
         );
-        let atespace =
-            super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref())
-                .atespace;
         Ok(Self {
-            atespace,
+            conn: Arc::new(Connection::new(&plan)),
             actor,
-            ready: tokio::sync::OnceCell::new(),
-            conn: Arc::new(Mutex::new(None)),
+            made: tokio::sync::OnceCell::new(),
+            identity: tokio::sync::Mutex::new(None),
             attempted: Arc::new(AtomicBool::new(false)),
             session_key,
             fresh_identity: AtomicBool::new(false),
@@ -799,14 +709,11 @@ impl SubstrateTransport {
 
     /// The atespace the actor is in.
     pub fn atespace(&self) -> &str {
-        &self.atespace
+        &self.conn.resolved.atespace
     }
 
     /// What deletes the actor once the pane's session ends: after the link
-    /// stopped, it runs on an `agent-link-cleanup` thread of its own while
-    /// the session's thread settles its other cleanups (on the session's
-    /// thread only when no thread could be spawned for it), bounded by
-    /// [`DELETE_LIMIT`]. When the start failed before the actor was asked
+    /// stopped, it runs on the session's thread, bounded by [`DELETE_LIMIT`]. When the start failed before the actor was asked
     /// for, there is nothing to delete and it does nothing.
     ///
     /// Qodo 4885862221: the limit bounds the cleanup's whole wall time, not
@@ -816,7 +723,6 @@ impl SubstrateTransport {
     /// as the read takes; the runtime is let go without waiting instead.
     pub fn cleanup(&self) -> Box<dyn FnOnce() + Send> {
         let conn = Arc::clone(&self.conn);
-        let plan = self.plan.clone();
         let actor = self.actor.clone();
         let attempted = Arc::clone(&self.attempted);
         let limit = self.delete_limit;
@@ -835,12 +741,10 @@ impl SubstrateTransport {
                     return;
                 }
             };
-            let held = conn.lock().unwrap_or_else(|e| e.into_inner()).clone();
             // The timeout is built inside `block_on`: a `tokio::time::Sleep`
             // made outside a runtime panics with "no reactor running".
-            let outcome = runtime.block_on(async {
-                tokio::time::timeout(limit, delete_actor(held, &plan, &actor)).await
-            });
+            let outcome = runtime
+                .block_on(async { tokio::time::timeout(limit, delete_actor(&conn, &actor)).await });
             // Not dropped: a drop waits for the blocking pool, where a token
             // read on a stalled mount may still be running.
             runtime.shutdown_background();
@@ -856,47 +760,28 @@ impl SubstrateTransport {
         })
     }
 
-    async fn ready(&self) -> Result<Arc<Ready>, String> {
-        self.ready
-            .get_or_init(|| async {
-                let conn = Arc::new(Connection::open(&self.plan).await?);
-                *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
-                provision(&conn, &self.plan, &self.actor, &self.attempted).await?;
-                Ok(Arc::new(Ready {
-                    conn,
-                    identity: tokio::sync::Mutex::new(None),
-                }))
-            })
-            .await
-            .clone()
-    }
-
-    /// What the start made ([`Self::ready`]), never making it: only the
-    /// start (`prepare`) makes the actor, since one made for anything asked
-    /// before it could outlive its pane's cleanup (review R14-1, audit
-    /// A13-1).
-    fn made(&self) -> Result<Arc<Ready>, String> {
-        match self.ready.get() {
-            Some(ready) => ready.clone(),
+    /// What the start made, never making it: only the start (`prepare`)
+    /// makes the actor, since one made for anything asked before it could
+    /// outlive its pane's cleanup (review R14-1, audit A13-1).
+    fn made(&self) -> Result<&Connection, String> {
+        match self.made.get() {
+            Some(made) => made.clone().map(|()| &*self.conn),
             None => Err("the agent's actor is not made yet".to_string()),
         }
     }
 
     /// The router's TLS configuration with a router identity that is not
     /// about to expire; `fresh` forces a new one.
-    async fn tls(&self, ready: &Ready, fresh: bool) -> Result<Arc<rustls::ClientConfig>, String> {
-        let mut held = ready.identity.lock().await;
+    async fn tls(&self, fresh: bool) -> Result<Arc<rustls::ClientConfig>, String> {
+        let mut held = self.identity.lock().await;
         if let Some((config, at)) = held.as_ref()
             && !fresh
             && at.elapsed() < IDENTITY_REFRESH
         {
             return Ok(Arc::clone(config));
         }
-        let identity = ready.conn.router_identity().await?;
-        let config = Arc::new(super::router::tls_config(
-            &ready.conn.ca().await?,
-            Some(&identity),
-        )?);
+        let identity = self.conn.router_identity().await?;
+        let config = Arc::new(router::tls_config(&self.conn.ca().await?, Some(&identity))?);
         *held = Some((Arc::clone(&config), Instant::now()));
         Ok(config)
     }
@@ -943,7 +828,7 @@ impl SubstrateTransport {
 impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
     fn check(&self, change: &crate::agent_link::remote_pty::PolicyChange) -> Result<(), String> {
         self.candidate(change)
-            .egress(&self.atespace, &change.agent)
+            .egress(self.atespace(), &change.agent)
             .map(|_| ())
     }
 
@@ -955,13 +840,13 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
         use crate::substrate::control::PolicyWriteError;
         Box::pin(async move {
             let plan = self.candidate(&change);
-            let policy = plan.egress(&self.atespace, &change.agent)?;
-            let ready = self
+            let policy = plan.egress(self.atespace(), &change.agent)?;
+            let conn = self
                 .made()
                 .map_err(|why| format!("the agent's network was not updated: {why}"))?;
-            let mut control = ready.conn.control().await?;
+            let mut control = conn.control().await?;
             control
-                .update_actor_egress_policy(&ready.conn.resolved.atespace, &self.actor, policy)
+                .update_actor_egress_policy(self.atespace(), &self.actor, policy)
                 .await
                 .map_err(|e| match e {
                     PolicyWriteError::Refused(why) => {
@@ -1006,10 +891,9 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         _hint: crate::agent_link::transport::SuspendHint,
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let ready = self.made()?;
-            let mut control = ready.conn.control().await?;
+            let mut control = self.made()?.control().await?;
             control
-                .suspend_actor(&ready.conn.resolved.atespace, &self.actor)
+                .suspend_actor(self.atespace(), &self.actor)
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -1037,10 +921,9 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         use crate::agent_link::transport::AfterFailedSuspend;
         Box::pin(async move {
             let read = async {
-                let ready = self.made()?;
-                let mut control = ready.conn.control().await?;
+                let mut control = self.made()?.control().await?;
                 control
-                    .actor_state(&ready.conn.resolved.atespace, &self.actor)
+                    .actor_state(self.atespace(), &self.actor)
                     .await
                     .map_err(|e| e.to_string())
             };
@@ -1066,33 +949,42 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
 
     fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let ready = self.made()?;
-            let atespace = ready.conn.resolved.atespace.clone();
-            let mut control = ready.conn.control().await?;
+            let mut control = self.made()?.control().await?;
             control
-                .resume_actor(&atespace, &self.actor)
+                .resume_actor(self.atespace(), &self.actor)
                 .await
                 .map_err(|e| e.to_string())?;
-            wait_running(&mut control, &atespace, &self.actor, WAKE_LIMIT, "wake").await
+            wait_running(
+                &mut control,
+                self.atespace(),
+                &self.actor,
+                WAKE_LIMIT,
+                "wake",
+            )
+            .await
         })
     }
 }
 
 impl LinkTransport for SubstrateTransport {
     fn prepare(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.ready().await.map(|_| ()) })
+        Box::pin(async move {
+            self.made
+                .get_or_init(|| provision(&self.conn, &self.plan, &self.actor, &self.attempted))
+                .await
+                .clone()
+        })
     }
 
-    /// A router identity that is not about to expire — a fresh one after the
-    /// router refused the last — requested within [`IDENTITY_TIMEOUT`] (and
-    /// its request deleted), outside the dial's own limit.
+    /// The router identity, read again once it is [`IDENTITY_REFRESH`] old or
+    /// the router refused it, outside the dial's own limit.
     fn before_dial(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let ready = self.made()?;
+            self.made()?;
             // Cleared only once a fresh identity is in hand: an attempt cut
             // short meanwhile leaves the next one asking for a fresh one too.
             let fresh = self.fresh_identity.load(Ordering::SeqCst);
-            self.tls(&ready, fresh).await?;
+            self.tls(fresh).await?;
             if fresh {
                 self.fresh_identity.store(false, Ordering::SeqCst);
             }
@@ -1102,28 +994,21 @@ impl LinkTransport for SubstrateTransport {
 
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>> {
         Box::pin(async move {
-            let ready = self.made().map_err(io::Error::other)?;
-            let router = ready
-                .conn
-                .resolved
-                .router
-                .clone()
-                .ok_or_else(|| io::Error::other("router is not set"))?;
-            let atespace = ready.conn.resolved.atespace.clone();
-            // The identity `before_dial` got; never requested here, inside the
+            let conn = self.made().map_err(io::Error::other)?;
+            // The identity `before_dial` got; never read here, inside the
             // dial's short limit.
-            let config = ready
+            let config = self
                 .identity
                 .lock()
                 .await
                 .as_ref()
                 .map(|(config, _)| Arc::clone(config))
                 .ok_or_else(|| io::Error::other("no router identity yet"))?;
-            match super::router::connect_actor(
-                &router,
-                &cluster::router_server_name(),
+            match router::connect_actor(
+                &conn.resolved.router,
+                &router::router_server_name(),
                 config,
-                &atespace,
+                self.atespace(),
                 &self.actor,
                 HOST_PORT,
             )
@@ -1132,7 +1017,7 @@ impl LinkTransport for SubstrateTransport {
                 Ok(stream) => Ok(Box::new(stream) as Box<dyn LinkIo>),
                 Err(e) => {
                     // The next attempt's `before_dial` asks for a fresh one.
-                    if super::router::refused_identity(&e) {
+                    if router::refused_identity(&e) {
                         self.fresh_identity.store(true, Ordering::SeqCst);
                     }
                     Err(e)
@@ -1142,12 +1027,13 @@ impl LinkTransport for SubstrateTransport {
     }
 
     fn describe(&self) -> String {
-        format!("substrate:{}/{}", self.atespace, self.actor)
+        format!("substrate:{}/{}", self.atespace(), self.actor)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::cluster_deck::fixture;
     use super::*;
 
     /// Scenario: The control API token's file sits on a mount that stalls, so its read never returns while each caller gives up after its deadline, as the link's repeated state questions after a failed suspend do. Only one read is started however many callers give up, the next caller after the mount recovers takes that read's answer, and a later caller starts a fresh read (audit A8-1).
@@ -1243,7 +1129,7 @@ mod tests {
     /// A transport whose connection is made, with a control API token file
     /// whose read stalls until the returned sender sends or is dropped, and
     /// gives up after `limit`.
-    async fn transport_with_stalled_token(
+    fn transport_with_stalled_token(
         limit: Duration,
     ) -> (SubstrateTransport, std::sync::mpsc::Sender<()>) {
         let (unstall, stalled) = std::sync::mpsc::channel::<()>();
@@ -1259,7 +1145,7 @@ mod tests {
             }),
         )
         .limited_to(limit);
-        (transport_reading(token, "127.0.0.1:1").await, unstall)
+        (transport_reading(token, fixture::without_files()), unstall)
     }
 
     /// A token file whose read says it started (on `entered`) from inside
@@ -1293,60 +1179,27 @@ mod tests {
         }
     }
 
-    /// A transport whose connection is made, reading the control API token
-    /// with `token` and reaching the control API at `control_api`; the
-    /// connection is also the one the pane's cleanup holds, and the actor
-    /// counts as asked for.
-    async fn transport_reading(token: TokenRead, control_api: &str) -> SubstrateTransport {
-        let kube = KubeClient::connect(&kube::KubeconfigContext {
-            context: "c".into(),
-            server: "https://127.0.0.1:1".into(),
-            ca_pem: None,
-            credential: kube::Credential::None,
-        })
-        .await
-        .unwrap();
-        let conn = Arc::new(Connection {
-            resolved: Resolved {
-                control_api: Some(control_api.into()),
-                router: None,
-                kubeconfig: None,
-                context: None,
-                token_file: Some("/token".into()),
-                atespace: "deck".into(),
-                image: Some(IMAGE.into()),
-                cpu_millicores: 1000,
-                memory_bytes: 1 << 30,
-                disk_bytes: 1 << 30,
-            },
-            access: Access::Kubeconfig {
-                kube,
-                ca: Vec::new(),
-            },
-            token_file: Some(token),
-        });
-        let transport = SubstrateTransport::new(Plan {
+    /// What a start of an agent with no credential needs, on `deck`.
+    fn plan_on(deck: Arc<ClusterDeck>) -> Plan {
+        Plan {
             settings: SubstrateSettings {
                 image: Some(IMAGE.into()),
                 ..SubstrateSettings::default()
             },
             deck_id: "deck".into(),
-            env: CheckEnv {
-                home: None,
-                kubeconfig_env: None,
-                cluster: None,
-            },
+            deck,
             pane: "1".into(),
             credentials: Vec::new(),
-        })
-        .unwrap();
-        *transport.conn.lock().unwrap() = Some(Arc::clone(&conn));
+        }
+    }
+
+    /// The transport of an actor `deck` made, reading the control API token
+    /// with `token`; the actor counts as asked for.
+    fn transport_reading(token: TokenRead, deck: Arc<ClusterDeck>) -> SubstrateTransport {
+        let mut transport = SubstrateTransport::new(plan_on(deck)).unwrap();
+        Arc::get_mut(&mut transport.conn).unwrap().token_file = token;
         transport.attempted.store(true, Ordering::SeqCst);
-        let ready = Arc::new(Ready {
-            conn,
-            identity: tokio::sync::Mutex::new(None),
-        });
-        assert!(transport.ready.set(Ok(ready)).is_ok());
+        transport.made.set(Ok(())).unwrap();
         transport
     }
 
@@ -1418,9 +1271,13 @@ mod tests {
             entered,
             release,
         } = held_token(limit);
-        let transport = transport_reading(token, &endpoint.address).await;
-        let conn = transport.conn.lock().unwrap().clone().unwrap();
-        let delete = delete_actor(Some(Arc::clone(&conn)), &transport.plan, &transport.actor);
+        let dir = crate::test_temp::tempdir().unwrap();
+        let transport = transport_reading(
+            token,
+            fixture::with_control_api(dir.path(), &endpoint.address),
+        );
+        let conn = Arc::clone(&transport.conn);
+        let delete = delete_actor(&conn, &transport.actor);
         tokio::pin!(delete);
 
         // The deletion starts the token read, which says so from inside it.
@@ -1467,13 +1324,12 @@ mod tests {
     /// Scenario: A pane whose agent runs in Substrate is closed while the control API token's file sits on a mount that never answers. The cleanup's token read starts and stays held, and the cleanup returns once its deadline passes, instead of waiting on that unfinished read for as long as the mount stalls (Qodo 4885862221).
     #[test]
     fn a_pane_closed_while_the_token_file_never_answers_ends_at_its_deadline() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
         let HeldToken {
             token,
             entered,
             release,
         } = held_token(TOKEN_READ_LIMIT);
-        let mut transport = runtime.block_on(transport_reading(token, "127.0.0.1:1"));
+        let mut transport = transport_reading(token, fixture::without_files());
         let limit = Duration::from_millis(300);
         transport.delete_limit = limit;
         let cleanup = transport.cleanup();
@@ -1494,14 +1350,13 @@ mod tests {
             "the cleanup waited on the held token read past its deadline ({:?})",
             started.elapsed()
         );
-        drop(runtime);
     }
 
     /// Scenario: An agent in Substrate is woken while the control API token's file sits on a stalled mount. The resume fails within the token read's limit, saying the token file was not read in time, instead of hanging before the wake's own limit, so the link's fallbacks (an attach through the router, a retried wake) can run (review R10-1).
     #[tokio::test]
     async fn a_resume_with_a_stalled_token_file_fails_instead_of_hanging() {
         use crate::agent_link::transport::Sleeper;
-        let (transport, _unstall) = transport_with_stalled_token(Duration::from_millis(200)).await;
+        let (transport, _unstall) = transport_with_stalled_token(Duration::from_millis(200));
         let why = tokio::time::timeout(Duration::from_secs(10), transport.resume())
             .await
             .expect("the resume hung on the token file")
@@ -1513,7 +1368,7 @@ mod tests {
     #[tokio::test]
     async fn a_suspend_with_a_stalled_token_file_fails_instead_of_hanging() {
         use crate::agent_link::transport::{Sleeper, SuspendHint};
-        let (transport, _unstall) = transport_with_stalled_token(Duration::from_millis(200)).await;
+        let (transport, _unstall) = transport_with_stalled_token(Duration::from_millis(200));
         let why = tokio::time::timeout(
             Duration::from_secs(10),
             transport.suspend(SuspendHint::default()),
@@ -1530,7 +1385,7 @@ mod tests {
      {
         use crate::agent_link::transport::{AfterFailedSuspend, Sleeper};
         let limit = Duration::from_millis(200);
-        let (transport, _unstall) = transport_with_stalled_token(limit).await;
+        let (transport, _unstall) = transport_with_stalled_token(limit);
         let asked = Instant::now();
         let after = transport.asleep_after_failed_suspend().await;
         let took = asked.elapsed();
@@ -1637,31 +1492,9 @@ mod tests {
     fn the_cleanup_does_nothing_when_no_actor_was_asked_for() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let dir = crate::test_temp::tempdir().unwrap();
-        let kubeconfig = dir.path().join("kubeconfig");
-        std::fs::write(
-            &kubeconfig,
-            format!(
-                "apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters:\n- name: c\n  cluster:\n    server: https://{}\n    insecure-skip-tls-verify: true\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    token: t\n",
-                silent.local_addr().unwrap()
-            ),
-        )
-        .unwrap();
-        let transport = SubstrateTransport::new(Plan {
-            settings: SubstrateSettings {
-                kubeconfig: Some(kubeconfig.display().to_string()),
-                image: Some(IMAGE.into()),
-                ..SubstrateSettings::default()
-            },
-            deck_id: "deck".into(),
-            env: CheckEnv {
-                home: Some(dir.path().to_path_buf()),
-                kubeconfig_env: None,
-                cluster: None,
-            },
-            pane: "1".into(),
-            credentials: Vec::new(),
-        })
-        .unwrap();
+        let address = silent.local_addr().unwrap().to_string();
+        let deck = fixture::with_control_api(dir.path(), &address);
+        let transport = SubstrateTransport::new(plan_on(deck)).unwrap();
         let started = Instant::now();
         (transport.cleanup())();
         assert!(
@@ -1706,15 +1539,9 @@ mod tests {
         assert_eq!(crate::agent_link::claim_in(&long), Some(claim.as_str()));
         let transport = |pane: &str| {
             SubstrateTransport::new(Plan {
-                settings: SubstrateSettings::default(),
                 deck_id: "abcd2345".into(),
-                env: CheckEnv {
-                    home: None,
-                    kubeconfig_env: None,
-                    cluster: None,
-                },
                 pane: pane.into(),
-                credentials: Vec::new(),
+                ..plan_on(fixture::without_files())
             })
             .unwrap()
         };
@@ -1813,22 +1640,9 @@ mod tests {
     #[tokio::test]
     async fn net_007_a_write_past_the_rule_limit_is_refused_before_anything_changes() {
         use crate::agent_link::remote_pty::{NetworkPolicy, PolicyChange};
-        let transport = SubstrateTransport::new(Plan {
-            settings: SubstrateSettings {
-                image: Some(IMAGE.into()),
-                network: full_network(),
-                ..SubstrateSettings::default()
-            },
-            deck_id: "deck".into(),
-            env: CheckEnv {
-                home: None,
-                kubeconfig_env: None,
-                cluster: None,
-            },
-            pane: "1".into(),
-            credentials: Vec::new(),
-        })
-        .unwrap();
+        let mut plan = plan_on(fixture::without_files());
+        plan.settings.network = full_network();
+        let transport = SubstrateTransport::new(plan).unwrap();
         let one_more = PolicyChange {
             agent: vec!["pypi.org".into()],
             deck: None,
@@ -1857,26 +1671,12 @@ mod tests {
         );
     }
 
-    /// Scenario: a policy write reaches an agent whose start has not made its actor yet (PRD #2662 M5a, review R14-1, audit A13-1). The write is refused saying the actor is not made yet, and nothing was started for it: no connection, no actor asked for, and the start's own attempt is still to come.
+    /// Scenario: a policy write reaches an agent whose start has not made its actor yet (PRD #2662 M5a, review R14-1, audit A13-1). The write is refused saying the actor is not made yet, and nothing was started for it: no actor was asked for, and the start's own attempt is still to come.
     #[spec::spec("substrate/net/010")]
     #[tokio::test]
     async fn net_010_a_policy_write_never_makes_the_actor() {
         use crate::agent_link::remote_pty::{NetworkPolicy, PolicyChange};
-        let transport = SubstrateTransport::new(Plan {
-            settings: SubstrateSettings {
-                image: Some(IMAGE.into()),
-                ..SubstrateSettings::default()
-            },
-            deck_id: "deck".into(),
-            env: CheckEnv {
-                home: None,
-                kubeconfig_env: None,
-                cluster: None,
-            },
-            pane: "1".into(),
-            credentials: Vec::new(),
-        })
-        .unwrap();
+        let transport = SubstrateTransport::new(plan_on(fixture::without_files())).unwrap();
         let why = transport
             .apply(PolicyChange {
                 agent: vec!["pypi.org".into()],
@@ -1888,12 +1688,8 @@ mod tests {
             .to_string();
         assert!(why.contains("not made yet"), "{why}");
         assert!(
-            transport.ready.get().is_none(),
+            transport.made.get().is_none(),
             "the start's attempt is still to come"
-        );
-        assert!(
-            transport.conn.lock().unwrap().is_none(),
-            "nothing was connected"
         );
         assert!(
             !transport.attempted.load(Ordering::SeqCst),
@@ -1913,7 +1709,9 @@ mod tests {
             "/token".into(),
             Arc::new(|_: &std::path::Path| Ok(b"token".to_vec())),
         );
-        let transport = transport_reading(token, &address).await;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = fixture::with_control_api(dir.path(), &address);
+        let transport = transport_reading(token, deck);
         let before = transport.network.lock().unwrap().clone();
         let why = transport
             .apply(PolicyChange {
@@ -1948,13 +1746,7 @@ mod tests {
         let transport = SubstrateTransport::new(Plan {
             credentials: claude.credentials.clone(),
             settings: settings.clone(),
-            deck_id: "deck".into(),
-            env: CheckEnv {
-                home: None,
-                kubeconfig_env: None,
-                cluster: None,
-            },
-            pane: "1".into(),
+            ..plan_on(fixture::without_files())
         })
         .unwrap();
         let rules = |change: &PolicyChange| {

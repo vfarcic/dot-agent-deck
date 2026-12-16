@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureSnapshot } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type VoiceResultDto, type VoiceStatusDto, type VoiceTranscriptionDto } from "../lib/bridge";
-import { fixtureSubstrateApi, type SubstrateApi } from "../lib/substrate";
+import { fixtureSubstrateApi, ONLY_IN_A_CLUSTER, type SubstrateApi } from "../lib/substrate";
 import type { DeckRuntimeState, DeckSnapshot } from "../types";
 import { VOICE_STATUS_POLL_MS } from "./VoiceControlPanel";
 
@@ -84,6 +84,11 @@ async function speak(voice: ReturnType<typeof microphone>, words: string) {
   }
 }
 
+function clusterDeck(): DeckSnapshot {
+  const deck = createFixtureSnapshot("docs");
+  return { ...deck, connection: { ...deck.connection, clusterDeck: true } };
+}
+
 describe("setting when agents sleep by voice from the dashboard (PRD #2662 M4)", () => {
   beforeEach(() => { window.localStorage.clear(); vi.useFakeTimers(); });
   afterEach(() => vi.useRealTimers());
@@ -93,7 +98,7 @@ describe("setting when agents sleep by voice from the dashboard (PRD #2662 M4)",
     const voice = microphone();
     const substrate = fixtureSubstrateApi();
     const set = vi.spyOn(substrate, "set");
-    const fleet = [createFixtureSnapshot("docs")];
+    const fleet = [clusterDeck()];
     render(<DeckShell runtime={runtime(voice, fleet, substrate)} initialView={{ kind: "overview" }} />);
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     await turnOnVoice();
@@ -107,5 +112,24 @@ describe("setting when agents sleep by voice from the dashboard (PRD #2662 M4)",
 
     await speak(voice, "keep agents awake");
     expect(set).toHaveBeenLastCalledWith(fleet[0].connection.deckId, "sleep_after", "off");
+  });
+
+  /** Scenario: the app shows only a deck outside a cluster; "let agents sleep after ten minutes" says agents run in Substrate only on a deck in the cluster, opens no Settings and saves nothing, and Settings opened by hand has no Substrate section. */
+  it("says why when no deck shown is in a cluster", async () => {
+    const voice = microphone();
+    const substrate = fixtureSubstrateApi();
+    const set = vi.spyOn(substrate, "set");
+    render(<DeckShell runtime={runtime(voice, [createFixtureSnapshot("docs")], substrate)} initialView={{ kind: "overview" }} />);
+    await turnOnVoice();
+
+    await speak(voice, "let agents sleep after ten minutes");
+
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(screen.getAllByText(new RegExp(ONLY_IN_A_CLUSTER)).length).toBeGreaterThan(0);
+    expect(set).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("open-settings"));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(screen.queryByTestId("settings-section-substrate")).toBeNull();
   });
 });

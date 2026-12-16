@@ -6,12 +6,12 @@
  * through the Tauri commands `substrate_settings`, `substrate_set` and
  * `substrate_test` (`src-tauri/src/substrate.rs`). Nothing is kept in
  * `desktop.toml` or `localStorage`: a value lives in the daemon's file and
- * nowhere else, and no setting holds a secret (each is an address, a path or a
- * name).
+ * nowhere else, and no setting holds a secret (each is a name, a size or a
+ * choice).
  *
  * The words — each setting's description, the source words `set` / `default` /
- * `unset` / `installed`, the check's piece labels, marks and verdict, and the sentence for a
- * daemon that predates the settings — all come from the daemon or the Rust
+ * `unset` / `installed`, the check's piece labels, marks and verdict, and the
+ * sentence for a deck outside a cluster — all come from the daemon or the Rust
  * bridge, so the TUI, the CLI and this app say the same thing.
  */
 
@@ -20,7 +20,7 @@ export type SubstrateSource = "set" | "default" | "unset" | "installed";
 
 export interface SubstrateEntry {
   key: string;
-  /** The value in effect; absent when neither stored nor known before connecting. */
+  /** The value in effect; absent when the setting has none. */
   value?: string;
   source: SubstrateSource;
   required: boolean;
@@ -56,7 +56,7 @@ export interface SubstrateReport {
   verdict: string;
 }
 
-/** A deck's answer, or that its daemon predates the settings (`message` says what to do). */
+/** A deck's answer, or that it is not a deck in a cluster (`message` says so). */
 export type SubstrateReply<T> = { state: "answered"; answer: T } | { state: "unsupported"; message: string };
 
 /**
@@ -73,7 +73,10 @@ export interface SubstrateApi {
   test(deckId: string): Promise<SubstrateReply<SubstrateReport>>;
 }
 
-/** The decks the panel can choose from: the ones the app is showing. */
+/** What the app says when Substrate is asked for and no deck it shows is one in a cluster: `ONLY_IN_A_CLUSTER` in `src/substrate/cluster_deck.rs`. */
+export const ONLY_IN_A_CLUSTER = "Agents run in Substrate only on a deck installed in the cluster.";
+
+/** The decks the panel can choose from: the ones in a cluster that the app is showing. */
 export interface SubstrateDeckChoice {
   id: string;
   label: string;
@@ -83,10 +86,11 @@ export interface SubstrateDeckChoice {
  * The decks the Substrate panel offers, from the app's fleet in its order,
  * with the selected deck first: the panel opens on the first, so the settings
  * it shows, saves and checks (a voice-asked check included) are the selected
- * deck's. A deck with no id yet is left out.
+ * deck's. A deck outside a cluster has no Substrate settings and is left out, as
+ * is one with no id yet.
  */
-export function substrateDeckChoices(fleet: readonly { id?: string; label: string }[], selectedId?: string): SubstrateDeckChoice[] {
-  const choices = fleet.filter((deck): deck is SubstrateDeckChoice => !!deck.id).map(({ id, label }) => ({ id, label }));
+export function substrateDeckChoices(fleet: readonly { id?: string; label: string; clusterDeck?: boolean }[], selectedId?: string): SubstrateDeckChoice[] {
+  const choices = fleet.filter((deck): deck is typeof deck & SubstrateDeckChoice => !!deck.id && deck.clusterDeck === true).map(({ id, label }) => ({ id, label }));
   const selected = choices.findIndex((deck) => deck.id === selectedId);
   if (selected <= 0) return choices;
   return [choices[selected], ...choices.slice(0, selected), ...choices.slice(selected + 1)];
@@ -176,19 +180,18 @@ export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {
   };
 }
 
-/** The keys in the order the daemon answers them, with the fixture's descriptions. */
-/** The fixture deck's atespace: the default a deck with id `k7m2q4xa` gets.
- * The TUI's docs screenshots show their deck's random id as this one, so the
- * two clients' images read the same. */
-const FIXTURE_ATESPACE = "dot-agent-deck-k7m2q4xa";
+/** The fixture deck's atespace, the one the TUI's docs screenshots show. */
+const FIXTURE_ATESPACE = "deck-k7m2q4xa";
 
+/** What the fixture's installation fixed, as the daemon lists it first (`INSTALL` in `src/agent_link/direct.rs`). */
+const FIXTURE_INSTALL: ReadonlyArray<[string, string, string]> = [
+  ["control_api", "api.ate-system.svc:443", "The address (host:port) of Substrate's control API, as this deck's daemon reaches it."],
+  ["router", "atenet-router.ate-system.svc:8444", "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."],
+  ["atespace", FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck."],
+];
+
+/** The keys in the order the daemon answers them, with the fixture's descriptions. */
 const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]> = [
-  ["control_api", true, undefined, "The address (host:port) of Substrate's control API, as this deck's daemon reaches it."],
-  ["router", true, undefined, "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."],
-  ["kubeconfig", false, undefined, "The kubeconfig file on the daemon's machine that holds the cluster's credentials. Default: the daemon's KUBECONFIG, then ~/.kube/config."],
-  ["context", false, undefined, "The kubeconfig context to use. Default: the kubeconfig's current context."],
-  ["token_file", false, undefined, "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."],
-  ["atespace", false, FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."],
   ["image", true, undefined, "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."],
   ["anthropic_key_secret", false, undefined, "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
   ["claude_sign_in", false, "api_key", "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode keeps anthropic_key_secret for Anthropic models. Applies from the next agent start. Default: api_key."],
@@ -206,7 +209,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "claude_sign_in"]);
+const DEFAULTED = new Set(["size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "claude_sign_in"]);
 
 /** The keys that name a Secret as namespace/secret/key. */
 const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
@@ -214,10 +217,6 @@ const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "ope
 /** The keys that take a size in bytes. */
 const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle", "checkout.import_memory"]);
 
-/** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
-/** The settings the daemon judges as given (`IDENTIFIER_KEYS` in `src/substrate/settings.rs`). */
-const FIXTURE_IDENTIFIER_KEYS = new Set(["kubeconfig", "context", "control_api", "router"]);
-const FIXTURE_SPACES = "it has spaces at either end, which would make it name another value";
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 /** A whole Anthropic or OpenAI key, a subset of the daemon's `CREDENTIAL_TOKENS`. */
@@ -226,11 +225,11 @@ const FIXTURE_TOKEN = /^(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,})$/
 /** What the daemon shows in place of a saved value it withholds because it is not valid (`WITHHELD_VALUE` in `src/substrate/settings.rs`). A client never offers it for editing. */
 export const WITHHELD_VALUE = "(not shown: the saved value is not valid)";
 
+/** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
 function fixtureRefusal(key: string, value: string): string | undefined {
+  if (FIXTURE_INSTALL.some(([k]) => k === key)) return `${key} is fixed when the deck is installed in its cluster`;
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
-  if ((key === "control_api" || key === "router") && value.includes("://")) return "give host:port, without a scheme such as https://";
   // The daemon never repeats a value it refuses (MD1 fix round 3), and neither does the fixture: the person's field shows what they typed.
-  if ((key === "control_api" || key === "router") && !/^[^\s:]+:\d+$/.test(value)) return "give host:port";
   if (SIZES.has(key) && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar";
   if (SIZES.has(key) && Number.parseFloat(value) === 0 && !(key === "checkout.import_memory" && value === "0")) return "it is not a usable size";
   if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)";
@@ -269,8 +268,6 @@ function imageRefusal(value: string): string | undefined {
 /** The check's piece labels and marks, as `src/substrate/check.rs` and `piece_mark` write them. */
 const PIECE_LABELS: Readonly<Record<string, string>> = {
   settings: "Settings",
-  kubeconfig: "Kubeconfig",
-  cluster: "Cluster",
   control_api: "Control API",
   atespace: "Atespace",
   router_identity: "Router identity",
@@ -291,11 +288,11 @@ type DaemonReport = { ok: boolean; atespace: string; pieces: DaemonPiece[] };
 export type FixtureCheckReport = "router-pass" | "router-fail" | "disk-not-applied" | "credentials-granted" | "credentials-refused";
 
 const FIXTURE_ROUTER_IDENTITY = "spiffe://cluster.local/ns/ate-system/sa/atenet-client";
-const FIXTURE_PRINCIPAL = "system:serviceaccount:ate-system:ate-client";
+const FIXTURE_PRINCIPAL = "system:serviceaccount:deck-k7m2q4xa:dot-agent-deck";
 const FIXTURE_SCOPE: DaemonPiece = {
   id: "router_scope",
   state: "info",
-  message: `The router identity (${FIXTURE_ROUTER_IDENTITY}) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity.`,
+  message: `The router identity (${FIXTURE_ROUTER_IDENTITY}) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it.`,
 };
 /** The settings piece when size.disk is set (`DISK_NOT_APPLIED` in src/substrate/check.rs). */
 const FIXTURE_DISK_NOT_APPLIED: DaemonPiece = {
@@ -325,28 +322,22 @@ const FIXTURE_CREDENTIALS_REFUSED: DaemonPiece = {
 /** Every piece before the router, passing: the daemon's words for the docs' cluster. */
 const FIXTURE_REACHED_ROUTER: DaemonPiece[] = [
   { id: "settings", state: "pass", message: "Every required setting is set." },
-  { id: "kubeconfig", state: "pass", message: "Using /home/dev/.kube/config, context substrate, with a client certificate." },
-  { id: "cluster", state: "pass", message: "The Kubernetes API at https://substrate.example.test:6443 answered (Kubernetes v1.37.0)." },
-  {
-    id: "control_api",
-    state: "pass",
-    message: `The control API at substrate.example.test:443 answered over verified TLS, authenticating as ${FIXTURE_PRINCIPAL}. In Substrate's default install that account is a bootstrap owner of the whole Substrate install, far more than the editor role on this deck's atespace; to give the deck a narrower token, set token_file (\`dot-agent-deck substrate set token_file <path>\`) to a token with the editor role on the atespace only.`,
-  },
+  { id: "control_api", state: "pass", message: `The control API at api.ate-system.svc:443 answered over verified TLS, authenticating as ${FIXTURE_PRINCIPAL}.` },
   { id: "atespace", state: "pass", message: `Atespace ${FIXTURE_ATESPACE} exists (0 actors now) and ${FIXTURE_PRINCIPAL} can create and manage actors in it (editor).` },
-  { id: "router_identity", state: "pass", message: `Obtained a client certificate for ${FIXTURE_ROUTER_IDENTITY} from a PodCertificateRequest in ate-system (512 ms).` },
+  { id: "router_identity", state: "pass", message: "The deck has its router certificate." },
 ];
 
 /** The router accepting the deck's identity. */
 const FIXTURE_ROUTER_PASS: DaemonPiece = {
   id: "router",
   state: "pass",
-  message: "The router at router.example.test:443 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable.",
+  message: "The router at atenet-router.ate-system.svc:8444 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable.",
 };
 
 /** A whole check that reached the router, with `credentials` after the atespace, where the daemon puts it. */
 function fixtureReached(credentials: DaemonPiece): DaemonPiece[] {
-  const [settings, kubeconfig, cluster, control, atespace, identity] = FIXTURE_REACHED_ROUTER;
-  return [settings!, kubeconfig!, cluster!, control!, atespace!, credentials, identity!, FIXTURE_ROUTER_PASS, FIXTURE_SCOPE, FIXTURE_SNAPSHOTS];
+  const [settings, control, atespace, identity] = FIXTURE_REACHED_ROUTER;
+  return [settings!, control!, atespace!, credentials, identity!, FIXTURE_ROUTER_PASS, FIXTURE_SCOPE, FIXTURE_SNAPSHOTS];
 }
 
 /**
@@ -375,8 +366,8 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
       {
         id: "router",
         state: "fail",
-        message: "The router at router.example.test:443 did not confirm the deck's identity: it answered 502 (Bad Gateway), where Substrate's router answers 200 once it accepts the identity",
-        remedy: "Check that router (`dot-agent-deck substrate set router <host:port>`) points at Substrate's router's CONNECT-TLS listener; if it does, test again: a 5xx is the router's own trouble.",
+        message: "The router at atenet-router.ate-system.svc:8444 did not confirm the deck's identity: it answered 502 (Bad Gateway), where Substrate's router answers 200 once it accepts the identity",
+        remedy: "Check that the address the deck was installed with is the CONNECT-TLS listener of Substrate's router; if it is, test again: a 5xx is the router's own trouble.",
       },
       FIXTURE_SCOPE,
     ],
@@ -446,9 +437,8 @@ function bridged(report: DaemonReport): SubstrateReport {
 
 /**
  * The browser preview's API: an in-memory settings file per deck, the
- * daemon's piece order and wording for a deck that is missing settings, and
- * `older` decks (every deck, when `true`) answering as a daemon that predates
- * the settings. `checkReport` makes every check answer that report instead,
+ * daemon's piece order and wording for a deck that is missing settings.
+ * `checkReport` makes every check answer that report instead,
  * a save of a key in `heldSaves` is sent and never answered, as a daemon
  * still writing it would leave it, a save of a key in `unansweredSaves`
  * is stored and answered as unconfirmed, as the bridge answers a write whose
@@ -458,7 +448,6 @@ function bridged(report: DaemonReport): SubstrateReport {
  */
 export function fixtureSubstrateApi(
   options: {
-    older?: boolean | ReadonlySet<string>;
     file?: string;
     checkReport?: FixtureCheckReport;
     heldSaves?: ReadonlySet<string>;
@@ -469,7 +458,6 @@ export function fixtureSubstrateApi(
 ): SubstrateApi {
   const stored = new Map<string, Map<string, string>>();
   const file = options.file ?? "/home/dev/.config/dot-agent-deck/substrate.toml";
-  const OLDER = "This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart), then open this again.";
   const of = (deckId: string) => {
     let map = stored.get(deckId);
     if (!map) stored.set(deckId, (map = new Map()));
@@ -478,31 +466,25 @@ export function fixtureSubstrateApi(
   const view = (deckId: string): SubstrateSettingsView => ({
     file,
     problems: [],
-    entries: FIXTURE_KEYS.map(([key, required, fallback, description]): SubstrateEntry => {
+    entries: [...FIXTURE_INSTALL.map(([key, value, description]): SubstrateEntry => ({ key, value, source: "installed", required: false, description })), ...FIXTURE_KEYS.map(([key, required, fallback, description]): SubstrateEntry => {
       const value = of(deckId).get(key);
       if (value !== undefined) return { key, value, source: "set", required, description };
       if (DEFAULTED.has(key)) return { key, value: fallback, source: "default", required, description };
       return { key, source: "unset", required, description };
-    }),
+    })],
   });
-  const older = (deckId: string) => (typeof options.older === "boolean" ? options.older : options.older?.has(deckId) ?? false);
   let unconfirmedOnce = false;
   return {
     async settings(deckId) {
-      if (older(deckId)) return { state: "unsupported", message: OLDER };
       if (options.unreadableAfterUnconfirmed && unconfirmedOnce) throw new Error(FIXTURE_UNREADABLE);
       return { state: "answered", answer: view(deckId) };
     },
     async set(deckId, key, value) {
-      if (older(deckId)) return { state: "unsupported", message: OLDER };
       if (options.heldSaves?.has(key)) return new Promise<never>(() => {});
       if (options.unsentSaves?.has(key)) throw new Error(FIXTURE_NOT_SENT);
       // As the daemon does: a control or direction character refuses any value, before it is trimmed.
       if (FIXTURE_HIDDEN.test(value)) throw new Error("it contains a control character or a line break");
       const trimmed = value.trim();
-      // As the daemon does (PRD #2662 M5c fix round 5): a kubeconfig, context
-      // or address is judged as given, and refused with spaces at either end.
-      if (trimmed && trimmed !== value && FIXTURE_IDENTIFIER_KEYS.has(key)) throw new Error(FIXTURE_SPACES);
       if (trimmed) {
         const refusal = fixtureRefusal(key, trimmed);
         if (refusal) throw new Error(refusal);
@@ -518,34 +500,22 @@ export function fixtureSubstrateApi(
       return { state: "answered", answer: view(deckId) };
     },
     async test(deckId) {
-      if (older(deckId)) return { state: "unsupported", message: OLDER };
       if (options.checkReport) return { state: "answered", answer: bridged(FIXTURE_CHECK_REPORTS[options.checkReport]) };
-      const missing = ["control_api", "router", "image"].filter((key) => !of(deckId).has(key));
-      const settings: SubstratePiece = missing.length
+      const settings: SubstratePiece = !of(deckId).has("image")
         ? {
             id: "settings",
             label: "Settings",
             mark: "FAIL",
             state: "fail",
-            message: `Not set: ${missing.join(", ")}.`,
-            remedy: `Set each one with \`dot-agent-deck substrate set <key> <value>\`, e.g. \`dot-agent-deck substrate set ${missing[0]} <value>\`.`,
+            message: "Not set: image.",
+            remedy: "Set each one with `dot-agent-deck substrate set <key> <value>`, e.g. `dot-agent-deck substrate set image <value>`.",
           }
         : { id: "settings", label: "Settings", mark: "ok  ", state: "pass", message: "Every required setting is set." };
-      const kubeconfig: SubstratePiece = {
-        id: "kubeconfig",
-        label: "Kubeconfig",
-        mark: "FAIL",
-        state: "fail",
-        message: "there is no kubeconfig at /home/dev/.kube/config",
-        remedy: "Point the deck at a kubeconfig on the daemon's machine: `dot-agent-deck substrate set kubeconfig /path/to/kubeconfig`.",
-      };
-      const skipped = (id: string, label: string, why: string): SubstratePiece => ({ id, label, mark: "skip", state: "skipped", message: why });
+      const reached = (id: string): SubstratePiece => ({ ...FIXTURE_REACHED_ROUTER.find((piece) => piece.id === id)!, label: PIECE_LABELS[id]!, mark: PIECE_MARKS.pass });
       const pieces: SubstratePiece[] = [
         settings,
-        kubeconfig,
-        skipped("cluster", "Cluster", "Not checked: the kubeconfig is not usable."),
-        skipped("control_api", "Control API", "Not checked: the kubeconfig is not usable."),
-        skipped("atespace", "Atespace", "Not checked: the kubeconfig is not usable."),
+        reached("control_api"),
+        reached("atespace"),
         // The preview's settings name no credential Secret when this check runs.
         {
           id: "credentials",
@@ -554,20 +524,14 @@ export function fixtureSubstrateApi(
           state: "info",
           message: "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `dot-agent-deck substrate set anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).",
         },
-        skipped("router_identity", "Router identity", "Not checked: the kubeconfig is not usable."),
-        skipped("router", "Router", "Not checked: the kubeconfig is not usable."),
-        {
-          id: "router_scope",
-          label: "Router identity's reach",
-          mark: "note",
-          state: "info",
-          message: `The router identity (spiffe://cluster.local/ns/ate-system/sa/atenet-client) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity.`,
-        },
+        reached("router_identity"),
+        { ...FIXTURE_ROUTER_PASS, label: "Router", mark: PIECE_MARKS.pass },
+        { ...FIXTURE_SCOPE, label: "Router identity's reach", mark: "note" },
         { ...FIXTURE_SNAPSHOTS, label: "Snapshots", mark: "note" },
       ];
       return {
         state: "answered",
-        answer: { ok: false, atespace: FIXTURE_ATESPACE, pieces, verdict: VERDICT_NOT_YET },
+        answer: { ok: settings.state === "pass", atespace: FIXTURE_ATESPACE, pieces, verdict: settings.state === "pass" ? VERDICT_OK : VERDICT_NOT_YET },
       };
     },
   };

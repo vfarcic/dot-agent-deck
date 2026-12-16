@@ -19,6 +19,8 @@ import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
 import { chooseDeckSelection } from "./components/DeckSelector";
 import { AddDeckDialog, AddDeckOpener, type AddDeckStarted, type AddDeckVoiceRequests } from "./components/AddDeck";
 import { SettingsSheet } from "./components/SettingsSheet";
+import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
+import { requestSettingsSection } from "./lib/settingsRequests";
 import { VoiceControlPanel, type AgentIncarnation, type VoicePane } from "./components/VoiceControlPanel";
 import { PullRequestBrowser, pullRequestBrowserCovered, type PullRequestBrowserSession } from "./components/PullRequestBrowser";
 import { OpenCardReference, OpenFleetReference, OpenPullRequest, PrBrowserHostContext, type CardReferenceTarget, type FleetReferenceTarget } from "./lib/prBrowser";
@@ -31,7 +33,7 @@ import { tauriSelfUpgradeApi } from "./lib/selfUpgrade";
 import { fixtureSelfUpgradeApi } from "./data/fixture";
 import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
-import { substrateDeckChoices } from "./lib/substrate";
+import { ONLY_IN_A_CLUSTER, substrateDeckChoices } from "./lib/substrate";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayText, sanitizeText } from "./lib/displayText";
 import { voicePaneAgent } from "./lib/promptKeys";
 import { localUpgradeAtStart, upgradeKindOf } from "./lib/upgrade";
@@ -551,6 +553,16 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     );
     return undefined;
   }, [selectedDeckId, substrateApi]);
+  const clusterDeckShown = runtime.fleet.some((entry) => entry.connection.clusterDeck === true);
+  /* PRD #2662 — `open_substrate_settings` and the two rows that act in that
+     section, which Settings holds only while the app shows a deck in a cluster. */
+  const openSubstrateSettings = useCallback((): string | undefined => {
+    if (!clusterDeckShown) return ONLY_IN_A_CLUSTER;
+    requestSettingsSection("substrate");
+    // voice-registry-exempt: this IS the dispatch context's `openSubstrateSettings`, which voice reaches through `VOICE_ACTIONS.openSubstrateSettings`
+    setOverlay("settings", true);
+    return undefined;
+  }, [clusterDeckShown, setOverlay]);
   /** The fleet entry the open pane's agent lives on, if the app is observing it. */
   const paneDeck = agentView ? runtime.fleet.find((entry) => entry.connection.deckId === agentView.deckId) : undefined;
   /**
@@ -1643,6 +1655,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       openAddDaemon,
       /* Add a deck with the agent the user named (issue #2663). */
       openAddDeckWithAgent,
+      openSubstrateSettings,
       setClaudeSignIn,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
@@ -1679,7 +1692,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, setClaudeSignIn, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, openSubstrateSettings, setClaudeSignIn, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */
@@ -2217,20 +2230,26 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       return apply ? apply(() => runtimeRename(deck, name)) : runtimeRename(deck, name);
     };
   }, [runtimeRename, apply]);
-  // PRD #2662: the decks the Substrate panel offers — the ones the app shows,
-  // the selected deck first, which the panel opens on.
+  // PRD #2662: the decks the Substrate panel offers — the ones in a cluster
+  // that the app shows, the selected deck first, which the panel opens on. With
+  // none, Settings has no Substrate section.
   const substrateSelected = runtime.snapshot.connection.deckId;
-  const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deckName(deck.connection)}`).join("\u0001");
+  const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deck.connection.clusterDeck === true}\u0000${deckName(deck.connection)}`).join("\u0001");
   const substrateDecks = useMemo(
     () =>
       substrateDeckChoices(
         substrateDeckKey
           .split("\u0001")
           .map((row) => row.split("\u0000"))
-          .map(([id, label]) => ({ id: id || undefined, label })),
+          .map(([id, inCluster, label]) => ({ id: id || undefined, clusterDeck: inCluster === "true", label })),
         substrateSelected,
       ),
     [substrateDeckKey, substrateSelected],
+  );
+  const clusterDeckShown = substrateDecks.length > 0;
+  const settingsSections = useMemo(
+    () => (clusterDeckShown ? SETTINGS_SECTIONS : SETTINGS_SECTIONS.filter((section) => section.id !== "substrate")),
+    [clusterDeckShown],
   );
   const settingsBridge = useMemo(
     () => ({
@@ -2258,6 +2277,7 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
         problem={settings.problem}
         loaded={settings.loaded}
         mode={runtime.mode}
+        sections={settingsSections}
       />
       {/* Issue #2663 — Add a deck, which starts the agent that installs the
           deck on another machine; Settings → Daemons keeps the form. */}

@@ -1,34 +1,32 @@
 # Run Agents in Agent Substrate
 
-DOT Deck (`dot-agent-deck`) runs agents in an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that gives each AI coding agent a sandbox of its own. A deck installed in the cluster runs every agent you start there in Substrate, while you work with it from its pane as usual; a deck on your own machine runs its agents on that machine. To connect, open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate set`.
+DOT Deck (`dot-agent-deck`) runs agents in an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that gives each AI coding agent a sandbox of its own. A deck installed in the cluster runs every agent you start there in Substrate, while you work with it from its pane as usual; a deck on your own machine runs its agents on that machine. To set such a deck up, open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate set`.
 
 ## What you bring
 
 - **A Kubernetes cluster with Substrate installed.** DOT Deck does not install or operate Substrate; install it with [Substrate's own installer](https://github.com/agent-substrate/substrate). DOT Deck is tested against Substrate 1.0.1.
-- **A kubeconfig on the deck's machine** that can reach the cluster. The deck reads tokens, client certificates and `exec` credential plugins (the form cloud providers use). It refuses a kubeconfig that turns off certificate checks (`insecure-skip-tls-verify`), uses impersonation (`as`, `as-groups`), an `auth-provider`, or a username and password, and says which.
-- **The two Substrate addresses the deck's machine can reach**: the control API and the router, each as `host:port`.
 - **A container image** for the deck's agents to run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`. The image holds DOT Deck's own `dot-agent-deck` at `/usr/local/bin/dot-agent-deck`, at the same version as the deck, and the agent's CLI. Build it from `images/agent/Dockerfile` in a checkout of the deck's release tag, from the repository's root: `docker build -f images/agent/Dockerfile --build-arg DAD_VERSION=<the deck's version> -t <registry>/<name>:<tag> .`, then push it and use its digest. Without `DAD_VERSION`, the deck warns that Claude Code's hooks run another version.
 
 **If you customize the image**, keep the directories on its `PATH`, and the programs in them, non-writable by the agent's user (uid 1000): the deck runs programs from them as root in the sandbox.
 
 **Build a new image and set its digest each time you upgrade the deck**: an agent or an orchestration role started from an image built from another version of the deck can fail to start. It goes from `Substrate · starting` to `Substrate · link lost`, and its pane's last line says why, such as to rebuild the agent image. The connection check does not look inside the image, so it does not catch this.
 
-A deck's settings belong to its daemon and are stored on the deck's machine, in `substrate.toml` beside the daemon's `config.toml` (`~/.config/dot-agent-deck/substrate.toml` on Linux). A deck on another machine is configured the same way from any client attached to it, and its settings are kept on that machine. No setting holds a secret: each is an address, a path on the deck's machine, or a name.
+The settings belong to the deck's daemon, which keeps them in `substrate.toml` beside its `config.toml`, so every client attached to the deck shows and changes the same ones. No setting holds a secret: each is a value or a name. A deck outside a cluster has none: **Settings** shows no **Substrate** section for it, and the TUI and the CLI answer that agents run in Substrate only on a deck installed in the cluster.
 
-## Connect a deck from the desktop app
+## Set the deck up from the desktop app
 
 1. Open **Settings** in the rail, then **Substrate**.
-2. The section opens on the deck selected in the **Daemon** selector. When the app shows several decks (**All daemons**), choose one in **Deck**. Each deck has its own settings.
+2. The section opens on the deck selected in the **Daemon** selector. When the app shows several decks in clusters, choose one in **Deck**. Each deck has its own settings.
 3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was, until you press **Save**: from then until the deck answers, the edit cannot be cancelled, because the deck may already have saved it. An empty value clears the setting.
 4. Press **Test connection** to run the [connection check](#the-connection-check).
 
 A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: it is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
 
-By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)), "sign Claude Code in with my subscription" or "use the API key for Claude Code". Values are typed, not spoken: an address, a path or an image reference is too easy to mishear.
+By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)), "sign Claude Code in with my subscription" or "use the API key for Claude Code". Values are typed, not spoken: an image reference is too easy to mishear.
 
-## Connect a deck from the TUI
+## Set the deck up from the TUI
 
-On the dashboard, press `,` to open **Substrate connection** (the `substrate_connection` key in [Keyboard Shortcuts](keyboard-shortcuts.md)); `?` lists it too. The form shows the settings of the deck the TUI is attached to, so `dot-agent-deck connect <name>` followed by `,` configures that remote deck.
+On the dashboard, press `,` to open **Substrate connection** (the `substrate_connection` key in [Keyboard Shortcuts](keyboard-shortcuts.md)); `?` lists it too. The form shows the settings of the deck the TUI is attached to.
 
 | Key | Does |
 | --- | --- |
@@ -40,35 +38,30 @@ On the dashboard, press `,` to open **Substrate connection** (the `substrate_con
 | `t` | Run the connection check |
 | `PageUp` / `PageDown` | Scroll a long check, also while editing |
 
-## Connect a deck from the CLI
+## Set the deck up from the CLI
 
 These commands talk to the deck's running daemon and never start one:
 
 ```bash
 dot-agent-deck substrate show                     # each setting and where its value comes from
-dot-agent-deck substrate set router 10.0.0.5:30844
+dot-agent-deck substrate set sleep_after 10m
 dot-agent-deck substrate set size.memory ""       # an empty value clears it
 dot-agent-deck substrate test                     # the connection check
 ```
 
-`substrate set` and the settings form save one key at a time: a new `kubeconfig` keeps the saved `context`, unchecked; `substrate test` checks the pair.
-
-Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
+Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the deck is not one in a cluster, and 3 when no daemon is reachable.
 
 The Substrate settings are for a person: run from an agent's pane, `substrate show`, `set` and `test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes. Use them from the TUI, the desktop app, a terminal outside the deck.
 
 ## The settings
 
-Every client shows where each value comes from: **set** (stored in the file), **default** (not stored; the deck's default applies), or **unset** (not stored, no default). A required setting that is unset is marked **required**.
+Every client shows where each value comes from: **installed** (decided when the deck was installed in its cluster, and not changed here), **set** (stored in the file), **default** (not stored; the deck's default applies), or **unset** (not stored, no default). A required setting that is unset is marked **required**.
 
 | Setting | Required | Default | What it is |
 | --- | --- | --- | --- |
-| `control_api` | yes | — | The address (`host:port`, no `https://`) of Substrate's control API, as the deck's machine reaches it. |
-| `router` | yes | — | The address (`host:port`) of Substrate's router, as the deck's machine reaches it. |
-| `kubeconfig` | no | the daemon's `KUBECONFIG`, then `~/.kube/config` | The kubeconfig file on the deck's machine, as an absolute or `~/` path. |
-| `context` | no | the kubeconfig's current context | The kubeconfig context to use. |
-| `token_file` | no | a token minted through the kubeconfig for Substrate's `ate-client` service account (see [The control API token](#the-control-api-token)) | A file on the deck's machine holding a control API token with the editor role on the atespace. |
-| `atespace` | no | `dot-agent-deck-<deck id>` | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
+| `control_api` | installed | — | The address (`host:port`) of Substrate's control API. |
+| `router` | installed | — | The address (`host:port`) of Substrate's router. |
+| `atespace` | installed | — | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
 | `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
@@ -78,19 +71,17 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
 | `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
-`kubeconfig`, `context` and `token_file` show "decided when connecting" when unset.
-
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent, but it writes to the cluster: a short-lived token, and a certificate request it then deletes. If the Router identity line names a request it could not delete, run the command it gives.
+The deck runs the check and reports each piece on its own line, in the same words in every client. It changes nothing and starts no agent.
 
 A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, as the desktop app and the TUI do.
 
 ```text
 [ok  ] Settings: Every required setting is set.
-[FAIL] Cluster: …
+[FAIL] Control API: …
        → what to do
-[skip] Router: Not checked: the cluster did not answer.
+[skip] Atespace: Not checked: the control API is not reachable.
 [note] Router identity's reach: …
 The deck cannot use Substrate yet: fix what failed above, then test again.
 ```
@@ -99,13 +90,11 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 
 | Piece | Passes when | When it fails |
 | --- | --- | --- |
-| Settings | `control_api`, `router` and `image` are set, and every stored value is valid | Set each missing one. |
-| Kubeconfig | the kubeconfig is readable and its selected context is one the deck can use | Set `kubeconfig` to a file on the deck's machine, or `context` to another context. |
-| Cluster | the cluster's API server answers with those credentials | Check the cluster is running and reachable from the deck's machine; renew expired credentials. |
-| Control API | Substrate's control API answers over verified TLS with the deck's token | Check `control_api` and that Substrate is installed; the kubeconfig's user needs to read the cluster's certificate bundles and, without `token_file`, to mint the `ate-client` token. |
-| Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace (`kubectl ate create atespace <name>`) and grant the deck's identity the editor role on it, or set `atespace` to one you can use. |
-| Router identity | the cluster issues the deck its router certificate | The kubeconfig's user needs to create, read and delete pod certificate requests in `ate-system`, and the Substrate install must allow clients outside the cluster. |
-| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. |
+| Settings | `image` is set, and every stored value is valid | Set what is missing. |
+| Control API | Substrate's control API answers over verified TLS and accepts the deck's token | Check that Substrate is running and that the deck's pod reaches it; for a refused token or a missing file, check the pod's volumes and its events. |
+| Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace and grant the deck's identity the editor role on it. |
+| Router identity | the deck has its router certificate | Check the pod's volumes and its events. |
+| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. | Check that Substrate's router is running and that the deck's pod reaches it. |
 | Credentials | the deck's atespace may use Secrets in the namespace of each credential Secret you named. The line also says which agents each Secret serves, and is a `[note]` when none is named or the deck cannot read the cluster's grant. It fails on Subscription with no `claude_token_secret`. | Ask the cluster's admin to grant the atespace that namespace ([Put a key in the cluster](substrate-credentials.md#put-a-key-in-the-cluster)), or set `claude_token_secret`. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow. Two lines are always a `[note]`: Router identity's reach (below), and Snapshots, which says what a sleeping agent's snapshot holds ([who can read it](substrate-credentials.md#what-a-sleeping-agents-snapshot-holds-and-who-can-read-it)).
@@ -175,18 +164,6 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 - `dispatch --dir`, `dispatch --list-targets --dir`, `schedule list` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. `dispatch` without `--dir` works, and starts the unit from the project the deck started the agent for, on the deck's machine. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
 - Status for agents other than Claude Code: Codex and OpenCode get their API keys ([Credentials and Network for Agents in Substrate](substrate-credentials.md)), but the deck does not set them up to report their status yet, and another agent gets neither.
 
-## The control API token
-
-Without `token_file`, the deck gets its control API token through the kubeconfig, for Substrate's shared `ate-client` service account. In Substrate's default install that account is a bootstrap owner of the whole Substrate install, which is far more than the editor role on this deck's atespace; the check's Control API line says so when it uses that token. To give the deck less, have the cluster's Substrate admin issue a token with the editor role on the deck's atespace only, save it in a file on the deck's machine, and run `dot-agent-deck substrate set token_file <path>`. The router identity's reach (next section) is separate, and a narrower token does not narrow it.
-
-## What the kubeconfig's exec plugin can do
-
-When the kubeconfig's user has an `exec` credential plugin, the deck's daemon runs that program to get a token, as `kubectl` does. The program runs as you, with the daemon's environment and the variables the kubeconfig gives it, so choose a kubeconfig whose plugin you trust. When it fails, the check says it failed and with which exit code, and does not show what it printed; run it yourself to see why.
-
 ## What the router identity reaches
 
-To reach agents through Substrate's router, the deck obtains a router identity from the cluster (`spiffe://cluster.local/ns/ate-system/sa/atenet-client`). Substrate's router checks that identity, not the atespace, so it **reaches every agent in the cluster, in every atespace**, not only this deck's. Anyone who can use the deck's kubeconfig can obtain the same identity. The check states this on every run as its `[note]` line. Give the deck a kubeconfig only on a cluster where that reach is acceptable.
-
-## When the daemon is too old
-
-A deck whose daemon predates these settings cannot store them. The desktop app and the TUI say "This deck's daemon is too old for Substrate", and the CLI exits with code 2. Restart the daemon on the current version (`dot-agent-deck daemon restart`, or **Upgrade** on a remote deck in the desktop app; see [Upgrading](upgrading.md)), then open the form again.
+To reach agents through Substrate's router, the deck's pod has a router identity. Substrate's router checks that identity, not the atespace, so it **reaches every agent in the cluster, in every atespace**, not only this deck's. The check states this on every run as its `[note]` line. Install a deck only in a cluster where that reach is acceptable.

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
 import { requestSubstrateSleep, requestSubstrateTest } from "../lib/settingsRequests";
-import { fixtureSubstrateApi, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
+import { fixtureSubstrateApi, ONLY_IN_A_CLUSTER, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
 import { SubstratePanel } from "./SubstratePanel";
 
 const LOCAL: SubstrateDeckChoice = { id: "deck-local", label: "Local daemon" };
@@ -18,6 +18,12 @@ function bridge(api: SubstrateApi | undefined, decks: SubstrateDeckChoice[] = [L
     substrate: api,
     substrateDecks: decks,
   };
+}
+
+/** `api`, with the decks in `outside` answering as one that is not in a cluster. */
+function outsideACluster(api: SubstrateApi, outside: string[]): SubstrateApi {
+  const settings = api.settings.bind(api);
+  return { ...api, settings: async (deckId) => (outside.includes(deckId) ? { state: "unsupported", message: ONLY_IN_A_CLUSTER } : settings(deckId)) };
 }
 
 async function renderPanel(value: SettingsBridge) {
@@ -37,15 +43,18 @@ const pinned = (name: string) => `${name}@sha256:6a1d6c1e0f4b2c7d8e9f00112233445
 const IMAGE = pinned("registry.example.test/agent");
 
 describe("Settings → Substrate (PRD #2662)", () => {
-  /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words, required ones marked. */
+  /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words, a required one marked; the ones the installation fixed have no Edit button. */
   it("shows each setting with its value and where it comes from", async () => {
     await renderPanel(bridge(fixtureSubstrateApi()));
 
     expect(screen.getByText("/home/dev/.config/dot-agent-deck/substrate.toml")).toBeVisible();
-    for (const key of ["control_api", "router", "image"]) expect(row(key)).toHaveTextContent("unset, required");
+    expect(row("image")).toHaveTextContent("unset, required");
     expect(row("size.memory")).toHaveTextContent("4Gi");
     expect(row("size.memory")).toHaveTextContent("default");
-    expect(row("kubeconfig")).toHaveTextContent("decided when connecting");
+    for (const key of ["control_api", "router", "atespace"]) {
+      expect(row(key)).toHaveTextContent("installed");
+      expect(within(row(key)).queryByRole("button")).not.toBeInTheDocument();
+    }
   });
 
   /** Scenario: the user edits image, saves it, and the row says set; then an invalid memory size is refused with the deck's reason and nothing changes. */
@@ -84,9 +93,9 @@ describe("Settings → Substrate (PRD #2662)", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
 
     const report = screen.getByTestId("substrate-report");
-    expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("[FAIL] Settings: Not set: control_api, router, image.");
+    expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("[FAIL] Settings: Not set: image.");
     expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("→ Set each one with");
-    expect(within(report).getByTestId("substrate-piece-cluster")).toHaveTextContent("[skip] Cluster:");
+    expect(within(report).getByTestId("substrate-piece-control_api")).toHaveTextContent("[ok ] Control API:");
     expect(within(report).getByTestId("substrate-piece-router_scope")).toHaveTextContent("[note] Router identity's reach:");
     expect(report).toHaveTextContent("The deck cannot use Substrate yet: fix what failed above, then test again.");
   });
@@ -159,11 +168,11 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(screen.getByLabelText("New value for image")).toHaveValue("");
   });
 
-  /** Scenario: the deck's daemon predates the settings; the section says so instead of showing an empty form. */
-  it("explains a daemon that is too old for Substrate", async () => {
-    await renderPanel(bridge(fixtureSubstrateApi({ older: true })));
+  /** Scenario: the deck answers that it is not one in a cluster; the section says so instead of showing an empty form. */
+  it("says so when the deck is not in a cluster", async () => {
+    await renderPanel(bridge(outsideACluster(fixtureSubstrateApi(), ["deck-local"])));
 
-    expect(screen.getByTestId("substrate-older-daemon")).toHaveTextContent("daemon is too old for Substrate");
+    expect(screen.getByTestId("substrate-unsupported")).toHaveTextContent(ONLY_IN_A_CLUSTER);
     expect(screen.queryByTestId("substrate-settings")).not.toBeInTheDocument();
   });
 
@@ -350,14 +359,14 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(screen.getByText("Saved image.")).toBeVisible();
   });
 
-  /** Scenario: "test the Substrate connection" is said while the shown deck's daemon is too old; choosing another deck afterwards does not run that check on it. */
+  /** Scenario: "test the Substrate connection" is said while the shown deck answers that it is not in a cluster; choosing another deck afterwards does not run that check on it. */
   it("drops a check asked for on a deck that cannot be checked", async () => {
-    const api = fixtureSubstrateApi({ older: new Set(["deck-local"]) });
+    const api = outsideACluster(fixtureSubstrateApi(), ["deck-local"]);
     const test = vi.spyOn(api, "test");
     requestSubstrateTest();
     await renderPanel(bridge(api, [LOCAL, BUILD]));
     await act(async () => {});
-    expect(screen.getByTestId("substrate-older-daemon")).toBeVisible();
+    expect(screen.getByTestId("substrate-unsupported")).toBeVisible();
 
     await act(async () => { fireEvent.change(screen.getByLabelText("Deck"), { target: { value: "deck-build" } }); });
 

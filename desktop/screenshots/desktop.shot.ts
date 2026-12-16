@@ -1882,12 +1882,9 @@ desktopScenario("agent-card-review-full-text", async (page) => {
   await expect(page.getByTestId("agent-card-confirm-send")).toBeVisible();
 });
 
-// PRD #2662 — connecting a deck to Agent Substrate. The values are the TUI
+// PRD #2662 — the Substrate settings of a deck in a cluster. The values are the TUI
 // captures' (`SUBSTRATE_*` in tests/e2e_docs_screenshots.rs), so the two
 // clients' images show the same settings and the same check.
-const SUBSTRATE_CONTROL_API = "substrate.example.test:443";
-const SUBSTRATE_ROUTER = "router.example.test:443";
-const SUBSTRATE_KUBECONFIG = "/home/dev/.kube/config";
 // Pinned by digest, as the image setting requires.
 const SUBSTRATE_IMAGE = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
@@ -1895,7 +1892,7 @@ const SUBSTRATE_IMAGE = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f
 // desktop/src/lib/bridge.ts): a held save, an unanswered one, or a named check
 // report.
 async function openSubstrateSettings(page: Page, scene = ""): Promise<Locator> {
-  await page.goto(`/?fixture=1&state=docs${scene}`);
+  await page.goto(`/?fixture=1&state=docs&substrate=1${scene}`);
   await page.getByTestId("open-settings").click();
   await page.getByTestId("settings-section-substrate").click();
   const panel = page.getByTestId("settings-panel-substrate");
@@ -1910,14 +1907,8 @@ async function setSubstrate(panel: Locator, key: string, value: string): Promise
   await expect(panel.getByText(`Saved ${key}.`)).toBeVisible();
 }
 
-async function fillSubstrate(panel: Locator): Promise<void> {
-  await setSubstrate(panel, "control_api", SUBSTRATE_CONTROL_API);
-  await setSubstrate(panel, "router", SUBSTRATE_ROUTER);
-  await setSubstrate(panel, "kubeconfig", SUBSTRATE_KUBECONFIG);
-}
-
 desktopScenario("substrate-entry", async (page) => {
-  await page.goto("/?fixture=1&state=docs");
+  await page.goto("/?fixture=1&state=docs&substrate=1");
   await page.getByTestId("open-settings").click();
   await expect(page.getByTestId("settings-section-substrate")).toBeVisible();
   await page.getByTestId("settings-section-substrate").hover();
@@ -1925,13 +1916,11 @@ desktopScenario("substrate-entry", async (page) => {
 
 desktopScenario("substrate-settings", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
-  await expect(panel.getByTestId("substrate-row-kubeconfig")).toContainText(SUBSTRATE_KUBECONFIG);
+  await expect(panel.getByTestId("substrate-row-control_api")).toContainText("installed");
 });
 
 desktopScenario("substrate-import-memory", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
   const row = panel.getByTestId("substrate-row-checkout.import_memory");
   await row.scrollIntoViewIfNeeded();
   await expect(row).toContainText("2Gi");
@@ -1943,27 +1932,15 @@ desktopScenario("substrate-import-memory", async (page) => {
 
 desktopScenario("substrate-edit", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
   await panel.getByRole("button", { name: "Edit image", exact: true }).click();
   await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
   await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeVisible();
-});
-
-desktopScenario("substrate-check", async (page) => {
-  const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
-  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
-  const report = panel.getByTestId("substrate-report");
-  await expect(report.getByTestId("substrate-piece-settings")).toContainText("Not set: image.");
-  await expect(report).toContainText("The deck cannot use Substrate yet");
-  await report.scrollIntoViewIfNeeded();
 });
 
 // Editing size.disk: its description, under the field, says the deck does
 // not apply it yet.
 desktopScenario("substrate-disk", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
   await panel.getByRole("button", { name: "Edit size.disk", exact: true }).click();
   await panel.getByLabel("New value for size.disk").fill("40Gi");
   const row = panel.getByTestId("substrate-row-size.disk");
@@ -1975,7 +1952,6 @@ desktopScenario("substrate-disk", async (page) => {
 // edit stays open, saving, with Cancel disabled.
 desktopScenario("substrate-saving", async (page) => {
   const panel = await openSubstrateSettings(page, "&substrate-hold=image");
-  await fillSubstrate(panel);
   await panel.getByRole("button", { name: "Edit image", exact: true }).click();
   await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
@@ -1989,7 +1965,6 @@ desktopScenario("substrate-saving", async (page) => {
 // image was not confirmed, and the row shows the value read back.
 desktopScenario("substrate-unconfirmed", async (page) => {
   const panel = await openSubstrateSettings(page, "&substrate-unanswered=image");
-  await fillSubstrate(panel);
   await panel.getByRole("button", { name: "Edit image", exact: true }).click();
   await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
@@ -2004,7 +1979,6 @@ desktopScenario("substrate-unconfirmed", async (page) => {
 // the message says the image was not saved because it was not sent.
 desktopScenario("substrate-not-sent", async (page) => {
   const panel = await openSubstrateSettings(page, "&substrate-unsent=image");
-  await fillSubstrate(panel);
   await panel.getByRole("button", { name: "Edit image", exact: true }).click();
   await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
@@ -2021,7 +1995,6 @@ desktopScenario("substrate-not-sent", async (page) => {
 // not be read.
 desktopScenario("substrate-unconfirmed-unreadable", async (page) => {
   const panel = await openSubstrateSettings(page, "&substrate-unanswered=image&substrate-unreadable=1");
-  await fillSubstrate(panel);
   await panel.getByRole("button", { name: "Edit image", exact: true }).click();
   await panel.getByLabel("New value for image").fill(SUBSTRATE_IMAGE);
   await panel.getByRole("button", { name: "Save", exact: true }).click();
@@ -2035,7 +2008,6 @@ desktopScenario("substrate-unconfirmed-unreadable", async (page) => {
 // router's line in view.
 async function checkSubstrateAgainst(page: Page, report: string): Promise<Locator> {
   const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
-  await fillSubstrate(panel);
   await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
   await panel.getByRole("button", { name: "Test connection", exact: true }).click();
   return panel.getByTestId("substrate-report");
@@ -2052,7 +2024,6 @@ desktopScenario("substrate-check-pass", async (page) => {
 // is not applied yet.
 desktopScenario("substrate-check-disk", async (page) => {
   const panel = await openSubstrateSettings(page, "&substrate-check=disk-not-applied");
-  await fillSubstrate(panel);
   await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
   await setSubstrate(panel, "size.disk", "40Gi");
   await panel.getByRole("button", { name: "Test connection", exact: true }).click();
@@ -2409,7 +2380,6 @@ const SUBSTRATE_CREDENTIALS: ReadonlyArray<readonly [string, string]> = [
 
 desktopScenario("substrate-credentials-edit", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
   const [key, value] = SUBSTRATE_CREDENTIALS[0]!;
   await panel.getByRole("button", { name: `Edit ${key}`, exact: true }).click();
   await panel.getByLabel(`New value for ${key}`).fill(value);
@@ -2420,7 +2390,6 @@ desktopScenario("substrate-credentials-edit", async (page) => {
 
 desktopScenario("substrate-credentials", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await fillSubstrate(panel);
   for (const [key, value] of SUBSTRATE_CREDENTIALS) await setSubstrate(panel, key, value);
   for (const [key, value] of SUBSTRATE_CREDENTIALS) await expect(panel.getByTestId(`substrate-row-${key}`)).toContainText(value);
   await panel.getByTestId("substrate-row-network.defaults").scrollIntoViewIfNeeded();
@@ -2429,7 +2398,6 @@ desktopScenario("substrate-credentials", async (page) => {
 /** Every required setting, the Anthropic key and the git token set, then Test connection against `report`. */
 async function checkCredentials(page: Page, report: string): Promise<Locator> {
   const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
-  await fillSubstrate(panel);
   await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
   for (const index of [0, 2]) await setSubstrate(panel, ...SUBSTRATE_CREDENTIALS[index]!);
   await panel.getByRole("button", { name: "Test connection", exact: true }).click();

@@ -1,7 +1,7 @@
 //! L1 rendering contract for the Substrate connection form.
 //!
 //! The ui seam uses the same TestBackend wrapper as the other modal seams.
-//! Accepted snapshots cover setting sources, check results and older-daemon guidance.
+//! Accepted snapshots cover setting sources, check results and a deck outside a cluster.
 //!
 //! Expected seam in ui.rs:
 //! render_substrate_connection_to_buffer(
@@ -10,6 +10,7 @@
 //! ) -> ratatui::buffer::Buffer
 
 use dot_agent_deck::substrate::check::{CheckPiece, PieceId, PieceState, SubstrateTestReport};
+use dot_agent_deck::substrate::cluster_deck::{Install, ONLY_IN_A_CLUSTER};
 use dot_agent_deck::substrate::settings::{self, SettingSource, SubstrateSettings};
 use dot_agent_deck::ui::render_substrate_connection_to_buffer;
 use spec::spec;
@@ -26,10 +27,10 @@ fn text(buffer: ratatui::buffer::Buffer) -> String {
     text
 }
 
-/// Scenario: Draw Substrate connection with a shortened digest-pinned image labelled set, default and missing required rows, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw an older daemon's view separately and require an explanation instead of an empty form.
+/// Scenario: Draw Substrate connection with the rows the installation fixed, a shortened digest-pinned image labelled set, default and missing required rows, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw a deck outside a cluster separately and require an explanation instead of an empty form.
 #[spec("substrate/tui/002")]
 #[test]
-fn tui_002_substrate_form_sources_results_and_older_daemon() {
+fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
     let settings = SubstrateSettings {
         image: Some(
             concat!(
@@ -40,10 +41,16 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
         ),
         ..Default::default()
     };
+    let install = Install {
+        control_api: "api.ate-system.svc:443".into(),
+        router: "atenet-router.ate-system.svc:8444".into(),
+        atespace: "deck-1".into(),
+        kubernetes_api: "https://kubernetes.default.svc".into(),
+    };
     let view = settings::view(
         &settings,
         Path::new("/cfg/substrate.toml"),
-        "snapshot",
+        &install,
         vec![],
     );
     let mixed = text(render_substrate_connection_to_buffer(
@@ -59,9 +66,6 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
         "/cfg/substrate.toml",
         "control_api",
         "router",
-        "kubeconfig",
-        "context",
-        "token_file",
         "atespace",
         "image",
         "size.cpu",
@@ -71,10 +75,25 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
         "4Gi",
         "default",
         "unset",
-        "required",
+        "installed",
     ] {
         assert!(mixed.contains(expected), "missing {expected:?}:\n{mixed}");
     }
+    let unset = settings::view(
+        &SubstrateSettings::default(),
+        Path::new("/cfg/substrate.toml"),
+        &install,
+        vec![],
+    );
+    let unset = text(render_substrate_connection_to_buffer(
+        Some(&unset),
+        None,
+        None,
+        true,
+        120,
+        45,
+    ));
+    assert!(unset.contains("required"), "no image is set:\n{unset}");
     for entry in &view.entries {
         let line = mixed
             .lines()
@@ -136,7 +155,7 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
         missing: vec![],
     };
     let report = SubstrateTestReport::from_pieces(
-        "dot-agent-deck-snapshot".into(),
+        "deck-1".into(),
         vec![
             piece(
                 PieceId::Settings,
@@ -145,15 +164,15 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
                 None,
             ),
             piece(
-                PieceId::Cluster,
+                PieceId::ControlApi,
                 PieceState::Fail,
-                "The cluster refused this identity.",
-                Some("Choose a kubeconfig that can reach the cluster."),
+                "The control API did not answer.",
+                Some("Check that Substrate's control API is running."),
             ),
             piece(
                 PieceId::Router,
                 PieceState::Skipped,
-                "The cluster check failed.",
+                "The control API check failed.",
                 None,
             ),
             piece(
@@ -174,14 +193,14 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
     ));
     for expected in [
         "[ok  ] Settings:",
-        "[FAIL] Cluster:",
+        "[FAIL] Control API:",
         "[skip] Router:",
         "[note] Router identity's reach:",
         "Every required setting is set.",
-        "The cluster refused this identity.",
-        "The cluster check failed.",
+        "The control API did not answer.",
+        "The control API check failed.",
         "The router identity reaches every actor in the cluster.",
-        "Choose a kubeconfig that can reach the cluster.",
+        "Check that Substrate's control API is running.",
         "The deck cannot use Substrate yet:",
     ] {
         assert!(
@@ -192,7 +211,7 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
     insta::assert_snapshot!("substrate_connection_check_pieces", checked);
 
     let success = SubstrateTestReport::from_pieces(
-        "dot-agent-deck-snapshot".into(),
+        "deck-1".into(),
         vec![piece(
             PieceId::Settings,
             PieceState::Pass,
@@ -223,13 +242,13 @@ fn tui_002_substrate_form_sources_results_and_older_daemon() {
         refused.contains(refusal) && refused.contains("4Gi"),
         "{refused}"
     );
-    let old = text(render_substrate_connection_to_buffer(
+    let outside = text(render_substrate_connection_to_buffer(
         None, None, None, false, 120, 24,
     ));
-    assert!(old.contains("daemon is too old for Substrate"), "{old}");
+    assert!(outside.contains(ONLY_IN_A_CLUSTER), "{outside}");
     assert!(
-        !old.contains("size.memory"),
-        "an unsupported daemon cannot supply rows:\n{old}"
+        !outside.contains("size.memory"),
+        "a deck outside a cluster has no rows:\n{outside}"
     );
-    insta::assert_snapshot!("substrate_connection_older_daemon", old);
+    insta::assert_snapshot!("substrate_connection_outside_a_cluster", outside);
 }

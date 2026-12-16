@@ -8,17 +8,13 @@ const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff00112
 describe("substrateDeckChoices (PRD #2662)", () => {
   /** Scenario: with another deck listed before the selected one, the Substrate panel is offered the selected deck first, so it opens on it. */
   it("puts the selected deck first", () => {
-    const fleet = [
-      { id: "deck-other", label: "other" },
-      { id: "deck-selected", label: "selected" },
-      { id: "deck-third", label: "third" },
-    ];
+    const fleet = ["other", "selected", "third"].map((label) => ({ id: `deck-${label}`, label, clusterDeck: true }));
     expect(substrateDeckChoices(fleet, "deck-selected").map((deck) => deck.id)).toEqual(["deck-selected", "deck-other", "deck-third"]);
   });
 
-  /** Scenario: with no deck selected, or one the fleet does not list, the fleet's order is kept; a deck with no id yet is left out. */
-  it("keeps the fleet's order otherwise and leaves out decks with no id", () => {
-    const fleet = [{ id: "a", label: "A" }, { label: "connecting" }, { id: "b", label: "B" }];
+  /** Scenario: with no deck selected, or one the fleet does not list, the fleet's order is kept; a deck with no id yet, and a deck outside a cluster, are left out. */
+  it("keeps the fleet's order otherwise and leaves out decks with no id or outside a cluster", () => {
+    const fleet = [{ id: "a", label: "A", clusterDeck: true }, { label: "connecting", clusterDeck: true }, { id: "laptop", label: "Laptop" }, { id: "b", label: "B", clusterDeck: true }];
     expect(substrateDeckChoices(fleet, undefined)).toEqual([
       { id: "a", label: "A" },
       { id: "b", label: "B" },
@@ -77,7 +73,7 @@ describe("the Substrate fixture (PRD #2662)", () => {
     const api = fixtureSubstrateApi({ heldSaves: new Set(["image"]) });
     let answered = false;
     void api.set("deck", "image", `img@${DIGEST}`).then(() => { answered = true; });
-    await expect(api.set("deck", "router", "router.example.test:443")).resolves.toMatchObject({ state: "answered" });
+    await expect(api.set("deck", "size.cpu", "2")).resolves.toMatchObject({ state: "answered" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(answered).toBe(false);
   });
@@ -85,7 +81,7 @@ describe("the Substrate fixture (PRD #2662)", () => {
   /** Scenario: with substrate-unanswered=image a save of image is stored and answered as unconfirmed in the bridge's sentence for a lost reply, the settings read back show it, and a save of another key is answered as before. */
   it("stores an unanswered key's save and answers it as unconfirmed", async () => {
     const api = fixtureSubstrateApi({ unansweredSaves: new Set(["image"]) });
-    await expect(api.set("deck", "router", "router.example.test:443")).resolves.toMatchObject({ state: "answered" });
+    await expect(api.set("deck", "size.cpu", "2")).resolves.toMatchObject({ state: "answered" });
     const reply = await api.set("deck", "image", `img@${DIGEST}`);
     expect(reply).toEqual({ state: "unconfirmed", message: fixtureUnconfirmed("image") });
     expect(fixtureUnconfirmed("image")).toBe(

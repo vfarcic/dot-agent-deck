@@ -21,8 +21,9 @@
 //! - **Words.** The source of each value is the daemon's (`set`, `default`,
 //!   `unset`), and the check's lines are the CLI's, through the shared
 //!   [`crate::substrate`] helpers, so the CLI, the TUI and the desktop app say
-//!   the same thing. A daemon that predates the settings gets
-//!   [`crate::substrate::OLDER_DAEMON`], and nothing is sent to it.
+//!   the same thing. A deck outside a cluster gets
+//!   [`crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER`], and nothing is
+//!   sent to it.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -37,8 +38,7 @@ use crate::untrusted_text::escape_control_and_bidi;
 
 /// The form's widest.
 const POPUP_MAX_WIDTH: u16 = 112;
-/// The setting column's narrowest: `control_api`, `token_file` and
-/// `size.memory` fit. A longer key the daemon lists (`anthropic_key_secret`)
+/// The setting column's narrowest: `control_api` and `size.memory` fit. A longer key the daemon lists (`anthropic_key_secret`)
 /// widens the column for every row, so the columns stay aligned.
 const KEY_WIDTH: usize = 12;
 /// The source column's width: `unset, required`.
@@ -66,7 +66,7 @@ pub enum Press {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
     Loading,
-    /// The daemon does not advertise the settings.
+    /// The deck is not one in a cluster.
     Unsupported,
     /// The settings could not be read.
     Failed(String),
@@ -532,17 +532,26 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             // Not while a check runs: its report would be about the settings
             // before the edit (the desktop app disables Edit the same way).
             if form.ready() && form.editing.is_none() && !form.testing {
-                // Start from the stored value; a default is not stored, so
-                // saving an untouched edit does not pin it. A stored value
-                // the deck does not use (fix round 4, A4-2) is not either:
-                // shown escaped in the edit, it would read as another.
-                let stored = form
+                let selected = form
                     .settings
                     .as_ref()
-                    .and_then(|view| view.entries.get(form.selected))
+                    .and_then(|view| view.entries.get(form.selected));
+                if let Some(entry) = selected
+                    && entry.source == SettingSource::Installed
+                {
+                    form.refusal = Some(format!(
+                        "{} {}.",
+                        entry.key,
+                        crate::substrate::cluster_deck::FIXED_AT_INSTALL
+                    ));
+                    form.saved = None;
+                    return;
+                }
+                // Start from the stored value; a default is not stored, so
+                // saving an untouched edit does not pin it.
+                let stored = selected
                     .filter(|entry| entry.source == SettingSource::Set)
                     .and_then(|entry| entry.value.clone())
-                    .filter(|value| crate::substrate::settings::usable_as_written(value))
                     // MD1 fix round 3 (review R3-L5): a withheld value is
                     // not the value; the person types a new one.
                     .filter(|value| value != crate::substrate::settings::WITHHELD_VALUE)
@@ -661,7 +670,12 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     let mut lines: Vec<Line<'static>> = Vec::new();
     let view = match (&form.status, &form.settings) {
         (Status::Unsupported, _) => {
-            for line in wrapped("  ", "  ", crate::substrate::OLDER_DAEMON, width) {
+            for line in wrapped(
+                "  ",
+                "  ",
+                &format!("{}.", crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER),
+                width,
+            ) {
                 lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
             }
             return (lines, 0);
@@ -855,8 +869,8 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             lines.push(Line::styled(line, Style::default().fg(Color::Red)));
         }
     } else if let Some(report) = &form.report {
-        // PRD #2662 M5c fix round 2 (A2): the report quotes the kubeconfig
-        // and the cluster, so its text is escaped before it reaches the
+        // PRD #2662 M5c fix round 2 (A2): the report quotes the cluster,
+        // so its text is escaped before it reaches the
         // terminal, as the CLI's rendering escapes it.
         let report = &report.for_display();
         for piece in &report.pieces {
@@ -1019,16 +1033,42 @@ pub(super) fn render_seeded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::substrate::cluster_deck::fixture::install;
     use crate::substrate::settings::{self, SubstrateSettings};
+
+    /// The row a setting is on: the installation's come first.
+    fn row(key: &str) -> usize {
+        install().entries().len() + settings::KEYS.iter().position(|k| *k == key).unwrap()
+    }
 
     fn ready_form() -> SubstrateForm {
         let view = settings::view(
             &SubstrateSettings::default(),
             std::path::Path::new("/cfg/substrate.toml"),
-            "unit",
+            &install(),
             vec![],
         );
         SubstrateForm::seeded(Some(&view), None, None, true)
+    }
+
+    /// Scenario: Press Enter on a row the installation fixed. No edit opens, and the form says the setting is fixed at install.
+    #[test]
+    fn a_row_the_installation_fixed_opens_no_edit() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        press(&mut ui, Press::Edit);
+        assert!(ui.substrate.editing.is_none());
+        assert_eq!(
+            ui.substrate.refusal.as_deref(),
+            Some("control_api is fixed when the deck is installed in its cluster.")
+        );
+        ui.substrate.selected = row("image");
+        press(&mut ui, Press::Edit);
+        assert_eq!(ui.substrate.editing.as_deref(), Some(""));
+        assert!(ui.substrate.refusal.is_none());
     }
 
     #[test]
@@ -1039,7 +1079,7 @@ mod tests {
         };
         ui.mode = UiMode::SubstrateConnection;
         // size.memory is a default: an untouched edit must not pin it.
-        ui.substrate.selected = 8;
+        ui.substrate.selected = row("size.memory");
         press(&mut ui, Press::Edit);
         assert_eq!(ui.substrate.editing.as_deref(), Some(""));
         press(&mut ui, Press::Cancel);
@@ -1049,9 +1089,9 @@ mod tests {
             image: Some(image.clone()),
             ..SubstrateSettings::default()
         };
-        let view = settings::view(&stored, std::path::Path::new("/x"), "unit", vec![]);
+        let view = settings::view(&stored, std::path::Path::new("/x"), &install(), vec![]);
         ui.substrate = SubstrateForm::seeded(Some(&view), None, None, true);
-        ui.substrate.selected = 6;
+        ui.substrate.selected = row("image");
         press(&mut ui, Press::Edit);
         assert_eq!(ui.substrate.editing.as_deref(), Some(image.as_str()));
         // MD1 fix round 3 (R3-L5): a withheld value is not offered for
@@ -1060,13 +1100,13 @@ mod tests {
             image: Some("img:1".into()),
             ..SubstrateSettings::default()
         };
-        let view = settings::view(&withheld, std::path::Path::new("/x"), "unit", vec![]);
+        let view = settings::view(&withheld, std::path::Path::new("/x"), &install(), vec![]);
         assert_eq!(
             view.entry("image").and_then(|e| e.value.as_deref()),
             Some(settings::WITHHELD_VALUE)
         );
         ui.substrate = SubstrateForm::seeded(Some(&view), None, None, true);
-        ui.substrate.selected = 6;
+        ui.substrate.selected = row("image");
         press(&mut ui, Press::Edit);
         assert_eq!(ui.substrate.editing.as_deref(), Some(""));
     }
@@ -1078,6 +1118,7 @@ mod tests {
             ..UiState::default()
         };
         ui.mode = UiMode::SubstrateConnection;
+        ui.substrate.selected = row("image");
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let action = handle_key(key(KeyCode::Enter), &mut ui);
         assert!(matches!(action, Action::Substrate(Press::Edit)));
@@ -1259,7 +1300,7 @@ mod tests {
                     ..SubstrateSettings::default()
                 },
                 std::path::Path::new("/cfg/substrate.toml"),
-                "unit",
+                &install(),
                 vec![],
             )
         };
@@ -1448,8 +1489,8 @@ mod tests {
         assert_eq!(ui.substrate.scroll, 3 + 2 + 1 - 4);
     }
 
-    /// PRD #2662 M5c fix round 2 (A2): the check's report quotes the
-    /// kubeconfig's context, so a hostile one reaches the TUI's report view
+    /// PRD #2662 M5c fix round 2 (A2): the check's report quotes what
+    /// the cluster answered, so a hostile answer reaches the TUI's report view
     /// escaped, as does the reason a check did not finish.
     #[test]
     fn the_check_report_s_text_is_escaped_in_the_tui() {
@@ -1458,9 +1499,9 @@ mod tests {
         form.report = Some(SubstrateTestReport::from_pieces(
             "a".into(),
             vec![CheckPiece {
-                id: PieceId::Kubeconfig,
+                id: PieceId::ControlApi,
                 state: PieceState::Fail,
-                message: "context evil\u{1b}]52;c;REVB\u{7}ctx".into(),
+                message: "name evil\u{1b}]52;c;REVB\u{7}ctx".into(),
                 remedy: Some("fix \u{202e}it".into()),
                 missing: vec![],
             }],
@@ -1475,7 +1516,7 @@ mod tests {
             "{text:?}"
         );
         assert!(
-            text.contains("context evil\\u{1b}]52;c;REVB\\u{7}ctx"),
+            text.contains("name evil\\u{1b}]52;c;REVB\\u{7}ctx"),
             "{text}"
         );
         assert!(text.contains("fix \\u{202e}it"), "{text}");
@@ -1505,6 +1546,7 @@ mod tests {
             substrate: ready_form(),
             ..UiState::default()
         };
+        ui.substrate.selected = row("image");
         ui.substrate.testing = true;
         press(&mut ui, Press::Edit);
         assert!(ui.substrate.editing.is_none());
@@ -1575,7 +1617,7 @@ mod tests {
             ..UiState::default()
         };
         ui.mode = UiMode::SubstrateConnection;
-        ui.substrate.selected = 6;
+        ui.substrate.selected = row("image");
         press(&mut ui, Press::Edit);
         ui.substrate.editing = Some("img:2".into());
         press(&mut ui, Press::Save);
@@ -1659,7 +1701,7 @@ mod tests {
             std::path::Path::new(
                 "/home/someone-with-a-rather-long-name/.config/dot-agent-deck/nested/substrate.toml",
             ),
-            "unit",
+            &install(),
             vec![],
         );
         let mut ui = UiState {
@@ -1799,12 +1841,12 @@ mod tests {
     /// would keep it.
     #[test]
     fn the_form_escapes_the_deck_s_words_and_edits_no_hidden_value() {
-        let stored = settings::parse("context = \"pr\\u202eod\"\n").unwrap();
+        let stored = settings::parse("git_hosts = \"pr\\u202eod.invalid\"\n").unwrap();
         let view = settings::view(
             &stored,
             std::path::Path::new("/cfg/sub\u{202e}strate.toml"),
-            "unit",
-            vec!["kubeconfig /k/x\u{1b}[2J: failed".into()],
+            &install(),
+            vec!["/k/x\u{1b}[2J: failed".into()],
         );
         let mut ui = UiState {
             substrate: SubstrateForm::seeded(Some(&view), None, None, true),
@@ -1821,7 +1863,7 @@ mod tests {
         ui.substrate.selected = view
             .entries
             .iter()
-            .position(|e| e.key == "context")
+            .position(|e| e.key == "git_hosts")
             .unwrap();
         ui.substrate.refusal = None;
         press(&mut ui, Press::Edit);
@@ -1832,7 +1874,7 @@ mod tests {
         );
 
         ui.substrate.editing = None;
-        ui.substrate.status = Status::Failed("no context \u{202e}x\u{1b}[2J".into());
+        ui.substrate.status = Status::Failed("no file \u{202e}x\u{1b}[2J".into());
         let text = form_text(&ui.substrate);
         assert!(
             !text.contains('\u{202e}') && !text.contains('\u{1b}'),

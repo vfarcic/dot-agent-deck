@@ -1,7 +1,7 @@
-//! PRD #2662: running deck agents in Agent Substrate. This first part
-//! connects a deck to a Substrate cluster: the daemon-owned settings
-//! ([`settings`]), the connection check ([`check`]) and the clients it needs —
-//! Kubernetes ([`kube`], [`cluster`]), the control API ([`control`]) and the
+//! PRD #2662: running the agents of a deck installed in a cluster in Agent
+//! Substrate: what the installation gives the deck ([`cluster_deck`]), its
+//! settings ([`settings`]), the connection check ([`check`]) and the clients
+//! it needs — Kubernetes ([`kube`]), the control API ([`control`]) and the
 //! router ([`router`]). The `substrate` command group is [`cli`].
 //!
 //! The daemon is the only Substrate client; no agent receives any of this.
@@ -23,7 +23,6 @@ pub mod actors;
 pub mod ateapi_v1;
 pub mod check;
 pub mod cli;
-pub mod cluster;
 pub mod cluster_deck;
 pub mod control;
 pub mod credentials;
@@ -51,12 +50,6 @@ pub const SETTINGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// than the daemon's own [`check::CHECK_BUDGET`], so a check that runs its
 /// whole course still answers.
 pub const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// What the desktop app and the TUI say when the deck they are attached to
-/// runs a daemon that predates the Substrate settings (it does not advertise
-/// `substrate-settings`). The CLI's own sentence is [`cli`]'s, since it also
-/// names the exit code's meaning.
-pub const OLDER_DAEMON: &str = "This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart), then open this again.";
 
 /// Why a save of one setting has no answer a client can show, by how far
 /// the request got (PR #2732 review).

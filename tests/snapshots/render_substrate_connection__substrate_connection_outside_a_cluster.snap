@@ -1,6 +1,6 @@
 ---
 source: tests/render_substrate_connection.rs
-expression: old
+expression: outside
 ---
                                                                                                                         
                                                                                                                         
@@ -10,9 +10,9 @@ expression: old
                                                                                                                         
                                                                                                                         
                                                                                                                         
+                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
-    │  This deck's daemon is too old for Substrate: restart it on this version (dot-agent-deck daemon restart),    │    
-    │  then open this again.                                                                                       │    
+    │  Agents run in Substrate only on a deck installed in the cluster.                                            │    
     │                                                                                                              │    
     │  [Close Esc]                                                                                                 │    
     │  Esc close                                                                                                   │    

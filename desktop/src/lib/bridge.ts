@@ -135,6 +135,8 @@ export interface DesktopSnapshotDto {
     listingOptions?: boolean;
     /** PRD #2557: the deck advertises `fleet-view`. */
     fleetView?: boolean;
+    /** PRD #2662: the deck advertises `cluster-deck`. */
+    clusterDeck?: boolean;
     error?: string;
     /** The technical half of `error` — break names, protocol numbers, builds — for a disclosure, never the sentence. */
     errorDetail?: string;
@@ -3746,6 +3748,7 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       /* PRD #2557: only when the deck advertises it, so a connection from an
          older daemon reads exactly as before. */
       ...(dto.connection.fleetView === true ? { fleetView: true } : {}),
+      ...(dto.connection.clusterDeck === true ? { clusterDeck: true } : {}),
       ...(dto.connection.upgradeOffer === undefined ? {} : { upgradeOffer: dto.connection.upgradeOffer }),
       ...(dto.connection.disconnectedReason === undefined ? {} : { disconnectedReason: dto.connection.disconnectedReason }),
       // Issue #1637: without this the live app never shows a notice, whatever
@@ -3795,7 +3798,6 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
   const unanswered = params.get("substrate-unanswered");
   const unsent = params.get("substrate-unsent");
   return {
-    older: params.get("substrate") === "older",
     checkReport: check !== null && Object.hasOwn(FIXTURE_CHECK_REPORTS, check) ? check as FixtureCheckReport : undefined,
     heldSaves: hold ? new Set([hold]) : undefined,
     unansweredSaves: unanswered ? new Set([unanswered]) : undefined,
@@ -3807,8 +3809,7 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
   /**
-   * PRD #2662: an in-memory Substrate settings file per deck. `substrate=older`
-   * answers every deck as a daemon that predates the settings;
+   * PRD #2662: an in-memory Substrate settings file per deck.
    * `substrate-check=router-pass`, `router-fail` or `disk-not-applied` makes
    * the check answer that report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
    * that key unanswered; `substrate-unanswered=<key>` stores a save of that

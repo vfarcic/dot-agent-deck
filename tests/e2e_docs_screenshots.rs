@@ -3939,9 +3939,6 @@ fn docs_screenshot_saved_team_later_start() {
 /// desktop's docs fixture (`fixtureSubstrateApi` in
 /// `desktop/src/lib/substrate.ts`) is driven to these by
 /// `desktop/screenshots/desktop.shot.ts`.
-const SUBSTRATE_CONTROL_API: &str = "substrate.example.test:443";
-const SUBSTRATE_ROUTER: &str = "router.example.test:443";
-const SUBSTRATE_KUBECONFIG: &str = "/home/dev/.kube/config";
 /// Pinned by digest, as the `image` setting requires. Longer than the
 /// form's value column, so the TUI shows its start (or, mid-edit, its end).
 const SUBSTRATE_IMAGE: &str = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
@@ -3950,12 +3947,10 @@ const SUBSTRATE_IMAGE_HEAD: &str = "registry.example.test/agent@sha256:6a1d6c1e"
 const SUBSTRATE_IMAGE_TAIL: &str = "8899aabbccddeeff001122334455";
 /// The settings file the images name, where a user's daemon keeps it.
 const SUBSTRATE_DISPLAY_FILE: &str = "/home/dev/.config/dot-agent-deck/substrate.toml";
-/// The deck id the images show in the default atespace: the desktop
-/// fixture's (`FIXTURE_ATESPACE`). A real id is eight characters too, so the
-/// swap moves nothing on screen.
-const SUBSTRATE_DISPLAY_DECK_ID: &str = "k7m2q4xa";
-
 const DOWN: &[u8] = b"\x1b[B";
+
+/// The daemon is a cluster deck without a cluster, its agents on direct hosts.
+const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
 
 /// Open the Substrate connection form on a fresh deck.
 fn open_substrate_form() -> TuiDeck {
@@ -3964,7 +3959,7 @@ fn open_substrate_form() -> TuiDeck {
 
 /// [`open_substrate_form`], with `customize` applied to the builder.
 fn open_substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder) -> TuiDeck {
-    let deck = launch_with(customize);
+    let deck = launch_with(|builder| customize(builder.with_env(DIRECT_ENV, "1")));
     deck.wait_for_string("No active agents");
     deck.send_keys(b",");
     deck.wait_for_string("Substrate connection");
@@ -3980,7 +3975,8 @@ fn substrate_select(deck: &TuiDeck, key: &str) {
             .find_map(|line| line.split_once("› "))
             .and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_string))
     };
-    for _ in 0..dot_agent_deck::substrate::settings::KEYS.len() {
+    // The settings, after the rows the installation fixed.
+    for _ in 0..dot_agent_deck::substrate::settings::KEYS.len() + 3 {
         let at = selected(&deck.snapshot_grid());
         if at.as_deref() == Some(key) {
             return;
@@ -4000,21 +3996,11 @@ fn substrate_set_selected(deck: &TuiDeck, key: &str, value: &str) {
     deck.wait_for_string(&format!("Saved {key}."));
 }
 
-/// Set control_api, router and kubeconfig, leaving the required image unset;
-/// kubeconfig stays selected.
-fn substrate_fill(deck: &TuiDeck) {
-    substrate_set_selected(deck, "control_api", SUBSTRATE_CONTROL_API);
-    deck.send_keys(DOWN);
-    substrate_set_selected(deck, "router", SUBSTRATE_ROUTER);
-    deck.send_keys(DOWN);
-    substrate_set_selected(deck, "kubeconfig", SUBSTRATE_KUBECONFIG);
-}
-
 /// [`capture`] for the Substrate form, with the sandbox's settings file (when
-/// the frame shows it) and its random deck id swapped for the ones the images
-/// show, before the HTML becomes a published PNG.
+/// the frame shows it) swapped for the one the images show, before the HTML
+/// becomes a published PNG.
 fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> bool) {
-    let (page, file, id) = deck.capture_screen_when(scenario, |screen| {
+    let (page, file) = deck.capture_screen_when(scenario, |screen| {
         let grid = screen.contents();
         if !ready(&grid) || STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)) {
             return None;
@@ -4026,33 +4012,13 @@ fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> boo
             .map(|line| line.trim_start_matches("Settings file:").trim())
             .find(|line| line.starts_with('/') && line.ends_with("substrate.toml"))
             .map(str::to_string);
-        // The sandbox deck's id, wherever the frame names its atespace. A
-        // fixture check report names the display id already, and a form
-        // scrolled to a check's end may not show the atespace row at all.
-        let mut ids: Vec<String> = grid
-            .match_indices("dot-agent-deck-")
-            .map(|(at, prefix)| grid[at + prefix.len()..].chars().take(8).collect())
-            .filter(|id: &String| id != SUBSTRATE_DISPLAY_DECK_ID)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        if ids.len() > 1 {
-            return None;
-        }
         let page = render_page(
             screen,
             &format!("{scenario} (TUI)"),
             &RenderOptions::default(),
         );
-        Some((page, file, ids.pop()))
+        Some((page, file))
     });
-    if let Some(id) = &id {
-        assert_eq!(
-            id.len(),
-            SUBSTRATE_DISPLAY_DECK_ID.len(),
-            "a deck id is eight characters"
-        );
-    }
     // A form scrolled to a check's verdict no longer shows the file.
     let page = match file {
         Some(file) => {
@@ -4069,17 +4035,7 @@ fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> boo
         }
         None => page,
     };
-    let page = match &id {
-        Some(id) => page.replace(
-            &format!("dot-agent-deck-{id}"),
-            &format!("dot-agent-deck-{SUBSTRATE_DISPLAY_DECK_ID}"),
-        ),
-        None => page,
-    };
-    for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"]
-        .into_iter()
-        .chain(id.as_deref())
-    {
+    for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"] {
         assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
     }
     write_page(scenario, &page);
@@ -4100,26 +4056,22 @@ fn docs_screenshot_substrate_entry() {
     });
 }
 
-/// Scenario: Launch the deck, press `,` and set control_api, router and
-/// kubeconfig in the Substrate connection form. Capture the form showing each
-/// setting's value and whether it is set, a default or unset and required.
+/// Scenario: Launch the deck of a deck in a cluster and press `,`. Capture the
+/// Substrate connection form showing what the installation fixed, and whether
+/// each setting is set, a default or unset and required.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_settings() {
     html_dir();
     let deck = open_substrate_form();
-    substrate_fill(&deck);
-    deck.send_keys(b"\x1b[A\x1b[A");
     capture_substrate(&deck, "substrate-settings", |grid| {
-        grid.contains(SUBSTRATE_CONTROL_API)
-            && grid.contains(SUBSTRATE_ROUTER)
-            && grid.contains(SUBSTRATE_KUBECONFIG)
+        grid.contains("installed")
             && grid.contains("› control_api")
             && grid.contains("unset, required")
     });
 }
 
-/// Scenario: Launch the deck, press `,`, set the connection settings, select
+/// Scenario: Launch the deck, press `,`, select
 /// image and press Enter. Capture the form mid-edit with an image reference
 /// typed and the Save and Cancel buttons showing.
 #[test]
@@ -4127,10 +4079,7 @@ fn docs_screenshot_substrate_settings() {
 fn docs_screenshot_substrate_edit() {
     html_dir();
     let deck = open_substrate_form();
-    substrate_fill(&deck);
-    // kubeconfig is selected: four rows down to image.
-    deck.send_keys(&DOWN.repeat(4));
-    deck.wait_for_string("› image");
+    substrate_select(&deck, "image");
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
     deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
@@ -4139,7 +4088,7 @@ fn docs_screenshot_substrate_edit() {
     });
 }
 
-/// Scenario: Launch the deck, press `,`, set the connection settings, select
+/// Scenario: Launch the deck, press `,`, select
 /// size.disk and press Enter. Capture the form mid-edit with `40Gi` typed and
 /// the selected setting's description saying Substrate 1.0.1 does not apply
 /// it yet.
@@ -4148,7 +4097,6 @@ fn docs_screenshot_substrate_edit() {
 fn docs_screenshot_substrate_disk() {
     html_dir();
     let deck = open_substrate_form();
-    substrate_fill(&deck);
     substrate_select(&deck, "size.disk");
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
@@ -4158,27 +4106,8 @@ fn docs_screenshot_substrate_disk() {
     });
 }
 
-/// Scenario: Launch the deck, press `,`, set the connection settings and
-/// press `t`. Capture the connection check: the missing image and the
-/// kubeconfig fail with their remedies, the pieces after them are skipped,
-/// and the verdict says the deck cannot use Substrate yet.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_check() {
-    html_dir();
-    let deck = open_substrate_form();
-    substrate_fill(&deck);
-    deck.send_keys(b"\x1b[A\x1b[A");
-    deck.send_keys(b"t");
-    capture_substrate(&deck, "substrate-check", |grid| {
-        grid.contains("[FAIL] Settings: Not set: image.")
-            && grid.contains("[FAIL] Kubeconfig")
-            && grid.contains("The deck cannot use Substrate yet")
-    });
-}
-
 /// Scenario: Launch the deck with its daemon holding settings changes back,
-/// press `,`, set the connection settings, select image, type an image pinned
+/// press `,`, select image, type an image pinned
 /// by digest and press Enter. Capture the form after Save was sent and before
 /// the daemon answered: the edit is saving, and the hint says it cannot be
 /// cancelled.
@@ -4194,11 +4123,9 @@ fn docs_screenshot_substrate_saving() {
             barrier.to_str().expect("a UTF-8 scratch path"),
         )
     });
-    substrate_fill(&deck);
     // From here the daemon holds every save until the file goes.
     std::fs::write(&barrier, b"").expect("hold the daemon's next save");
-    deck.send_keys(&DOWN.repeat(4));
-    deck.wait_for_string("› image");
+    substrate_select(&deck, "image");
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
     deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
@@ -4213,7 +4140,7 @@ fn docs_screenshot_substrate_saving() {
 }
 
 /// Scenario: Launch the deck with its daemon dropping the answer to a
-/// settings change it has written, press `,`, set the connection settings,
+/// settings change it has written, press `,`,
 /// select image, type an image pinned by digest and press Enter. Capture the
 /// form after the lost reply: the edit is closed, the message says image was
 /// not confirmed and may or may not have been saved, and the image row shows
@@ -4230,11 +4157,9 @@ fn docs_screenshot_substrate_unconfirmed() {
             lost.to_str().expect("a UTF-8 scratch path"),
         )
     });
-    substrate_fill(&deck);
     // From here the daemon writes each save and answers none.
     std::fs::write(&lost, b"").expect("drop the daemon's next answer");
-    deck.send_keys(&DOWN.repeat(4));
-    deck.wait_for_string("› image");
+    substrate_select(&deck, "image");
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
     deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
@@ -4248,7 +4173,7 @@ fn docs_screenshot_substrate_unconfirmed() {
 }
 
 /// Scenario: Launch the deck with its daemon refusing the capability
-/// exchange of new connections, press `,`, set the connection settings,
+/// exchange of new connections, press `,`,
 /// select image, type an image pinned by digest and press Enter. Capture the
 /// form after the save could not be sent: the message says image was not
 /// saved because it was not sent to the deck, and the edit stays open with
@@ -4265,9 +4190,7 @@ fn docs_screenshot_substrate_not_sent() {
             refused.to_str().expect("a UTF-8 scratch path"),
         )
     });
-    substrate_fill(&deck);
-    deck.send_keys(&DOWN.repeat(4));
-    deck.wait_for_string("› image");
+    substrate_select(&deck, "image");
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
     deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
@@ -4285,7 +4208,7 @@ fn docs_screenshot_substrate_not_sent() {
 
 /// Scenario: Launch the deck with its daemon dropping the answer to a
 /// settings change it has written and then to the reading of the settings,
-/// press `,`, set the connection settings, select image, type an image
+/// press `,`, select image, type an image
 /// pinned by digest and press Enter. Capture the form after both: the
 /// message says image was not confirmed and may or may not have been saved,
 /// and below it that the settings could not be read.
@@ -4307,13 +4230,11 @@ fn docs_screenshot_substrate_unconfirmed_unreadable() {
                 unreadable.to_str().expect("a UTF-8 scratch path"),
             )
     });
-    substrate_fill(&deck);
     // From here the daemon writes each save and answers none, and answers
     // no reading of the settings either.
     std::fs::write(&lost, b"").expect("drop the daemon's next answer");
     std::fs::write(&unreadable, b"").expect("drop the daemon's next reading");
-    deck.send_keys(&DOWN.repeat(4));
-    deck.wait_for_string("› image");
+    substrate_select(&deck, "image");
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
     deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
@@ -4359,14 +4280,12 @@ fn substrate_report_form(report: &str) -> (TuiDeck, tempfile::TempDir) {
             file.to_str().expect("a UTF-8 scratch path"),
         )
     });
-    substrate_fill(&deck);
-    deck.send_keys(&DOWN.repeat(4));
+    substrate_select(&deck, "image");
     substrate_set_selected(&deck, "image", SUBSTRATE_IMAGE);
     (deck, scratch)
 }
 
-/// Scenario: Launch the deck, press `,`, set control_api, router, kubeconfig
-/// and an image pinned by digest, and press `t` against a fixture cluster
+/// Scenario: Launch the deck, press `,`, set an image pinned by digest, and press `t` against a fixture cluster
 /// that accepts the deck. Capture the check scrolled to its end: the router
 /// accepted the identity (which proves the identity and the route, not that
 /// an actor is reachable), the router identity's reach is a note, and the
@@ -4378,13 +4297,14 @@ fn docs_screenshot_substrate_check_pass() {
     let (deck, _scratch) = substrate_checked_against("router-pass");
     capture_substrate(&deck, "substrate-check-pass", |grid| {
         grid.contains(SUBSTRATE_IMAGE_HEAD)
-            && grid.contains("[ok  ] Router: The router at router.example.test:443 accepted")
+            && grid
+                .contains("[ok  ] Router: The router at atenet-router.ate-system.svc:8444 accepted")
             && grid.contains("[note] Router identity's reach:")
             && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
     });
 }
 
-/// Scenario: Launch the deck, press `,`, set the connection settings, an
+/// Scenario: Launch the deck, press `,`, an
 /// image pinned by digest and size.disk, and press `t` against a fixture
 /// cluster that accepts the deck. Capture the check: every piece passes, and
 /// the settings line says size.disk is not applied yet.
@@ -4400,7 +4320,7 @@ fn docs_screenshot_substrate_check_disk() {
     });
 }
 
-/// Scenario: Launch the deck, press `,`, set the connection settings and an
+/// Scenario: Launch the deck, press `,`, set an
 /// image pinned by digest, and press `t` against a fixture cluster whose
 /// router answers 502. Capture the check scrolled to its end: every piece
 /// before the router passed, the router fails with the status it answered and
@@ -4412,7 +4332,9 @@ fn docs_screenshot_substrate_check_router_fail() {
     let (deck, _scratch) = substrate_checked_against("router-fail");
     capture_substrate(&deck, "substrate-check-router-fail", |grid| {
         grid.contains(SUBSTRATE_IMAGE_HEAD)
-            && grid.contains("[FAIL] Router: The router at router.example.test:443 did not confirm")
+            && grid.contains(
+                "[FAIL] Router: The router at atenet-router.ate-system.svc:8444 did not confirm",
+            )
             && grid.contains("[ok  ] Router identity:")
             && grid.contains("The deck cannot use Substrate yet")
     });
@@ -4441,7 +4363,7 @@ fn substrate_form_with(stand_in: &str, prepare: impl FnOnce(&std::path::Path)) -
     let deck = launch_fixture_with("docs-screenshots", |builder| {
         builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
-            .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+            .with_env(DIRECT_ENV, "1")
     });
     deck.wait_for_string("No active agents");
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
@@ -5654,7 +5576,6 @@ const SUBSTRATE_CREDENTIALS: [(&str, &str); 5] = [
 fn docs_screenshot_substrate_credentials_edit() {
     html_dir();
     let deck = open_substrate_form();
-    substrate_fill(&deck);
     let (key, value) = SUBSTRATE_CREDENTIALS[0];
     substrate_select(&deck, key);
     deck.send_keys(b"\r");
@@ -5675,7 +5596,6 @@ fn docs_screenshot_substrate_credentials_edit() {
 fn docs_screenshot_substrate_credentials() {
     html_dir();
     let deck = open_substrate_form();
-    substrate_fill(&deck);
     for (key, value) in SUBSTRATE_CREDENTIALS {
         substrate_select(&deck, key);
         substrate_set_selected(&deck, key, value);
@@ -5701,7 +5621,7 @@ fn substrate_credentials_checked(report: &str) -> (TuiDeck, tempfile::TempDir) {
     (deck, scratch)
 }
 
-/// Scenario: Launch the deck, press `,`, set the connection, the Anthropic key
+/// Scenario: Launch the deck, press `,`, set an image, the Anthropic key
 /// and the git token, and press `t` against a fixture cluster whose namespace
 /// policy lets the deck use their Secrets. Capture the check with its
 /// Credentials line passing and the Snapshots note at its end.

@@ -29,12 +29,15 @@ fn err(message: String, code: u8) -> CliOutput {
     }
 }
 
-// PRD #2662 M5c fix rounds 1 to 5: text this module prints from a kubeconfig,
-// the cluster, the settings file or the daemon is escaped with this helper,
-// so a hostile name cannot drive the terminal it is written to.
+// Text this module prints from the cluster, the settings file or the daemon is
+// escaped with this helper, so a hostile name cannot drive the terminal it is
+// written to.
 use crate::untrusted_text::escape_control_and_bidi;
 
-const UNSUPPORTED: &str = "The running daemon does not support Substrate settings: it is older than this command. Restart it on this version (`dot-agent-deck daemon restart`), then try again.";
+/// A deck outside a cluster has no Substrate settings.
+fn unsupported() -> CliOutput {
+    err(format!("{}.", super::cluster_deck::ONLY_IN_A_CLUSTER), 2)
+}
 
 /// A failed request as the CLI reports it. Exit 3, "start DOT Deck", only
 /// when no daemon could be reached; a daemon that answered badly or stopped
@@ -42,8 +45,8 @@ const UNSUPPORTED: &str = "The running daemon does not support Substrate setting
 /// been written by then.
 fn client_error(error: ClientError, was_set: bool) -> CliOutput {
     match error {
-        // Fix round 3 (A3-2, R3-3): the daemon's words can quote a
-        // kubeconfig or a cluster, so they are escaped as the report is.
+        // The daemon's words can quote a cluster's, so they are escaped as
+        // the report is.
         ClientError::Server(reason) => err(escape_control_and_bidi(&reason), 1),
         ClientError::SocketMissing(_) | ClientError::Io(_) => err(
             format!(
@@ -95,8 +98,7 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
         let value = escape_control_and_bidi(entry.value.as_deref().unwrap_or(""));
         let note = match (entry.source, entry.value.is_some(), entry.required) {
             (SettingSource::Set, _, _) => String::new(),
-            (SettingSource::Default, true, _) => "  (default)".into(),
-            (SettingSource::Default, false, _) => "  (default, decided when connecting)".into(),
+            (SettingSource::Default, _, _) => "  (default)".into(),
             (SettingSource::Unset, _, true) => "  (not set; required)".into(),
             (SettingSource::Unset, _, false) => "  (not set)".into(),
             (SettingSource::Installed, _, _) => "  (fixed when the deck was installed)".into(),
@@ -185,7 +187,7 @@ pub async fn run_show_within(client: &DaemonClient, as_json: bool, timeout: Dura
             },
             0,
         ),
-        Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
+        Ok(GatedQuery::Unsupported) => unsupported(),
         Err(e) => client_error(e, false),
     }
 }
@@ -237,7 +239,7 @@ fn set_output(
             },
             0,
         ),
-        Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
+        Ok(GatedQuery::Unsupported) => unsupported(),
         Err(super::SaveFailure::Refused(reason)) => err(escape_control_and_bidi(&reason), 1),
         Err(super::SaveFailure::NotSent(e)) => not_sent(e),
         Err(super::SaveFailure::Unconfirmed(e)) => client_error(e, true),
@@ -304,12 +306,7 @@ pub async fn run_allow(client: &DaemonClient, host: &str, pane: Option<&str>) ->
             },
             0,
         ),
-        Ok(GatedQuery::Unsupported) => err(
-            "The running daemon cannot allow hosts: it is older than this command. Restart it on \
-             this version (`dot-agent-deck daemon restart`), then try again."
-                .into(),
-            2,
-        ),
+        Ok(GatedQuery::Unsupported) => unsupported(),
         Err(e) => client_error(e, true),
     }
 }
@@ -395,7 +392,7 @@ pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Dura
                 code,
             )
         }
-        Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
+        Ok(GatedQuery::Unsupported) => unsupported(),
         Err(e) => client_error(e, false),
     }
 }
@@ -404,17 +401,17 @@ mod tests {
     use super::*;
     use spec::spec;
 
-    /// PRD #2662 M5c fix round 2 (A2): `substrate test`'s rendering escapes what a kubeconfig
-    /// put in the report, and `--json` keeps the report as it was sent.
+    /// `substrate test`'s rendering escapes a server's words, and `--json`
+    /// keeps the report as it was sent.
     #[test]
-    fn the_rendered_report_escapes_a_hostile_context() {
+    fn the_rendered_report_escapes_a_servers_words() {
         use super::super::check::{CheckPiece, PieceId, PieceState};
         let report = SubstrateTestReport::from_pieces(
             "ns".into(),
             vec![CheckPiece {
-                id: PieceId::Kubeconfig,
+                id: PieceId::ControlApi,
                 state: PieceState::Pass,
-                message: "Using /k, context evil\u{1b}]52;c;REVB\u{7}ctx, with a token.".into(),
+                message: "it said evil\u{1b}]52;c;REVB\u{7}words.".into(),
                 remedy: Some("look \u{202e}here".into()),
                 missing: vec![],
             }],
@@ -427,10 +424,7 @@ mod tests {
                     || crate::untrusted_text::is_bidi_format_char(c)),
             "{text:?}"
         );
-        assert!(
-            text.contains("context evil\\u{1b}]52;c;REVB\\u{7}ctx"),
-            "{text}"
-        );
+        assert!(text.contains("evil\\u{1b}]52;c;REVB\\u{7}words"), "{text}");
         assert!(text.contains("look \\u{202e}here"), "{text}");
         let sent: SubstrateTestReport = serde_json::from_str(&json(&report)).unwrap();
         assert_eq!(sent, report, "--json keeps the daemon's report");
@@ -483,13 +477,21 @@ mod tests {
         // MD1 fix round 3: this deck withholds every value that is not
         // valid, so only another daemon could send one with a control
         // character; it is escaped all the same.
-        let legacy = super::super::settings::parse("context = \"k/x\"\n").unwrap();
-        let mut view =
-            super::super::settings::view(&legacy, std::path::Path::new("/x"), "unit", vec![]);
-        if let Some(entry) = view.entries.iter_mut().find(|e| e.key == "context") {
+        let mut view = super::super::settings::view(
+            &super::super::settings::SubstrateSettings::default(),
+            std::path::Path::new("/x"),
+            &super::super::cluster_deck::fixture::install(),
+            vec![],
+        );
+        if let Some(entry) = view.entries.iter_mut().find(|e| e.key == "network.allow") {
             entry.value = Some("k/x\u{1b}[2J".into());
         }
-        let saved = set_output("context", "k/x", false, Ok(GatedQuery::Answered(view)));
+        let saved = set_output(
+            "network.allow",
+            "k/x",
+            false,
+            Ok(GatedQuery::Answered(view)),
+        );
         assert!(!saved.stdout.contains('\u{1b}'), "{saved:?}");
         assert!(saved.stdout.contains("k/x\\u{1b}[2J"), "{saved:?}");
     }
@@ -577,8 +579,8 @@ mod tests {
     #[tokio::test]
     async fn a_change_sent_and_unanswered_is_unconfirmed_and_one_too_big_is_not_sent() {
         use crate::daemon_protocol::{
-            AttachResponse, CAP_HELLO_FOLLOW_ON, CAP_SUBSTRATE_SETTINGS, PROTOCOL_VERSION,
-            read_frame, write_resp,
+            AttachResponse, CAP_CLUSTER_DECK, CAP_HELLO_FOLLOW_ON, PROTOCOL_VERSION, read_frame,
+            write_resp,
         };
         let dir = crate::test_temp::tempdir().unwrap();
         let socket = dir.path().join("attach.sock");
@@ -595,7 +597,7 @@ mod tests {
                     &mut conn,
                     &AttachResponse {
                         capabilities: Some(vec![
-                            CAP_SUBSTRATE_SETTINGS.to_string(),
+                            CAP_CLUSTER_DECK.to_string(),
                             CAP_HELLO_FOLLOW_ON.to_string(),
                         ]),
                         ..AttachResponse::hello(PROTOCOL_VERSION)

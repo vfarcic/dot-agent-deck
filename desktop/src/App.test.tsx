@@ -357,8 +357,9 @@ describe("DeckShell", () => {
   /// Scenario: two decks are connected and the second one in the fleet is selected; opening Settings → Substrate reads that deck's settings, not the first deck's.
   it("opens the Substrate section on the selected deck, not the fleet's first", async () => {
     const other = createFixtureSnapshot("connected");
-    other.connection = { ...other.connection, deckId: "deck-00000000000000aa" };
+    other.connection = { ...other.connection, deckId: "deck-00000000000000aa", clusterDeck: true };
     const selected = createFixtureSnapshot("connected");
+    selected.connection = { ...selected.connection, clusterDeck: true };
     const substrate = fixtureSubstrateApi();
     const settings = vi.spyOn(substrate, "settings");
     render(<DeckShell runtime={runtime({ snapshot: selected, fleet: [other, selected], substrate })} />);

@@ -5,16 +5,11 @@
 //! attach protocol ([`crate::daemon_protocol::AttachRequest::GetSubstrateSettings`]
 //! and [`crate::daemon_protocol::AttachRequest::SetSubstrateSetting`]), never by
 //! editing it, so a deck on another machine is configured the same way as the
-//! local one. It holds addresses, names and paths: **never key material**. The
-//! cluster credentials stay in the kubeconfig the `kubeconfig` key points at
-//! (and the optional `token_file`), on the daemon's host.
+//! local one. It holds names and limits: **never key material**. How the deck
+//! reaches the cluster is not here: the installation fixes it
+//! ([`super::cluster_deck`]).
 //!
 //! ```toml
-//! control_api = "172.18.0.2:30443"
-//! router = "172.18.0.2:30844"
-//! kubeconfig = "/home/me/.kube/config"
-//! context = "kind-dad-substrate-2662"
-//! atespace = "dot-agent-deck-abcdefgh"
 //! image = "registry.example.com/deck-agent@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 //!
 //! [size]
@@ -26,13 +21,12 @@
 //! max_bundle = "1Gi"
 //! import_memory = "4Gi"
 //! ```
-//!
-//! One atespace holds one deck's actors (the design agreed on 2026-12-08), so
-//! the default atespace is named from the deck's own id ([`default_atespace`]).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use super::cluster_deck::Install;
 
 /// The file's name, beside the daemon's `config.toml`.
 pub const SETTINGS_FILE: &str = "substrate.toml";
@@ -49,18 +43,9 @@ pub const DEFAULT_MAX_BUNDLE: &str = "256Mi";
 /// PRD #2662 M5b (audit A25-2): the default of `checkout.import_memory`.
 pub const DEFAULT_IMPORT_MEMORY: &str = "2Gi";
 
-/// The prefix of a deck's default atespace; the deck id follows it.
-pub const ATESPACE_PREFIX: &str = "dot-agent-deck-";
-
 /// Every key a client may read or set, in the order `substrate show` prints
 /// them.
 pub const KEYS: &[&str] = &[
-    "control_api",
-    "router",
-    "kubeconfig",
-    "context",
-    "token_file",
-    "atespace",
     "image",
     "anthropic_key_secret",
     "claude_sign_in",
@@ -78,12 +63,11 @@ pub const KEYS: &[&str] = &[
     "sleep_after",
 ];
 
-/// The keys a connection needs before the check can pass. `image` is among
-/// them: nothing can start in Substrate without one, and the deck ships no
-/// default image yet.
-pub const REQUIRED: &[&str] = &["control_api", "router", "image"];
+/// The keys an agent's start needs: the deck ships no default image yet.
+pub const REQUIRED: &[&str] = &["image"];
 
-/// One sentence per key, for `substrate show` and the clients' forms.
+/// One sentence per key, for `substrate show` and the clients' forms; the
+/// keys the installation fixed ([`Install::entries`]) too.
 pub fn describe(key: &str) -> &'static str {
     match key {
         "control_api" => {
@@ -92,16 +76,7 @@ pub fn describe(key: &str) -> &'static str {
         "router" => {
             "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."
         }
-        "kubeconfig" => {
-            "The kubeconfig file on the daemon's machine that holds the cluster's credentials. Default: the daemon's KUBECONFIG, then ~/.kube/config."
-        }
-        "context" => "The kubeconfig context to use. Default: the kubeconfig's current context.",
-        "token_file" => {
-            "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."
-        }
-        "atespace" => {
-            "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."
-        }
+        "atespace" => "The atespace that holds this deck's agents, one per deck.",
         "image" => {
             "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."
         }
@@ -151,18 +126,6 @@ pub fn describe(key: &str) -> &'static str {
 /// defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubstrateSettings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control_api: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub router: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kubeconfig: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,12 +222,6 @@ impl SubstrateSettings {
     /// The stored value of `key`, or `None` when it is unset or not a key.
     pub fn get(&self, key: &str) -> Option<&str> {
         match key {
-            "control_api" => self.control_api.as_deref(),
-            "router" => self.router.as_deref(),
-            "kubeconfig" => self.kubeconfig.as_deref(),
-            "context" => self.context.as_deref(),
-            "token_file" => self.token_file.as_deref(),
-            "atespace" => self.atespace.as_deref(),
             "image" => self.image.as_deref(),
             "anthropic_key_secret" => self.anthropic_key_secret.as_deref(),
             "claude_sign_in" => self.claude_sign_in.as_deref(),
@@ -286,12 +243,6 @@ impl SubstrateSettings {
 
     fn slot(&mut self, key: &str) -> Option<&mut Option<String>> {
         Some(match key {
-            "control_api" => &mut self.control_api,
-            "router" => &mut self.router,
-            "kubeconfig" => &mut self.kubeconfig,
-            "context" => &mut self.context,
-            "token_file" => &mut self.token_file,
-            "atespace" => &mut self.atespace,
             "image" => &mut self.image,
             "anthropic_key_secret" => &mut self.anthropic_key_secret,
             "claude_sign_in" => &mut self.claude_sign_in,
@@ -314,19 +265,12 @@ impl SubstrateSettings {
     /// Set `key` to `value` after [`validate_value`], or clear it when
     /// `value` is empty or only spaces. Answers why it was refused. A
     /// control or direction character is refused in the value as given,
-    /// before anything trims it (PRD #2662 M5c fix round 4, A4-1): trimmed, a
-    /// context `prod\n` would be saved as another context, `prod`. An
-    /// [`IDENTIFIER_KEYS`] value is judged as given, spaces included (fix
-    /// round 5, A5-3): ` prod ` is refused, not saved as `prod`. Other
-    /// values are trimmed.
+    /// before it is trimmed (PRD #2662 M5c fix round 4, A4-1).
     pub fn apply(&mut self, key: &str, value: &str) -> Result<(), String> {
         hidden_characters_refused(value)?;
-        let normalized = if value.trim().is_empty() {
-            None
-        } else if IDENTIFIER_KEYS.contains(&key) {
-            Some(validate_value(key, value)?)
-        } else {
-            Some(validate_value(key, value.trim())?)
+        let normalized = match value.trim() {
+            "" => None,
+            value => Some(validate_value(key, value)?),
         };
         let slot = self.slot(key).ok_or_else(|| unknown_key(key))?;
         *slot = normalized;
@@ -385,16 +329,31 @@ impl SubstrateSettings {
             .iter()
             .map(|(key, why)| format!("{key}: {why}"));
         let stored = KEYS.iter().filter_map(|key| {
-            let value = self.get(key)?;
-            if let Err(why) = validate_value(key, value) {
-                return Some(format!("{key}: {why}"));
-            }
-            // [`validate_value`] takes the empty value, which a person's
-            // save clears the setting with.
-            (IDENTIFIER_KEYS.contains(key) && value.is_empty())
-                .then(|| format!("{key}: it is empty; give its value or remove it"))
+            let why = validate_value(key, self.get(key)?).err()?;
+            Some(format!("{key}: {why}"))
         });
         withheld.chain(stored).collect()
+    }
+
+    /// Why this deck cannot start an agent with the settings as they stand,
+    /// or `None` when they name everything a start needs.
+    pub fn refusal(&self) -> Option<String> {
+        let missing = self.missing_required();
+        if !missing.is_empty() {
+            return Some(format!(
+                "Substrate is not set up on this deck: set {} in the Substrate settings. Nothing \
+                 was started.",
+                missing.join(", ")
+            ));
+        }
+        let problems = self.problems();
+        if !problems.is_empty() {
+            return Some(format!(
+                "the Substrate settings need fixing first: {}. Nothing was started.",
+                problems.join("; ")
+            ));
+        }
+        None
     }
 }
 
@@ -517,64 +476,26 @@ pub fn claude_sign_in(settings: &SubstrateSettings) -> ClaudeSignIn {
         .unwrap_or_default()
 }
 
-/// The default atespace of the deck whose id is `deck_id`.
-pub fn default_atespace(deck_id: &str) -> String {
-    format!("{ATESPACE_PREFIX}{deck_id}")
-}
-
-/// PRD #2662 M5c fix round 5 (R5-2, A5-3): the settings that name a
-/// kubeconfig, a context or an address. Their values are judged as written
-/// ([`usable_as_written`]), by the daemon: one with
-/// spaces at either end is refused rather than trimmed into another name,
-/// and one already stored is treated as unset by [`resolve`].
-pub const IDENTIFIER_KEYS: [&str; 4] = ["kubeconfig", "context", "control_api", "router"];
-
-/// PRD #2662 M5c fix rounds 3 to 6: whether `value`, a context name or an
-/// address, may be used as a setting as it was written, before anything trims
-/// or rewrites it. A value holding a control or direction character is not:
-/// shown escaped it is not the value, and stripped it can name something
-/// else. Nor is one with spaces at either end, nor an empty one.
-pub fn usable_as_written(value: &str) -> bool {
-    !value.is_empty() && !holds_hidden_characters(value) && value.trim() == value
-}
-
-/// Whether `value` holds a control or direction character.
-fn holds_hidden_characters(value: &str) -> bool {
-    value
-        .chars()
-        .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
-}
-
-/// PRD #2662 MD1 fix round 4 (audit A4-1): whether the deck uses a context
-/// name read from a kubeconfig: it is [`usable_as_written`] and the deck
-/// would save it as the `context` setting, so a name that looks like a
-/// credential is neither shown nor used, as a setting's value would not be.
-pub fn context_usable(name: &str) -> bool {
-    usable_as_written(name) && validate_value("context", name).is_ok()
-}
-
-/// Why `value` is refused for holding a character the deck does not save
-/// ([`holds_hidden_characters`]).
+/// Why `value` is refused for holding a control or direction character: shown
+/// escaped it is not the value, and stripped it can name something else.
 fn hidden_characters_refused(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err("it contains a control character or a line break".into());
     }
-    if holds_hidden_characters(value) {
+    if value
+        .chars()
+        .any(crate::untrusted_text::is_bidi_format_char)
+    {
         return Err("it contains a character that changes the direction of text".into());
     }
     Ok(())
 }
 
-/// `value` as `key` stores it, or why it is refused. Values other than
-/// [`IDENTIFIER_KEYS`] are trimmed by the caller; this refuses anything with a control or direction character
-/// (PRD #2662 M5c fix round 4, A4-2), which also keeps a pasted kubeconfig
-/// (its newlines) out of the `kubeconfig` key. A stored value it refuses is
-/// treated as unset by [`resolve`].
+/// `value`, trimmed by the caller, as `key` stores it, or why it is refused;
+/// one with a control or direction character is (PRD #2662 M5c fix round 4,
+/// A4-2). A stored value it refuses is treated as unset by [`resolve`].
 pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
     hidden_characters_refused(value)?;
-    if IDENTIFIER_KEYS.contains(&key) && value.trim() != value {
-        return Err("it has spaces at either end, which would make it name another value".into());
-    }
     match key {
         // MD1 fix round 2 (A2-1): refused for every setting, in words that
         // never repeat it; a Secret reference and the sign-in say so in their
@@ -592,10 +513,6 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         {
             Err(LOOKS_LIKE_A_CREDENTIAL.into())
         }
-        "control_api" | "router" => validate_address(value).map(|()| value.to_string()),
-        "kubeconfig" | "token_file" => validate_path(value).map(|()| value.to_string()),
-        "context" => Ok(value.to_string()),
-        "atespace" => validate_atespace(value).map(|()| value.to_string()),
         "image" => validate_image(value).map(|()| value.to_string()),
         "anthropic_key_secret" | "openai_key_secret" | "claude_token_secret" => {
             validate_secret_ref(value).map(|()| value.to_string())
@@ -775,61 +692,6 @@ pub fn validate_hosts(value: &str) -> Result<String, String> {
     Ok(hosts.join(","))
 }
 
-/// `host:port`, with an IPv6 host in brackets. A scheme is refused rather
-/// than guessed at: both endpoints are TLS, and the deck adds it.
-pub fn validate_address(value: &str) -> Result<(), String> {
-    if value.contains("://") {
-        return Err("give host:port, without a scheme such as https://".into());
-    }
-    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
-        let (host, rest) = rest
-            .split_once(']')
-            .ok_or("an IPv6 address needs its closing ]")?;
-        let port = rest.strip_prefix(':').ok_or("give host:port")?;
-        (host, port)
-    } else {
-        value.rsplit_once(':').ok_or("give host:port")?
-    };
-    // Unbracketed, a host holds no `:` (an IPv6 address goes in brackets)
-    // and none of the characters a URL would read as something else.
-    let bad = |c: char| c.is_whitespace() || matches!(c, '/' | '@' | '?' | '#' | '[' | ']');
-    let bracketed = value.starts_with('[');
-    if host.is_empty() || host.contains(bad) || (!bracketed && host.contains(':')) {
-        return Err("the host part is missing or not a host name".into());
-    }
-    match port.parse::<u16>() {
-        Ok(port) if port > 0 => Ok(()),
-        _ => Err("the part after the last : is not a port (1-65535)".into()),
-    }
-}
-
-/// `value`, a path setting, with its home prefix ([`home_relative`])
-/// resolved against `home`.
-pub fn expand_home(value: &str, home: Option<&Path>) -> PathBuf {
-    match (home_relative(value), home) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(value),
-    }
-}
-
-/// The rest of `value` after a home prefix: `~/`, or on Windows `~\` too.
-fn home_relative(value: &str) -> Option<&str> {
-    value
-        .strip_prefix("~/")
-        .or_else(|| cfg!(windows).then(|| value.strip_prefix("~\\")).flatten())
-}
-
-/// An absolute path, or one starting at the daemon user's home (`~/`, and
-/// `~\` on Windows). A relative path would be read against wherever the
-/// daemon happened to start.
-pub fn validate_path(value: &str) -> Result<(), String> {
-    if home_relative(value).is_some() || Path::new(value).is_absolute() {
-        Ok(())
-    } else {
-        Err("give an absolute path, or one starting with ~/".into())
-    }
-}
-
 /// How a person finds an image's digest, in the words every refusal of an
 /// unpinned image ends with.
 pub const IMAGE_DIGEST_HINT: &str =
@@ -856,27 +718,6 @@ pub fn validate_image(value: &str) -> Result<(), String> {
         return Err(format!(
             "its digest is not a sha256 digest: give sha256: and 64 lowercase hex digits; {IMAGE_DIGEST_HINT}"
         ));
-    }
-    Ok(())
-}
-
-/// A Kubernetes short name, the form Substrate requires of an atespace:
-/// lowercase letters, digits and `-`, starting and ending with a letter or
-/// digit, at most 63 characters.
-pub fn validate_atespace(value: &str) -> Result<(), String> {
-    let ok_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    let bytes = value.chars();
-    if value.is_empty() || value.len() > 63 {
-        return Err("an atespace name has 1 to 63 characters".into());
-    }
-    if !bytes.clone().all(|c| ok_char(c) || c == '-')
-        || !value.starts_with(ok_char)
-        || !value.ends_with(ok_char)
-    {
-        return Err(
-            "an atespace name has only lowercase letters, digits and -, and starts and ends with a letter or digit"
-                .into(),
-        );
     }
     Ok(())
 }
@@ -954,8 +795,7 @@ pub enum SettingSource {
 pub struct SettingEntry {
     pub key: String,
     /// The value in effect: the stored one, else the default. `None` when
-    /// neither exists, or when the default is decided at connection time (the
-    /// kubeconfig's lookup, the kubeconfig's current context, a minted token).
+    /// neither exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     pub source: SettingSource,
@@ -989,11 +829,9 @@ pub struct SubstrateSettingEdit {
     pub value: String,
 }
 
-/// The default a key takes when it is unset, where the deck knows it before
-/// connecting.
-fn default_for(key: &str, deck_id: &str) -> Option<String> {
+/// The default a key takes when it is unset.
+fn default_for(key: &str) -> Option<String> {
     match key {
-        "atespace" => Some(default_atespace(deck_id)),
         "size.cpu" => Some(DEFAULT_CPU.into()),
         "size.memory" => Some(DEFAULT_MEMORY.into()),
         "size.disk" => Some(DEFAULT_DISK.into()),
@@ -1007,46 +845,34 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
     }
 }
 
-/// Whether an unset `key` still has a default, decided by the deck either
-/// now ([`default_for`]) or when it connects (the kubeconfig lookup, its
-/// current context, a minted token).
-fn has_default(key: &str) -> bool {
-    matches!(
-        key,
-        "kubeconfig"
-            | "context"
-            | "token_file"
-            | "atespace"
-            | "size.cpu"
-            | "size.memory"
-            | "size.disk"
-            | "sleep_after"
-            | "checkout.max_bundle"
-            | "checkout.import_memory"
-            | "git_hosts"
-            | "network.defaults"
-            | "claude_sign_in"
-    )
-}
-
-/// The view a client is answered for `settings` stored in `file`.
+/// The view a client is answered for `settings` stored in `file`, on a deck
+/// installed as `install` says.
 pub fn view(
     settings: &SubstrateSettings,
     file: &Path,
-    deck_id: &str,
+    install: &Install,
     mut problems: Vec<String>,
 ) -> SubstrateSettingsView {
     problems.extend(settings.problems());
-    let entries = KEYS
-        .iter()
-        .map(|key| {
+    let installed = install.entries().map(|(key, value)| SettingEntry {
+        key: key.to_string(),
+        value: Some(value.to_string()),
+        source: SettingSource::Installed,
+        required: false,
+        description: describe(key).to_string(),
+    });
+    let entries = installed
+        .into_iter()
+        .chain(KEYS.iter().map(|key| {
             let withheld = settings.withheld.iter().any(|(k, _)| k == key)
                 || settings.get(key).is_some_and(|value| withholds(key, value));
             let (value, source) = match settings.get(key) {
                 _ if withheld => (Some(WITHHELD_VALUE.to_string()), SettingSource::Set),
                 Some(value) => (Some(value.to_string()), SettingSource::Set),
-                None if has_default(key) => (default_for(key, deck_id), SettingSource::Default),
-                None => (None, SettingSource::Unset),
+                None => match default_for(key) {
+                    Some(value) => (Some(value), SettingSource::Default),
+                    None => (None, SettingSource::Unset),
+                },
             };
             SettingEntry {
                 key: (*key).to_string(),
@@ -1055,7 +881,7 @@ pub fn view(
                 required: REQUIRED.contains(key),
                 description: describe(key).to_string(),
             }
-        })
+        }))
         .collect();
     SubstrateSettingsView {
         file: file.display().to_string(),
@@ -1064,49 +890,37 @@ pub fn view(
     }
 }
 
-/// The settings with every default applied, as the connection check and
-/// (later) the Substrate backend use them.
+/// What an agent is placed with, every default applied, as the readiness
+/// check and the Substrate backend use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
-    pub control_api: Option<String>,
-    pub router: Option<String>,
-    /// `None`: the standard lookup (the daemon's `KUBECONFIG`, then
-    /// `~/.kube/config`).
-    pub kubeconfig: Option<PathBuf>,
-    pub context: Option<String>,
-    pub token_file: Option<PathBuf>,
+    pub control_api: String,
+    pub router: String,
     pub atespace: String,
     pub image: Option<String>,
     pub cpu_millicores: i64,
     pub memory_bytes: i64,
-    pub disk_bytes: i64,
 }
 
-/// `settings` with its defaults applied, `~/` expanded against `home`. A
-/// stored value that does not validate is treated as unset here; the check
-/// reports it through [`SubstrateSettings::problems`].
-pub fn resolve(settings: &SubstrateSettings, deck_id: &str, home: Option<&Path>) -> Resolved {
+/// `settings` on a deck installed as `install` says, with their defaults
+/// applied. A stored value that does not validate is treated as unset here;
+/// the check reports it through [`SubstrateSettings::problems`].
+pub fn resolve(settings: &SubstrateSettings, install: &Install) -> Resolved {
     let valid = |key: &str| {
         settings
             .get(key)
             .filter(|v| validate_value(key, v).is_ok())
             .map(str::to_string)
     };
-    let expand = |value: String| expand_home(&value, home);
     let cpu = valid("size.cpu").unwrap_or_else(|| DEFAULT_CPU.into());
     let memory = valid("size.memory").unwrap_or_else(|| DEFAULT_MEMORY.into());
-    let disk = valid("size.disk").unwrap_or_else(|| DEFAULT_DISK.into());
     Resolved {
-        control_api: valid("control_api"),
-        router: valid("router"),
-        kubeconfig: valid("kubeconfig").map(expand),
-        context: valid("context"),
-        token_file: valid("token_file").map(expand),
-        atespace: valid("atespace").unwrap_or_else(|| default_atespace(deck_id)),
+        control_api: install.control_api.clone(),
+        router: install.router.clone(),
+        atespace: install.atespace.clone(),
         image: valid("image"),
         cpu_millicores: parse_cpu_millicores(&cpu).unwrap_or(2000),
         memory_bytes: parse_bytes(&memory).unwrap_or(4 << 30),
-        disk_bytes: parse_bytes(&disk).unwrap_or(20 << 30),
     }
 }
 
@@ -1119,24 +933,11 @@ pub fn settings_path() -> PathBuf {
 
 /// Parse a settings file's text. Keys this build does not know are ignored
 /// here (and kept by [`edit_at`]).
-///
-/// A kubeconfig, context or address written empty in the file is unset here
-/// (PRD #2662 M5c fix round 6, A6-4), as clearing it through a setter
-/// leaves it: an empty `context` is never a context's name, and every reader
-/// ([`resolve`], [`SubstrateSettings::problems`], the guides' view) takes
-/// the settings from here.
 pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
     // MD1 fix round 2 (A2-2): the line and the setting, never the parser's
     // message, which can quote the value it could not read.
     let mut settings: SubstrateSettings =
         toml::from_str(text).map_err(|e| unreadable_file(text, e.span()))?;
-    for key in IDENTIFIER_KEYS {
-        if let Some(slot) = settings.slot(key)
-            && slot.as_deref() == Some("")
-        {
-            *slot = None;
-        }
-    }
     // MD1 fix rounds 1 to 3: a saved value that is not valid may hold a
     // credential, whatever the setting. It is left unset, so no reader can
     // use or repeat it, and only its key and why are remembered.
@@ -1417,6 +1218,7 @@ pub fn sleep_after(settings: &SubstrateSettings) -> Option<std::time::Duration> 
 
 #[cfg(test)]
 mod sleep_tests {
+    use super::super::cluster_deck::fixture::install;
     use super::*;
     use spec::spec;
     use std::time::Duration;
@@ -1489,7 +1291,7 @@ mod sleep_tests {
         let file = dir.path().join(SETTINGS_FILE);
         let empty = SubstrateSettings::default();
         assert_eq!(sleep_after(&empty), Some(Duration::from_secs(300)));
-        let shown = view(&empty, &file, "deck", Vec::new());
+        let shown = view(&empty, &file, &install(), Vec::new());
         let entry = shown.entry("sleep_after").expect("listed");
         assert_eq!(entry.value.as_deref(), Some(DEFAULT_SLEEP_AFTER));
         assert_eq!(entry.source, SettingSource::Default);
@@ -1511,7 +1313,7 @@ mod sleep_tests {
         let reread = load_from(&file).expect("reads back");
         assert_eq!(reread.get("sleep_after"), Some("10m"));
         assert_eq!(
-            view(&reread, &file, "deck", Vec::new())
+            view(&reread, &file, &install(), Vec::new())
                 .entry("sleep_after")
                 .map(|e| (e.value.as_deref(), e.source)),
             Some((Some("10m"), SettingSource::Set))
@@ -1543,6 +1345,7 @@ mod sleep_tests {
 
 #[cfg(test)]
 mod credential_settings_tests {
+    use super::super::cluster_deck::fixture::install;
     use super::*;
     use spec::spec;
 
@@ -1576,28 +1379,18 @@ mod credential_settings_tests {
         ];
         for key in CREDENTIAL_KEYS {
             for variant in &variants {
-                let text = format!(
-                    "control_api = \"10.0.0.1:443\"\nrouter = \"10.0.0.1:30844\"\nimage = \"r.example/a@sha256:{}\"\n{key} = \"{variant}\"\n",
-                    "0".repeat(64)
-                );
+                let text = file_with(&format!("{key} = \"{variant}\"\n"));
                 let settings = parse(&text).expect("the file parses");
-                let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
-                let json = serde_json::to_string(&shown).expect("the view serializes");
-                let check = serde_json::to_string(&super::super::check::settings_piece(&settings))
-                    .expect("the piece serializes");
-                let refusal = super::super::launch::settings_refusal(&settings)
-                    .expect("an invalid credential setting refuses a start");
-                for (path, said) in [
-                    ("view", &json),
-                    ("problems", &settings.problems().join("\n")),
-                    ("check", &check),
-                    ("start refusal", &refusal),
-                ] {
+                let shown = view(&settings, Path::new("/s.toml"), &install(), Vec::new());
+                for (path, said) in every_outward_path(&settings) {
                     assert!(
                         !said.contains("FAKEtoken"),
                         "{key}: the {path} repeats the token"
                     );
                 }
+                let refusal = settings
+                    .refusal()
+                    .expect("an invalid credential setting refuses a start");
                 let entry = shown
                     .entries
                     .iter()
@@ -1638,10 +1431,10 @@ mod credential_settings_tests {
     }
 
     /// Everything the deck answers with about `settings`: the view (as JSON),
-    /// the problems, the check's Settings piece and a start's
-    /// refusal, each with the name of the path it came from.
+    /// the problems, the check's Settings piece and a start's refusal, each
+    /// with the name of the path it came from.
     fn every_outward_path(settings: &SubstrateSettings) -> Vec<(&'static str, String)> {
-        let shown = view(settings, Path::new("/s.toml"), "deck0", Vec::new());
+        let shown = view(settings, Path::new("/s.toml"), &install(), Vec::new());
         vec![
             ("view", serde_json::to_string(&shown).expect("serializes")),
             ("problems", settings.problems().join("\n")),
@@ -1650,46 +1443,31 @@ mod credential_settings_tests {
                 serde_json::to_string(&super::super::check::settings_piece(settings))
                     .expect("serializes"),
             ),
-            (
-                "start refusal",
-                super::super::launch::settings_refusal(settings).unwrap_or_default(),
-            ),
+            ("start refusal", settings.refusal().unwrap_or_default()),
         ]
     }
 
-    /// A file holding the three required settings and `extra`.
+    /// A file holding the required setting and `extra`.
     fn file_with(extra: &str) -> String {
-        format!(
-            "control_api = \"10.0.0.1:443\"\nrouter = \"10.0.0.1:30844\"\nimage = \"r.example/a@sha256:{}\"\n{extra}",
-            "0".repeat(64)
-        )
+        format!("image = \"r.example/a@sha256:{}\"\n{extra}", "0".repeat(64))
     }
 
     /// A file holding `key` (in its table, when it has one) set to `value`,
-    /// as written into TOML's quotes, and the required settings other than
-    /// `key`.
+    /// as written into TOML's quotes, and the required setting when `key` is
+    /// another.
     fn file_setting(key: &str, value: &str) -> String {
-        let required = [
-            ("control_api", "\"10.0.0.1:443\"".to_string()),
-            ("router", "\"10.0.0.1:30844\"".to_string()),
-            (
-                "image",
-                format!("\"r.example/a@sha256:{}\"", "0".repeat(64)),
-            ),
-        ];
-        let mut text: String = required
-            .iter()
-            .filter(|(k, _)| *k != key)
-            .map(|(k, v)| format!("{k} = {v}\n"))
-            .collect();
-        match key.split_once('.') {
-            Some((table, field)) => text.push_str(&format!("[{table}]\n{field} = \"{value}\"\n")),
-            None => text.push_str(&format!("{key} = \"{value}\"\n")),
+        let setting = match key.split_once('.') {
+            Some((table, field)) => format!("[{table}]\n{field} = \"{value}\"\n"),
+            None => format!("{key} = \"{value}\"\n"),
+        };
+        if key == "image" {
+            setting
+        } else {
+            file_with(&setting)
         }
-        text
     }
 
-    /// Scenario: Write a fabricated token by hand into every Substrate setting of `substrate.toml`, plain, with a line break, with a direction character, between spaces, inside other words and as the last part of a path, then load the file; then write other wrong values (a word where a size goes, a relative path, an address where a host name goes). Whatever the setting, the wrong value appears nowhere the deck answers with, the view shows the fixed placeholder, and the problem names the setting and why, never the value; typing it into any setting is refused without repeating it, and a setting set again is no longer withheld.
+    /// Scenario: Write a fabricated token by hand into every Substrate setting of `substrate.toml`, plain, with a line break, with a direction character, between spaces, inside other words and as the last part of a path, then load the file; then write other wrong values (a word where a size goes, an address where a host name goes). Whatever the setting, the wrong value appears nowhere the deck answers with, the view shows the fixed placeholder, and the problem names the setting and why, never the value; typing it into any setting is refused without repeating it, and a setting set again is no longer withheld.
     #[spec("substrate/creds/011")]
     #[test]
     fn creds_011_an_invalid_value_is_never_repeated_for_any_setting() {
@@ -1707,24 +1485,13 @@ mod credential_settings_tests {
         for key in KEYS {
             for variant in &variants {
                 let settings = parse(&file_setting(key, variant)).expect("the file parses");
-                if settings.withheld.is_empty() {
-                    // A context may be any name, so a token inside a longer
-                    // one is a valid context, kept and shown as stored: the
-                    // limitation docs/develop/agent-link.md records.
-                    assert_eq!(
-                        (*key, variant.as_str()),
-                        ("context", format!("not a value {FAKE_TOKEN}").as_str()),
-                        "only that value is valid"
-                    );
-                    continue;
-                }
                 for (path, said) in every_outward_path(&settings) {
                     assert!(
                         !said.contains("FAKEtoken"),
                         "{key} = {variant:?}: the {path} repeats the token: {said}"
                     );
                 }
-                let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
+                let shown = view(&settings, Path::new("/s.toml"), &install(), Vec::new());
                 let entry = shown.entry(key).expect("listed");
                 assert_eq!(
                     entry.value.as_deref(),
@@ -1744,8 +1511,6 @@ mod credential_settings_tests {
         // Withheld whatever refuses it, not only a credential's shape, and
         // whichever setting holds it (MD1 fix round 3).
         for (key, value) in [
-            ("token_file", "relative/path"),
-            ("kubeconfig", "relative/kube"),
             ("git_hosts", "1.2.3.4"),
             ("network.allow", "https://docs.example.com"),
             ("size.cpu", "lots"),
@@ -1754,8 +1519,6 @@ mod credential_settings_tests {
             ("network.defaults", "maybe"),
             ("sleep_after", "soonish"),
             ("image", "registry.example/agent:latest"),
-            ("control_api", "control.example:http"),
-            ("atespace", "Not_An_Atespace"),
         ] {
             let settings = parse(&file_setting(key, value)).unwrap();
             assert_one_problem_naming(&settings, key, value);
@@ -1765,16 +1528,16 @@ mod credential_settings_tests {
             let why = SubstrateSettings::default().apply(key, value).unwrap_err();
             assert!(!why.contains(value), "{key}: {why}");
         }
-        let settings = parse(&file_setting("kubeconfig", "/k/x\\u001b[2J")).unwrap();
-        assert_one_problem_naming(&settings, "kubeconfig", "/k/x");
+        let settings = parse(&file_setting("git_hosts", "git.example.com\\u001b[2J")).unwrap();
+        assert_one_problem_naming(&settings, "git_hosts", "git.example.com");
         // A required setting whose value is withheld is reported once, as
         // not valid, not also as not set.
         let settings = parse(&file_setting("image", "registry.example/agent:latest")).unwrap();
         assert!(settings.missing_required().is_empty(), "{settings:?}");
-        let mut applied = parse(&file_with("token_file = \"relative/path\"\n")).unwrap();
+        let mut applied = parse(&file_with("git_hosts = \"1.2.3.4\"\n")).unwrap();
         assert_eq!(applied.withheld.len(), 1);
-        assert_eq!(applied.withheld[0].0, "token_file");
-        applied.apply("token_file", "/run/token").unwrap();
+        assert_eq!(applied.withheld[0].0, "git_hosts");
+        applied.apply("git_hosts", "git.example.com").unwrap();
         assert!(
             applied.withheld.is_empty(),
             "a value set again is not withheld"
@@ -1789,36 +1552,36 @@ mod credential_settings_tests {
         let dir = crate::test_temp::tempdir().unwrap();
         let file = dir.path().join(SETTINGS_FILE);
         for (text, line, key) in [
-            (format!("size = \"{FAKE_TOKEN}\"\n"), 4, Some("size")),
-            (format!("network = \"{FAKE_TOKEN}\"\n"), 4, Some("network")),
+            (format!("size = \"{FAKE_TOKEN}\"\n"), 2, Some("size")),
+            (format!("network = \"{FAKE_TOKEN}\"\n"), 2, Some("network")),
             (
                 format!("checkout = \"{FAKE_TOKEN}\"\n"),
-                4,
+                2,
                 Some("checkout"),
             ),
             (
-                format!("token_file = [\"{FAKE_TOKEN}\"]\n"),
-                4,
-                Some("token_file"),
+                format!("git_hosts = [\"{FAKE_TOKEN}\"]\n"),
+                2,
+                Some("git_hosts"),
             ),
             (
                 format!("claude_token_secret = {{ v = \"{FAKE_TOKEN}\" }}\n"),
-                4,
+                2,
                 Some("claude_token_secret"),
             ),
             (
                 format!("[size]\ncpu = [\"{FAKE_TOKEN}\"]\n"),
-                5,
+                3,
                 Some("cpu"),
             ),
+            (format!("git_hosts = {FAKE_TOKEN}\n"), 2, Some("git_hosts")),
+            (format!("{FAKE_TOKEN}\n"), 2, None),
+            (format!("{FAKE_TOKEN} = \n"), 2, None),
             (
-                format!("token_file = {FAKE_TOKEN}\n"),
-                4,
-                Some("token_file"),
+                format!("openai_key_secret = \"{FAKE_TOKEN}\n"),
+                2,
+                Some("openai_key_secret"),
             ),
-            (format!("{FAKE_TOKEN}\n"), 4, None),
-            (format!("{FAKE_TOKEN} = \n"), 4, None),
-            (format!("context = \"{FAKE_TOKEN}\n"), 4, Some("context")),
         ] {
             let text = file_with(&text);
             let why = parse(&text).expect_err("the file is refused");
@@ -1925,7 +1688,7 @@ mod credential_settings_tests {
         assert!(validate_value("git_token_secret", "dad-secrets/sk-team").is_ok());
     }
 
-    /// Scenario: Set every setting to a legitimate value that starts with `sk-` or holds a long Secret key mixing cases and digits: Secret references with versioned or file-named keys, namespaces and Secrets named `sk-…`, an image under an `sk-` organisation, an EKS context, an atespace, kubeconfig paths and host names. Each is accepted by the setter and the file, used, and shown as it is stored.
+    /// Scenario: Set every setting to a legitimate value that starts with `sk-` or holds a long Secret key mixing cases and digits: Secret references with versioned or file-named keys, namespaces and Secrets named `sk-…`, an image under an `sk-` organisation and host names. Each is accepted by the setter and the file, used, and shown as it is stored.
     #[spec("substrate/creds/014")]
     #[test]
     fn creds_014_legitimate_names_that_look_a_little_like_tokens_are_accepted() {
@@ -1964,24 +1727,6 @@ mod credential_settings_tests {
                 "dad-secrets/sk-credentials-7b9d4c8f2a".into(),
             ),
             ("image", image),
-            (
-                "context",
-                "arn:aws:eks:eu-central-1:123456789012:cluster/sk-production-cluster-01".into(),
-            ),
-            ("atespace", "sk-agent-substrate-prod".into()),
-            (
-                "kubeconfig",
-                "/home/user/.kube/sk-production-kubeconfig".into(),
-            ),
-            ("token_file", "/home/user/.kube/sk-production-token".into()),
-            (
-                "control_api",
-                "sk-substrate-control-api.internal.example.com:443".into(),
-            ),
-            (
-                "router",
-                "sk-substrate-router.internal.example.com:30844".into(),
-            ),
             ("git_hosts", "sk-git.internal.example.com,github.com".into()),
             (
                 "network.allow",
@@ -2010,7 +1755,7 @@ mod credential_settings_tests {
                 "{key}: {:?}",
                 settings.problems()
             );
-            let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
+            let shown = view(&settings, Path::new("/s.toml"), &install(), Vec::new());
             assert_eq!(
                 shown.entry(key).and_then(|e| e.value.as_deref()),
                 Some(value.as_str()),
@@ -2019,7 +1764,7 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check or a start's refusal; a value the setting accepts (a context may be any name) is kept and shown as stored, and a context the kubeconfig saved with it does not offer is refused by the Cluster save without being repeated.
+    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check or a start's refusal.
     #[spec("substrate/creds/015")]
     #[test]
     fn creds_015_a_value_the_token_check_misses_is_still_never_repeated_when_refused() {
@@ -2036,40 +1781,23 @@ mod credential_settings_tests {
                 "{probe}: the token check misses it"
             );
         }
-        let mut refused_keys = Vec::new();
         for key in KEYS {
             for probe in &probes {
                 let settings = parse(&file_setting(key, probe)).expect("the file parses");
-                match validate_value(key, probe) {
-                    Err(_) => {
-                        refused_keys.push(*key);
-                        for (path, said) in every_outward_path(&settings) {
-                            assert!(
-                                !said.contains(probe.as_str())
-                                    && !said.contains("FAKEtoken")
-                                    && !said.contains("QkFTRTY0"),
-                                "{key} = {probe:?}: the {path} repeats it: {said}"
-                            );
-                        }
-                        let why = SubstrateSettings::default().apply(key, probe).unwrap_err();
-                        assert!(
-                            !why.contains("FAKEtoken") && !why.contains("QkFTRTY0"),
-                            "{key}: {why}"
-                        );
-                    }
-                    Ok(_) => {
-                        let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
-                        assert_eq!(
-                            shown.entry(key).and_then(|e| e.value.as_deref()),
-                            Some(probe.as_str()),
-                            "{key}: a valid value is shown as stored"
-                        );
-                    }
+                for (path, said) in every_outward_path(&settings) {
+                    assert!(
+                        !said.contains(probe.as_str())
+                            && !said.contains("FAKEtoken")
+                            && !said.contains("QkFTRTY0"),
+                        "{key} = {probe:?}: the {path} repeats it: {said}"
+                    );
                 }
+                let why = SubstrateSettings::default().apply(key, probe).unwrap_err();
+                assert!(
+                    !why.contains("FAKEtoken") && !why.contains("QkFTRTY0"),
+                    "{key}: {why}"
+                );
             }
-        }
-        for key in ["image", "size.cpu", "size.memory", "network.defaults"] {
-            assert!(refused_keys.contains(&key), "{key} refuses the probes");
         }
     }
 
@@ -2106,63 +1834,6 @@ mod credential_settings_tests {
             "Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1wQ7wErTy9UiOp2AsDfGh4",
         ] {
             assert!(!looks_like_credential(name), "{name}");
-        }
-    }
-
-    /// Scenario: Point the deck at a kubeconfig with a context `dev`, a context named like a GitHub token, the same name with a line break, and a `current-context` named like a GitLab token that no context has, then run the connection check through its `current-context`, first one that no context has, then the one named like the token. The kubeconfig check fails on `current-context` and repeats neither token.
-    #[spec("substrate/creds/017")]
-    #[test]
-    fn creds_017_a_kubeconfig_context_named_like_a_token_is_never_shown_or_used() {
-        use super::super::{check, cli};
-        let token = format!("ghp_{}", "FAKEtoken0".repeat(4).get(..36).unwrap());
-        let missing = format!("glpat-{}", "FAKEtoken0".repeat(2).get(..20).unwrap());
-        assert!(looks_like_credential(&token) && looks_like_credential(&missing));
-        let never = |path: &str, said: &str| {
-            assert!(
-                !said.contains("FAKEtoken"),
-                "the {path} repeats a context named like a token: {said}"
-            );
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let kubeconfig = dir.path().join("kubeconfig");
-        let write = |current: &str| {
-            std::fs::write(
-                &kubeconfig,
-                format!(
-                    "apiVersion: v1\nkind: Config\ncurrent-context: {current}\ncontexts:\n- name: dev\n  context: {{cluster: c, user: u}}\n- name: {token}\n  context: {{cluster: c, user: u}}\n- name: \"{token}\\n\"\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster:\n    server: https://k.invalid:6443\nusers:\n- name: u\n  user:\n    token: fabricated\n"
-                ),
-            )
-            .unwrap();
-        };
-        write(&missing);
-
-        let env = super::super::check::CheckEnv {
-            home: Some(dir.path().to_path_buf()),
-            kubeconfig_env: None,
-            cluster: None,
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        // The connection check's Kubeconfig piece, through its current-context:
-        // one that no context has, then one that names the token.
-        let mut settings = SubstrateSettings::default();
-        settings
-            .apply("kubeconfig", &kubeconfig.display().to_string())
-            .unwrap();
-        for current in [missing.as_str(), token.as_str()] {
-            write(current);
-            let report = runtime.block_on(check::run(&settings, "deck0", &env));
-            let piece = report
-                .pieces
-                .iter()
-                .find(|p| p.id == check::PieceId::Kubeconfig)
-                .expect("a Kubeconfig piece");
-            assert_eq!(piece.state, check::PieceState::Fail, "{piece:?}");
-            assert!(piece.message.contains("current-context"), "{piece:?}");
-            never("check report", &serde_json::to_string(&report).unwrap());
-            never("substrate test output", &cli::render_report(&report));
         }
     }
 
@@ -2256,7 +1927,7 @@ mod credential_settings_tests {
         let dir = crate::test_temp::tempdir().unwrap();
         let file = dir.path().join(SETTINGS_FILE);
         let empty = SubstrateSettings::default();
-        let shown = view(&empty, &file, "deck", Vec::new());
+        let shown = view(&empty, &file, &install(), Vec::new());
         let hosts = shown.entry("git_hosts").expect("listed");
         assert_eq!(hosts.value.as_deref(), Some("github.com"));
         assert_eq!(hosts.source, SettingSource::Default);
@@ -2357,75 +2028,5 @@ mod checkout_settings_tests {
         assert!(why.contains("not a size"), "{why}");
         settings.apply("checkout.import_memory", "").unwrap();
         assert_eq!(settings.import_memory(), Some(2 << 30));
-    }
-}
-
-#[cfg(test)]
-mod identifier_tests {
-    use super::*;
-
-    /// PRD #2662 M5c fix round 5 (R5-2, A5-3): a kubeconfig, context or
-    /// address is judged as written. Typed with spaces at either end it is
-    /// refused rather than trimmed into another name; stored that way (a
-    /// hand edit) it is reported as not used, and the deck treats it as
-    /// unset. A value that only clears, and other settings, are trimmed.
-    #[test]
-    fn an_identifier_is_judged_as_written_and_never_trimmed_into_another() {
-        let mut settings = SubstrateSettings::default();
-        for (key, padded) in [
-            ("context", " prod "),
-            ("context", "prod "),
-            ("kubeconfig", " /k/config"),
-            ("control_api", "10.0.0.1:443 "),
-            ("router", " 10.0.0.2:4443"),
-        ] {
-            let why = settings.apply(key, padded).unwrap_err();
-            assert!(why.contains("spaces at either end"), "{key}: {why}");
-            assert_eq!(settings.get(key), None, "{key} was saved");
-        }
-        settings.apply("context", "prod").unwrap();
-        settings.apply("context", "   ").unwrap();
-        assert_eq!(settings.get("context"), None, "only spaces clears");
-        settings.apply("size.cpu", " 2 ").unwrap();
-        assert_eq!(settings.get("size.cpu"), Some("2"));
-
-        let stored = parse("context = \" prod \"\nrouter = \"10.0.0.2:4443 \"\n").unwrap();
-        assert_eq!(resolve(&stored, "", None).context, None);
-        assert_eq!(resolve(&stored, "", None).router, None);
-        // MD1 fix round 3: reported by the setting and why, never the value.
-        let problems = stored.problems();
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.starts_with("context: ") && p.contains("spaces at either end")),
-            "{problems:?}"
-        );
-        assert!(
-            !problems.iter().any(|p| p.contains(" prod ")),
-            "{problems:?}"
-        );
-    }
-
-    /// PRD #2662 M5c fix round 6 (A6-4): a kubeconfig or context written
-    /// empty in the file is unset, as clearing it through a setter leaves
-    /// it: the connection uses the kubeconfig's current-context, never a
-    /// context named "".
-    #[test]
-    fn an_empty_identifier_in_the_file_is_unset() {
-        let settings = parse("context = \"\"\nkubeconfig = \"\"\nimage = \"\"\n").unwrap();
-        assert_eq!(settings.get("context"), None);
-        assert_eq!(settings.get("kubeconfig"), None);
-        let resolved = resolve(&settings, "", None);
-        assert_eq!(resolved.context, None);
-        assert_eq!(resolved.kubeconfig, None);
-        assert!(
-            settings
-                .problems()
-                .iter()
-                .all(|p| !p.starts_with("The saved context")),
-            "{:?}",
-            settings.problems()
-        );
     }
 }

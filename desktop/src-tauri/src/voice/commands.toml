@@ -575,7 +575,7 @@ whole_while = "new_agent_dialog"
 [[commands]]
 id          = "open_settings"
 description = """Open the app's Settings sheet: appearance, the daemons this app connects to, voice,
-zoom, notifications, GitHub, and a deck's Substrate connection. Use when the user asks for settings,
+zoom, notifications, GitHub, and the Substrate settings of a deck in a cluster. Use when the user asks for settings,
 preferences, options, configuration, to open, go to or go back to any of those, or asks where
 to change how the app looks, where to edit or remove a daemon (or deck), where to put an API key, or when
 the app notifies them about a question an agent is waiting on. This only
@@ -588,16 +588,16 @@ report      = "Opening settings."
 asks_to     = "open settings"
 try_saying  = "open settings"
 
-# PRD #2662 — Settings opened on its Substrate section, where a deck is
-# connected to Agent Substrate. By hand the section is reached by opening
+# PRD #2662 — Settings opened on its Substrate section, which it has while the
+# app shows a deck in a cluster; with none, the row says so. By hand the section is reached by opening
 # Settings from the rail and choosing Substrate in the sheet's sections; this
 # row is the spoken route. `screens` is `open_settings`'s, for its reason. It
 # opens the sheet and changes no setting.
 [[commands]]
 id          = "open_substrate_settings"
-description = """Open Settings on its Substrate section, where a deck is connected to Agent Substrate (a
-Kubernetes cluster that runs agents): the deck's Substrate settings — the control API and router
-addresses, the kubeconfig, the atespace, the agent image and its size — and the connection check.
+description = """Open Settings on its Substrate section, the settings of a deck in a Kubernetes cluster,
+which runs its agents in Agent Substrate: the agent image and its size, the credentials' Secrets and
+the network — and the connection check.
 Use for open Substrate settings, Substrate, Substrate connection, where do I configure Substrate.
 This only opens the section; it changes no setting and runs no check (testing the connection is
 `test_substrate_connection`). Plain settings with no mention of Substrate is `open_settings`."""
@@ -611,17 +611,15 @@ try_saying  = "open Substrate settings"
 # PRD #2662 — the Substrate section's Test connection button, by voice. It
 # opens Settings on the Substrate section and runs the connection check on the
 # deck that section shows. The check changes no deck setting and starts no
-# agent; in the cluster it has a short-lived control API token minted and
-# creates, then deletes, a certificate request for the router identity.
+# agent.
 [[commands]]
 id          = "test_substrate_connection"
 description = """Test a deck's connection to Agent Substrate: open Settings on its Substrate section and run
-the connection check, which reports each piece — the settings, the kubeconfig, the cluster, the
-control API, the atespace, the router identity and the router — as passing, failing (with what to
+the connection check, which reports each piece — the settings, the control API, the
+atespace, the credentials, the router identity and the router — as passing, failing (with what to
 do) or skipped. Use for test the Substrate connection, check Substrate, can the deck reach
-Substrate, is Substrate working, run the Substrate check. It changes no setting and starts no agent;
-in the cluster it creates, then deletes, a temporary certificate request. Opening the section
-without testing is `open_substrate_settings`."""
+Substrate, is Substrate working, run the Substrate check. It changes no setting and starts no agent.
+Opening the section without testing is `open_substrate_settings`."""
 invoke      = "testSubstrateConnection"
 screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"

@@ -5,16 +5,13 @@
 
 use dot_agent_deck::substrate::check::{
     AtespaceFinding, CheckPiece, GrantFinding, PieceId, PieceState, SubstrateTestReport,
-    atespace_piece, cluster_pass_message, control_failure, control_pass_message, credentials_piece,
-    identity_failure, identity_piece, kube_failure, kubeconfig_pass_message, router_piece,
-    scope_piece, settings_piece, snapshots_piece,
+    atespace_piece, control_failure, control_pass_message, credentials_piece, identity_piece,
+    router_piece, scope_piece, settings_piece, snapshots_piece,
 };
-use dot_agent_deck::substrate::cluster::minted_token_principal;
-use dot_agent_deck::substrate::cluster::{IdentityError, NotDeleted};
 use dot_agent_deck::substrate::control::{ControlError, classify_status};
-use dot_agent_deck::substrate::kube::KubeError;
 use dot_agent_deck::substrate::router::{
-    RouterProbe, classify_handshake_error, classify_response, classify_tls_error, tls_config,
+    RouterIdentity, RouterProbe, classify_handshake_error, classify_response, classify_tls_error,
+    tls_config,
 };
 use dot_agent_deck::substrate::settings::SubstrateSettings;
 use spec::spec;
@@ -23,6 +20,13 @@ dot_agent_deck_test_harness::link!();
 
 /// An image pinned by digest, as the `image` setting requires.
 const IMAGE: &str = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
+
+/// Where an installed deck reaches Substrate.
+const CONTROL_API: &str = "api.ate-system.svc:443";
+const ROUTER: &str = "atenet-router.ate-system.svc:8444";
+
+/// Who the control API says the deck is.
+const DECK: &str = "system:serviceaccount:deck-k7m2q4xa:dot-agent-deck";
 
 fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
     assert_eq!(piece.id, id, "{piece:?}");
@@ -37,13 +41,11 @@ fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
 }
 
 /// Scenario: feed each kind of failure the check can meet — missing
-/// settings, an unusable kubeconfig, a refused credential, missing RBAC for
-/// the router identity, a control API that refuses the token, a missing
-/// atespace, a viewer-only atespace, a router that refuses the identity —
-/// and see each reported as a failed piece naming what is wrong and what to
-/// do, while the router's reach is always a plain statement. A router
-/// identity whose request the check could not delete fails and names it, and
-/// the control API's pass says how far the default minted token reaches.
+/// settings, a control API that refuses the token, a missing atespace, a
+/// viewer-only atespace, a router certificate that is not mounted, a router
+/// that refuses the identity — and see each reported as a failed piece naming
+/// what is wrong and what to do, while the router's reach is always a plain
+/// statement.
 #[spec("substrate/check/001")]
 #[test]
 fn check_001_each_failure_names_its_piece_and_remedy() {
@@ -51,62 +53,30 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     failed(
         &empty,
         PieceId::Settings,
-        "Not set: control_api, router, image.",
-        "dot-agent-deck substrate set control_api",
+        "Not set: image.",
+        "dot-agent-deck substrate set image",
     );
-    assert_eq!(empty.missing, vec!["control_api", "router", "image"]);
+    assert_eq!(empty.missing, vec!["image"]);
     let mut complete = SubstrateSettings::default();
-    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", IMAGE)] {
-        complete.apply(k, v).unwrap();
-    }
+    complete.apply("image", IMAGE).unwrap();
     assert_eq!(settings_piece(&complete).state, PieceState::Pass);
 
-    failed(
-        &kube_failure(
-            PieceId::Kubeconfig,
-            &KubeError::KubeconfigMissing("there is no kubeconfig at /x".into()),
-        ),
-        PieceId::Kubeconfig,
-        "/x",
-        "substrate set kubeconfig",
-    );
-    failed(
-        &kube_failure(PieceId::Cluster, &KubeError::Unauthorized("refused".into())),
-        PieceId::Cluster,
-        "refused",
-        "log in again",
-    );
-    failed(
-        &identity_failure(&IdentityError::Kube(KubeError::Forbidden(
-            "forbidden".into(),
-        ))),
-        PieceId::RouterIdentity,
-        "forbidden",
-        "podcertificaterequests in the ate-system namespace",
-    );
-    failed(
-        &identity_failure(&IdentityError::NoApi),
-        PieceId::RouterIdentity,
-        "PodCertificateRequest",
-        "Kubernetes version",
-    );
     failed(
         &control_failure(&ControlError::Unauthenticated("bad token".into()), "h:1"),
         PieceId::ControlApi,
         "refused the token",
-        "token_file",
+        "check the pod's volumes",
     );
     failed(
         &control_failure(&ControlError::Unreachable("refused".into()), "h:1"),
         PieceId::ControlApi,
         "h:1",
-        "substrate set control_api",
+        "the deck's pod can reach it",
     );
-    let who = "system:serviceaccount:ate-system:ate-client";
     failed(
         &atespace_piece(
             "team-a",
-            who,
+            DECK,
             &AtespaceFinding::Failed(ControlError::NotFound("nope".into())),
         ),
         PieceId::Atespace,
@@ -116,7 +86,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
     failed(
         &atespace_piece(
             "team-a",
-            who,
+            DECK,
             &AtespaceFinding::Found {
                 actors: 0,
                 editor: false,
@@ -124,11 +94,11 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
         ),
         PieceId::Atespace,
         "lacks the editor role",
-        "grant system:serviceaccount:ate-system:ate-client the editor role",
+        "grant system:serviceaccount:deck-k7m2q4xa:dot-agent-deck the editor role",
     );
     let editor = atespace_piece(
         "team-a",
-        who,
+        DECK,
         &AtespaceFinding::Found {
             actors: 1,
             editor: true,
@@ -165,28 +135,14 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
         "CONNECT-TLS listener",
     );
 
-    let issued = identity_piece(std::time::Duration::from_millis(40), None);
-    assert_eq!(issued.state, PieceState::Pass, "{issued:?}");
-    assert!(issued.message.contains("(40 ms)"), "{}", issued.message);
     failed(
-        &identity_piece(
-            std::time::Duration::from_millis(40),
-            Some(&NotDeleted {
-                name: "dot-agent-deck-abcde".into(),
-                error: KubeError::Forbidden("cannot delete".into()),
-            }),
-        ),
+        &identity_piece(&Err("/run/deck/router.pem is not there".into())),
         PieceId::RouterIdentity,
-        "dot-agent-deck-abcde could not be deleted afterwards: cannot delete",
-        "kubectl -n ate-system delete podcertificaterequest dot-agent-deck-abcde",
+        "/run/deck/router.pem is not there.",
+        "check the pod's volumes",
     );
-    let minted = control_pass_message("h:1", who, true);
-    assert!(
-        minted.contains(who) && minted.contains("bootstrap owner") && minted.contains("token_file"),
-        "{minted}"
-    );
-    let own = control_pass_message("h:1", "the token in /t", false);
-    assert!(!own.contains("bootstrap owner"), "{own}");
+    let passed = control_pass_message("h:1", DECK);
+    assert!(passed.contains("h:1") && passed.contains(DECK), "{passed}");
 
     let scope = scope_piece("team-a");
     assert_eq!(scope.state, PieceState::Info);
@@ -230,7 +186,7 @@ fn check_001_each_failure_names_its_piece_and_remedy() {
 fn check_002_report_order_totals_and_router_classification() {
     let pieces = vec![
         scope_piece("a"),
-        CheckPiece::skipped(PieceId::Router, "Not checked: router is not set."),
+        CheckPiece::skipped(PieceId::Router, "Not checked: there is no router identity."),
         settings_piece(&SubstrateSettings::default()),
     ];
     let report = SubstrateTestReport::from_pieces("a".into(), pieces);
@@ -242,9 +198,7 @@ fn check_002_report_order_totals_and_router_classification() {
     assert!(!report.ok);
 
     let mut complete = SubstrateSettings::default();
-    for (k, v) in [("control_api", "a:1"), ("router", "b:2"), ("image", IMAGE)] {
-        complete.apply(k, v).unwrap();
-    }
+    complete.apply("image", IMAGE).unwrap();
     let good = SubstrateTestReport::from_pieces(
         "a".into(),
         vec![settings_piece(&complete), scope_piece("a")],
@@ -260,8 +214,6 @@ fn check_002_report_order_totals_and_router_classification() {
         ids,
         [
             "settings",
-            "kubeconfig",
-            "cluster",
             "control_api",
             "atespace",
             "credentials",
@@ -346,16 +298,9 @@ fn check_002_report_order_totals_and_router_classification() {
 fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
     let fixtures: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/substrate-check-reports.json")).unwrap();
-    let atespace = "dot-agent-deck-k7m2q4xa";
-    let principal = minted_token_principal();
+    let atespace = "deck-k7m2q4xa";
     let mut complete = SubstrateSettings::default();
-    for (k, v) in [
-        ("control_api", "substrate.example.test:443"),
-        ("router", "router.example.test:443"),
-        ("image", IMAGE),
-    ] {
-        complete.apply(k, v).unwrap();
-    }
+    complete.apply("image", IMAGE).unwrap();
     let passed = |id, message: String| CheckPiece {
         id,
         state: PieceState::Pass,
@@ -368,31 +313,19 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
     let common = |settings: &SubstrateSettings| {
         vec![
             settings_piece(settings),
-            passed(
-                PieceId::Kubeconfig,
-                kubeconfig_pass_message(
-                    "/home/dev/.kube/config",
-                    "substrate",
-                    "a client certificate",
-                ),
-            ),
-            passed(
-                PieceId::Cluster,
-                cluster_pass_message("https://substrate.example.test:6443", "v1.37.0"),
-            ),
-            passed(
-                PieceId::ControlApi,
-                control_pass_message("substrate.example.test:443", &principal, true),
-            ),
+            passed(PieceId::ControlApi, control_pass_message(CONTROL_API, DECK)),
             atespace_piece(
                 atespace,
-                &principal,
+                DECK,
                 &AtespaceFinding::Found {
                     actors: 0,
                     editor: true,
                 },
             ),
-            identity_piece(std::time::Duration::from_millis(512), None),
+            identity_piece(&Ok(RouterIdentity {
+                chain: vec![],
+                key_pkcs8: vec![],
+            })),
             scope_piece(atespace),
         ]
     };
@@ -412,10 +345,7 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         ),
     ] {
         let mut pieces = common(settings);
-        pieces.push(router_piece(
-            "router.example.test:443",
-            &classify_response(router_answer),
-        ));
+        pieces.push(router_piece(ROUTER, &classify_response(router_answer)));
         let want = SubstrateTestReport::from_pieces(atespace.into(), pieces);
         assert_eq!(want.ok, ok, "{name}");
         let got: SubstrateTestReport = serde_json::from_value(fixtures[name].clone())
@@ -442,7 +372,7 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
     ] {
         let mut pieces = common(&named);
         pieces.push(router_piece(
-            "router.example.test:443",
+            ROUTER,
             &classify_response("HTTP/1.1 200 OK\r\n\r\n"),
         ));
         pieces.push(credentials_piece(
@@ -459,14 +389,14 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
     }
 }
 
-/// Scenario: run the connection check's Credentials verdict for a deck with no credential Secret named, then with the Anthropic key and the git token named, against a namespace policy that grants the deck's atespace their namespace, one that grants it nothing, one the kubeconfig could not read, and a check that never reached the cluster; read the snapshot note; and decode a report holding a piece a later daemon added. The line names each setting, its Secret's place and the agents it serves, never a value; a granted namespace passes, a missing grant fails naming the ConfigMap and the namespace to add, and an unread policy or an unreached cluster is a note saying the deck cannot tell. The snapshot note points at the docs. The later piece decodes as an unknown piece, after the others, and the rest of the report is intact.
+/// Scenario: run the connection check's Credentials verdict for a deck with no credential Secret named, then with the Anthropic key and the git token named, against a namespace policy that grants the deck's atespace their namespace, one that grants it nothing, one the deck could not read, and a check that never reached the cluster; read the snapshot note; and decode a report holding a piece a later daemon added. The line names each setting, its Secret's place and the agents it serves, never a value; a granted namespace passes, a missing grant fails naming the ConfigMap and the namespace to add, and an unread policy or an unreached cluster is a note saying the deck cannot tell. The snapshot note points at the docs. The later piece decodes as an unknown piece, after the others, and the rest of the report is intact.
 #[spec("substrate/check/006")]
 #[test]
 fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     use dot_agent_deck::substrate::check::{
         GrantFinding, NAMESPACE_POLICY, credentials_piece, granted_namespaces, snapshots_piece,
     };
-    let atespace = "dot-agent-deck-k7m2q4xa";
+    let atespace = "deck-k7m2q4xa";
     let none = credentials_piece(
         &SubstrateSettings::default(),
         atespace,
@@ -580,7 +510,7 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
 #[spec("substrate/creds/008")]
 #[test]
 fn creds_008_the_check_says_how_claude_code_signs_in() {
-    let atespace = "dot-agent-deck-k7m2q4xa";
+    let atespace = "deck-k7m2q4xa";
     let with = |pairs: &[(&str, &str)]| {
         let mut s = SubstrateSettings::default();
         for (k, v) in pairs {

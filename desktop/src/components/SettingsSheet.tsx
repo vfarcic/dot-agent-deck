@@ -51,8 +51,9 @@ interface SettingsSheetProps {
   mode: RuntimeMode;
   /**
    * The registry to render. Defaults to `SETTINGS_SECTIONS` from
-   * `lib/settingsRegistry.ts`; the app never passes it. It exists so the
-   * two-section layout is testable while the real registry holds one row — the
+   * `lib/settingsRegistry.ts`; the app leaves Substrate out of it while it shows
+   * no deck in a cluster (PRD #2662). It also makes the two-section layout
+   * testable while the real registry holds one row — the
    * collapse below is otherwise a claim no test can reach until #741 or #802
    * lands.
    */

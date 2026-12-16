@@ -325,6 +325,8 @@ export interface ConnectionView {
    * its dispatchers' views. Absent or false for an older daemon.
    */
   fleetView?: boolean;
+  /** PRD #2662 — the deck is installed in a cluster and runs its agents in Substrate (its daemon advertises `cluster-deck`). */
+  clusterDeck?: boolean;
   /** True when a daemon answered Hello but failed protocol/build compatibility. */
   daemonDetected?: boolean;
   /** Honest count reported by Hello; undefined when the daemon could not report it. */

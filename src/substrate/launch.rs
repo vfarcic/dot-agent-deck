@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use super::{actors, credentials, settings::SubstrateSettings};
+use super::cluster_deck::{DeckKind, NOT_FOR_MODES, ONLY_IN_A_CLUSTER};
+use super::{actors, credentials};
 use crate::agent_link::remote_pty::{NetworkPolicy, RemoteLaunch};
 use crate::agent_link::transport::Sleeper;
 use crate::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions, TabMembership};
@@ -20,7 +21,7 @@ pub(crate) fn build(
     if opts.authoring_kind.is_some()
         || matches!(opts.tab_membership, Some(TabMembership::Mode { .. }))
     {
-        return Err(super::cluster_deck::NOT_FOR_MODES.to_string());
+        return Err(NOT_FOR_MODES.to_string());
     }
     let pane = opts
         .env
@@ -29,13 +30,17 @@ pub(crate) fn build(
         .find(|(k, _)| k == DOT_AGENT_DECK_PANE_ID)
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| "agent".to_string());
-    #[cfg(feature = "e2e")]
-    if matches!(registry.deck_kind(), super::cluster_deck::DeckKind::Direct) {
-        use crate::agent_link::direct;
-        return direct::provision(&pane, opts.cwd, registry.hook_socket())
-            .map(|launch| direct::with_network(launch, &pane))
-            .map_err(|e| e.to_string());
-    }
+    let deck = match registry.deck_kind() {
+        DeckKind::Cluster(deck) => Arc::clone(deck),
+        DeckKind::Machine => return Err(ONLY_IN_A_CLUSTER.to_string()),
+        #[cfg(feature = "e2e")]
+        DeckKind::Direct => {
+            use crate::agent_link::direct;
+            return direct::provision(&pane, opts.cwd, registry.hook_socket())
+                .map(|launch| direct::with_network(launch, &pane))
+                .map_err(|e| e.to_string());
+        }
+    };
     // Audit A11-2: read before the settings, so an agent whose settings a deck
     // allow saved over before it was published is caught up then.
     let deck_revision = registry.deck_network().revision();
@@ -43,11 +48,10 @@ pub(crate) fn build(
         super::settings::load_from(&registry.deck_network().settings_path()).map_err(|reason| {
             format!("the Substrate settings could not be read: {reason}. Nothing was started.")
         })?;
-    let settings = registry.deck_kind().settings(settings);
     let deck_revision = registry
         .deck_network()
         .observe(deck_revision, &settings.network);
-    if let Some(why) = settings_refusal(&settings) {
+    if let Some(why) = settings.refusal() {
         return Err(why);
     }
     // PRD #2662 M5a: each credential the agent reads reaches it only through
@@ -62,7 +66,7 @@ pub(crate) fn build(
         credentials: credentials::granted(agent_type.as_ref(), &settings),
         settings,
         deck_id: registry.inbox().deck().to_string(),
-        env: super::check::CheckEnv::for_deck(registry.deck_kind()),
+        deck,
         pane,
     };
     // PRD #2662 M5a: a network too long for one policy is refused here.
@@ -100,25 +104,4 @@ pub(crate) fn build(
         Some(checkout) => launch.with_checkout(checkout),
         None => launch,
     })
-}
-
-/// Why this deck cannot start an agent with the settings as they stand, or
-/// `None` when they name everything a start needs.
-pub(super) fn settings_refusal(settings: &SubstrateSettings) -> Option<String> {
-    let missing = settings.missing_required();
-    if !missing.is_empty() {
-        return Some(format!(
-            "Substrate is not set up on this deck: set {} in the Substrate settings. Nothing was \
-             started.",
-            missing.join(", ")
-        ));
-    }
-    let problems = settings.problems();
-    if !problems.is_empty() {
-        return Some(format!(
-            "the Substrate settings need fixing first: {}. Nothing was started.",
-            problems.join("; ")
-        ));
-    }
-    None
 }

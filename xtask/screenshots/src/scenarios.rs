@@ -378,7 +378,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "substrate-settings",
-        description: "The Substrate connection settings with the control API, router and kubeconfig set and the image still unset.",
+        description: "The Substrate settings of a deck in a cluster: what its installation fixed, and the image still unset.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -394,11 +394,6 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-disk",
         description: "Editing size.disk in the Substrate connection settings, whose description says the deck does not apply it yet.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
-        name: "substrate-check",
-        description: "The Substrate connection check after the settings are filled in, with the missing image and kubeconfig failing.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

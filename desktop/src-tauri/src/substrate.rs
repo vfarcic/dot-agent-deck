@@ -3,12 +3,12 @@
 //! that deck's own daemon. The Tauri commands in `lib.rs` resolve the deck,
 //! require a compatible link and call these with its client.
 //!
-//! The settings live in the daemon's `substrate.toml`, on the deck's own
-//! machine; nothing here writes `desktop.toml`, and no value of the settings is
+//! The settings live in the daemon's `substrate.toml`, on the deck itself;
+//! nothing here writes `desktop.toml`, and no value of the settings is
 //! kept by the app. The shared client withholds every verb from a daemon that
-//! does not advertise `substrate-settings`; those answer
-//! [`SubstrateReply::Unsupported`] with [`dot_agent_deck::substrate::OLDER_DAEMON`],
-//! the sentence the TUI shows too.
+//! does not advertise `cluster-deck`; those answer
+//! [`SubstrateReply::Unsupported`] with [`ONLY_IN_A_CLUSTER`], the sentence the
+//! TUI shows too.
 //!
 //! The check's piece labels, marks and verdicts are the CLI's
 //! ([`dot_agent_deck::substrate::check::PieceId::label`],
@@ -21,6 +21,7 @@ use std::time::Duration;
 use dot_agent_deck::daemon_client::{ClientError, DaemonClient, GatedQuery};
 use dot_agent_deck::substrate::SaveFailure;
 use dot_agent_deck::substrate::check::{PieceState, SubstrateTestReport};
+use dot_agent_deck::substrate::cluster_deck::ONLY_IN_A_CLUSTER;
 use dot_agent_deck::substrate::settings::SubstrateSettingsView;
 use serde::Serialize;
 
@@ -32,7 +33,7 @@ pub(crate) const SETTINGS_TIMEOUT: Duration = dot_agent_deck::substrate::SETTING
 /// for it: the CLI's and the TUI's.
 pub(crate) const TEST_TIMEOUT: Duration = dot_agent_deck::substrate::TEST_TIMEOUT;
 
-/// A deck's answer, or that its daemon predates the settings. A change
+/// A deck's answer, or that it is not a deck in a cluster. A change
 /// ([`set`]) can also be `Unconfirmed`: the request went out, or may have,
 /// and no readable answer came back, so it may or may not have been saved;
 /// `message` is the sentence the TUI shows for the same outcome.
@@ -44,11 +45,18 @@ pub(crate) enum SubstrateReply<T> {
     Unconfirmed { message: String },
 }
 
+/// The reply for a deck that is not in a cluster.
+fn not_in_a_cluster<T>() -> SubstrateReply<T> {
+    SubstrateReply::Unsupported {
+        message: format!("{ONLY_IN_A_CLUSTER}."),
+    }
+}
+
 /// One piece of the check as the webview shows it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SubstratePieceDto {
-    /// `settings`, `kubeconfig`, … as the CLI's `--json` names it.
+    /// `settings`, `control_api`, … as the CLI's `--json` names it.
     pub id: String,
     /// The CLI's label (`Control API`, `Router identity's reach`).
     pub label: String,
@@ -109,12 +117,10 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
     }
 }
 
-/// Text a kubeconfig, a cluster, the settings file or the daemon may have
-/// written: escaped as the CLI and the TUI escape it, direction characters
+/// Text a cluster, the settings file or the daemon may have written: escaped as the CLI and the TUI escape it, direction characters
 /// included, then bounded (PRD #2662 M5c fix rounds 3 and 4, A3-2, R4-3,
-/// A4-4). The text this module passes on from a kubeconfig, a cluster, the
-/// settings file or the daemon goes through it; its own sentences, such as
-/// the older-daemon notices, are written here and are not.
+/// A4-4). The text this module passes on from a cluster, the settings file or
+/// the daemon goes through it; its own sentences are not.
 fn escaped_message(text: impl AsRef<str>) -> String {
     safe_message(dot_agent_deck::untrusted_text::escape_control_and_bidi(
         text.as_ref(),
@@ -122,7 +128,7 @@ fn escaped_message(text: impl AsRef<str>) -> String {
 }
 
 /// The daemon's refusal in its own words, or why it could not be asked,
-/// escaped: either can quote a kubeconfig or a cluster (fix round 3, R3-3).
+/// escaped: either can quote a cluster (fix round 3, R3-3).
 fn reason(error: ClientError) -> String {
     match error {
         ClientError::Server(reason) => escaped_message(reason),
@@ -141,9 +147,7 @@ async fn reply<T, U>(
         Ok(Ok(GatedQuery::Answered(answer))) => Ok(SubstrateReply::Answered {
             answer: shape(answer),
         }),
-        Ok(Ok(GatedQuery::Unsupported)) => Ok(SubstrateReply::Unsupported {
-            message: dot_agent_deck::substrate::OLDER_DAEMON.to_string(),
-        }),
+        Ok(Ok(GatedQuery::Unsupported)) => Ok(not_in_a_cluster()),
         Ok(Err(error)) => Err(reason(error)),
         Err(_) => Err(format!(
             "the deck did not answer {what} within {}s",
@@ -214,9 +218,7 @@ fn set_outcome(
         Ok(GatedQuery::Answered(view)) => Ok(SubstrateReply::Answered {
             answer: scrubbed(view),
         }),
-        Ok(GatedQuery::Unsupported) => Ok(SubstrateReply::Unsupported {
-            message: dot_agent_deck::substrate::OLDER_DAEMON.to_string(),
-        }),
+        Ok(GatedQuery::Unsupported) => Ok(not_in_a_cluster()),
         Err(SaveFailure::Refused(reason)) => Err(escaped_message(reason)),
         Err(SaveFailure::NotSent(error)) => Err(escaped_message(save_not_sent_reason(
             &save_failure_why(&error),
@@ -232,8 +234,8 @@ fn set_outcome(
 const ALLOW_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// PRD #2662 M5a: allow `host` through agent `agent`'s network, or every
-/// agent's on the deck when `agent` is `None`. `Unsupported` when the
-/// daemon does not advertise `substrate-network`.
+/// agent's on the deck when `agent` is `None`. `Unsupported` for a
+/// deck that is not in a cluster.
 pub(crate) async fn allow(
     client: &DaemonClient,
     host: &str,
@@ -252,9 +254,7 @@ pub(crate) async fn allow(
     .await
     {
         Ok(Ok(GatedQuery::Answered(_))) => Ok(SubstrateReply::Answered { answer: true }),
-        Ok(Ok(GatedQuery::Unsupported)) => Ok(SubstrateReply::Unsupported {
-            message: ALLOW_OLDER_DAEMON.to_string(),
-        }),
+        Ok(Ok(GatedQuery::Unsupported)) => Ok(not_in_a_cluster()),
         Ok(Err(error)) => Err(reason(error)),
         Err(_) => Err(format!(
             "the deck did not answer the allow within {}s",
@@ -262,9 +262,6 @@ pub(crate) async fn allow(
         )),
     }
 }
-
-/// PRD #2662 M5a: what an allow says to a daemon too old to take one.
-pub(crate) const ALLOW_OLDER_DAEMON: &str = "This deck's daemon cannot allow hosts: it is older than this app. Restart it on this version (dot-agent-deck daemon restart), then try again.";
 
 /// PRD #2662 M5b: longer than the deck's own 30 seconds for an agent's work,
 /// so its answer arrives.
@@ -340,12 +337,12 @@ mod tests {
     /// Fix round 3 (A3-2, R3-3): the daemon's refusal is escaped as the CLI
     /// and the TUI escape it, direction characters included.
     #[test]
-    fn a_refusal_quoting_a_kubeconfig_is_escaped() {
+    fn a_refusal_quoting_a_cluster_is_escaped() {
         assert_eq!(
             reason(ClientError::Server(
-                "no context pr\u{202e}od\u{1b}[2J".into()
+                "no role on pr\u{202e}od\u{1b}[2J".into()
             )),
-            "no context pr\\u{202e}od\\u{1b}[2J"
+            "no role on pr\\u{202e}od\\u{1b}[2J"
         );
     }
 
@@ -364,7 +361,7 @@ mod tests {
     #[test]
     fn the_report_carries_the_cli_s_labels_marks_and_verdict() {
         let report = SubstrateTestReport::from_pieces(
-            "dot-agent-deck-x".into(),
+            "deck-x".into(),
             vec![
                 piece(PieceId::RouterScope, PieceState::Info, None),
                 piece(PieceId::Settings, PieceState::Fail, Some("Set it.")),
@@ -401,15 +398,15 @@ mod tests {
     }
 
     /// PRD #2662 M5c fix round 2 (A2): the report's sentences quote a
-    /// kubeconfig, so the webview gets them with their control and bidi
+    /// server, so the webview gets them with their control and bidi
     /// characters escaped, by the same function the CLI and the TUI use.
     #[test]
-    fn the_report_quoting_a_hostile_kubeconfig_is_escaped() {
-        let hostile = "Using /k/config, context x\u{1b}]52;c;aGk=\u{7}\u{202e}y, with a token.";
+    fn the_report_quoting_a_hostile_server_is_escaped() {
+        let hostile = "The control API said x\u{1b}]52;c;aGk=\u{7}\u{202e}y.";
         let report = SubstrateTestReport::from_pieces(
             "ns\u{1b}[2J".into(),
             vec![CheckPiece {
-                id: PieceId::Kubeconfig,
+                id: PieceId::ControlApi,
                 state: PieceState::Pass,
                 message: hostile.into(),
                 remedy: Some("fix\u{1b}[31m it".into()),
@@ -476,7 +473,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unsupported_answer_carries_the_older_daemon_sentence() {
+    async fn an_unsupported_answer_says_the_deck_is_not_in_a_cluster() {
         let answer = reply(
             "X",
             Duration::from_secs(1),
@@ -488,7 +485,7 @@ mod tests {
         assert_eq!(
             answer,
             SubstrateReply::Unsupported {
-                message: dot_agent_deck::substrate::OLDER_DAEMON.to_string()
+                message: "Agents run in Substrate only on a deck installed in the cluster.".into()
             }
         );
     }

@@ -21341,33 +21341,33 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 #### substrate/tui
 
-##### substrate/tui/001 — The Substrate connection form saves valid edits and explains missing connection settings.
+##### substrate/tui/001 — The Substrate connection form saves valid edits and shows what the check found.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
 - **Agent:** none.
-- **Asserts:** comma opens Substrate connection from the dashboard; every settings row, its source, missing-required markers and the daemon's file path appear; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the failed settings, missing keys, a failed kubeconfig piece naming its missing path and remedy, skipped dependent checks and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
-- **Does not assert:** a real cluster, a real agent, an older daemon's PTY interaction, mouse input, terminal resizing or successful networking.
+- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values and `image` required; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
+- **Does not assert:** a real cluster, a real agent, a deck outside a cluster (`substrate/tui/002`), mouse input, terminal resizing or successful networking.
 - **Platform coverage:** mac+linux.
 
-##### substrate/tui/002 — The form renders setting sources, connection-check pieces and older-daemon guidance.
+##### substrate/tui/002 — The form renders setting sources, connection-check pieces and a deck outside a cluster.
 - **Layer:** L1 TestBackend and insta snapshots (`tests/render_substrate_connection.rs`).
 - **Agent:** none.
-- **Asserts:** mixed set/default/unset rows and missing-required markers, a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and an older-daemon explanation in place of settings rows.
+- **Asserts:** mixed installed/set/default/unset rows and missing-required markers, a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and, for a deck outside a cluster, the sentence that agents run in Substrate only on a deck in one, in place of settings rows.
 - **Does not assert:** daemon requests, key routing or actual networking.
 - **Platform coverage:** mac+linux.
 
 #### substrate/cli
 
-##### substrate/cli/001 — CLI settings round-trip through a daemon without a development cluster.
+##### substrate/cli/001 — CLI settings round-trip through the daemon of a deck whose cluster does not answer.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** set and show return the same daemon view with the digest-pinned image labelled set, its isolated settings file stores that image, invalid memory exits 1 and leaves the file unchanged, and test exits 1 with missing control_api/router, a failed kubeconfig piece naming its missing path and remedy, dependent pieces skipped, router-scope information and human remedies.
+- **Asserts:** on the daemon of a deck whose cluster does not answer, set and show return the same daemon view with the digest-pinned image labelled set, its isolated settings file stores that image, invalid memory exits 1 and leaves the file unchanged, and test exits 1 with `image` missing once it is cleared, the control API and the router failing with the address and a remedy each, the atespace skipped, the router identity passing and router-scope information, in JSON and for people.
 - **Does not assert:** networking against Substrate (`substrate/check/003`), or either client's form.
 - **Platform coverage:** mac+linux (Unix daemon fixture).
 
-##### substrate/cli/002 — CLI commands against an older daemon explain the missing capability and exit 2.
+##### substrate/cli/002 — CLI commands against a deck outside a cluster say so and exit 2.
 - **Layer:** L2 synthetic Unix attach peer plus real CLI, lane 1 (`tests/e2e_capability_negotiation.rs`).
 - **Agent:** none.
-- **Asserts:** show, set and test against a peer omitting capabilities each exit 2 with an upgrade explanation; only hello requests reach the peer.
+- **Asserts:** show, set and test against a peer that does not advertise `cluster-deck` each exit 2 saying agents run in Substrate only on a deck installed in the cluster; only hello requests reach the peer.
 - **Does not assert:** a historical daemon binary, TUI routing or Substrate networking.
 - **Platform coverage:** mac+linux.
 
@@ -21380,17 +21380,17 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the lock or the atomic write around the edit (`config::write_config_atomically`'s own tests), or the daemon verbs that call it (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
-##### substrate/settings/002 — The deck's atespace and size have defaults; the required settings are named.
+##### substrate/settings/002 — An empty file shows the installation and the defaults; the required image is named.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** the default atespace is `dot-agent-deck-<deck id>` and is a valid atespace name; an empty file shows it, the size defaults (2 CPU, 4Gi, 20Gi) and a kubeconfig decided when connecting as defaults, and control_api, router and image as required and unset; a set atespace wins, `~/` expands against the daemon's home, and CPU resolves to millicores and memory to bytes.
-- **Does not assert:** the daemon reading its deck id (`substrate/check/003` runs against a real daemon).
+- **Asserts:** an empty file shows the control API, the router and the atespace as the installation fixed them, the size defaults (2 CPU, 4Gi, 20Gi) and Claude Code's API-key sign-in as defaults, and `image` as required and unset; a set CPU resolves to millicores and the memory default to bytes, in the installation's atespace.
+- **Does not assert:** the daemon reading its installation (`substrate/check/003` runs against a real daemon).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/settings/003 — Invalid settings are refused with a reason and change nothing.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** an address with a scheme or without a port, an unbracketed IPv6 host or one with extra colons, userinfo, a query or a space, a relative path, a pasted kubeconfig, an atespace that is not a short name, an image with a space, an image given by tag alone (the reason says how to find its digest), a digest that is not `sha256:` and 64 lowercase hex digits, a zero, negative, overflowing or unparseable CPU, a size with an unknown unit and an unknown key are each refused naming why, leaving the settings unchanged; an image pinned by digest is accepted with or without a tag; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
+- **Asserts:** an image with a space, an image given by tag alone (the reason says how to find its digest), a digest that is not `sha256:` and 64 lowercase hex digits, a zero, negative, overflowing or unparseable CPU, a size with an unknown unit, an unknown key and a key the installation fixed are each refused naming why, leaving the settings unchanged; an image pinned by digest is accepted with or without a tag; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
 - **Does not assert:** how a client renders the refusal.
 - **Platform coverage:** mac+linux.
 
@@ -21406,7 +21406,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/001 — Each failure of the connection check names its piece and a remedy.
 - **Layer:** L1/fast unit (`tests/substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** missing settings are named in the `settings` piece with the `substrate set` remedy; a missing kubeconfig, refused credentials, missing RBAC for the router identity, no PodCertificateRequest API, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass, and a router status other than the accepted one fails naming the status; an issued router identity whose request could not be deleted fails, naming the request and how to delete it; the control API's pass with the minted `ate-client` token says it is a bootstrap owner and points at `token_file`, and with a token file it does not; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
+- **Asserts:** missing settings are named in the `settings` piece with the `substrate set` remedy; an unreadable router identity, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass, and a router status other than the accepted one fails naming the status; the control API's pass names who it authenticated as; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
 - **Does not assert:** a real cluster's answers (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
@@ -21420,14 +21420,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/003 — `substrate test` passes every piece against the KinD Substrate cluster.
 - **Layer:** L2 CLI against a real daemon, lane 1 (`tests/e2e_substrate_check.rs`); needs the cluster from `scripts/substrate-kind.sh up`, named by `DAD_SUBSTRATE_KIND_KUBECONFIG`, and prints `SKIP:` and returns without it (so CI, which has no cluster, passes it without running it).
 - **Agent:** none.
-- **Asserts:** against the daemon of a deck installed in the cluster (`daemon serve --cluster`, with the files `scripts/substrate-kind.sh cluster-dir` writes), `substrate show` gives the control API, the router and the atespace as installed and a set of one is refused; with an image set, `substrate test --json` exits 0 with every piece `pass` (and `router_scope`, `snapshots` and, with no credential Secret named, `credentials` `info`) and no kubeconfig or cluster piece, the control API authenticating as the mounted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
+- **Asserts:** against the daemon of a deck installed in the cluster (`daemon serve --cluster`, with the files `scripts/substrate-kind.sh cluster-dir` writes), `substrate show` gives the control API, the router and the atespace as installed and a set of one is refused; with an image set, `substrate test --json` exits 0 with every piece `pass` (and `router_scope`, `snapshots` and, with no credential Secret named, `credentials` `info`), the control API authenticating as the mounted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
 - **Does not assert:** a cluster other than KinD, a real pod's mounts and their rotation, starting any actor (`substrate/kind/001`), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
 - **Platform coverage:** linux (a developer's machine with the KinD cluster).
 
 ##### substrate/check/004 — An agent's pane cannot test, change or read the deck's Substrate connection.
-- **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` with the request-origin lookups replaced, no daemon process and no cluster.
+- **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` for a cluster deck with the request-origin lookups replaced, no daemon process and no cluster.
 - **Agent:** none.
-- **Asserts:** a sender the daemon cannot place as a person (PRD #1886's `Unverified` caller) has `test-substrate-connection` refused with PRD #1886's `CLIENT_ONLY_REFUSED_FROM_AGENT` and no report, and `set-substrate-setting` (carrying a router address the handler would store) and `get-substrate-settings` refused with the same sentence (no settings in the reply), before the kubeconfig's exec credential plugin runs (its marker file never appears) and with the settings file unchanged; the same check from a person runs, fails its `cluster` piece when the exec credential plugin exits non-zero, and the plugin's marker appears.
+- **Asserts:** a sender the daemon cannot place as a person (PRD #1886's `Unverified` caller) has `test-substrate-connection` refused with PRD #1886's `CLIENT_ONLY_REFUSED_FROM_AGENT` and no report, and `set-substrate-setting` (carrying a value the handler would store) and `get-substrate-settings` refused with the same sentence (no settings in the reply), with nothing dialling the deck's control API and the settings file unchanged; the same check from a person runs and dials it, and its `control_api` piece fails because the listener hangs up.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
 - **Platform coverage:** mac+linux.
 
@@ -22238,7 +22238,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/011 — A setting's invalid value is never repeated, whatever the setting.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value, except a token inside a longer `context`, which is a valid context; typing it into any setting is refused without repeating it; a relative `token_file` or `kubeconfig`, an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag, a non-numeric port and an uppercase atespace are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld required setting is not also reported as not set; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
+- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value; typing it into any setting is refused without repeating it; an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld required setting is not also reported as not set; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
 - **Does not assert:** the clients' rendering, which receives the daemon's text (`substrate/creds/015` and the client tests cover what they show while editing).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22259,14 +22259,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/014 — Legitimate names that look a little like tokens are accepted and shown as stored.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** the reviewer's examples are each accepted by `validate_value`, the setter and the file, kept, free of problems and shown in the view as stored: Secret references with file-named and versioned keys (`CLAUDE_SUBSCRIPTION_TOKEN_v1.txt`, `ANTHROPIC_API_KEY_v2_us_east_1_prod`, `org.example.AnthropicApiKey.v1.prod` and others), namespaces and Secrets named `sk-…`, an image under `ghcr.io/sk-platform-engineering`, an EKS ARN context ending `sk-production-cluster-01`, the atespace `sk-agent-substrate-prod`, kubeconfig and token paths, addresses, git hosts and network entries beginning `sk-` (MD1 fix round 3, reviews R3-1, R3-2).
+- **Asserts:** the reviewer's examples are each accepted by `validate_value`, the setter and the file, kept, free of problems and shown in the view as stored: Secret references with file-named and versioned keys (`CLAUDE_SUBSCRIPTION_TOKEN_v1.txt`, `ANTHROPIC_API_KEY_v2_us_east_1_prod`, `org.example.AnthropicApiKey.v1.prod` and others), namespaces and Secrets named `sk-…`, an image under `ghcr.io/sk-platform-engineering`, git hosts and network entries beginning `sk-` (MD1 fix round 3, reviews R3-1, R3-2).
 - **Does not assert:** that such a name exists in a cluster.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/015 — A value the token check misses is still never repeated when its setting refuses it.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs`, `src/substrate/placement.rs` and `src/substrate/discovery.rs`).
 - **Agent:** none.
-- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; a setting that accepts one (`context`) keeps and shows it as stored; `image`, the sizes and `network.defaults` are among the settings that refuse them; as a context the kubeconfig saved with it does not offer, each is refused by `context_offered_by` and by `cluster_pair_in_effect` (the daemon's `SetSubstrateCluster`) without being repeated (MD1 fix rounds 3 and 4, audit A3-1, review R4-1).
+- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; `image`, the sizes and `network.defaults` are among the settings that refuse them (MD1 fix rounds 3 and 4, audit A3-1, review R4-1).
 - **Does not assert:** that a provider would accept any of the probes as a credential.
 - **Platform coverage:** mac+linux+windows.
 
@@ -22275,13 +22275,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is recognised alone, as a middle part of a reference and as the last part of a path; one character shorter is not, nor is it with a character before it, a suffix, a space and more, or an `@sha256:` after it in the same part; a long bare `sk-` name, `sk-production-cluster-01` and a long mixed-case string are not (MD1 fix round 3).
 - **Does not assert:** the exact lengths real providers issue today, which the constant's comment records.
-- **Platform coverage:** mac+linux+windows.
-
-##### substrate/creds/017 — A kubeconfig context named like a token is never shown or used.
-- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/kube.rs`, `src/substrate/check.rs` and `src/substrate/cli.rs`).
-- **Agent:** none; a fabricated kubeconfig on the reserved `.invalid` domain, nothing contacted.
-- **Asserts:** the connection check's Kubeconfig piece fails on a `current-context` that no context has and on one that names a token, and neither its report nor `substrate test`'s output repeats either token.
-- **Does not assert:** a kubeconfig's cluster and user names.
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/net
@@ -22396,7 +22389,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/work/004 — The New agent form says what an agent in Substrate does not get of its project.
 - **Layer:** fast unit (`src/substrate/work.rs`), L1 TUI render (`src/ui.rs`), Vitest (`desktop/src/components/NewAgentDialog.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
 - **Agent:** none; a shell and a local git repository.
-- **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; both clients' forms show it uncut for a plain agent on a deck installed in a cluster, and not with a mode chosen; an agent started from the form has the committed file and not the uncommitted one.
+- **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; both clients' forms show it uncut for a plain agent on a deck installed in a cluster, and not with a mode chosen; an agent started from the form has the committed file and not the uncommitted one; the form of a deck outside a cluster shows no note.
 - **Does not assert:** a repository whose files take longer than the limit to count.
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 

@@ -1,7 +1,7 @@
 //! PRD #2662: reaching Substrate's router with the deck's router identity.
 //!
 //! The router's CONNECT-TLS listener takes TLS 1.3 with a client certificate
-//! (the identity from [`super::cluster::request_router_identity`]), verified
+//! (the deck's [`RouterIdentity`]), verified
 //! against the install's allowed SPIFFE IDs, and then an HTTP `CONNECT` naming
 //! the actor in an `Ate-Target-Actor: <atespace>/<actor>` header. The
 //! connection check sends one `CONNECT` for an actor that does not exist.
@@ -18,7 +18,34 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::cluster::RouterIdentity;
+use super::control::SYSTEM_NAMESPACE;
+
+/// The DNS name on the router's certificate: its Service's.
+pub fn router_server_name() -> String {
+    format!("atenet-router.{SYSTEM_NAMESPACE}.svc")
+}
+
+/// The SPIFFE ID a router client identity carries: the service account
+/// Substrate's router allows.
+pub fn router_identity_spiffe_id() -> String {
+    format!("spiffe://cluster.local/ns/{SYSTEM_NAMESPACE}/sa/atenet-client")
+}
+
+/// A router client identity: the certificate chain and its private key.
+pub struct RouterIdentity {
+    /// DER certificates, leaf first.
+    pub chain: Vec<Vec<u8>>,
+    /// The PKCS#8 DER private key.
+    pub key_pkcs8: Vec<u8>,
+}
+
+impl std::fmt::Debug for RouterIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouterIdentity")
+            .field("certificates", &self.chain.len())
+            .finish_non_exhaustive()
+    }
+}
 
 /// The actor name the check asks the router for. It is never created.
 pub const PROBE_ACTOR: &str = "dot-agent-deck-connection-check";

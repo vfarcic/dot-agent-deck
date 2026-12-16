@@ -568,11 +568,6 @@ export const FIXTURE_DEFAULT_COMMANDS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Issue #2663: the agents a fixture deck reports installed on its host — Add a
- * deck's picker. Claude Code and Codex unless the URL's `installed` names
- * others (`installed=claude,codex,opencode`), or none (`installed=`).
- */
-/**
  * PRD #2662 M2 — the preview's Substrate: with `?substrate=1` every fixture
  * deck is one installed in a cluster, so an agent started there wears the
  * badge the crate sends (`Substrate`); `?substrate=reconnecting` (or
@@ -585,6 +580,17 @@ export function fixtureSubstrateBadge(): string | undefined {
   return state === "reconnecting" || state === "starting" ? `Substrate · ${state}` : "Substrate";
 }
 
+/** Whether the fixture's decks are installed in a cluster: the URL names a Substrate scene (`substrate=…`, or any `substrate-…`). */
+function fixtureClusterDeck(): boolean {
+  if (fixtureSubstrateBadge() !== undefined) return true;
+  return typeof window !== "undefined" && [...new URLSearchParams(window.location.search).keys()].some((key) => key.startsWith("substrate-"));
+}
+
+/**
+ * Issue #2663: the agents a fixture deck reports installed on its host — Add a
+ * deck's picker. Claude Code and Codex unless the URL's `installed` names
+ * others (`installed=claude,codex,opencode`), or none (`installed=`).
+ */
 export function fixtureInstalledAgents(): string[] {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("installed");
   if (requested === null) return ["claude", "codex"];
@@ -1937,7 +1943,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   if (state === "fleet" || state === "docs-fleet" || state === "docs-added" || state === "voice-pages" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
-    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
+    ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(fixtureClusterDeck() ? { clusterDeck: true } : {}), ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
     : state === "error"
       ? { status: "error" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, daemonDetected: true, message: "This daemon is older than this app, and the two cannot work together. Update the daemon to this app's version.", detail: "The app speaks protocol 6; the daemon reports protocol 5." }
       : { status: "disconnected" as const, message: "No daemon is listening on the configured socket." };

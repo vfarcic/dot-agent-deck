@@ -56,6 +56,16 @@ use crate::agent_pty::AgentPtyError;
 /// In the daemon's environment: `1` (see the module docs).
 pub const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
 
+/// What such a deck says of its installation. Nothing is dialled: its agents
+/// run on direct hosts.
+pub static INSTALL: std::sync::LazyLock<crate::substrate::cluster_deck::Install> =
+    std::sync::LazyLock::new(|| crate::substrate::cluster_deck::Install {
+        control_api: "api.ate-system.svc:443".into(),
+        router: "atenet-router.ate-system.svc:8444".into(),
+        atespace: "deck-k7m2q4xa".into(),
+        kubernetes_api: "https://kubernetes.default.svc".into(),
+    });
+
 /// In the daemon's environment: any value gives each direct host the stand-in
 /// egress policy (see the module docs).
 pub const NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_NETWORK";

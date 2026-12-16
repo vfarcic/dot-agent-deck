@@ -217,9 +217,10 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
         .await
         {
             Ok(Ok(GatedQuery::Answered(_))) => Ok(()),
-            Ok(Ok(GatedQuery::Unsupported)) => {
-                Err("This deck's daemon cannot allow hosts: it is older than this TUI. Restart it on this version (dot-agent-deck daemon restart), then try again.".to_string())
-            }
+            Ok(Ok(GatedQuery::Unsupported)) => Err(format!(
+                "{}.",
+                crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER
+            )),
             Ok(Err(ClientError::Server(why))) => Err(why),
             Ok(Err(other)) => Err(other.to_string()),
             Err(_) => Err("the deck did not answer in time".to_string()),

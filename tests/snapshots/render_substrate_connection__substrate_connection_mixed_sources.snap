@@ -7,16 +7,15 @@ expression: mixed
                                                                                                                         
                                                                                                                         
                                                                                                                         
+                                                                                                                        
+                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
     │   Setting                 Value                                                             Source           │    
-    │ › control_api             —                                                                 unset, required  │    
-    │   router                  —                                                                 unset, required  │    
-    │   kubeconfig              decided when connecting                                           default          │    
-    │   context                 decided when connecting                                           default          │    
-    │   token_file              decided when connecting                                           default          │    
-    │   atespace                dot-agent-deck-snapshot                                           default          │    
+    │ › control_api             api.ate-system.svc:443                                            installed        │    
+    │   router                  atenet-router.ate-system.svc:8444                                 installed        │    
+    │   atespace                deck-1                                                            installed        │    
     │   image                   registry.example.test/agent:1@sha256:0123456789abcdef0123456789…  set              │    
     │   anthropic_key_secret    —                                                                 unset            │    
     │   claude_sign_in          api_key                                                           default          │    

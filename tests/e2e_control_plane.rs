@@ -557,16 +557,10 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         // PRD #2662: the deck's Substrate settings and its connection check
         // are the person's, reads included.
         json!({"op":"get-substrate-settings"}),
-        // A value the handler would accept and store, so "wrote nothing"
-        // below proves the gate held rather than the value's validation.
-        json!({"op":"set-substrate-setting", "key":"router","value":FORBIDDEN_ROUTER}),
+        json!({"op":"set-substrate-setting", "key":"sleep_after","value":"off"}),
         json!({"op":"test-substrate-connection"}),
     ]
 }
-
-/// A router address `validate_address` accepts: an agent's
-/// `set-substrate-setting` carrying it would be stored if it got past the gate.
-const FORBIDDEN_ROUTER: &str = "10.0.0.99:30844";
 
 /// Scenario: A stand-in agent sends every client-only request to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire.
 #[spec("control-plane/refuse/001")]
@@ -640,16 +634,16 @@ fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_anc
         "list-agent-cards",
         "list-projects",
         "new-agent-options",
-        "get-substrate-settings",
     ] {
         let reply = plane.person(json!({"op":op}));
         assert_eq!(reply["ok"], true, "client {op} stays served: {reply}");
     }
+    // This deck is outside a cluster, so a person's read gets that answer.
     let substrate = plane.person(json!({"op":"get-substrate-settings"}));
-    assert_eq!(substrate["ok"], true, "{substrate}");
-    assert!(
-        !substrate.to_string().contains(FORBIDDEN_ROUTER),
-        "SetSubstrateSetting must write nothing: {substrate}"
+    assert_eq!(
+        substrate["error"],
+        dot_agent_deck::substrate::cluster_deck::ONLY_IN_A_CLUSTER,
+        "{substrate}"
     );
     assert!(
         failures.is_empty(),
@@ -3572,7 +3566,8 @@ fn control_plane_kind_002_hook_badge_does_not_change_person_shell_kind() {
         "learning an agent badge must not restrict the person's shell: {after}"
     );
     // PRD #2662: the deck's Substrate settings are the person's, and a
-    // person's own shell pane is the person (`substrate show` run there).
+    // person's own shell pane is the person (`substrate show` run there): it
+    // gets the answer of a deck outside a cluster, not the agent's refusal.
     let substrate = plane.raw(
         "badge-shell",
         &plane.daemon.attach_socket,
@@ -3581,12 +3576,9 @@ fn control_plane_kind_002_hook_badge_does_not_change_person_shell_kind() {
         false,
     );
     assert_eq!(
-        substrate["body"]["ok"], true,
-        "a person's shell must read the Substrate settings: {substrate}"
-    );
-    assert!(
-        substrate["body"]["substrate_settings"].is_object(),
-        "a person's shell gets the settings: {substrate}"
+        substrate["body"]["error"],
+        dot_agent_deck::substrate::cluster_deck::ONLY_IN_A_CLUSTER,
+        "{substrate}"
     );
     plane.shell_probe("badge-agent", Some(team_role("worker", 1)));
     assert_agent_pane(&plane, "badge-agent");

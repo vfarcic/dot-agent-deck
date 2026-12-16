@@ -246,10 +246,10 @@ async fn handle_connection(
         .expect("reply to scripted daemon request");
 }
 
-/// Scenario: Run each Substrate CLI command against a synthetic older daemon that omits its capability list. Each command exits 2 with an upgrade explanation, and the peer receives only handshakes, so no unsupported settings verb reaches it.
+/// Scenario: Run each Substrate CLI command against a synthetic daemon that does not say it is a deck in a cluster. Each command exits 2 saying agents run in Substrate only on a deck in the cluster, and the peer receives only handshake requests.
 #[spec("substrate/cli/002")]
 #[test]
-fn cli_002_substrate_commands_explain_an_older_daemon_and_exit_two() {
+fn cli_002_substrate_commands_explain_a_deck_outside_a_cluster_and_exit_two() {
     common::init_test_env();
     let daemon = ScriptedDaemon::spawn(CapabilityScript::Silent);
     for args in [
@@ -270,18 +270,16 @@ fn cli_002_substrate_commands_explain_an_older_daemon_and_exit_two() {
             .env("DOT_AGENT_DECK_ATTACH_SOCKET", daemon.path())
             .env("OTEL_SDK_DISABLED", "true")
             .output()
-            .expect("run Substrate CLI against synthetic older daemon");
+            .expect("run Substrate CLI against a synthetic daemon");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(
-            stderr.contains("does not support Substrate settings")
-                && stderr.contains("older")
-                && stderr.contains("restart"),
+            stderr.contains(dot_agent_deck::substrate::cluster_deck::ONLY_IN_A_CLUSTER),
             "{stderr}"
         );
     }
     let requests = daemon.requests();
-    assert!(!requests.is_empty(), "the CLI must reach the older daemon");
+    assert!(!requests.is_empty(), "the CLI must reach the daemon");
     assert!(
         requests.iter().all(|op| op == "hello"),
         "unsupported verbs must not be sent: {requests:?}"

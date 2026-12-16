@@ -371,7 +371,7 @@ fn work_003_the_tui_asks_before_a_close_that_loses_work() {
     assert_eq!(kept(&project, "work-003"), saved);
 }
 
-/// Scenario: In the TUI, on a deck whose agents run in Substrate, open the New agent form on a git repository with an uncommitted file. The form says that the uncommitted changes stay on this machine. Start a shell there: its checkout has the committed file and not the uncommitted one.
+/// Scenario: In the TUI, on a deck whose agents run in Substrate, open the New agent form on a git repository with an uncommitted file. The form says that the uncommitted changes stay on this machine. Start a shell there: its checkout has the committed file and not the uncommitted one. The same form on a deck outside a cluster says nothing of it.
 #[spec("substrate/work/004")]
 #[test]
 fn work_004_the_new_agent_form_says_what_stays_behind() {
@@ -409,6 +409,22 @@ fn work_004_the_new_agent_form_says_what_stays_behind() {
     };
     assert!(common::wait_until(LIMIT, || checkout().is_some()));
     assert!(!checkout().unwrap().join("draft-2662.txt").exists());
+
+    let machine = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .launch_with_fixture("minimal");
+    machine.wait_for_string("No active agents");
+    git(machine.workdir(), &["init", "-q", "-b", "main"]);
+    std::fs::write(machine.workdir().join("draft-2662.txt"), "draft\n").unwrap();
+    machine.send_keys(b"\x0e");
+    machine.wait_for_string("Select Directory");
+    machine.send_keys(b" ");
+    machine.wait_for_string("[Submit]");
+    machine.wait_until_grid_then_hold(
+        "a deck outside a cluster says nothing of Substrate",
+        Duration::from_secs(2),
+        |grid| !grid.contains("on this machine") && !grid.contains("sandbox"),
+    );
 }
 
 /// Two shell agents in Substrate, each on a repository of its own and in the

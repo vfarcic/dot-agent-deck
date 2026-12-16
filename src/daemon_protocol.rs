@@ -1431,19 +1431,6 @@ pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
 /// every platform: none of the three arms is `#[cfg]`-gated.
 pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 
-/// Capability string for PRD #2662's Substrate connection:
-/// [`AttachRequest::GetSubstrateSettings`],
-/// [`AttachRequest::SetSubstrateSetting`] and
-/// [`AttachRequest::TestSubstrateConnection`], which read and change the
-/// daemon's own `substrate.toml` and run the connection check from the
-/// daemon's machine. Withheld by
-/// [`crate::daemon_client::DaemonClient::substrate_settings`] and its
-/// siblings unless the `Hello` on the same connection named this, so no
-/// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing, and a client
-/// says the deck cannot use Substrate. Advertised on every platform: none of
-/// the three arms is `#[cfg]`-gated.
-pub const CAP_SUBSTRATE_SETTINGS: &str = "substrate-settings";
-
 /// Capability string for PRD #2662 M4's viewing signal: the daemon reads
 /// `AttachStream.shown` and answers [`AttachRequest::SetViewerShown`], and
 /// lets an agent in Substrate sleep only while no client shows its pane. A
@@ -1455,26 +1442,23 @@ pub const CAP_SUBSTRATE_SETTINGS: &str = "substrate-settings";
 pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 
 /// Capability string for PRD #2662: this deck is installed in a cluster that
-/// runs Agent Substrate, and its agents run there. Not on
+/// runs Agent Substrate, and its agents run there. It answers
+/// [`AttachRequest::GetSubstrateSettings`],
+/// [`AttachRequest::SetSubstrateSetting`],
+/// [`AttachRequest::TestSubstrateConnection`] and
+/// [`AttachRequest::AllowSubstrateHost`], and fills
+/// [`crate::agent_pty::PlacementView::blocked`]. A client sends those only to
+/// a daemon whose `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Not on
 /// [`DAEMON_CAPABILITIES`], because what is true of one deck's daemon is not
 /// true of the build: [`AttachResponse::for_deck`] adds it.
 pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
-
-/// Capability string for PRD #2662 M5a's network: the daemon fills
-/// [`crate::agent_pty::PlacementView::blocked`] and answers
-/// [`AttachRequest::AllowSubstrateHost`]. A client sends the request only to
-/// a daemon whose `Hello` named this, so no [`PROTOCOL_VERSION`] bump: an
-/// older daemon is sent nothing, and the client offers no allow. Unix only:
-/// the remote backend is `cfg(unix)`.
-pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 
 /// Capability string for PRD #2662 M5b's work: the daemon brings back the
 /// work of an agent in Substrate, fills
 /// [`crate::agent_pty::PlacementView::work_saved_at`], answers
 /// [`AttachRequest::FetchAgentWork`], and reads `StopAgent.discard_work` and
 /// `ListDirectories.project`. A client sends each only to a daemon whose
-/// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only, beside
-/// [`CAP_SUBSTRATE_NETWORK`].
+/// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only.
 pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
 
 /// PRD #2662 M5b: how a stop refused because the agent's last work did not
@@ -1773,7 +1757,7 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated. PRD #2662 M5a's [`CAP_SUBSTRATE_NETWORK`] is on the
+/// arms is `#[cfg]`-gated. PRD #2662 M5b's [`CAP_SUBSTRATE_WORK`] is on the
 /// Unix list only: the remote backend is `cfg(unix)`. Issue #929's
 /// [`CAP_ON_DEMAND_ORCHESTRATION`] is on both lists: the delegate path that
 /// starts an instance is not `#[cfg]`-gated.
@@ -1830,9 +1814,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
-    CAP_SUBSTRATE_SETTINGS,
     CAP_VIEWER_SHOWN,
-    CAP_SUBSTRATE_NETWORK,
     CAP_SUBSTRATE_WORK,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
@@ -1879,7 +1861,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
-    CAP_SUBSTRATE_SETTINGS,
     CAP_VIEWER_SHOWN,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
@@ -4208,7 +4189,7 @@ pub enum AttachRequest {
     /// came from. Reads only. Refused to an agent caller by PRD #1886's gate
     /// ([`crate::control_plane::agent_access`]). The reply rides back on
     /// [`AttachResponse::substrate_settings`]. **Withheld unless the daemon
-    /// advertises [`CAP_SUBSTRATE_SETTINGS`]** on the connection that carries
+    /// advertises [`CAP_CLUSTER_DECK`]** on the connection that carries
     /// it, so no [`PROTOCOL_VERSION`] bump.
     GetSubstrateSettings,
     /// PRD #2662: set one Substrate setting in the daemon's own
@@ -4218,7 +4199,7 @@ pub enum AttachRequest {
     /// by PRD #1886's gate ([`crate::control_plane::agent_access`]): a person
     /// configures the deck. The reply is the settings after the
     /// write, on [`AttachResponse::substrate_settings`]. **Withheld unless the
-    /// daemon advertises [`CAP_SUBSTRATE_SETTINGS`].**
+    /// daemon advertises [`CAP_CLUSTER_DECK`].**
     SetSubstrateSetting {
         key: String,
         value: String,
@@ -4230,7 +4211,7 @@ pub enum AttachRequest {
     /// once. The reply carries the settings after a deck-wide allow, on
     /// [`AttachResponse::substrate_settings`]. A person's act: an agent
     /// caller is refused by PRD #1886's gate. **Withheld unless the daemon
-    /// advertises [`CAP_SUBSTRATE_NETWORK`].**
+    /// advertises [`CAP_CLUSTER_DECK`].**
     AllowSubstrateHost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -4251,13 +4232,11 @@ pub enum AttachRequest {
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
     /// [`AttachResponse::substrate_test`]. It changes no setting and starts
-    /// no actor; in the cluster it creates a `TokenRequest` (unless a
-    /// `token_file` is set) and creates and then deletes a
-    /// `PodCertificateRequest`. A request from an agent caller is refused by
-    /// PRD #1886's gate ([`crate::control_plane::agent_access`]), with
-    /// [`CLIENT_ONLY_REFUSED_FROM_AGENT`], before the settings or the
-    /// kubeconfig are read; one while two checks already run is refused too. **Withheld unless the daemon advertises
-    /// [`CAP_SUBSTRATE_SETTINGS`].**
+    /// no actor. A request from an agent caller is refused by PRD #1886's
+    /// gate ([`crate::control_plane::agent_access`]), with
+    /// [`CLIENT_ONLY_REFUSED_FROM_AGENT`]; one while two checks already run
+    /// is refused too. **Withheld unless the daemon advertises
+    /// [`CAP_CLUSTER_DECK`].**
     TestSubstrateConnection,
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
@@ -7406,8 +7385,9 @@ fn edit_substrate_setting(
     registry: &AgentPtyRegistry,
     edit: &crate::substrate::settings::SubstrateSettingEdit,
 ) -> Result<(), String> {
-    use crate::substrate::cluster_deck::{FIXED_AT_INSTALL, INSTALL_KEYS};
-    if registry.deck_kind().is_cluster() && INSTALL_KEYS.contains(&edit.key.as_str()) {
+    use crate::substrate::cluster_deck::{FIXED_AT_INSTALL, ONLY_IN_A_CLUSTER};
+    let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
+    if install.entries().iter().any(|(key, _)| *key == edit.key) {
         return Err(format!("{} {FIXED_AT_INSTALL}", edit.key));
     }
     registry.deck_network().edit(
@@ -7609,11 +7589,11 @@ async fn allow_on_deck(
             Err(_) => slow.push(agent),
         }
     }
-    let deck = registry.inbox().deck().to_string();
     let kind = registry.deck_kind().clone();
-    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck, &kind))
+    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&kind).ok())
         .await
-        .ok();
+        .ok()
+        .flatten();
     let mut problems = Vec::new();
     if !failed.is_empty() {
         problems.push(format!(
@@ -8812,24 +8792,43 @@ pub(crate) async fn stop_agent_steps(
 /// PRD #2662: how many Substrate connection checks one daemon runs at once;
 /// a request beyond them is refused rather than queued.
 static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-/// PRD #2662: the daemon's Substrate settings as a client sees them, for the
-/// deck `deck`. A file that cannot be read answers the empty settings with
-/// the reason among its problems.
+/// PRD #2662: the daemon's Substrate settings as a client sees them; `Err`
+/// on a deck that is not in a cluster. A file that cannot be read answers the
+/// empty settings with the reason among its problems.
 fn substrate_settings_view(
-    deck: &str,
     kind: &crate::substrate::cluster_deck::DeckKind,
-) -> crate::substrate::settings::SubstrateSettingsView {
-    use crate::substrate::settings;
+) -> Result<crate::substrate::settings::SubstrateSettingsView, String> {
+    use crate::substrate::{cluster_deck::ONLY_IN_A_CLUSTER, settings};
+    let install = kind.install().ok_or(ONLY_IN_A_CLUSTER)?;
     let path = settings::settings_path();
     let (stored, problems) = match settings::load_from(&path) {
         Ok(stored) => (stored, Vec::new()),
         Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
     };
-    let mut view = settings::view(&kind.settings(stored), &path, deck, problems);
-    if let Some(cluster) = kind.cluster() {
-        cluster.show(&mut view);
+    Ok(settings::view(&stored, &path, install, problems))
+}
+
+/// PRD #2662: [`AttachRequest::TestSubstrateConnection`]'s answer, or why
+/// this deck has none.
+async fn test_substrate_connection(
+    kind: &crate::substrate::cluster_deck::DeckKind,
+) -> Result<crate::substrate::check::SubstrateTestReport, String> {
+    let _running = SUBSTRATE_CHECKS.try_acquire().map_err(|_| {
+        "another Substrate connection check is running on this deck; test again when it has finished"
+    })?;
+    #[cfg(feature = "e2e")]
+    if let Some(report) = crate::substrate::test_hooks::fixture_report().await {
+        return Ok(report);
     }
-    view
+    let deck = kind
+        .cluster()
+        .ok_or(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER)?;
+    let path = crate::substrate::settings::settings_path();
+    let settings =
+        tokio::task::spawn_blocking(move || crate::substrate::settings::load_from(&path))
+            .await
+            .map_err(|_| "reading the Substrate settings did not finish")??;
+    Ok(crate::substrate::check::run(&settings, deck).await)
 }
 
 /// PRD #1886 (design 3.2): refuse a request from an agent caller with
@@ -10998,17 +10997,16 @@ async fn handle_connection(
             if crate::substrate::test_hooks::get_unanswered().await {
                 return Ok(());
             }
-            let deck = registry.inbox().deck().to_string();
             let kind = registry.deck_kind().clone();
-            let resp = tokio::task::spawn_blocking(move || substrate_settings_view(&deck, &kind))
-                .await
-                .map(|view| AttachResponse {
-                    substrate_settings: Some(view),
-                    ..AttachResponse::ok()
-                })
-                .unwrap_or_else(|_| {
-                    AttachResponse::err("reading the Substrate settings did not finish")
-                });
+            let resp =
+                match tokio::task::spawn_blocking(move || substrate_settings_view(&kind)).await {
+                    Ok(Ok(view)) => AttachResponse {
+                        substrate_settings: Some(view),
+                        ..AttachResponse::ok()
+                    },
+                    Ok(Err(reason)) => AttachResponse::err(reason),
+                    Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
+                };
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::SetSubstrateSetting { key, value } => {
@@ -11018,13 +11016,11 @@ async fn handle_connection(
             let resp = {
                 #[cfg(feature = "e2e")]
                 crate::substrate::test_hooks::set_barrier().await;
-                let deck = registry.inbox().deck().to_string();
-                let kind = registry.deck_kind().clone();
                 let edit = crate::substrate::settings::SubstrateSettingEdit { key, value };
                 let saving = Arc::clone(&registry);
                 let result = tokio::task::spawn_blocking(move || {
-                    edit_substrate_setting(&saving, &edit)
-                        .map(|()| substrate_settings_view(&deck, &kind))
+                    edit_substrate_setting(&saving, &edit)?;
+                    substrate_settings_view(saving.deck_kind())
                 })
                 .await;
                 match result {
@@ -11055,46 +11051,12 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection => {
-            // Person-only, like a set: the check runs the kubeconfig's exec
-            // plugin and has the cluster mint a token and a certificate, so
-            // an agent caller may not start it. PRD #1886's gate
-            // (`control_plane::agent_access`) refuses it before this arm, so
-            // before the settings or the kubeconfig are read.
-            let resp = if let Ok(_running) = SUBSTRATE_CHECKS.try_acquire() {
-                let deck = registry.inbox().deck().to_string();
-                let path = crate::substrate::settings::settings_path();
-                match tokio::task::spawn_blocking(move || {
-                    crate::substrate::settings::load_from(&path)
-                })
-                .await
-                {
-                    Ok(Ok(settings)) => {
-                        #[cfg(feature = "e2e")]
-                        let fixture = crate::substrate::test_hooks::fixture_report().await;
-                        #[cfg(not(feature = "e2e"))]
-                        let fixture = None;
-                        let report = match fixture {
-                            Some(report) => report,
-                            None => {
-                                let env = crate::substrate::check::CheckEnv::for_deck(
-                                    registry.deck_kind(),
-                                );
-                                let settings = registry.deck_kind().settings(settings);
-                                crate::substrate::check::run(&settings, &deck, &env).await
-                            }
-                        };
-                        AttachResponse {
-                            substrate_test: Some(report),
-                            ..AttachResponse::ok()
-                        }
-                    }
-                    Ok(Err(reason)) => AttachResponse::err(reason),
-                    Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
-                }
-            } else {
-                AttachResponse::err(
-                    "another Substrate connection check is running on this deck; test again when it has finished",
-                )
+            let resp = match test_substrate_connection(registry.deck_kind()).await {
+                Ok(report) => AttachResponse {
+                    substrate_test: Some(report),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(reason),
             };
             write_resp(&mut stream, &resp).await?
         }
@@ -11674,6 +11636,7 @@ async fn handle_connection(
                 include_symlinks,
                 filter,
             };
+            let project = project && registry.deck_kind().is_cluster();
             let resp = match crate::new_agent_options::run_new_agent_query(move || {
                 let mut listing =
                     crate::directory_listing::list_directories(path.as_deref(), &options)?;
@@ -14387,7 +14350,8 @@ mod tests {
         dir: &std::path::Path,
         agents: Vec<(&str, crate::agent_link::remote_pty::RemoteLaunch)>,
     ) -> (Arc<AgentPtyRegistry>, Vec<String>) {
-        let registry = Arc::new(AgentPtyRegistry::new());
+        let deck = crate::substrate::cluster_deck::fixture::kind(&dir.join("mounts"));
+        let registry = Arc::new(AgentPtyRegistry::for_deck(deck));
         registry
             .deck_network()
             .use_settings_path(dir.join("substrate.toml"));

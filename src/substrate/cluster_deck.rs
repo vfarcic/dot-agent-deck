@@ -21,9 +21,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::cluster::RouterIdentity;
 use super::kube::{self, KubeClient};
-use super::settings::{self, SettingSource, SubstrateSettings, SubstrateSettingsView};
+use super::router::RouterIdentity;
 
 /// Where the pod mounts a cluster deck's files.
 pub const CLUSTER_DIR: &str = "/run/dot-agent-deck/cluster";
@@ -46,10 +45,6 @@ pub const KUBERNETES_CA_FILE: &str = "kubernetes-ca.crt";
 /// The bearer token the deck presents to the Kubernetes API.
 pub const KUBERNETES_TOKEN_FILE: &str = "kubernetes-token";
 
-/// The settings a cluster deck takes from its installation: shown to a
-/// client, and refused by a set ([`FIXED_AT_INSTALL`]).
-pub const INSTALL_KEYS: [&str; 3] = ["control_api", "router", "atespace"];
-
 /// Why a deck on a machine does nothing with Substrate.
 pub const ONLY_IN_A_CLUSTER: &str =
     "Agents run in Substrate only on a deck installed in the cluster";
@@ -59,7 +54,8 @@ pub const ONLY_IN_A_CLUSTER: &str =
 pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Substrate, and a mode \
      works on the deck's own files. Start an agent with no mode instead. Nothing was started.";
 
-/// Why a cluster deck refuses to change one of [`INSTALL_KEYS`].
+/// Why a deck refuses to change what its installation fixed
+/// ([`Install::entries`]).
 pub const FIXED_AT_INSTALL: &str = "is fixed when the deck is installed in its cluster";
 
 /// The directory a cluster deck reads: [`CLUSTER_DIR`], or in an `e2e` build
@@ -85,6 +81,18 @@ pub struct Install {
     /// The Kubernetes API's URL.
     #[serde(default = "in_cluster_kubernetes")]
     pub kubernetes_api: String,
+}
+
+impl Install {
+    /// What a client is shown of the installation beside the settings, each
+    /// as a key and its value. A set refuses these keys ([`FIXED_AT_INSTALL`]).
+    pub fn entries(&self) -> [(&'static str, &str); 3] {
+        [
+            ("control_api", &self.control_api),
+            ("router", &self.router),
+            ("atespace", &self.atespace),
+        ]
+    }
 }
 
 /// The Kubernetes API's address inside a cluster.
@@ -114,13 +122,12 @@ impl ClusterDeck {
                 e.message().trim_end()
             )
         })?;
-        for (key, value) in [
-            ("control_api", &install.control_api),
-            ("router", &install.router),
-            ("atespace", &install.atespace),
+        for (key, checked) in [
+            ("control_api", validate_address(&install.control_api)),
+            ("router", validate_address(&install.router)),
+            ("atespace", validate_atespace(&install.atespace)),
         ] {
-            settings::validate_value(key, value)
-                .map_err(|why| format!("{}: {key}: {why}", path.display()))?;
+            checked.map_err(|why| format!("{}: {key}: {why}", path.display()))?;
         }
         let deck = Self {
             dir: dir.to_path_buf(),
@@ -140,29 +147,6 @@ impl ClusterDeck {
 
     pub fn install(&self) -> &Install {
         &self.install
-    }
-
-    /// `stored` with what the installation fixed in place of whatever the
-    /// settings file holds for it.
-    pub fn settings(&self, stored: SubstrateSettings) -> SubstrateSettings {
-        SubstrateSettings {
-            control_api: Some(self.install.control_api.clone()),
-            router: Some(self.install.router.clone()),
-            atespace: Some(self.install.atespace.clone()),
-            kubeconfig: None,
-            context: None,
-            token_file: None,
-            ..stored
-        }
-    }
-
-    /// Mark in `view` what the installation fixed.
-    pub fn show(&self, view: &mut SubstrateSettingsView) {
-        for entry in &mut view.entries {
-            if INSTALL_KEYS.contains(&entry.key.as_str()) {
-                entry.source = SettingSource::Installed;
-            }
-        }
     }
 
     /// Blocking: Substrate's CA, read now.
@@ -208,7 +192,6 @@ impl ClusterDeck {
         Ok(RouterIdentity {
             chain,
             key_pkcs8: key.secret_pkcs8_der().to_vec(),
-            issued_in: std::time::Duration::ZERO,
         })
     }
 
@@ -223,15 +206,62 @@ impl ClusterDeck {
         })
         .await
         .map_err(|_| "reading the deck's Kubernetes token did not finish".to_string())??;
-        KubeClient::connect(&kube::KubeconfigContext {
-            context: String::new(),
-            server: self.install.kubernetes_api.clone(),
-            ca_pem: Some(ca),
-            credential: kube::Credential::Token(token),
-        })
-        .await
-        .map_err(|e| e.to_string())
+        KubeClient::new(self.install.kubernetes_api.clone(), &ca, token)
     }
+}
+
+/// `host:port`, with an IPv6 host in brackets. A scheme is refused rather
+/// than guessed at: both endpoints are TLS, and the deck adds it.
+fn validate_address(value: &str) -> Result<(), String> {
+    if value.contains("://") {
+        return Err("give host:port, without a scheme such as https://".into());
+    }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let (host, rest) = rest
+            .split_once(']')
+            .ok_or("an IPv6 address needs its closing ]")?;
+        let port = rest.strip_prefix(':').ok_or("give host:port")?;
+        (host, port)
+    } else {
+        value.rsplit_once(':').ok_or("give host:port")?
+    };
+    // Unbracketed, a host holds no `:` (an IPv6 address goes in brackets)
+    // and none of the characters a URL would read as something else.
+    let bad = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || crate::untrusted_text::is_bidi_format_char(c)
+            || matches!(c, '/' | '@' | '?' | '#' | '[' | ']')
+    };
+    let bracketed = value.starts_with('[');
+    if host.is_empty() || host.contains(bad) || (!bracketed && host.contains(':')) {
+        return Err("the host part is missing or not a host name".into());
+    }
+    match port.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(()),
+        _ => Err("the part after the last : is not a port (1-65535)".into()),
+    }
+}
+
+/// A Kubernetes short name, the form Substrate requires of an atespace:
+/// lowercase letters, digits and `-`, starting and ending with a letter or
+/// digit, at most 63 characters.
+fn validate_atespace(value: &str) -> Result<(), String> {
+    let ok_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let bytes = value.chars();
+    if value.is_empty() || value.len() > 63 {
+        return Err("an atespace name has 1 to 63 characters".into());
+    }
+    if !bytes.clone().all(|c| ok_char(c) || c == '-')
+        || !value.starts_with(ok_char)
+        || !value.ends_with(ok_char)
+    {
+        return Err(
+            "an atespace name has only lowercase letters, digits and -, and starts and ends with a letter or digit"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// The non-empty regular file at `path`; the error names the path.
@@ -289,60 +319,60 @@ impl DeckKind {
         !matches!(self, Self::Machine)
     }
 
-    /// The installation, on a cluster deck.
+    /// The deck's files, on a cluster deck; a [`Self::Direct`] one has none.
     pub fn cluster(&self) -> Option<&Arc<ClusterDeck>> {
         match self {
-            Self::Machine => None,
             Self::Cluster(deck) => Some(deck),
-            #[cfg(all(unix, feature = "e2e"))]
-            Self::Direct => None,
+            _ => None,
         }
     }
 
-    /// `stored` as this deck uses it ([`ClusterDeck::settings`]).
-    pub fn settings(&self, stored: SubstrateSettings) -> SubstrateSettings {
-        match self.cluster() {
-            Some(deck) => deck.settings(stored),
-            None => stored,
+    /// What the installation fixed, on a cluster deck.
+    pub fn install(&self) -> Option<&Install> {
+        match self {
+            Self::Machine => None,
+            Self::Cluster(deck) => Some(deck.install()),
+            #[cfg(all(unix, feature = "e2e"))]
+            Self::Direct => Some(&crate::agent_link::direct::INSTALL),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cluster_deck_files.rs"]
+mod cluster_deck_files;
 
 /// A cluster deck's files, for this crate's tests.
 #[cfg(test)]
 pub(crate) mod fixture {
     use super::*;
 
-    fn pem(label: &str, der: &[u8]) -> String {
-        let body = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);
-        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
-    }
+    const INSTALL: &str = "control_api = \"api.ate-system.svc:443\"\nrouter = \"atenet-router.ate-system.svc:8444\"\natespace = \"deck-1\"\n";
 
     /// A cluster deck's files, complete, with a certificate of their own.
     pub(crate) fn files_in(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-        let cert = rcgen::CertificateParams::new(vec!["deck.test".to_string()])
-            .unwrap()
-            .self_signed(&key)
-            .unwrap();
-        let cert = pem("CERTIFICATE", cert.der());
-        for (name, content) in [
-            (
-                INSTALL_FILE,
-                "control_api = \"api.ate-system.svc:443\"\nrouter = \"atenet-router.ate-system.svc:8444\"\natespace = \"deck-1\"\n".to_string(),
-            ),
-            (SUBSTRATE_CA_FILE, cert.clone()),
-            (CONTROL_API_TOKEN_FILE, "control-token\n".to_string()),
-            (
-                ROUTER_IDENTITY_FILE,
-                format!("{}{cert}", pem("PRIVATE KEY", &key.serialize_der())),
-            ),
-            (KUBERNETES_CA_FILE, cert.clone()),
-            (KUBERNETES_TOKEN_FILE, "kubernetes-token\n".to_string()),
-        ] {
-            std::fs::write(dir.join(name), content).unwrap();
-        }
+        super::cluster_deck_files::write(dir, INSTALL);
+    }
+
+    /// A deck whose files are in `dir`, with its control API at `address`.
+    pub(crate) fn with_control_api(dir: &Path, address: &str) -> Arc<ClusterDeck> {
+        files_in(dir);
+        let mut deck = ClusterDeck::load(dir).unwrap();
+        deck.install.control_api = address.to_string();
+        Arc::new(deck)
+    }
+
+    /// A deck for a test that reads none of its files.
+    pub(crate) fn without_files() -> Arc<ClusterDeck> {
+        Arc::new(ClusterDeck {
+            dir: "/no-such-directory".into(),
+            install: install(),
+        })
+    }
+
+    /// An installation as [`files_in`] writes it.
+    pub(crate) fn install() -> Install {
+        toml::from_str(INSTALL).unwrap()
     }
 
     /// The kind of a deck whose files are in `dir`.
@@ -362,7 +392,7 @@ mod tests {
         dir
     }
 
-    /// Scenario: A cluster deck's directory holds every file the pod mounts. It loads, its installation replaces what the settings file says about reaching Substrate and keeps the rest, and its certificate and token are read again after the files are replaced.
+    /// Scenario: A cluster deck's directory holds every file the pod mounts. It loads, says where Substrate is and which atespace is the deck's, and its certificate and token are read again after the files are replaced.
     #[test]
     fn a_complete_directory_makes_a_cluster_deck() {
         let dir = files();
@@ -371,19 +401,14 @@ mod tests {
             deck.install().kubernetes_api,
             "https://kubernetes.default.svc"
         );
-        let settings = deck.settings(SubstrateSettings {
-            control_api: Some("elsewhere:1".into()),
-            kubeconfig: Some("/home/me/.kube/config".into()),
-            sleep_after: Some("10m".into()),
-            ..SubstrateSettings::default()
-        });
         assert_eq!(
-            settings.control_api.as_deref(),
-            Some("api.ate-system.svc:443")
+            deck.install().entries(),
+            [
+                ("control_api", "api.ate-system.svc:443"),
+                ("router", "atenet-router.ate-system.svc:8444"),
+                ("atespace", "deck-1"),
+            ]
         );
-        assert_eq!(settings.atespace.as_deref(), Some("deck-1"));
-        assert_eq!(settings.kubeconfig, None);
-        assert_eq!(settings.sleep_after.as_deref(), Some("10m"));
 
         std::fs::write(dir.path().join(CONTROL_API_TOKEN_FILE), "rotated").unwrap();
         assert_eq!(deck.control_api_token().unwrap(), "rotated");
@@ -417,6 +442,42 @@ mod tests {
             let why = ClusterDeck::load(dir.path()).unwrap_err();
             assert_eq!(why, format!("{} is empty", path.display()));
         }
+    }
+
+    /// Scenario: The install file names addresses a deck cannot dial (a scheme, no port, port 0, an IPv6 address without its brackets, a user or a query in the host) and atespaces Substrate has no such name for. Each is refused with a reason that does not repeat it; a name, an IPv4 and a bracketed IPv6 address pass.
+    #[spec::spec("substrate/settings/003")]
+    #[test]
+    fn settings_003_an_address_or_atespace_that_is_not_one_is_refused() {
+        for (address, why) in [
+            ("https://api:443", "scheme"),
+            ("api.example.com", "host:port"),
+            ("host:0", "port"),
+            ("[fd00::2:30844", "closing ]"),
+            ("::1:30844", "host"),
+            ("a:b:443", "host"),
+            ("user:pass@host:443", "host"),
+            ("host?x:443", "host"),
+            ("host#x:443", "host"),
+            ("ho st:443", "host"),
+            ("a\u{202e}b:443", "host"),
+        ] {
+            let refused = validate_address(address).expect_err(address);
+            assert!(refused.contains(why), "{address}: {refused}");
+            assert!(!refused.contains(address), "{address}: {refused}");
+        }
+        for address in ["172.18.0.2:30443", "[fd00::2]:30844", "api.example.com:443"] {
+            assert_eq!(validate_address(address), Ok(()), "{address}");
+        }
+        let long = "a".repeat(64);
+        for (atespace, why) in [
+            ("Team-A", "lowercase"),
+            ("-team", "starts and ends"),
+            (long.as_str(), "63"),
+        ] {
+            let refused = validate_atespace(atespace).expect_err(atespace);
+            assert!(refused.contains(why), "{atespace}: {refused}");
+        }
+        assert_eq!(validate_atespace("team-a"), Ok(()));
     }
 
     /// Scenario: The install file names a control API address that is no address, then leaves out the atespace. Both are refused with the file and the key.

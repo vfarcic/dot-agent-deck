@@ -1,8 +1,12 @@
 #![cfg(feature = "e2e")]
 
-//! Synthetic PTY coverage of the daemon-owned Substrate connection form.
+//! Synthetic PTY coverage of the daemon-owned Substrate connection form, on a
+//! deck whose cluster does not answer.
 
 dot_agent_deck_test_harness::link!();
+
+#[path = "../src/substrate/cluster_deck_files.rs"]
+mod cluster_deck_files;
 
 use common::TuiDeck;
 use spec::spec;
@@ -43,25 +47,41 @@ fn settings(deck: &TuiDeck) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("daemon settings JSON")
 }
 
-/// Scenario: Open Substrate connection from an empty dashboard, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see missing settings, a missing kubeconfig path with a remedy, skipped dependent pieces and router-scope information, then close the form and verify that the daemon saved only the accepted image.
+/// Scenario: Open Substrate connection on the dashboard of a deck in a cluster, try to edit a setting its installation fixed and see why not, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see the control API and the router that do not answer with a remedy, the skipped atespace check and router-scope information, then close the form and verify that the daemon saved only the accepted image.
 #[spec("substrate/tui/001")]
 #[test]
 fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
+    let mounts = common::harness_tempdir().expect("the deck's mounts");
+    cluster_deck_files::write(
+        mounts.path(),
+        "control_api = \"127.0.0.1:9\"\nrouter = \"127.0.0.1:9\"\natespace = \"deck-1\"\nkubernetes_api = \"https://127.0.0.1:9\"\n",
+    );
     let deck = TuiDeck::builder()
         .with_pty_size(180, 55)
+        .with_cluster_daemon()
+        .with_env(
+            dot_agent_deck::substrate::cluster_deck::CLUSTER_DIR_ENV,
+            mounts.path().to_str().expect("a UTF-8 temp path"),
+        )
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
-    // Control: the daemon is reachable and starts with no required settings.
+    // Control: the daemon is reachable and starts with the installation's
+    // values and no image.
     let initial = settings(&deck);
     let file = initial["file"].as_str().expect("daemon settings path");
-    for key in ["control_api", "router", "image"] {
+    for (key, source) in [
+        ("control_api", "installed"),
+        ("router", "installed"),
+        ("atespace", "installed"),
+        ("image", "unset"),
+    ] {
         let entry = initial["entries"]
             .as_array()
             .unwrap()
             .iter()
             .find(|entry| entry["key"] == key)
             .unwrap();
-        assert_eq!(entry["source"], "unset", "{initial:#}");
+        assert_eq!(entry["source"], source, "{initial:#}");
     }
 
     // Comma is free on the dashboard; the desktop Settings rail currently
@@ -77,9 +97,6 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     for key in [
         "control_api",
         "router",
-        "kubeconfig",
-        "context",
-        "token_file",
         "atespace",
         "image",
         "size.cpu",
@@ -88,17 +105,27 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     ] {
         let _ = row(&grid, key);
     }
-    for key in ["control_api", "router", "image"] {
+    for (key, value) in [
+        ("control_api", "127.0.0.1:9"),
+        ("router", "127.0.0.1:9"),
+        ("atespace", "deck-1"),
+    ] {
         let line = row(&grid, key);
-        assert!(
-            line.contains("unset") && line.contains("required"),
-            "{key} must visibly say unset and required:\n{grid}"
-        );
+        assert!(line.contains("installed") && line.contains(value), "{grid}");
     }
+    let image = row(&grid, "image");
+    assert!(
+        image.contains("unset") && image.contains("required"),
+        "image must visibly say unset and required:\n{grid}"
+    );
     assert!(
         row(&grid, "size.memory").contains("4Gi") && row(&grid, "size.memory").contains("default"),
         "{grid}"
     );
+
+    select_setting(&deck, "router");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("router is fixed when the deck is installed in its cluster.");
 
     select_setting(&deck, "image");
     let pinned_image = concat!(
@@ -177,34 +204,15 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     deck.send_keys(b"t");
     deck.wait_for_string("The deck cannot use Substrate yet:");
     let grid = deck.snapshot_grid();
-    assert!(
-        grid.contains("[FAIL] Settings: Not set: control_api, router."),
-        "{grid}"
-    );
-    assert!(
-        grid.contains("Set each one with"),
-        "the remedy must be visible:\n{grid}"
-    );
-    let missing_path = deck.home_dir().join(".kube/config");
     for expected in [
-        "[FAIL] Kubeconfig: there is no kubeconfig at",
-        missing_path.to_str().unwrap(),
-        "dot-agent-deck substrate set kubeconfig",
+        "[ok  ] Settings:",
+        "[FAIL] Control API: The control API at 127.0.0.1:9 did not answer",
+        "Check that Substrate's control API is running",
+        "[skip] Atespace:",
+        "[ok  ] Router identity:",
+        "[FAIL] Router:",
     ] {
         assert!(grid.contains(expected), "missing {expected:?}:\n{grid}");
-    }
-    for label in [
-        "Cluster",
-        "Control API",
-        "Atespace",
-        "Router identity",
-        "Router",
-    ] {
-        assert!(
-            grid.lines()
-                .any(|line| line.contains("[skip]") && line.contains(&format!("{label}:"))),
-            "{label} must be skipped:\n{grid}"
-        );
     }
     assert!(grid.contains("[note] Router identity's reach:"), "{grid}");
 

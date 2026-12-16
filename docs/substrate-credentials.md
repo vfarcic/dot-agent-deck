@@ -111,8 +111,6 @@ A running agent the cluster refuses after **Allow on this deck** keeps its list:
 
 Sites allowed for an agent stay allowed when its orchestration role restarts, a `clear = true` worker started over included. When a site allowed on the deck no longer fits in its list, the role restarts without it and its card says `Network not updated`.
 
-Allowing needs a daemon from this release. An older one refuses with "This deck's daemon cannot allow hosts", followed by how to restart it on the current version.
-
 ## What a sleeping agent's snapshot holds, and who can read it
 
 When an agent in Substrate goes to sleep, Substrate saves its whole sandbox, memory included, as a snapshot, and restores it on wake. A snapshot holds the agent's conversation, the files it wrote and its terminal. It holds no model or git credential set up on this page, because the agent only ever has the placeholders. A subscription or login placed inside the sandbox would be in it; the deck does not place one.
