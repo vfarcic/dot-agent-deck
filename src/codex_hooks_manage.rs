@@ -1066,7 +1066,10 @@ fn probe_command(
     cwd: &Path,
     inherited: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Command {
-    let mut command = Command::new(codex);
+    // PRD #164: npm's `codex` is a `.cmd` on Windows.
+    let mut command = Command::new(crate::platform::exe_lookup::program_to_start(
+        codex.as_os_str(),
+    ));
     for key in inherited {
         if key.to_string_lossy().starts_with("OTEL_") {
             command.env_remove(key);

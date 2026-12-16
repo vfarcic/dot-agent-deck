@@ -300,12 +300,34 @@ fn run_version_within(
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }
+    // What `cmd.exe` and Node need to start at all on Windows, and where they
+    // find the user's folders there instead of `HOME`.
+    #[cfg(windows)]
+    for var in [
+        "SystemRoot",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(value) = std::env::var_os(var) {
+            command.env(var, value);
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         command.current_dir("/").process_group(0);
     }
     let mut child = command.spawn().ok()?;
+    // An npm `opencode.cmd` runs Node under `cmd.exe`, which a kill of the
+    // direct child alone would leave running.
+    #[cfg(windows)]
+    let tree = crate::platform::proc::AgentProcessGroup::adopt(Some(child.id()));
     let deadline = std::time::Instant::now() + timeout;
     let Some(stdout) = child.stdout.take() else {
         kill_probe(&mut child);
@@ -337,6 +359,8 @@ fn run_version_within(
     if !exited {
         // Out of time, the leader still running or unreaped: its pid is still
         // the group's id, so the group is the probe's own.
+        #[cfg(windows)]
+        tree.terminate_tree("opencode version probe");
         kill_probe(&mut child);
         return None;
     }
@@ -519,10 +543,25 @@ fn resolve_program(
         };
         return (path.is_absolute() && is_file(&path)).then_some(path);
     }
-    std::env::split_paths(path_env?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+    path_candidates(program, path_env?)
+        .into_iter()
         .find(|candidate| is_file(candidate) && is_executable(candidate))
+}
+
+/// The files that could be `program` on `path_env`, in the order a lookup
+/// tries them. On Windows those are its `.exe`, `.cmd` and so on, and never the
+/// `sh` script of that very name npm puts beside them (PRD #164).
+fn path_candidates(program: &str, path_env: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let names = crate::platform::exe_lookup::LookupStyle::host().startable_names(program);
+    std::env::split_paths(path_env)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| dir.join(name))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Issue #2495: the binary `program` runs, for asking its version: what
@@ -542,9 +581,8 @@ fn resolve_probed(
     if program.contains('/') || !crate::telemetry::shim::is_shim_file(&found) {
         return Some(found);
     }
-    std::env::split_paths(path_env?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+    path_candidates(program, path_env?)
+        .into_iter()
         .find(|candidate| {
             std::fs::metadata(candidate).is_ok_and(|m| m.is_file())
                 && is_executable(candidate)

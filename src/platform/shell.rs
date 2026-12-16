@@ -76,3 +76,59 @@ pub fn shell_command_flag() -> &'static str {
         "/C"
     }
 }
+
+/// `line` with each `%NAME%` replaced by `value_of(NAME)`, as `cmd.exe` does
+/// for a command line before it parses it. A name with no value stays as it
+/// is, and so does the `%NAME:…%` form, which edits the value.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn cmd_expand_variables(
+    line: &str,
+    value_of: impl Fn(&str) -> Option<String>,
+) -> String {
+    let mut expanded = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find('%') {
+        let (before, from) = rest.split_at(start);
+        expanded.push_str(before);
+        let named = from[1..]
+            .split_once('%')
+            .map(|(name, _)| name)
+            .filter(|name| !name.is_empty())
+            .and_then(|name| Some((name, value_of(name)?)));
+        if let Some((name, value)) = named {
+            expanded.push_str(&value);
+            rest = &from[name.len() + 2..];
+        } else {
+            expanded.push('%');
+            rest = &from[1..];
+        }
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variables_are_expanded_as_cmd_exe_does_it() {
+        let expand = |line: &str| {
+            cmd_expand_variables(line, |name| match name {
+                "HOME" => Some(r"C:\Users\a b".to_string()),
+                "EMPTY" => Some(String::new()),
+                _ => None,
+            })
+        };
+        for (line, expected) in [
+            (r#"claude "fix it""#, r#"claude "fix it""#),
+            (r#""%HOME%\x.cmd" a"#, r#""C:\Users\a b\x.cmd" a"#),
+            ("a %EMPTY%b", "a b"),
+            ("100% of %NOPE% and %", "100% of %NOPE% and %"),
+            ("%NOPE%HOME%", r"%NOPEC:\Users\a b"),
+            ("%% %HOME:~0,2%", "%% %HOME:~0,2%"),
+        ] {
+            assert_eq!(expand(line), expected, "{line}");
+        }
+    }
+}

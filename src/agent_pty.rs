@@ -2180,6 +2180,62 @@ fn linux_fd_cwd(
     }
 }
 
+/// Point `cmd`, built for `command`, at what starts that command on Windows, or
+/// refuse the start with a sentence naming it.
+///
+/// - **One word** is looked up here
+///   ([`crate::platform::exe_lookup::windows_command_program`]).
+///   `portable-pty` 0.8.1 would take a file of exactly that name before it
+///   tries `PATHEXT`, and so picked the `sh` script npm installs beside
+///   `claude.cmd`, which Windows cannot run. It hands on an absolute path as it
+///   stands, so the choice made here is the one that runs.
+/// - **A command line with quotes** reaches `cmd.exe` through a variable.
+///   `portable-pty` escapes a `"` inside an argument as `\"`, which `cmd.exe`
+///   does not read as a quote, so `claude "fix the bug"` arrived as three
+///   arguments. `cmd.exe` puts a variable's value in place before it parses
+///   the line, so there the quotes keep their meaning.
+#[cfg(windows)]
+fn start_windows_command(cmd: &mut CommandBuilder, command: &str) -> Result<(), AgentPtyError> {
+    use crate::platform::exe_lookup::{LookupStyle, cmd_exe_word, windows_command_program};
+    use crate::platform::shell::{cmd_expand_variables, default_shell, shell_command_flag};
+    const COMMAND_LINE: &str = "DOT_AGENT_DECK_COMMAND_LINE";
+
+    if command_needs_shell_wrap(command) {
+        if command.contains('"') {
+            // Its value is not expanded again, so the command's own variables
+            // are put in here.
+            let line = cmd_expand_variables(command, |name| {
+                cmd.get_env(name).map(|v| v.to_string_lossy().into_owned())
+            });
+            cmd.env(COMMAND_LINE, line);
+            if let Some(last) = cmd.get_argv_mut().last_mut() {
+                *last = format!("%{COMMAND_LINE}%").into();
+            }
+        }
+        return Ok(());
+    }
+    let style = LookupStyle::Windows {
+        pathext: cmd.get_env("PATHEXT").map(Into::into),
+    };
+    // Where `portable-pty` starts a child that was given no working directory.
+    let cwd = cmd
+        .get_cwd()
+        .map(|dir| dir.as_os_str())
+        .or_else(|| cmd.get_env("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    let program = windows_command_program(command, cmd.get_env("PATH"), cwd.as_deref(), &style)
+        .map_err(AgentPtyError::Spawn)?;
+    *cmd.get_argv_mut() = match cmd_exe_word(&program) {
+        Some(word) => vec![
+            default_shell(None).into(),
+            shell_command_flag().into(),
+            word.into(),
+        ],
+        None => vec![program.into_os_string()],
+    };
+    Ok(())
+}
+
 /// `forks`, when given, records the child's session the moment the fork
 /// returns ([`PaneForks`]), before any later step here can fail and reap it.
 /// `forked`, when given, is set once `spawn_command` has returned the child:
@@ -2294,6 +2350,12 @@ fn spawn_with_dir(
     let launch_command = opts
         .command
         .map(|c| crate::wrap::wrap_launch_command(c, &resolved_agent, &default_shell));
+
+    #[cfg(windows)]
+    let windows_command = match &launch_command {
+        Some(crate::wrap::LaunchCommand::Line(c)) => Some(c.clone()),
+        _ => None,
+    };
 
     let mut cmd = match launch_command {
         Some(crate::wrap::LaunchCommand::Argv(argv)) => {
@@ -2500,6 +2562,13 @@ fn spawn_with_dir(
     // trampoline start's `cmd` no longer is once it is wrapped.
     #[allow(unused_mut)]
     let mut agent_argv: Option<Vec<std::ffi::OsString>> = None;
+    // PRD #164: once the environment is complete, since a bare name is looked
+    // up on the agent's own `PATH`. The record keeps the command as asked for.
+    #[cfg(windows)]
+    if let Some(command) = windows_command {
+        agent_argv = Some(cmd.get_argv().clone());
+        start_windows_command(&mut cmd, &command)?;
+    }
     // Issue #1233 item 2: as late as the parent can decide it. See `spawn_in`.
     #[cfg(unix)]
     if let Some(dir) = verified_dir {
@@ -16924,8 +16993,15 @@ impl AgentPtyRegistry {
             {
                 // Naming the probed file, so the user's shell cannot start a
                 // different `opencode` from the one asked its version.
+                // On Windows the word stays as typed: a path to an npm install
+                // can hold spaces, and a quoted word does not survive the trip
+                // to `cmd.exe`, which looks the same `PATH` up anyway.
                 standalone_command = spawn_command.as_deref().and_then(|command| {
-                    crate::opencode_version::with_standalone_at(command, program)
+                    if cfg!(windows) {
+                        crate::opencode_version::with_standalone(command)
+                    } else {
+                        crate::opencode_version::with_standalone_at(command, program)
+                    }
                 });
             }
             Some((InboxIntegration::OpenCode, refreshed))

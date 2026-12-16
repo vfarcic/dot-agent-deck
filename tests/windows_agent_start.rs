@@ -35,7 +35,8 @@ fn npm_folder(root: &Path, folder: &str) -> PathBuf {
     dir
 }
 
-/// Start `command` with `dir` first on the agent's `PATH`, and answer the
+/// Start `command` with `dir` first on the agent's `PATH` and in its
+/// `DAD_TEST_NPM`, and answer the
 /// arguments the agent got and whether its output reached the pane.
 fn start(
     registry: &Arc<AgentPtyRegistry>,
@@ -53,7 +54,10 @@ fn start(
         .spawn_agent(SpawnOptions {
             command: Some(command),
             cwd: Some(cwd.to_str().unwrap()),
-            env: vec![("PATH".into(), path.into_string().unwrap())],
+            env: vec![
+                ("PATH".into(), path.into_string().unwrap()),
+                ("DAD_TEST_NPM".into(), dir.to_str().unwrap().into()),
+            ],
             ..SpawnOptions::default()
         })
         .map_err(|e| e.to_string())?;
@@ -96,27 +100,40 @@ fn a_one_word_command_starts_the_cmd_npm_installed() {
 }
 
 /// Scenario: Start the same npm-installed agent with arguments, one of them
-/// quoted and holding spaces, and by its full path with and without `.cmd`.
-/// The agent must get exactly those arguments.
+/// quoted and holding spaces, by its full path with and without `.cmd`, and by
+/// a quoted path that holds a space. The agent must get exactly those
+/// arguments.
 #[test]
 fn arguments_and_full_paths_reach_an_npm_agent() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(AgentPtyRegistry::new());
     let dir = npm_folder(root.path(), "npm");
+    let spaced = npm_folder(root.path(), "npm global");
     let full = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let mut failures = Vec::new();
-    for (command, expected) in [
-        ("agent --model haiku".to_string(), vec!["--model", "haiku"]),
+    for (dir, command, expected) in [
+        (&dir, "agent --model haiku".into(), vec!["--model", "haiku"]),
         (
-            "agent --model haiku \"fix the bug\"".to_string(),
+            &dir,
+            "agent --model haiku \"fix the bug\"".into(),
             vec!["--model", "haiku", "fix the bug"],
         ),
-        ("agent.cmd".to_string(), vec![]),
-        (full("agent.cmd"), vec![]),
-        (full("agent"), vec![]),
-        ("npm/agent".to_string(), vec![]),
+        (&dir, "agent.cmd".into(), vec![]),
+        (&dir, full("agent.cmd"), vec![]),
+        (&dir, full("agent"), vec![]),
+        (&dir, "npm/agent".into(), vec![]),
+        (
+            &spaced,
+            format!(r#""{}\agent.cmd" --say "a & b, 100%""#, spaced.display()),
+            vec!["--say", "a & b, 100%"],
+        ),
+        (
+            &spaced,
+            r#""%DAD_TEST_NPM%\agent.cmd" %DAD_TEST_NONE% x"#.into(),
+            vec!["%DAD_TEST_NONE%", "x"],
+        ),
     ] {
-        match start(&registry, &dir, root.path(), &command) {
+        match start(&registry, dir, root.path(), &command) {
             Ok(argv) if argv == expected => {}
             other => failures.push(format!("`{command}`: {other:?}")),
         }

@@ -361,7 +361,9 @@ pub(crate) fn probe_version_line(
     program: &std::ffi::OsStr,
     timeout: std::time::Duration,
 ) -> Option<String> {
-    let mut command = std::process::Command::new(program);
+    // PRD #164: npm's `claude` is a `.cmd` on Windows.
+    let mut command =
+        std::process::Command::new(crate::platform::exe_lookup::program_to_start(program));
     command
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -1994,7 +1996,7 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
         let (major, minor, patch) = EXEC_FORM_MIN_CLAUDE_VERSION;
         println!(
             "Note: `claude --version` reported {}. Before {major}.{minor}.{patch}, Claude Code on \
-             Windows runs hooks in Git Bash, which cannot run the deck's, so its cards may show \
+             Windows runs hooks in a shell that often cannot run the deck's, so its cards may show \
              no status. Run this again after updating Claude Code.",
             claude_version.as_deref().unwrap_or("nothing usable")
         );

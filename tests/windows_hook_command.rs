@@ -206,8 +206,9 @@ fn deck_in(dir: &Path, folder: &str) -> PathBuf {
 
 /// The handlers the deck installs under `event` for a Claude Code of version
 /// `claude`, with `exe` as the installed deck.
-fn installed_handlers(dir: &Path, exe: &Path, event: &str, claude: (u64, u64, u64)) -> Vec<Value> {
-    let settings = dir.join(format!("settings-{}.json", unique()));
+fn installed_handlers(exe: &Path, event: &str, claude: (u64, u64, u64)) -> Vec<Value> {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let settings = dir.path().join("settings.json");
     install_to_with_gates(
         &settings,
         exe.to_str().unwrap(),
@@ -221,6 +222,41 @@ fn installed_handlers(dir: &Path, exe: &Path, event: &str, claude: (u64, u64, u6
         .clone()
 }
 
+/// Run the `PreToolUse` hook `handler` in `shell` and answer whether the deck
+/// got its event, or else what happened. `None` when the shell is missing off
+/// CI.
+fn report(endpoint: &HookEndpoint, handler: &Value, shell: Shell) -> Option<Result<(), String>> {
+    let session = format!("session-{}", unique());
+    let stdin = serde_json::json!({
+        "session_id": session,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo it's \"quoted\""},
+    });
+    let output = run_as_claude_code(
+        handler,
+        shell,
+        &stdin.to_string(),
+        &[
+            ("DOT_AGENT_DECK_SOCKET", endpoint.name.as_os_str()),
+            ("DOT_AGENT_DECK_PANE_ID", "pane-1".as_ref()),
+        ],
+    )?;
+    let event = endpoint.event(&session);
+    if event
+        .as_ref()
+        .is_some_and(|e| e["agent_type"] == "claude_code")
+    {
+        return Some(Ok(()));
+    }
+    Some(Err(format!(
+        "{shell:?} ran {handler}: {}, and the deck got {event:?}; stdout: {}; stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout).trim(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
+}
+
 /// A temp folder on the volume the built deck is on, so it can be hard-linked.
 fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temp dir")
@@ -228,6 +264,8 @@ fn scratch() -> tempfile::TempDir {
 
 /// A Claude Code new enough for every hook the deck installs.
 const CLAUDE: (u64, u64, u64) = (2, 1, 348);
+/// One from before hooks could name their `args`, which gets a command string.
+const OLD_CLAUDE: (u64, u64, u64) = (2, 1, 138);
 
 /// Scenario: Install the deck's Claude Code hooks with the deck in folders
 /// whose names hold a space, `%`, `!`, `$`, `'`, parentheses and `&`, and run
@@ -241,39 +279,41 @@ fn an_installed_hook_reports_to_the_deck_whichever_shell_claude_code_uses() {
     let mut failures = Vec::new();
     for folder in FOLDERS {
         let exe = deck_in(dir.path(), folder);
-        let handlers = installed_handlers(dir.path(), &exe, "PreToolUse", CLAUDE);
+        let handlers = installed_handlers(&exe, "PreToolUse", CLAUDE);
         for shell in Shell::ALL {
-            let session = format!("session-{}", unique());
-            let stdin = serde_json::json!({
-                "session_id": session,
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Bash",
-                "tool_input": {"command": "echo it's \"quoted\""},
-            });
-            let Some(output) = run_as_claude_code(
-                &handlers[0],
-                shell,
-                &stdin.to_string(),
-                &[
-                    ("DOT_AGENT_DECK_SOCKET", endpoint.name.as_os_str()),
-                    ("DOT_AGENT_DECK_PANE_ID", "pane-1".as_ref()),
-                ],
-            ) else {
-                continue;
-            };
-            let event = endpoint.event(&session);
-            let agent = event.as_ref().map(|event| event["agent_type"].clone());
-            if agent != Some("claude_code".into()) {
-                failures.push(format!(
-                    "{folder:?} in {shell:?}: {} gave {} and the deck got {event:?}; stderr: {}",
-                    handlers[0],
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
+            if let Some(Err(failure)) = report(&endpoint, &handlers[0], shell) {
+                failures.push(format!("{folder:?}: {failure}"));
             }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Run the command string the deck writes for an older Claude Code,
+/// which is what it wrote for every one before this was fixed. Git Bash must
+/// fail on a plain path and PowerShell on a path with a space, and the one
+/// combination that does work must reach the deck, so the failures above can
+/// only come from the command.
+#[test]
+fn a_command_string_does_not_survive_claude_codes_windows_shells() {
+    let dir = scratch();
+    let endpoint = HookEndpoint::serve();
+    for (folder, shell, works) in [
+        ("plain", Shell::GitBash, false),
+        ("plain", Shell::WindowsPowerShell, true),
+        ("plain", Shell::PowerShell7, true),
+        ("with space", Shell::WindowsPowerShell, false),
+        ("with space", Shell::PowerShell7, false),
+    ] {
+        let exe = deck_in(dir.path(), folder);
+        let handlers = installed_handlers(&exe, "PreToolUse", OLD_CLAUDE);
+        assert!(handlers[0].get("args").is_none(), "{}", handlers[0]);
+        let Some(result) = report(&endpoint, &handlers[0], shell) else {
+            continue;
+        };
+        eprintln!("{folder:?}: {result:?}");
+        assert_eq!(result.is_ok(), works, "{folder:?}: {result:?}");
+    }
 }
 
 /// Scenario: Run the installed status hook and the installed inbox waiter with
@@ -298,7 +338,7 @@ fn an_installed_hook_runs_the_program_dot_agent_deck_bin_names() {
     )
     .unwrap();
 
-    let handlers = installed_handlers(dir.path(), &exe, "SessionStart", CLAUDE);
+    let handlers = installed_handlers(&exe, "SessionStart", CLAUDE);
     assert_eq!(
         handlers.len(),
         2,
