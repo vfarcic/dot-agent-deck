@@ -242,24 +242,49 @@ fn user_token_from_sid(sid: Result<String, String>) -> Result<String, String> {
 /// is not needed for them. Once this has passed, the cached SID cannot fail
 /// later in the process, so [`resolve_socket_path`] and
 /// [`resolve_attach_socket_path`] stay infallible.
-pub fn default_endpoints_preflight() -> Result<(), String> {
+///
+/// `carried` is the environment this process hands to the daemon it starts
+/// (`daemon supervise --env`), which names an endpoint as well as its own
+/// environment does. It is empty for a command that resolves an endpoint
+/// itself: such a command does not see a carried value.
+pub fn default_endpoints_preflight(carried: &[(String, String)]) -> Result<(), String> {
     #[cfg(windows)]
     {
-        preflight_with(
-            std::env::var("DOT_AGENT_DECK_SOCKET").is_ok(),
-            std::env::var("DOT_AGENT_DECK_ATTACH_SOCKET").is_ok(),
+        default_endpoints_preflight_with(
+            carried,
+            |name| std::env::var(name).is_ok(),
             || endpoint_user_suffix().map_err(|err| err.to_string()),
         )
     }
     #[cfg(not(windows))]
     {
+        let _ = carried;
         Ok(())
     }
 }
 
-/// [`default_endpoints_preflight`]'s Windows decision with its inputs injected:
-/// whether each endpoint is overridden, and the user token's lookup.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// [`default_endpoints_preflight`]'s Windows half with this process's
+/// environment and the user token's lookup injected, so the CLI's tests can
+/// fail the SID on any platform.
+#[doc(hidden)]
+pub fn default_endpoints_preflight_with(
+    carried: &[(String, String)],
+    in_environment: impl Fn(&str) -> bool,
+    user_token: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    // Windows reads variable names without regard to case.
+    let named = |name: &str| {
+        in_environment(name) || carried.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+    };
+    preflight_with(
+        named("DOT_AGENT_DECK_SOCKET"),
+        named("DOT_AGENT_DECK_ATTACH_SOCKET"),
+        user_token,
+    )
+}
+
+/// [`default_endpoints_preflight_with`]'s decision, over whether each endpoint
+/// is overridden and the user token's lookup.
 fn preflight_with(
     hook_overridden: bool,
     attach_overridden: bool,
@@ -3630,7 +3655,47 @@ mod tests {
             Ok(())
         );
         #[cfg(not(windows))]
-        assert_eq!(default_endpoints_preflight(), Ok(()));
+        assert_eq!(default_endpoints_preflight(&[]), Ok(()));
+    }
+
+    /// PRD #164: an endpoint counts as named whether this process's own
+    /// environment or the one it carries to the daemon names it, and the SID
+    /// is needed while either endpoint is named by neither.
+    #[test]
+    fn the_endpoint_preflight_counts_the_environment_a_command_carries() {
+        const HOOK: &str = "DOT_AGENT_DECK_SOCKET";
+        const ATTACH: &str = "DOT_AGENT_DECK_ATTACH_SOCKET";
+        let check = |carried: &[&str], own: &[&str]| {
+            let carried: Vec<_> = carried
+                .iter()
+                .map(|name| (name.to_string(), r"\\.\pipe\mine".to_string()))
+                .collect();
+            default_endpoints_preflight_with(
+                &carried,
+                |name| own.contains(&name),
+                || Err("cannot read the SID".to_owned()),
+            )
+        };
+        for (carried, own) in [
+            (&[HOOK, ATTACH][..], &[][..]),
+            (&[HOOK], &[ATTACH]),
+            (&[ATTACH], &[HOOK]),
+            (&[], &[HOOK, ATTACH]),
+            (
+                &["dot_agent_deck_socket", "Dot_Agent_Deck_Attach_Socket"],
+                &[],
+            ),
+        ] {
+            assert_eq!(check(carried, own), Ok(()), "{carried:?} and {own:?}");
+        }
+        for (carried, own) in [
+            (&[][..], &[][..]),
+            (&[HOOK], &[]),
+            (&[HOOK], &[HOOK]),
+            (&["DOT_AGENT_DECK_STATE_DIR"], &[ATTACH]),
+        ] {
+            assert!(check(carried, own).is_err(), "{carried:?} and {own:?}");
+        }
     }
 
     /// PRD #164 (finding b), the Windows half: the real token read returns the
@@ -3640,7 +3705,7 @@ mod tests {
     fn a_readable_sid_names_the_default_endpoints() {
         let user = endpoint_user_suffix().expect("the test user's SID is readable");
         assert!(user.starts_with("S-1-"), "{user}");
-        assert_eq!(default_endpoints_preflight(), Ok(()));
+        assert_eq!(default_endpoints_preflight(&[]), Ok(()));
         assert_eq!(
             default_pipe_name("hook"),
             PathBuf::from(format!(r"\\.\pipe\dot-agent-deck-{user}-hook"))

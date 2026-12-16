@@ -2544,6 +2544,62 @@ fn is_retired_delivery_id(id: &str) -> bool {
     })
 }
 
+/// What [`before_command`] answers.
+#[derive(Debug)]
+enum BeforeCommand {
+    /// Run the command in this process.
+    Run,
+    /// The program `DOT_AGENT_DECK_BIN` names ran it and ended with this code.
+    HandedOver(ExitCode),
+    /// The command needs a default endpoint this process cannot name.
+    Refused(String),
+}
+
+/// What happens on Windows before `command` runs (PRD #164); nothing does
+/// elsewhere, where `hand_over` and `preflight` both answer at once.
+///
+/// - **The hand-over.** A hook and the inbox waiter run the program
+///   `DOT_AGENT_DECK_BIN` names, when it names another one. It comes first:
+///   this process then resolves no endpoint, and that program checks its own.
+/// - **The preflight.** The default endpoint names carry the current user's
+///   SID. When it cannot be read or used, the user is told so with the remedy
+///   before the command resolves an endpoint, instead of by a panic wherever
+///   the first one does. `docs` reads only the pages embedded in the binary.
+///   `daemon supervise` resolves no endpoint either, but the daemon it starts
+///   does, with the `--env` values set, so those count. An `--env` that is not
+///   `NAME=VALUE` names nothing here and is reported by the command itself.
+fn before_command(
+    command: Option<&Commands>,
+    hand_over: impl FnOnce() -> Option<ExitCode>,
+    preflight: impl FnOnce(&[(String, String)]) -> Result<(), String>,
+) -> BeforeCommand {
+    let carried = match command {
+        Some(Commands::Docs { .. }) => return BeforeCommand::Run,
+        Some(
+            Commands::Hook { .. }
+            | Commands::Inbox {
+                action: InboxAction::Wait { .. },
+            },
+        ) => {
+            if let Some(code) = hand_over() {
+                return BeforeCommand::HandedOver(code);
+            }
+            Vec::new()
+        }
+        Some(Commands::Daemon {
+            cmd: DaemonCmd::Supervise { env },
+        }) => env
+            .iter()
+            .filter_map(|arg| dot_agent_deck::daemon_supervise::parse_env_assignment(arg).ok())
+            .collect(),
+        _ => Vec::new(),
+    };
+    match preflight(&carried) {
+        Ok(()) => BeforeCommand::Run,
+        Err(message) => BeforeCommand::Refused(message),
+    }
+}
+
 fn main() -> ExitCode {
     // Issue #1396 item 1: a prepared start's trampoline on every Unix but
     // Linux. First of all, so nothing the deck does at startup runs in the
@@ -2599,24 +2655,22 @@ fn main() -> ExitCode {
     let cli = Cli::from_arg_matches(&cmd.get_matches())
         .expect("clap arg matches should be valid for Cli struct");
 
-    // PRD #164 (pre-release robustness, finding b): on Windows the default
-    // endpoint names carry the current user's SID. When it cannot be read or
-    // used, say so with the remedy and stop, before any command resolves an
-    // endpoint, instead of panicking wherever the first one does. A no-op on
-    // Unix. `docs` reads only the pages embedded in the binary.
-    if !matches!(cli.command, Some(Commands::Docs { .. }))
-        && let Err(message) = dot_agent_deck::platform::paths::default_endpoints_preflight()
-    {
-        eprintln!("error: {message}");
-        return ExitCode::FAILURE;
+    match before_command(
+        cli.command.as_ref(),
+        dot_agent_deck::hook_override::run_named_binary,
+        dot_agent_deck::platform::paths::default_endpoints_preflight,
+    ) {
+        BeforeCommand::Run => {}
+        BeforeCommand::HandedOver(code) => return code,
+        BeforeCommand::Refused(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
     }
 
     match cli.command {
         None => run_dashboard(),
         Some(Commands::Hook { agent }) => {
-            if let Some(code) = dot_agent_deck::hook_override::run_named_binary() {
-                return code;
-            }
             let agent_str = match agent {
                 CliAgent::ClaudeCode => "claude-code",
                 CliAgent::Opencode => "opencode",
@@ -3102,17 +3156,15 @@ fn main() -> ExitCode {
                 adapter_integration,
                 doorbell_only,
                 resumed,
-            } => dot_agent_deck::hook_override::run_named_binary().unwrap_or_else(|| {
-                dot_agent_deck::inbox_cli::wait(
-                    &agent,
-                    stream,
-                    dot_agent_deck::inbox_cli::Receipt {
-                        adapter_integration,
-                        doorbell_only,
-                        resumed,
-                    },
-                )
-            }),
+            } => dot_agent_deck::inbox_cli::wait(
+                &agent,
+                stream,
+                dot_agent_deck::inbox_cli::Receipt {
+                    adapter_integration,
+                    doorbell_only,
+                    resumed,
+                },
+            ),
             InboxAction::Announce { agent } => dot_agent_deck::inbox_cli::announce(&agent),
             InboxAction::Witness { plan } => dot_agent_deck::inbox_witness::run(&plan),
             InboxAction::Publish { topic, body } => {
@@ -7423,5 +7475,98 @@ mod tests {
             assert_eq!(reply["final"], false, "{reply}");
             assert!(reply["reason"].is_string(), "{reply}");
         }
+    }
+
+    /// [`before_command`] for `argv`, with no endpoint in the process's
+    /// environment and a SID that cannot be read. `named` is the exit code of
+    /// the program `DOT_AGENT_DECK_BIN` names, when it names one.
+    fn before_with_an_unreadable_sid(argv: &[&str], named: Option<u8>) -> BeforeCommand {
+        let cli =
+            Cli::try_parse_from(std::iter::once("dot-agent-deck").chain(argv.iter().copied()))
+                .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+        before_command(
+            cli.command.as_ref(),
+            || named.map(ExitCode::from),
+            |carried| {
+                dot_agent_deck::platform::paths::default_endpoints_preflight_with(
+                    carried,
+                    |_| false,
+                    || Err("cannot read the SID".to_owned()),
+                )
+            },
+        )
+    }
+
+    /// PRD #164: `daemon supervise` is not refused for an unreadable SID when
+    /// its own `--env` values name both endpoints, which is how the logon task
+    /// passes them; with one of them missing it still is.
+    #[test]
+    fn supervise_needs_no_sid_when_its_env_names_both_endpoints() {
+        const HOOK: &str = r"DOT_AGENT_DECK_SOCKET=\\.\pipe\mine-hook";
+        const ATTACH: &str = r"DOT_AGENT_DECK_ATTACH_SOCKET=\\.\pipe\mine-attach";
+        let supervise = |env: &[&str]| {
+            let mut argv = vec!["daemon", "supervise"];
+            for value in env {
+                argv.extend(["--env", value]);
+            }
+            before_with_an_unreadable_sid(&argv, None)
+        };
+        assert!(matches!(supervise(&[HOOK, ATTACH]), BeforeCommand::Run));
+        assert!(matches!(
+            supervise(&["not-an-assignment", HOOK, ATTACH]),
+            BeforeCommand::Run
+        ));
+        for env in [&[][..], &[HOOK], &[ATTACH], &["DOT_AGENT_DECK_SOCKET"]] {
+            let before = supervise(env);
+            let BeforeCommand::Refused(message) = before else {
+                panic!("{env:?}: {before:?}");
+            };
+            assert!(message.contains("cannot read the SID"), "{message}");
+        }
+    }
+
+    /// PRD #164: a hook and the inbox waiter hand over to the program
+    /// `DOT_AGENT_DECK_BIN` names although the SID cannot be read. With none
+    /// named they resolve an endpoint themselves and are refused, as is every
+    /// other command that does, which never hands over.
+    #[test]
+    fn a_hook_hands_over_before_the_sid_is_needed() {
+        for argv in [
+            &["hook"][..],
+            &["hook", "--agent", "codex"],
+            &["inbox", "wait", "--agent", "claude-code"],
+        ] {
+            let BeforeCommand::HandedOver(code) = before_with_an_unreadable_sid(argv, Some(2))
+            else {
+                panic!("{argv:?} did not hand over");
+            };
+            assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(2)));
+            assert!(
+                matches!(
+                    before_with_an_unreadable_sid(argv, None),
+                    BeforeCommand::Refused(_)
+                ),
+                "{argv:?} resolves an endpoint itself"
+            );
+        }
+        for argv in [
+            &[][..],
+            &["daemon", "serve"],
+            &["daemon", "status"],
+            &["inbox", "list"],
+            &["hooks", "install"],
+        ] {
+            assert!(
+                matches!(
+                    before_with_an_unreadable_sid(argv, Some(2)),
+                    BeforeCommand::Refused(_)
+                ),
+                "{argv:?}"
+            );
+        }
+        assert!(matches!(
+            before_with_an_unreadable_sid(&["docs"], Some(2)),
+            BeforeCommand::Run
+        ));
     }
 }

@@ -5,7 +5,7 @@
 //! that runs the program the variable names. On Windows there is no such
 //! wrapper: Claude Code starts the installed `dot-agent-deck.exe` directly and
 //! Codex starts it through `cmd.exe`. So the installed binary does the hand-over
-//! itself, as the first thing its `hook` and `inbox wait` commands do there.
+//! itself, before anything else its `hook` and `inbox wait` commands do there.
 //! OpenCode's plugin and Pi's extension read the variable before they start
 //! anything, so the binary they run is already the named one.
 
