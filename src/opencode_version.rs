@@ -275,7 +275,8 @@ pub fn recorded_version(exe: &Path) -> Option<Version> {
 /// of its own.
 /// Its output is read on a separate thread joined against the deadline, so a
 /// descendant that keeps the pipe open cannot hold the spawn past the
-/// timeout, and on a timeout the whole group is killed.
+/// timeout, and on a timeout the whole group is killed. On Windows it runs in a
+/// Job Object instead, which is terminated whenever the probe gives up.
 fn run_version(path: &Path, path_env: Option<&std::ffi::OsStr>) -> Option<String> {
     run_version_within(path, path_env, PROBE_TIMEOUT)
 }
@@ -326,9 +327,10 @@ fn run_version_within(
     }
     let mut child = command.spawn().ok()?;
     // An npm `opencode.cmd` runs Node under `cmd.exe`, which a kill of the
-    // direct child alone would leave running.
+    // direct child alone would leave running. Every return below but the
+    // completed probe's drops this, which stops the whole tree.
     #[cfg(windows)]
-    let tree = crate::platform::proc::AgentProcessGroup::adopt(Some(child.id()));
+    let tree = crate::platform::proc::ProbeJob::adopt(&child, "opencode version probe");
     let deadline = std::time::Instant::now() + timeout;
     let Some(stdout) = child.stdout.take() else {
         kill_probe(&mut child);
@@ -353,15 +355,14 @@ fn run_version_within(
             }
             Ok(false) => break false,
             // The leader's state cannot be read: it is not signalled, since
-            // its pid may no longer be its own.
+            // its pid may no longer be its own. (Windows stops the job, which
+            // names its processes by membership and not by pid.)
             Err(_) => return None,
         }
     };
     if !exited {
         // Out of time, the leader still running or unreaped: its pid is still
         // the group's id, so the group is the probe's own.
-        #[cfg(windows)]
-        tree.terminate_tree("opencode version probe");
         kill_probe(&mut child);
         return None;
     }
@@ -372,6 +373,8 @@ fn run_version_within(
             // so nothing is signalled, only the leader reaped.
             let status = child.wait().ok()?;
             let out = read.ok()?;
+            #[cfg(windows)]
+            tree.release();
             status
                 .success()
                 .then(|| String::from_utf8_lossy(&out).into_owned())
@@ -1568,5 +1571,17 @@ exit 3
         assert_eq!(with_standalone("devbox run oc-big"), None);
         assert_eq!(with_standalone("FOO=1 opencode"), None);
         assert_eq!(with_standalone(""), None);
+    }
+
+    /// Scenario: an npm-style `opencode.cmd` exits at once and leaves a child
+    /// holding its output. The probe gives up at its bound, and that child is
+    /// stopped with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_probe_stops_the_child_its_launcher_left_behind() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("opencode", false);
+        assert_eq!(run_version_within(&launcher.program, None, BOUND), None);
+        launcher.assert_child_stopped();
     }
 }

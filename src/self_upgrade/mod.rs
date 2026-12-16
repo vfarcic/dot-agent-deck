@@ -399,8 +399,8 @@ const READ_POLL_MS: i32 = 50;
 ///
 /// On Windows the command gets a console of its own that is never shown
 /// (`CREATE_NO_WINDOW`), so the terminal's Ctrl+C does not reach it there
-/// either, and one past its bound is terminated alone: there is no process
-/// group to stop, so what it started may run on.
+/// either. It runs in a Job Object, which is terminated when the runner gives
+/// up on it, so what it started stops with it there too.
 ///
 /// Signalling the command's pid and group is safe only while this runner has
 /// not reaped it, because until then the pid cannot be reissued. That rests
@@ -446,6 +446,9 @@ fn run_bounded(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    // Every error return below drops this, which stops the whole tree.
+    #[cfg(windows)]
+    let tree = crate::platform::proc::ProbeJob::adopt(&child, "bounded command");
     let stop_reading = Arc::new(AtomicBool::new(false));
     let readers = [
         drain(child.stdout.take(), stop_reading.clone()),
@@ -486,6 +489,8 @@ fn run_bounded(
         }
         std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
     };
+    #[cfg(windows)]
+    tree.release();
     let until = deadline.min(Instant::now() + EXIT_GRACE);
     while !readers.iter().all(std::thread::JoinHandle::is_finished) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
@@ -1583,6 +1588,19 @@ mod windows_tests {
             canonical.display()
         );
         assert!(canonical.is_file());
+    }
+
+    /// Scenario: a command that is still running at its bound started a program
+    /// of its own. Both are stopped, not the command alone.
+    #[test]
+    fn host_windows_005_what_a_stopped_command_started_is_stopped_too() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("tool", true);
+        let error = SystemHost::default()
+            .run_within(&launcher.program, &[], BOUND)
+            .unwrap_err();
+        assert_eq!(unfinished_stopped(&error), Some(true), "{error}");
+        launcher.assert_child_stopped();
     }
 }
 

@@ -287,10 +287,11 @@ impl AgentProcessGroup {
     /// there is no job to terminate (so the caller falls back to a single-process
     /// kill) or the call failed.
     ///
-    /// `pub(crate)` for the one caller outside agent teardown: the Claude Code
-    /// version probe (`hooks_manage::probe_claude_version`), which adopts its
+    /// `pub(crate)` for the Claude Code version probe
+    /// (`hooks_manage::probe_claude_version`), which adopts its
     /// `claude --version` child into a job for the same reason an agent is
-    /// adopted — so a helper that outlives the direct child dies with it.
+    /// adopted — so a helper that outlives the direct child dies with it. The
+    /// other probes go through [`ProbeJob`].
     pub(crate) fn terminate_tree(&self, phase: &'static str) -> bool {
         let Some(job) = self.job.as_ref() else {
             return false;
@@ -307,6 +308,42 @@ impl AgentProcessGroup {
             return false;
         }
         true
+    }
+}
+
+/// A short-lived probe's process tree, in a Job Object that is terminated when
+/// this is dropped, unless [`Self::release`] was called first. So each way a
+/// probe gives up, an early return included, stops what its launcher started:
+/// an npm `.cmd` can exit while the Node it ran still holds the output pipe,
+/// and a kill of the direct child reaches neither (PRD #164).
+pub(crate) struct ProbeJob {
+    group: AgentProcessGroup,
+    phase: &'static str,
+    released: bool,
+}
+
+impl ProbeJob {
+    /// Adopt `child` right after it was spawned. [`AgentProcessGroup::adopt`]
+    /// has the window this leaves and what a failed adoption means.
+    pub(crate) fn adopt(child: &std::process::Child, phase: &'static str) -> Self {
+        Self {
+            group: AgentProcessGroup::adopt(Some(child.id())),
+            phase,
+            released: false,
+        }
+    }
+
+    /// The probe ran to its end: leave whatever it started running.
+    pub(crate) fn release(mut self) {
+        self.released = true;
+    }
+}
+
+impl Drop for ProbeJob {
+    fn drop(&mut self) {
+        if !self.released {
+            self.group.terminate_tree(self.phase);
+        }
     }
 }
 
@@ -1102,5 +1139,107 @@ mod tests {
         best_effort_ctrl_break(Some(0), "test");
         force_kill_pid(child.id()).expect("clean up the helper");
         child.wait().expect("wait for the terminated helper");
+    }
+}
+
+/// A launcher for the probes' tests that leaves a child holding its output, as
+/// an npm `.cmd` whose Node outlives it does (PRD #164).
+#[cfg(test)]
+pub(crate) mod lingering_launcher {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// Longer than the launcher needs to start its child, and far shorter than
+    /// that child runs.
+    pub(crate) const BOUND: Duration = Duration::from_secs(6);
+
+    pub(crate) struct LingeringLauncher {
+        dir: tempfile::TempDir,
+        pub(crate) program: PathBuf,
+    }
+
+    impl LingeringLauncher {
+        /// `<name>.cmd`, which starts a 120-second `ping` on its own stdout and
+        /// then exits at once, or keeps running when `stays`. The second it
+        /// waits first is for the probe to adopt it: a child started before
+        /// that is in no job ([`super::AgentProcessGroup::adopt`]).
+        ///
+        /// The child's stderr is a file, so whether the file can be opened
+        /// with no sharing says whether the child is gone.
+        pub(crate) fn new(name: &str, stays: bool) -> Self {
+            let dir = crate::test_temp::tempdir().unwrap();
+            let program = dir.path().join(format!("{name}.cmd"));
+            let ping = r"%SystemRoot%\System32\PING.EXE";
+            let last = if stays {
+                format!("{ping} -n 120 127.0.0.1 >nul")
+            } else {
+                "exit /b 0".to_string()
+            };
+            std::fs::write(
+                &program,
+                format!(
+                    "@echo off\r\n\
+                     {ping} -n 2 127.0.0.1 >nul\r\n\
+                     start \"\" /B {ping} -n 120 127.0.0.1 2>\"%~dp0held\"\r\n\
+                     {last}\r\n"
+                ),
+            )
+            .unwrap();
+            Self { dir, program }
+        }
+
+        pub(crate) fn dir(&self) -> &Path {
+            self.dir.path()
+        }
+
+        /// Whether the child is running: its stderr file exists and is open.
+        fn child_runs(&self) -> bool {
+            let held = self.dir.path().join("held");
+            held.exists()
+                && std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(held)
+                    .is_err()
+        }
+
+        /// Assert that the child was started and is gone, or goes shortly.
+        pub(crate) fn assert_child_stopped(&self) {
+            assert!(
+                self.dir.path().join("held").exists(),
+                "the launcher never started its child, so this proves nothing"
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while self.child_runs() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the child the launcher started is still running"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// Scenario: the launcher itself, run with no probe around it, exits while
+    /// its child runs on, and a released [`super::ProbeJob`] leaves that child
+    /// alone while a dropped one stops it. The probes' tests rest on this.
+    #[test]
+    fn the_launcher_exits_and_only_a_dropped_probe_job_stops_its_child() {
+        let launcher = LingeringLauncher::new("tool", false);
+        let mut child = std::process::Command::new(&launcher.program)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let released = super::ProbeJob::adopt(&child, "test");
+        let dropped = super::ProbeJob::adopt(&child, "test");
+        assert!(child.wait().unwrap().success());
+        assert!(launcher.child_runs(), "the child outlives the launcher");
+        released.release();
+        assert!(launcher.child_runs(), "a released job is left running");
+        drop(dropped);
+        launcher.assert_child_stopped();
     }
 }

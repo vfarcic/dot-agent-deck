@@ -1102,6 +1102,10 @@ fn list_hooks_with(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    // PRD #164: npm's `codex.cmd` runs Node under `cmd.exe`, which the kill
+    // below does not reach. Dropped on every return, which stops them all.
+    #[cfg(windows)]
+    let _tree = crate::platform::proc::ProbeJob::adopt(&child, "codex hooks/list probe");
 
     let requests = format!(
         "{}\n{}\n",
@@ -4416,5 +4420,19 @@ mod tests {
             failed.contains("WARN") && failed.contains("could not record scoped hook trust"),
             "a failed trust write still warns: {failed:?}"
         );
+    }
+
+    /// Scenario: an npm-style `codex.cmd` exits at once without answering and
+    /// leaves a child holding its output. The wait ends at its bound, and that
+    /// child is stopped with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_hooks_list_stops_the_child_its_launcher_left_behind() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("codex", false);
+        let error = list_hooks_with(&launcher.program, launcher.dir(), launcher.dir(), BOUND)
+            .expect_err("the launcher never answers hooks/list");
+        assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+        launcher.assert_child_stopped();
     }
 }

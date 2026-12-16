@@ -240,6 +240,10 @@ pub use unix::{
 #[cfg(unix)]
 pub(crate) use unix::{answer_signal_request, signal_group};
 #[cfg(windows)]
+pub(crate) use windows::ProbeJob;
+#[cfg(all(test, windows))]
+pub(crate) use windows::lingering_launcher;
+#[cfg(windows)]
 pub use windows::{
     AgentProcessGroup, PinnedProcess, current_ppid, executable_of, force_kill_child_and_wait,
     force_kill_child_group, force_kill_pid, foreground_pgid, parent_pid_of, pin_process,

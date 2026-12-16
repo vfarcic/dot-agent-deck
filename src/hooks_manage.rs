@@ -421,8 +421,13 @@ pub(crate) fn probe_version_line(
                 return None;
             }
             // An unobservable leader may already have been reaped (ECHILD),
-            // so its pid must not be used to signal a process group.
-            Err(_) => return None,
+            // so its pid must not be used to signal a process group. Windows
+            // names the tree by its job, so it is stopped there.
+            Err(_) => {
+                #[cfg(windows)]
+                let _ = kill_probe(&mut child, &tree);
+                return None;
+            }
         }
     }
     let output = String::from_utf8_lossy(&output);
@@ -3450,5 +3455,17 @@ mod tests {
         let prefix = format!("could not inspect {}: ", hidden.display());
         assert!(why.starts_with(&prefix), "{why}");
         assert_eq!(install.err().as_deref(), Some(why.as_str()));
+    }
+
+    /// Scenario: an npm-style `claude.cmd` exits at once without a version and
+    /// leaves a child holding its output. That child is stopped by the time the
+    /// probe answers.
+    #[cfg(windows)]
+    #[test]
+    fn a_version_probe_stops_the_child_its_launcher_left_behind() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("claude", false);
+        let _ = probe_version_line(launcher.program.as_os_str(), BOUND);
+        launcher.assert_child_stopped();
     }
 }
