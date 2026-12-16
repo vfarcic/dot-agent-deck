@@ -1014,10 +1014,11 @@ fn refuse_replaceable_binary(
     let binary = Path::new(binary);
     let refuse = |reason: String| {
         Err(format!(
-            "the logon task would run {}, which another account on this computer could \
-             replace: {reason}. Nothing was installed. Install dot-agent-deck where only you \
-             and administrators can change files, such as a folder in your user profile (a \
-             Scoop install without `--global` is one), and run `daemon install` from that copy",
+            "the logon task would run {}, which someone besides you and this computer's \
+             administrators could replace: {reason}. Nothing was installed. Install \
+             dot-agent-deck on a local disk, where only you and administrators can change \
+             files, such as a folder in your user profile (a Scoop install without `--global` \
+             is one), and run `daemon install` from that copy",
             binary.display()
         ))
     };

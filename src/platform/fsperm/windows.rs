@@ -54,7 +54,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
+    FILE_READ_ATTRIBUTES, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 
 use super::foreign_writer::{
@@ -690,6 +690,67 @@ fn open_itself(path: &Path, access: u32) -> io::Result<std::fs::File> {
         .open(path)
 }
 
+/// `GetDriveTypeW`'s answer for a network drive.
+const DRIVE_REMOTE: u32 = 4;
+/// The volume flag for a file system that keeps permissions.
+const FILE_PERSISTENT_ACLS: u32 = 8;
+
+/// Why the permissions of files under `root` say nothing about who can change
+/// them on this computer, or `None` for a local disk that keeps permissions.
+///
+/// On a share, SYSTEM and Administrators are the file server's own, so its
+/// files can pass [`foreign_writer`] while that server's administrators change
+/// them. A FAT or exFAT disk keeps no permissions at all.
+fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Prefix};
+
+    let network = matches!(
+        root.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    ) || {
+        let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+    };
+    if network {
+        return Some(format!(
+            "`{}` is on the network, where this computer does not decide who can change files",
+            root.display()
+        ));
+    }
+    let mut flags = 0u32;
+    // SAFETY: the handle is open for as long as `opened`, `flags` is a stack
+    // local, and the nulls are the documented "do not report this" form.
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            opened.as_raw_handle() as HANDLE,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    } != 0;
+    if !read {
+        let e = io::Error::last_os_error();
+        return Some(format!(
+            "the file system of `{}` cannot be read ({e})",
+            root.display()
+        ));
+    }
+    (flags & FILE_PERSISTENT_ACLS == 0).then(|| {
+        format!(
+            "the disk `{}` keeps no file permissions, so anyone who can use it can change files",
+            root.display()
+        )
+    })
+}
+
 /// Why someone besides the user, SYSTEM, Administrators and TrustedInstaller
 /// could change what running the program at `path` runs, or `None` when they
 /// could not.
@@ -698,7 +759,8 @@ fn open_itself(path: &Path, access: u32) -> io::Result<std::fs::File> {
 /// walked the same way: one component at a time from the drive, following
 /// every symbolic link and junction, judging each directory, each link and the
 /// file by its own owner and DACL ([`super::foreign_writer`] has the rights
-/// each is judged on). What cannot be read is refused.
+/// each is judged on). What cannot be read is refused, and so is any step that
+/// is not on a local disk with permissions of its own ([`not_a_judged_disk`]).
 ///
 /// It describes the path at the time of the call: nothing holds it in place
 /// afterwards.
@@ -763,6 +825,11 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
         };
         match open_itself(&current, 0) {
             Ok(dir) => {
+                if current == root
+                    && let Some(reason) = not_a_judged_disk(&root, &dir)
+                {
+                    return Some(reason);
+                }
                 if let Some(reason) = judge(&current, &dir, role) {
                     return Some(reason);
                 }
@@ -1215,6 +1282,62 @@ mod tests {
                 parent.display()
             );
         }
+    }
+
+    /// `cmd.exe` is accepted by its local path and refused through a share of
+    /// the same disk, whose files carry the same permissions: by the share's
+    /// own name, through a drive letter mapped to it, and through a link.
+    #[test]
+    fn a_program_on_a_network_path_is_refused() {
+        struct Unmap(String);
+        impl Drop for Unmap {
+            fn drop(&mut self) {
+                let net = crate::platform::exe_lookup::system_program("net.exe").unwrap();
+                let _ = std::process::Command::new(net)
+                    .args(["use", &self.0, "/delete", "/y"])
+                    .output();
+            }
+        }
+        let cmd = crate::platform::exe_lookup::system_program("cmd.exe").unwrap();
+        assert_eq!(untrusted_path_writer(&cmd), None, "the local path");
+        let refused = |path: &Path| {
+            let reason = untrusted_path_writer(path)
+                .unwrap_or_else(|| panic!("{} was accepted", path.display()));
+            assert!(reason.contains("is on the network"), "{reason}");
+        };
+
+        // `C:\Windows\…` as `\\localhost\C$\Windows\…`, the share every Windows
+        // has for its administrators. A developer who is not one cannot open it.
+        let local = cmd.to_str().unwrap();
+        let (drive, rest) = local.split_once(':').unwrap();
+        let share = format!(r"\\localhost\{drive}$");
+        let shared = std::path::PathBuf::from(format!("{share}{rest}"));
+        if std::fs::metadata(&shared).is_err() && std::env::var_os("CI").is_none() {
+            eprintln!("SKIP: {} cannot be opened", shared.display());
+            return;
+        }
+        assert!(shared.is_file(), "{} cannot be opened", shared.display());
+        refused(&shared);
+        refused(Path::new(&format!(
+            r"\\?\UNC\localhost\{drive}$\{}",
+            rest.trim_start_matches('\\')
+        )));
+
+        let letter = ('P'..='Z')
+            .rev()
+            .map(|letter| format!("{letter}:"))
+            .find(|letter| !Path::new(&format!(r"{letter}\")).exists())
+            .expect("a free drive letter");
+        system_run("net.exe", &["use", &letter, &share, "/persistent:no"]);
+        let _unmap = Unmap(letter.clone());
+        let mapped = std::path::PathBuf::from(format!("{letter}{rest}"));
+        assert!(mapped.is_file(), "{} cannot be opened", mapped.display());
+        refused(&mapped);
+
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let link = dir.path().join("linked.exe");
+        std::os::windows::fs::symlink_file(&shared, &link).expect("a link to the share");
+        refused(&link);
     }
 
     #[test]
