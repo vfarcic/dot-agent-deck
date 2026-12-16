@@ -12,6 +12,9 @@
 //! which file it ran as, its arguments and its environment.
 #![cfg(windows)]
 
+#[path = "common/child_lifetime_bound.rs"]
+mod child_lifetime_bound;
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::os::windows::process::CommandExt as _;
@@ -167,6 +170,7 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
+        child_lifetime_bound::arm();
         let recorder = recorder();
         let machine = Machine {
             root: tempfile::tempdir_in(recorder.parent().unwrap()).unwrap(),

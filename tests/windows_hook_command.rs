@@ -11,6 +11,9 @@
 //! against a named pipe this test serves.
 #![cfg(windows)]
 
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -207,7 +210,7 @@ fn deck_in(dir: &Path, folder: &str) -> PathBuf {
 /// The handlers the deck installs under `event` for a Claude Code of version
 /// `claude`, with `exe` as the installed deck.
 fn installed_handlers(exe: &Path, event: &str, claude: (u64, u64, u64)) -> Vec<Value> {
-    let dir = tempfile::tempdir().expect("a temp dir");
+    let dir = test_temp::tempdir().expect("a temp dir");
     let settings = dir.path().join("settings.json");
     install_to_with_gates(
         &settings,

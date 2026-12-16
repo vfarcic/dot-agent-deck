@@ -7,6 +7,11 @@
 //! own spawn, in a real ConPTY.
 #![cfg(windows)]
 
+#[path = "common/child_lifetime_bound.rs"]
+mod child_lifetime_bound;
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,7 +91,8 @@ fn start(
 /// space, or holds characters `cmd.exe` treats specially.
 #[test]
 fn a_one_word_command_starts_the_cmd_npm_installed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = test_temp::tempdir().unwrap();
+    child_lifetime_bound::arm();
     let registry = Arc::new(AgentPtyRegistry::new());
     let mut failures = Vec::new();
     for folder in ["npm", "npm global", "r&d", "a,b;c=d", "x^y", "(n)", "100%"] {
@@ -105,7 +111,8 @@ fn a_one_word_command_starts_the_cmd_npm_installed() {
 /// arguments.
 #[test]
 fn arguments_and_full_paths_reach_an_npm_agent() {
-    let root = tempfile::tempdir().unwrap();
+    let root = test_temp::tempdir().unwrap();
+    child_lifetime_bound::arm();
     let registry = Arc::new(AgentPtyRegistry::new());
     let dir = npm_folder(root.path(), "npm");
     let spaced = npm_folder(root.path(), "npm global");
@@ -147,7 +154,8 @@ fn arguments_and_full_paths_reach_an_npm_agent() {
 /// says it was not found, not with a Windows error number.
 #[test]
 fn a_command_that_is_not_there_says_so() {
-    let root = tempfile::tempdir().unwrap();
+    let root = test_temp::tempdir().unwrap();
+    child_lifetime_bound::arm();
     let registry = Arc::new(AgentPtyRegistry::new());
     let dir = npm_folder(root.path(), "npm");
     std::fs::write(dir.join("only-sh"), "#!/bin/sh\n").unwrap();
