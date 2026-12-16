@@ -2144,7 +2144,7 @@ fn wait_calls(sleeper: &FakeSleeper, call: &str, n: usize) {
     }
 }
 
-/// Scenario: Start an agent on an in-process host whose launch can sleep through a fake sleeper, ask it to sleep, then wake it by mail, by typing, while its suspend is still running, after a failed suspend, and after a failed resume. The link reads asleep and dials nothing while it sleeps, a wake resumes only after the suspend returned and then reconnects, a failed suspend leaves it awake, a failed resume shows `wake failed` with its reason and a line in the pane, and a person's retry goes at once while mail's waits out the backoff.
+/// Scenario: Start an agent on an in-process host whose launch can sleep through a fake sleeper, ask it to sleep, then wake it by mail, by typing, while its suspend is still running, after a failed suspend, and after a failed resume. The link reads asleep and dials nothing while it sleeps, a wake resumes only after the suspend returned and then reconnects, a failed suspend leaves it awake, a failed resume shows `wake failed` with its reason and a line in the pane, and a person's retry goes at once while mail's waits out the backoff. A long reason of Substrate's for a failed wake stays framed as outside text in the agent's record, and reads without the frame in the pane.
 #[spec("substrate/sleep/003")]
 #[test]
 fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
@@ -2260,6 +2260,27 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     launch.wake(WakeTrigger::Person);
     wait_calls(&sleeper, "resume", resumes + 1);
     wait_link(&launch, LinkState::WakeFailed);
+
+    // A long reason of Substrate's: the record, which `daemon status` prints
+    // to an agent, keeps it framed though it is cut; the pane shows a person
+    // the words alone.
+    let long = format!("SENTINEL {}", "x".repeat(400));
+    let why = crate::untrusted_text::mark_substrate_text(&long);
+    *sleeper.fail_resume.lock().unwrap() = Some(format!("no room: {why}"));
+    launch.wake(WakeTrigger::Person);
+    wait_calls(&sleeper, "resume", resumes + 2);
+    read_until(
+        &mut *reader,
+        &mut seen,
+        "could not be woken: no room: SENTINEL x",
+    );
+    let recorded = launch.view().wake_error.expect("the wake failed");
+    assert!(
+        recorded.starts_with("no room: [UNTRUSTED-SUBSTRATE-TEXT: SENTINEL x")
+            && recorded.ends_with("x :END-UNTRUSTED-SUBSTRATE-TEXT]"),
+        "{recorded}"
+    );
+    assert!(!seen.contains("UNTRUSTED"), "{seen}");
 
     // Past the backoff, mail retries, and a resume that works reconnects.
     *sleeper.fail_resume.lock().unwrap() = None;

@@ -3419,6 +3419,16 @@ impl RestartRoleResponse {
     pub fn is_restart_role_reply(&self) -> bool {
         self.kind.as_deref() == Some(RESTART_ROLE_RESPONSE_KIND)
     }
+
+    /// What `pane restart` prints when the restart of `role` failed. The
+    /// reader is an agent, so what the error quotes from outside the deck
+    /// keeps its frame.
+    pub fn failure_line(&self, role: &str) -> String {
+        format!(
+            "Error: restart of role {role} failed: {}",
+            self.error.as_deref().unwrap_or("unknown error")
+        )
+    }
 }
 
 /// Signal sent by the orchestrator via `dot-agent-deck pane spawn <role>`

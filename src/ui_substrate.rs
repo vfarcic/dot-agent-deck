@@ -872,7 +872,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         // PRD #2662 M5c fix round 2 (A2): the report quotes the cluster,
         // so its text is escaped before it reaches the
         // terminal, as the CLI's rendering escapes it.
-        let report = &report.for_display();
+        let report = &report.for_person();
         for piece in &report.pieces {
             let mark = crate::substrate::piece_mark(piece.state);
             let style = match piece.state {

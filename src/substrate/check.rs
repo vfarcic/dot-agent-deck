@@ -224,8 +224,8 @@ impl SubstrateTestReport {
     /// ([`crate::untrusted_text::escape_control_and_bidi`]). Its sentences
     /// can hold text from outside the deck (a token's subject, a certificate's
     /// names, Substrate's reason for a refusal), which could otherwise drive
-    /// the terminal that shows them. The CLI's rendering, the TUI's report view
-    /// and the desktop's report all go through this; `--json` keeps the
+    /// the terminal that shows them. The CLI's rendering goes through this, and the TUI's
+    /// report view and the desktop's report through [`Self::for_person`]; `--json` keeps the
     /// report as the daemon sent it.
     pub fn for_display(&self) -> Self {
         use crate::untrusted_text::escape_control_and_bidi as escape;
@@ -244,6 +244,19 @@ impl SubstrateTestReport {
                 })
                 .collect(),
         }
+    }
+
+    /// [`Self::for_display`] for the TUI and the desktop app, which only a
+    /// person reads: Substrate's words without their frame. The CLI keeps it,
+    /// as an agent can be given a command's output.
+    pub fn for_person(&self) -> Self {
+        use crate::untrusted_text::without_substrate_frame as plain;
+        let mut report = self.for_display();
+        for piece in &mut report.pieces {
+            piece.message = plain(&piece.message);
+            piece.remedy = piece.remedy.as_deref().map(plain);
+        }
+        report
     }
 }
 

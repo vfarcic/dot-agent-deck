@@ -2873,7 +2873,8 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         network_note: record
             .placement
             .as_ref()
-            .and_then(|p| p.network_note.clone()),
+            .and_then(|p| p.network_note.as_deref())
+            .map(dot_agent_deck::untrusted_text::without_substrate_frame),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).

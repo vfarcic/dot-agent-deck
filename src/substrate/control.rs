@@ -138,13 +138,19 @@ impl BearerToken {
         })
     }
 
-    /// `text`, which Substrate wrote, as an error may repeat it: without
-    /// control and bidi characters, with the token, and each long part of a
+    /// `text`, which Substrate wrote, as [`Self::marked`] repeats it: without
+    /// control, bidi and invisible characters, with the token, and each long part of a
     /// JWT, replaced, and at most [`EXPLANATION_LIMIT`] characters. The
     /// characters go first, so none can hide a token by splitting it, and the
     /// length last, so no cut leaves a piece of one.
     fn explanation(&self, text: &str) -> String {
-        let mut text = crate::untrusted_text::strip_control_and_bidi(text, false);
+        let mut text: String = text
+            .chars()
+            .filter(|c| {
+                !crate::state::rewrites_how_text_reads(*c)
+                    && !crate::untrusted_text::is_invisible_format_char(*c)
+            })
+            .collect();
         let sent = self.0.to_str().unwrap_or_default();
         let token = sent.strip_prefix("Bearer ").unwrap_or(sent).trim();
         let parts = token.split('.').filter(|part| part.len() >= 16);
@@ -161,11 +167,19 @@ impl BearerToken {
         format!("{kept}…")
     }
 
+    /// [`Self::explanation`] as an error, or a crash reason, carries it:
+    /// framed as text from outside the deck, since an agent can be given it
+    /// ([`crate::untrusted_text::mark_substrate_text`]). The one place
+    /// Substrate's own words enter the deck.
+    fn marked(&self, text: &str) -> String {
+        crate::untrusted_text::mark_substrate_text(&self.explanation(text))
+    }
+
     /// The error for `status`: with Substrate's explanation when it gives one
     /// ([`explains_a_refusal`]), in the deck's own words otherwise.
     fn error(&self, status: &tonic::Status) -> ControlError {
         let code = status.code();
-        let why = self.explanation(status.message());
+        let why = self.marked(status.message());
         if why.is_empty() || !explains_a_refusal(code) {
             return status_error(status);
         }
@@ -182,7 +196,7 @@ impl BearerToken {
             return self.error(status);
         }
         let mut text = "the cluster has no room for the agent".to_string();
-        let why = self.explanation(status.message());
+        let why = self.marked(status.message());
         if !why.is_empty() {
             text.push_str(": ");
             text.push_str(&why);
@@ -466,7 +480,7 @@ impl Control {
             status.state,
             status
                 .crash
-                .map(|c| self.bearer.explanation(&c.message))
+                .map(|c| self.bearer.marked(&c.message))
                 .filter(|m| !m.is_empty()),
         ))
     }
@@ -687,6 +701,16 @@ async fn write_policy(
         .unwrap_or(Err(PolicyWriteError::Unconfirmed(unsettled)))
 }
 
+/// Unit tests: the text of the error for a refusal Substrate words `message`.
+#[cfg(test)]
+pub(crate) fn refusal_for_test(message: &str) -> String {
+    let status = tonic::Status::new(tonic::Code::InvalidArgument, message);
+    BearerToken::new("token")
+        .unwrap()
+        .error(&status)
+        .to_string()
+}
+
 #[cfg(test)]
 mod error_text_tests {
     use super::*;
@@ -727,7 +751,12 @@ mod error_text_tests {
         Control::over(channel, bearer())
     }
 
-    /// Scenario: a control API refuses the agent template, the actor, its egress policy and its resume, explaining why. The deck's error carries that explanation, and one that repeats the request's authorization header carries a placeholder where the token was. A permission refusal that repeats the header shows none of its text.
+    /// `text` in the frame the deck puts Substrate's words in.
+    fn framed(text: &str) -> String {
+        format!("[UNTRUSTED-SUBSTRATE-TEXT: {text} :END-UNTRUSTED-SUBSTRATE-TEXT]")
+    }
+
+    /// Scenario: a control API refuses the agent template, the actor, its egress policy and its resume, explaining why. The deck's error carries that explanation, marked as text from outside the deck, and one that repeats the request's authorization header carries a placeholder where the token was. A permission refusal that repeats the header shows none of its text.
     #[tokio::test]
     async fn a_refused_template_or_actor_shows_substrate_s_reason() {
         use tonic::Code;
@@ -736,19 +765,24 @@ mod error_text_tests {
         let error = control.create_actor_template(Default::default()).await;
         assert_eq!(
             error,
-            Err(ControlError::Other(format!("InvalidArgument: {image}")))
+            Err(ControlError::Other(format!(
+                "InvalidArgument: {}",
+                framed(image)
+            )))
         );
 
         let mut control = refused(Code::ResourceExhausted, "the quota is 10 actors").await;
-        let no_room = Err(ControlError::Other(
-            "the cluster has no room for the agent: the quota is 10 actors".into(),
-        ));
+        let no_room = Err(ControlError::Other(format!(
+            "the cluster has no room for the agent: {}",
+            framed("the quota is 10 actors")
+        )));
         assert_eq!(control.create_actor("a", "b", "t").await, no_room);
         assert_eq!(control.resume_actor("a", "b").await, no_room);
 
         let mut control = refused(Code::FailedPrecondition, "got {authorization}, no").await;
         let repeated = ControlError::Other(format!(
-            "FailedPrecondition: got Bearer {TOKEN_PLACEHOLDER}, no"
+            "FailedPrecondition: {}",
+            framed(&format!("got Bearer {TOKEN_PLACEHOLDER}, no"))
         ));
         assert_eq!(
             control.create_actor_template(Default::default()).await,
@@ -781,6 +815,7 @@ mod error_text_tests {
         );
         let (head, tail) = TOKEN.split_at(30);
         assert_eq!(why(&format!("{head}\u{1b}\n{tail}")), TOKEN_PLACEHOLDER);
+        assert_eq!(why(&format!("{head}\u{200b}{tail}")), TOKEN_PLACEHOLDER);
         for part in TOKEN.split('.') {
             let text = why(&format!("part {part} is bad"));
             assert_eq!(text, format!("part {TOKEN_PLACEHOLDER} is bad"));

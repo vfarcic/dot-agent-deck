@@ -84,7 +84,7 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
     fn from(report: &SubstrateTestReport) -> Self {
         // PRD #2662 M5c fix round 2 (A2): the same escaping the CLI and the
         // TUI show the report with, then the message bound.
-        let report = &report.for_display();
+        let report = &report.for_person();
         let pieces = report
             .pieces
             .iter()
@@ -120,11 +120,13 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
 /// Text a cluster, the settings file or the daemon may have written: escaped as the CLI and the TUI escape it, direction characters
 /// included, then bounded (PRD #2662 M5c fix rounds 3 and 4, A3-2, R4-3,
 /// A4-4). The text this module passes on from a cluster, the settings file or
-/// the daemon goes through it; its own sentences are not.
+/// the daemon goes through it; its own sentences are not. A person reads it, so
+/// Substrate's words lose the frame they carry for agents.
 fn escaped_message(text: impl AsRef<str>) -> String {
-    safe_message(dot_agent_deck::untrusted_text::escape_control_and_bidi(
+    use dot_agent_deck::untrusted_text::{escape_control_and_bidi, without_substrate_frame};
+    safe_message(escape_control_and_bidi(&without_substrate_frame(
         text.as_ref(),
-    ))
+    )))
 }
 
 /// The daemon's refusal in its own words, or why it could not be asked,
@@ -366,6 +368,23 @@ mod tests {
         // The bell a daemon's message carried is shown escaped, as the CLI
         // and the TUI show it (PRD #2662 M5c fix round 2, A2).
         assert_eq!(dto.pieces[0].message, "settings said\\u{7} so");
+    }
+
+    /// Scenario: Substrate refuses the connection check and an allow, its reason framed for agents. The report row and the allow's error read as plain sentences in the app.
+    #[test]
+    fn substrate_s_reason_reads_without_its_frame() {
+        let why = dot_agent_deck::untrusted_text::mark_substrate_text("the quota is 10 actors");
+        let mut failed = piece(PieceId::ControlApi, PieceState::Fail, None);
+        failed.message = format!("It answered with an error: {why}");
+        let report = SubstrateTestReport::from_pieces("deck-x".into(), vec![failed]);
+        assert_eq!(
+            SubstrateReportDto::from(&report).pieces[0].message,
+            "It answered with an error: the quota is 10 actors"
+        );
+        assert_eq!(
+            reason(ClientError::Server(format!("not allowed: {why}"))),
+            "not allowed: the quota is 10 actors"
+        );
     }
 
     /// PRD #2662 M5c fix round 2 (A2): the report's sentences quote a

@@ -1280,7 +1280,7 @@ impl LinkSession {
             self.core.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
-                Some(format!("\r\n[dot-agent-deck] {why}\r\n")),
+                Some(pane_line(&why)),
             );
         }
         Ok(RemoteReader {
@@ -1815,9 +1815,9 @@ impl Core {
                     }
                     tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent could not be woken");
                     self.set_link(LinkState::WakeFailed);
-                    self.tell_panes(&format!(
-                        "\r\n[dot-agent-deck] the agent could not be woken: {why}. Type in the pane to try again.\r\n"
-                    ));
+                    self.tell_panes(&pane_line(&format!(
+                        "the agent could not be woken: {why}. Type in the pane to try again."
+                    )));
                 }
             }
         }
@@ -1999,7 +1999,7 @@ impl Core {
             self.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
-                Some(format!("\r\n[dot-agent-deck] {why}\r\n")),
+                Some(pane_line(why)),
             );
         }
     }
@@ -2709,9 +2709,19 @@ fn bind_to_agent_type(
     }
 }
 
-/// A reason for the pane's last line: printable, and short.
+/// `sentence` as the deck writes it into an agent's pane, which a person
+/// reads: without the frame around Substrate's words. The deck frames a
+/// pane's text whole when it quotes it to another agent.
+fn pane_line(sentence: &str) -> String {
+    let sentence = crate::untrusted_text::without_substrate_frame(sentence);
+    format!("\r\n[dot-agent-deck] {sentence}\r\n")
+}
+
+/// A reason for the pane's last line and the agent's record: printable, and
+/// short, with Substrate's words still framed.
 fn safe_reason(why: &str) -> String {
-    let text: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
+    let text: String = why.chars().filter(|c| !c.is_control()).collect();
+    let text = crate::untrusted_text::cut_keeping_substrate_frame(&text, 200);
     if text.is_empty() {
         "no reason was given".to_string()
     } else {

@@ -3651,10 +3651,7 @@ fn main() -> ExitCode {
                     println!("Restarted role {role}");
                     ExitCode::SUCCESS
                 } else {
-                    eprintln!(
-                        "Error: restart of role {role} failed: {}",
-                        resp.error.as_deref().unwrap_or("unknown error")
-                    );
+                    eprintln!("{}", resp.failure_line(&role));
                     ExitCode::FAILURE
                 }
             }

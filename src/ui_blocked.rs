@@ -92,7 +92,7 @@ pub(super) fn open(ui: &mut UiState, snapshot: &AppState, pane_id: &str) -> bool
         agent_id: agent_id.clone(),
         selected: hosts.first().map(|h| h.host.clone()),
         hosts,
-        note: placement.network_note.clone(),
+        note: note_of(placement),
         status: None,
         busy: false,
         link: ui.substrate.link.clone(),
@@ -101,6 +101,13 @@ pub(super) fn open(ui: &mut UiState, snapshot: &AppState, pane_id: &str) -> bool
     });
     ui.mode = UiMode::BlockedHosts;
     true
+}
+
+/// The agent's network note as the list shows it: to a person, so Substrate's
+/// words in it are shown without their frame.
+fn note_of(placement: &crate::agent_pty::PlacementView) -> Option<String> {
+    let note = placement.network_note.as_deref()?;
+    Some(crate::untrusted_text::without_substrate_frame(note))
 }
 
 /// Keep the list in step with the agent's placement, and apply the answers
@@ -117,7 +124,7 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
             dialog.selected = None;
         }
         dialog.hosts = placement.blocked.clone().unwrap_or_default();
-        dialog.note.clone_from(&placement.network_note);
+        dialog.note = note_of(placement);
         dialog.settle_choice();
     }
     while let Ok((host, scope, result)) = dialog.rx.try_recv() {
@@ -130,7 +137,10 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
                 dialog.settle_choice();
                 (allowed_words(&host, scope), false)
             }
-            Err(why) => (refused_words(&host, &why), true),
+            Err(why) => {
+                let why = crate::untrusted_text::without_substrate_frame(&why);
+                (refused_words(&host, &why), true)
+            }
         });
     }
 }
@@ -391,6 +401,33 @@ mod tests {
             ),
             network_note: None,
         }
+    }
+
+    /// Scenario: a Substrate agent's network note quotes Substrate, in the frame the deck keeps for agents, and an allow is refused with such a reason. The list shows both as plain sentences, without the frame.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_the_list_shows_substrate_s_reason_without_its_frame() {
+        let why = crate::untrusted_text::mark_substrate_text("the quota is 10 rules");
+        let mut noted = placement(&["pypi.org"]);
+        noted.network_note = Some(format!("The network was not updated ({why})."));
+        let plain = Some("The network was not updated (the quota is 10 rules).");
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert("p".into(), ("1".into(), noted));
+        assert!(open(&mut ui, &app, "p"));
+        assert_eq!(ui.blocked.as_ref().unwrap().note.as_deref(), plain);
+        let refused = ("pypi.org".to_string(), AllowScope::Agent, Err(why));
+        ui.blocked.as_ref().unwrap().tx.send(refused).unwrap();
+        drain(&mut ui, &app);
+        let dialog = ui.blocked.as_ref().unwrap();
+        assert_eq!(dialog.note.as_deref(), plain);
+        assert_eq!(
+            dialog.status,
+            Some((
+                "pypi.org was not allowed: the quota is 10 rules".to_string(),
+                true
+            ))
+        );
     }
 
     /// Scenario: the Blocked hosts list is open for a Substrate pane when the pane restarts and runs a new agent (PRD #2662 M5a, review R11-8). The list follows the pane: it shows the new agent's blocked hosts, and an allow pressed now goes to the new agent rather than the one that ended.
