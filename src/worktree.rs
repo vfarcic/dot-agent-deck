@@ -3365,9 +3365,12 @@ mod tests {
 
     /// PRD #164: Git for Windows reads `/dev/null/<hook>` as a path on the
     /// current drive, and an ordinary account may create folders at the root
-    /// of the system drive. So another user plants a `post-checkout` there;
-    /// a git told `core.hooksPath=/dev/null` runs it (the control), and the
-    /// deck's own `worktree add` must not.
+    /// of the system drive. So another user plants a `post-checkout` there, as
+    /// a script and as a program. A git told `core.hooksPath=/dev/null` starts
+    /// either (the control): the program runs, and the script fails, because
+    /// the `sh` that git ships reads `/dev/null` as the null device, and fails
+    /// the `worktree add` with it. The deck's own `worktree add` must succeed
+    /// and run neither.
     ///
     /// It creates `\dev` at the root of a drive, so it runs only where
     /// [`crate::platform::second_account::SecondAccount`] does.
@@ -3377,7 +3380,9 @@ mod tests {
         struct Remove(PathBuf);
         impl Drop for Remove {
             fn drop(&mut self) {
-                if let Err(e) = std::fs::remove_dir_all(&self.0) {
+                if self.0.exists()
+                    && let Err(e) = std::fs::remove_dir_all(&self.0)
+                {
                     eprintln!("could not remove {}: {e}", self.0.display());
                 }
             }
@@ -3391,77 +3396,106 @@ mod tests {
         let marker = sandbox.join("MARKER");
         init_repo_with_worktree(sandbox, &repo, &sandbox.join("repo-dispatch-x"));
 
+        // A program that leaves the same trace as the script.
+        let (source, program) = (sandbox.join("trap.rs"), sandbox.join("trap.exe"));
+        std::fs::write(
+            &source,
+            format!("fn main() {{ std::fs::write({marker:?}, \"post-checkout.exe\").unwrap() }}"),
+        )
+        .unwrap();
+        let built = std::process::Command::new("rustc")
+            .arg("-o")
+            .args([&program, &source])
+            .output()
+            .expect("run rustc");
+        assert!(built.status.success(), "{built:?}");
+        let program = std::fs::read(&program).unwrap();
+
         // The drive git is on once `-C <repo>` has moved it there.
         let drive: PathBuf = sandbox.components().take(2).collect();
         let dev = drive.join("dev");
         assert!(!dev.exists(), "{} is not this test's", dev.display());
         let _remove = Remove(dev.clone());
-        other.run(|| {
-            std::fs::create_dir_all(dev.join("null"))
-                .expect("an ordinary account creates a folder at the root of the drive");
-            write_git_trap(&dev.join("null").join("post-checkout"), &marker);
-        });
+        let mut failures = Vec::new();
+        for hook in ["post-checkout", "post-checkout.exe"] {
+            let null = dev.join("null");
+            other.run(|| {
+                std::fs::create_dir_all(&null)
+                    .expect("an ordinary account creates a folder at the root of the drive");
+                if hook.ends_with(".exe") {
+                    std::fs::write(null.join(hook), &program).unwrap();
+                } else {
+                    write_git_trap(&null.join(hook), &marker);
+                }
+            });
 
-        let control = crate::git_env::fixture_git_with_hooks(&repo, sandbox)
-            .args(["-c", "core.hooksPath=/dev/null"])
-            .args(["worktree", "add", "-q", "-b", "control"])
-            .arg(sandbox.join("repo-control"))
-            .output()
-            .unwrap();
-        let fired = std::fs::read_to_string(&marker).unwrap_or_default();
-        assert!(
-            fired.contains("post-checkout"),
-            "`/dev/null` is a path on the drive to this git: {fired:?}, {control:?}"
-        );
-        std::fs::remove_file(&marker).unwrap();
+            let control = crate::git_env::fixture_git_with_hooks(&repo, sandbox)
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(["worktree", "add", "-q", "-b", &format!("control-{hook}")])
+                .arg(sandbox.join(format!("control-{hook}")))
+                .output()
+                .unwrap();
+            let ran = std::fs::remove_file(&marker).is_ok();
+            if hook.ends_with(".exe") {
+                assert!(ran, "git runs the program: {control:?}");
+            } else {
+                assert!(
+                    !ran && !control.status.success(),
+                    "git starts the script, and its sh cannot read it: {control:?}"
+                );
+            }
 
-        // TEMPORARY, for one CI run: how this git reads the other candidates.
-        // `NUL` as a folder in the repository is what a program in it can make.
-        let nul = PathBuf::from(format!(r"\\?\{}", repo.join("NUL").display()));
-        let made = std::fs::create_dir(&nul).map(|()| {
-            write_git_trap(&nul.join("post-checkout"), &marker);
-        });
-        eprintln!("PROBE a folder named NUL in the repository: {made:?}");
-        let cmd = crate::platform::exe_lookup::system_program("cmd.exe").unwrap();
-        for (n, value) in ["/dev/null", "NUL", "//./NUL", &cmd.to_string_lossy()]
-            .iter()
-            .enumerate()
-        {
-            let git = |args: &[&str]| {
-                crate::git_env::fixture_git_with_hooks(&repo, sandbox)
-                    .args(["-c", &format!("core.hooksPath={value}")])
-                    .args(args)
-                    .output()
-                    .unwrap()
-            };
-            let read = git(&["rev-parse", "--git-path", "hooks/post-checkout"]);
-            let (branch, at) = (format!("p{n}"), sandbox.join(format!("probe-{n}")));
-            let add = git(&[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                &branch,
-                &at.to_string_lossy(),
-            ]);
-            eprintln!(
-                "PROBE {value}: hook ran: {:?}; add: {add:?}; path: {read:?}; writer: {:?}",
-                std::fs::read_to_string(&marker).ok(),
-                crate::platform::fsperm::untrusted_path_writer(Path::new(value)),
-            );
+            // TEMPORARY, for one CI run: how this git reads the other values.
+            // `NUL` as a folder in the repository is what a program in it can
+            // make.
+            let nul = PathBuf::from(format!(r"\\?\{}", repo.join("NUL").display()));
+            let made = std::fs::create_dir(&nul);
+            std::fs::write(nul.join(hook), std::fs::read(null.join(hook)).unwrap()).unwrap();
+            eprintln!("PROBE a folder named NUL in the repository: {made:?}");
+            let cmd = crate::platform::exe_lookup::system_program("cmd.exe").unwrap();
+            for (n, value) in ["/dev/null", "NUL", "//./NUL", &cmd.to_string_lossy()]
+                .iter()
+                .enumerate()
+            {
+                let git = |args: &[&str]| {
+                    crate::git_env::fixture_git_with_hooks(&repo, sandbox)
+                        .args(["-c", &format!("core.hooksPath={value}")])
+                        .args(args)
+                        .output()
+                        .unwrap()
+                };
+                let read = git(&["rev-parse", "--git-path", "hooks/post-checkout"]);
+                let branch = format!("p{n}-{hook}");
+                let at = sandbox.join(&branch);
+                let add = git(&[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &branch,
+                    &at.to_string_lossy(),
+                ]);
+                eprintln!(
+                    "PROBE {hook} {value}: ran {}; {add:?}; path {read:?}; writer {:?}",
+                    std::fs::remove_file(&marker).is_ok(),
+                    crate::platform::fsperm::untrusted_path_writer(Path::new(value)),
+                );
+            }
+            std::fs::remove_dir_all(&nul).unwrap();
+
+            let created = sandbox.join(format!("dispatch-{hook}"));
+            let branch = format!("agent/{hook}");
+            let outcome =
+                create_worktree_from(&repo, &created, &branch, Creator::dispatch("unit"), None)
+                    .await;
+            let ran = marker.exists();
+            if ran || outcome != Ok(WorktreeCreation::Created) {
+                failures.push(format!("{hook}: {outcome:?}, hook ran: {ran}"));
+            }
             let _ = std::fs::remove_file(&marker);
+            std::fs::remove_dir_all(&dev).unwrap();
         }
-        let _ = std::fs::remove_dir_all(&nul);
-
-        let created = sandbox.join("repo-dispatch-y");
-        let outcome =
-            create_worktree_from(&repo, &created, "agent/y", Creator::dispatch("unit"), None).await;
-        assert!(
-            !marker.exists(),
-            "the deck's git ran another user's hook ({outcome:?}): {}",
-            std::fs::read_to_string(&marker).unwrap_or_default()
-        );
-        assert_eq!(outcome, Ok(WorktreeCreation::Created));
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
