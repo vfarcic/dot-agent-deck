@@ -1085,6 +1085,7 @@ fn probe_command(
         .arg("app-server")
         .current_dir(cwd)
         .env("CODEX_HOME", home);
+    crate::platform::shell::skip_working_directory(&mut command);
     command
 }
 

@@ -105,8 +105,11 @@ fn put(dir: &Path, name: &str, kind: Kind) -> PathBuf {
         }
         Kind::Cmd => {
             let path = dir.join(format!("{name}.cmd"));
+            // Its own path written out: `%~f0` names a file in the working
+            // directory when the command is a bare name in quotes.
             let text = format!(
-                "@set \"DAD_TEST_SELF=%~f0\"\r\n@\"{}\" %*\r\n",
+                "@set \"DAD_TEST_SELF={}\"\r\n@\"{}\" %*\r\n",
+                path.to_str().unwrap().replace('%', "%%"),
                 recorder.display()
             );
             std::fs::write(&path, text).unwrap();
@@ -364,6 +367,59 @@ fn a_program_in_the_project_folder_does_not_run_instead_of_the_one_a_shim_starts
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Scenario: Put an `agent` and a `runtime` on `PATH`, with others of those
+/// names in the project folder. First `cmd.exe` is started there by hand, which
+/// must run the project's own: that is the search the deck has to switch off.
+/// Then the deck runs a command through its shell, as `dot-agent-deck watch`
+/// does, and asks an `opencode.cmd` that uses `runtime` for its version. Both
+/// must use the ones on `PATH`.
+#[test]
+fn the_decks_own_shell_and_version_check_skip_the_project_folder() {
+    use dot_agent_deck::platform::shell::{
+        NO_WORKING_DIRECTORY_SEARCH, default_shell, shell_command,
+    };
+
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    let agent = put(&tools, "agent", Kind::Exe);
+    let project = machine.project();
+    let impostor = put(&project, "agent", Kind::Exe);
+    let record = machine.folder("record.txt");
+    let ran = |mut command: Command| {
+        let _ = std::fs::remove_file(&record);
+        let out = command
+            .current_dir(&project)
+            .envs(machine.env(&[&tools], &record))
+            .output()
+            .unwrap();
+        Record::parse(&std::fs::read_to_string(&record).unwrap_or_else(|e| panic!("{e}: {out:?}")))
+    };
+
+    let mut by_hand = Command::new(default_shell(None));
+    by_hand
+        .args(["/C", "agent go"])
+        .env_remove(NO_WORKING_DIRECTORY_SEARCH);
+    assert!(same_file(&ran(by_hand).program, &impostor));
+
+    let decks = ran(shell_command(
+        &default_shell(None),
+        r#"agent "fix the bug" "%CD%""#,
+    ));
+    assert!(same_file(&decks.program, &agent), "{decks:?}");
+    assert_eq!(decks.args, ["fix the bug", project.to_str().unwrap()]);
+
+    put(&tools, "runtime", Kind::Exe);
+    std::fs::write(tools.join("opencode.cmd"), "@runtime --version\r\n").unwrap();
+    std::fs::write(project.join("runtime.cmd"), "@echo opencode v9.9.9\r\n").unwrap();
+    // The probe starts where the deck is; no other test here relies on that.
+    std::env::set_current_dir(&project).unwrap();
+    let path = std::env::join_paths([&tools]).unwrap();
+    let version =
+        dot_agent_deck::opencode_version::detect(&tools.join("opencode.cmd"), Some(&path));
+    std::env::set_current_dir(machine.root.path()).unwrap();
+    assert_eq!(version, Some((2, 2, 5)));
+}
+
 /// Scenario: Install an OpenCode 2 on `PATH`, in a plain folder and in one
 /// whose name holds a space and a variable's name, and put another `opencode`
 /// in the project folder, also with that folder itself on `PATH` as `.`. The
@@ -445,6 +501,22 @@ fn cmd_exe_reads_an_agents_command_as_it_reads_a_typed_one() {
         other => failures.push(format!("%CD%: {other:?}, expected {cwd}")),
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Start a command with a double quote inside a variable expression
+/// (`%NAME:"=%`), and hand the same line to `cmd.exe` untouched. The agent gets
+/// something else, which `docs/windows.md` says; when this test fails, that
+/// limit is gone and the page can lose the sentence.
+#[test]
+fn a_quote_inside_a_variable_expression_is_the_documented_limit() {
+    let machine = Machine::new();
+    let tools = machine.folder("tools");
+    put(&tools, "agent", Kind::Exe);
+    let command = r#"agent %DAD_TEST_VALUE:"=% end"#;
+    let typed = machine.typed(&[&tools], command).unwrap();
+    assert_eq!(typed.args, ["abc", "def", "end"]);
+    let started = machine.start(&[&tools], command);
+    assert_ne!(started.map(|record| record.args).ok(), Some(typed.args));
 }
 
 /// Scenario: Start an agent with a quoted prompt and read the environment it

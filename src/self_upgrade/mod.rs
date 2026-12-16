@@ -251,6 +251,7 @@ impl SystemHost {
     ) -> std::io::Result<CommandOutput> {
         let mut command = std::process::Command::new(program);
         command.args(args);
+        crate::platform::shell::skip_working_directory(&mut command);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }

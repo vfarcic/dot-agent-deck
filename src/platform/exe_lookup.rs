@@ -230,32 +230,11 @@ pub fn windows_command_program(
         })
 }
 
-/// For a batch file whose path `cmd.exe` would read as more than a file name
-/// (`C:\r&d\claude.cmd`), that path as a word for `cmd.exe /C`, each special
-/// character escaped with `^`. `None` for a program that can be started as it
-/// is, which is nearly every one.
-///
-/// Windows starts a `.cmd` by handing its command line to `cmd.exe`, and the
-/// terminal library (`portable-pty`) quotes a path only when it holds
-/// whitespace, so such a path would arrive bare.
-pub fn cmd_exe_word(program: &Path) -> Option<String> {
-    let path = program.to_str()?;
-    let lower = path.to_ascii_lowercase();
-    let special = |c: char| "&|<>()^,;=!@%".contains(c);
-    if !(lower.ends_with(".cmd") || lower.ends_with(".bat"))
-        || path.contains(char::is_whitespace)
-        || !path.contains(special)
-    {
-        return None;
-    }
-    let mut word = String::with_capacity(path.len() + 4);
-    for c in path.chars() {
-        if special(c) {
-            word.push('^');
-        }
-        word.push(c);
-    }
-    Some(word)
+/// Whether `program` is a batch file, which `cmd.exe` runs.
+pub fn is_batch_file(program: &Path) -> bool {
+    program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
 /// The full path of a program Windows itself ships in `System32`.
@@ -453,17 +432,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_batch_file_with_special_characters_goes_through_cmd_exe() {
-        assert_eq!(
-            cmd_exe_word(Path::new(r"C:\r&d\claude.cmd")).as_deref(),
-            Some(r"C:\r^&d\claude.cmd")
-        );
-        for as_is in [
-            r"C:\npm\claude.cmd",
-            r"C:\npm global (r&d)\claude.cmd",
-            r"C:\r&d\claude.exe",
+    fn a_batch_file_is_known_by_its_extension() {
+        for (program, batch) in [
+            (r"C:\npm\claude.cmd", true),
+            (r"C:\npm\claude.BAT", true),
+            (r"C:\npm\claude.exe", false),
+            (r"C:\npm\claude", false),
         ] {
-            assert_eq!(cmd_exe_word(Path::new(as_is)), None, "{as_is}");
+            assert_eq!(is_batch_file(Path::new(program)), batch, "{program}");
         }
     }
 

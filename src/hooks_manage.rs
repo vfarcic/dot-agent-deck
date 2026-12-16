@@ -369,6 +369,7 @@ pub(crate) fn probe_version_line(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
+    crate::platform::shell::skip_working_directory(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
