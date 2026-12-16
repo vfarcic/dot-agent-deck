@@ -1900,6 +1900,12 @@ mod tests {
         dir
     }
 
+    /// How long these tests wait for something that comes at once unless the
+    /// deck is stuck. It only has to end a wait that would never end, so it is
+    /// far above a disk stall: a Windows runner that took 12 seconds over
+    /// these tests' file writes failed two of them on 5 (PR #2853).
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
     /// Every saved body under `dir`.
     fn spill_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         let mut found = Vec::new();
@@ -2036,7 +2042,7 @@ mod tests {
         // Fourth review (reviewer N2, auditor S4): the publication has
         // asked for the turn the handoff holds, so it is waiting for it, not
         // merely not yet scheduled.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         while registry.fleet_views().turn_requests_for_test() == asked {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -2193,12 +2199,9 @@ mod tests {
         let cards = registry.agent_cards();
         cards.record_typed_press_for_test("p", &d.agent_id, &d.id);
         let held = cards.hold_turn_for_test().await;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            super::send_to_inbox(&registry, d.clone(), ()),
-        )
-        .await
-        .expect("the handoff does not wait for the cards' turn");
+        tokio::time::timeout(HANG_GUARD, super::send_to_inbox(&registry, d.clone(), ()))
+            .await
+            .expect("the handoff does not wait for the cards' turn");
         let posted = registry.inbox().list("p")[0].id.to_string();
         let store = registry.typed_deliveries();
         let sent = store.get(&d.id).unwrap();
@@ -2485,7 +2488,7 @@ mod tests {
             d.clone(),
         );
         let store = registry.typed_deliveries();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         while store.get(&d.id).unwrap().route != Route::Inbox {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -2500,7 +2503,7 @@ mod tests {
             Some(posted.as_str())
         );
         let published = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            HANG_GUARD,
             crate::fleet_view_store::store(
                 &registry,
                 &state,
@@ -2523,7 +2526,7 @@ mod tests {
         );
         release_tx.send(()).unwrap();
         stalled.join().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), handoff)
+        tokio::time::timeout(HANG_GUARD, handoff)
             .await
             .expect("the handoff finishes once the record can be written")
             .unwrap();
@@ -2608,7 +2611,7 @@ mod tests {
         held_rx.recv().unwrap();
         let first = super::spawn_inbox_handoff(&registry, &typing, key.clone(), d.clone());
         let store = registry.typed_deliveries();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         while store.get(&d.id).unwrap().route != Route::Inbox
             || typing.lock().unwrap().contains(&key)
         {
@@ -2656,7 +2659,7 @@ mod tests {
         release_tx.send(()).unwrap();
         stalled.join().unwrap();
         for handoff in [first, second_handoff] {
-            tokio::time::timeout(std::time::Duration::from_secs(5), handoff)
+            tokio::time::timeout(HANG_GUARD, handoff)
                 .await
                 .expect("each handoff finishes once the record can be written")
                 .unwrap();
