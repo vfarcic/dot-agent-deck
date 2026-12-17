@@ -1056,6 +1056,13 @@ const DESKTOP_PROJECT_CAPABILITIES: [&str; 4] = [
 /// project verbs are missing is not a broken deck.
 fn project_actions_reason(response: &AttachResponse) -> Option<String> {
     let capabilities = dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response);
+    // PRD #2662 M9a: a deck in a cluster withholds these on purpose; its
+    // agents start from a repository.
+    if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK)
+        && !capabilities.supports(dot_agent_deck::daemon_protocol::CAP_LIST_PROJECTS)
+    {
+        return Some(CLUSTER_PROJECTS_REASON.to_string());
+    }
     let all_advertised = DESKTOP_PROJECT_CAPABILITIES.into_iter().all(|capability| {
         if capability == dot_agent_deck::daemon_protocol::CAP_PREPARE_ORCHESTRATION {
             capabilities.supports_prepare_orchestration()
@@ -1075,6 +1082,9 @@ fn project_actions_reason(response: &AttachResponse) -> Option<String> {
     )
 }
 
+/// PRD #2662 M9a: what a deck in a cluster says in place of its projects.
+const CLUSTER_PROJECTS_REASON: &str = "This deck runs its agents in its cluster, where each starts from a repository with New agent, so it offers no projects or orchestrations from its folders. Agents already running on it stay visible and usable.";
+
 /// Why the desktop's New agent flow cannot start anything on this deck, or
 /// `None` when the deck advertises [`CAP_LIST_DIRECTORIES`] (PRD #1223).
 ///
@@ -1088,7 +1098,11 @@ fn project_actions_reason(response: &AttachResponse) -> Option<String> {
 /// [`CAP_LIST_DIRECTORIES`]: dot_agent_deck::daemon_protocol::CAP_LIST_DIRECTORIES
 fn new_agent_reason(response: &AttachResponse) -> Option<String> {
     let capabilities = dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response);
-    if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_LIST_DIRECTORIES) {
+    // PRD #2662 M9a: a deck in a cluster lists no folders, and New agent
+    // starts its agents from a repository instead.
+    if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_LIST_DIRECTORIES)
+        || capabilities.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK)
+    {
         return None;
     }
     // The capability string stays out of the sentence, as it does in
@@ -3070,6 +3084,42 @@ mod tests {
             reason.contains("stay visible and usable"),
             "a degraded deck is not a broken deck: {reason}"
         );
+    }
+
+    /// PRD #2662 M9a: a deck in a cluster withholds its folder and project
+    /// verbs on purpose. Its New agent flow is still offered, since it starts
+    /// from a repository, and its projects say why they are not there rather
+    /// than calling the deck too old.
+    #[test]
+    fn a_cluster_deck_offers_new_agent_and_explains_its_missing_projects() {
+        let _guard = AllowanceGuard::acquire();
+        use dot_agent_deck::daemon_protocol::{
+            CAP_CLUSTER_DECK, CLUSTER_WITHHELD_CAPABILITIES, DAEMON_CAPABILITIES,
+        };
+        // What `for_deck` advertises for a deck in a cluster.
+        let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+        hello.capabilities = Some(
+            DAEMON_CAPABILITIES
+                .iter()
+                .filter(|c| !CLUSTER_WITHHELD_CAPABILITIES.contains(c))
+                .chain([&CAP_CLUSTER_DECK])
+                .map(|c| c.to_string())
+                .collect(),
+        );
+        let classified = classify_handshake(
+            &hello,
+            hello.build_version.as_deref().unwrap(),
+            BuildMismatchAllowance::Refuse,
+        );
+        assert_eq!(classified.new_agent_reason, None);
+        let reason = classified
+            .project_actions_reason
+            .expect("projects are withheld");
+        assert!(
+            reason.contains("cluster") && reason.contains("repository"),
+            "{reason}"
+        );
+        assert!(!reason.contains("too old"), "{reason}");
     }
 
     /// PRD #1223 U1: a deck that does not advertise `list-directories` has no

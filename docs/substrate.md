@@ -101,6 +101,8 @@ A failing piece names its own fix in the check's output, and that line is the on
 
 An agent in Substrate starts from a git repository, not from a directory: its sandbox has none of your files, so it clones the repository over HTTPS.
 
+A deck in a cluster has no folders of its own to offer: neither client lists its directories or projects, starts an orchestration from a folder there, or asks to trust a project's commands. The desktop app says so where it would list projects. A script that asks the deck for them is refused with the same reason.
+
 1. Open **New agent** on the deck, in either client (`Ctrl+n` in the TUI).
 2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in.
 3. Change **CPU** or **Memory** if this agent needs more or less than others. The form says where each number comes from: `the deck's default`, or `set here`.

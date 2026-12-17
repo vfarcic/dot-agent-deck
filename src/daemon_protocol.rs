@@ -5892,9 +5892,11 @@ impl AttachResponse {
     }
 
     /// PRD #2662: advertise [`CAP_CLUSTER_DECK`] for a deck installed in its
-    /// cluster, beside what [`Self::with_capabilities`] advertised.
+    /// cluster, beside what [`Self::with_capabilities`] advertised, less what
+    /// such a deck withholds ([`withheld_on_a_cluster_deck`]).
     pub fn for_deck(mut self, kind: &crate::substrate::cluster_deck::DeckKind) -> Self {
         if let Some(capabilities) = self.capabilities.as_mut().filter(|_| kind.is_cluster()) {
+            capabilities.retain(|c| withheld_on_a_cluster_deck(c).is_none());
             capabilities.push(CAP_CLUSTER_DECK.to_string());
         }
         self
@@ -7271,6 +7273,125 @@ fn serves_tokenless_orchestration_for_test() -> bool {
 /// installed in a cluster serves it. Exhaustive with no wildcard arm, as
 /// [`crate::control_plane::agent_access`] is: a new [`AttachRequest`] variant
 /// does not compile until someone decides it here.
+/// PRD #2662 M9a (design section 9): why a deck in a cluster offers none of
+/// the verbs that work on its own folders. Its agents start from a
+/// repository, in sandboxes of their own.
+pub const WITHHELD_ON_A_CLUSTER_DECK: &str = "this deck runs its agents in sandboxes in its \
+     cluster, which start from a git repository, so it has no folders of its own to list, prepare \
+     a team or workflow from, or trust. Start an agent from a repository instead.";
+
+/// PRD #2662 M9a (design section 9): the capabilities a deck in a cluster
+/// withholds, with their verbs refused before any handler
+/// ([`withheld_request`]). Every other capability a deck on a machine
+/// advertises, a deck in a cluster advertises too.
+///
+/// `stop-daemon` and `restart-daemon`, which the design lists here, stay
+/// advertised in M9a: the TUI's Stop and the tests' teardown still stop a
+/// cluster deck through them until M9b withholds them with `KIND_SHUTDOWN`.
+pub const CLUSTER_WITHHELD_CAPABILITIES: &[&str] = &[
+    CAP_LIST_DIRECTORIES,
+    CAP_LIST_DIRECTORIES_OPTIONS,
+    CAP_LIST_PROJECTS,
+    CAP_RESOLVE_PROJECT,
+    CAP_PREPARE_ORCHESTRATION,
+    CAP_PREPARE_WORKFLOW,
+    CAP_PREPARE_DEADLINE,
+    CAP_PREPARED_ROLE_COMMAND,
+    CAP_START_PREPARED_AGENT,
+    CAP_PROJECT_TRUST,
+    CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
+    CAP_KEEP_WORKTREE,
+];
+
+/// Why a deck in a cluster withholds `capability`, or `None` when it offers
+/// it. In an `e2e` build that lets a cluster deck start agents in directories
+/// ([`crate::substrate::repository::E2E_DIRECTORIES_ENV`]), nothing is
+/// withheld: its tests of teams start from folders until M9f.
+pub fn withheld_on_a_cluster_deck(capability: &str) -> Option<&'static str> {
+    (CLUSTER_WITHHELD_CAPABILITIES.contains(&capability)
+        && !crate::substrate::repository::e2e_directories())
+    .then_some(WITHHELD_ON_A_CLUSTER_DECK)
+}
+
+/// The withheld capability ([`CLUSTER_WITHHELD_CAPABILITIES`]) `request`
+/// needs, or `None` when a cluster deck serves it.
+fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
+    match request {
+        AttachRequest::ListDirectories { .. } => Some(CAP_LIST_DIRECTORIES),
+        AttachRequest::ListProjects { .. } => Some(CAP_LIST_PROJECTS),
+        AttachRequest::ResolveProject { .. } => Some(CAP_RESOLVE_PROJECT),
+        AttachRequest::PrepareOrchestration { .. } => Some(CAP_PREPARE_ORCHESTRATION),
+        AttachRequest::PrepareWorkflow { .. } => Some(CAP_PREPARE_WORKFLOW),
+        AttachRequest::StartPreparedAgent { .. } => Some(CAP_START_PREPARED_AGENT),
+        AttachRequest::ProjectTrustState { .. } | AttachRequest::ApproveProjectTrust { .. } => {
+            Some(CAP_PROJECT_TRUST)
+        }
+        AttachRequest::DenyTrustRequest { .. } => Some(CAP_TRUST_REQUESTS),
+        AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
+        AttachRequest::GetSubstrateSettings
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection
+        | AttachRequest::ListAgents
+        | AttachRequest::StartAgent { .. }
+        | AttachRequest::StopAgent { .. }
+        | AttachRequest::ListOutcomes
+        | AttachRequest::ListInterruptedWork { .. }
+        | AttachRequest::ShowInterrupted { .. }
+        | AttachRequest::ReclaimInterrupted { .. }
+        | AttachRequest::DismissInterrupted { .. }
+        | AttachRequest::RestoreInterrupted { .. }
+        | AttachRequest::StartOverInterrupted { .. }
+        | AttachRequest::SendSavedTask { .. }
+        | AttachRequest::CloseAgents { .. }
+        | AttachRequest::AddressedMessage { .. }
+        | AttachRequest::AttachStream { .. }
+        | AttachRequest::SetViewerShown { .. }
+        | AttachRequest::Snapshot { .. }
+        | AttachRequest::Resize { .. }
+        | AttachRequest::SetAgentLabel { .. }
+        | AttachRequest::SubscribeEvents { .. }
+        | AttachRequest::SubscribeEventsWithSnapshot { .. }
+        | AttachRequest::SubscribeTurnReplies { .. }
+        | AttachRequest::Hello { .. }
+        | AttachRequest::ReloadSchedules
+        | AttachRequest::RunNow { .. }
+        | AttachRequest::DispatchWorktreeClosePreview { .. }
+        | AttachRequest::FocusGained { .. }
+        | AttachRequest::AnswerQuestion { .. }
+        | AttachRequest::RecordOrchestratorContext { .. }
+        | AttachRequest::StopDaemon { .. }
+        | AttachRequest::NewAgentOptions { .. }
+        | AttachRequest::SeedLastCommand { .. }
+        | AttachRequest::PostMessage { .. }
+        | AttachRequest::GenerateConfig { .. }
+        | AttachRequest::InboxRetry { .. }
+        | AttachRequest::InboxCancel { .. }
+        | AttachRequest::ListInbox { .. }
+        | AttachRequest::RestartDaemon { .. }
+        | AttachRequest::HostMetrics
+        | AttachRequest::ListAgentCards
+        | AttachRequest::AgentCardCatalog
+        | AttachRequest::InvokeCardAction { .. }
+        | AttachRequest::InvokeCardActionBatch { .. }
+        | AttachRequest::CardCatalogEdit { .. }
+        | AttachRequest::AgentOpened { .. }
+        | AttachRequest::ListFleetViews
+        | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::SendFleetViewMessage { .. }
+        | AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. }
+        | AttachRequest::TypedPressStatus { .. }
+        | AttachRequest::FleetControl { .. }
+        | AttachRequest::AnswerAgentPermission { .. }
+        | AttachRequest::WatchAgentPermissions => None,
+        #[cfg(feature = "e2e")]
+        AttachRequest::E2eComposerControl { .. } => None,
+    }
+}
+
 fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
     match request {
         AttachRequest::GetSubstrateSettings
@@ -8898,6 +9019,14 @@ async fn handle_connection(
     // `CAP_CLUSTER_DECK`; a raw request gets the same answer.
     if needs_a_cluster_deck(&req) && !registry.deck_kind().is_cluster() {
         let refused = crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER;
+        write_resp(&mut stream, &AttachResponse::err(refused)).await?;
+        return Ok(());
+    }
+    // PRD #2662 M9a: and what a deck in a cluster withholds, before any
+    // handler reads a path. A client asks only what the deck advertised.
+    if registry.deck_kind().is_cluster()
+        && let Some(refused) = withheld_request(&req).and_then(withheld_on_a_cluster_deck)
+    {
         write_resp(&mut stream, &AttachResponse::err(refused)).await?;
         return Ok(());
     }
@@ -14715,6 +14844,119 @@ mod tests {
             );
         }
         assert!(!settings.parent().unwrap().exists(), "nothing was written");
+        server.abort();
+    }
+
+    /// Scenario: walk every `CAP_*` constant in this file. A deck on a machine advertises what it always did; a deck in a cluster advertises each capability or withholds it, never both and never neither, and withholds exactly the table's (PRD #2662 M9a, design section 9).
+    #[spec("substrate/start/004")]
+    #[test]
+    fn start_004_every_capability_is_advertised_or_withheld_on_a_cluster_deck() {
+        let source = include_str!("daemon_protocol.rs");
+        let constants: Vec<&str> = source
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub const CAP_"))
+            .filter_map(|rest| rest.split_once(": &str = \""))
+            .filter_map(|(_, value)| value.split_once('"').map(|(value, _)| value))
+            .collect();
+        assert!(constants.len() > 40, "{constants:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = crate::substrate::cluster_deck::fixture::kind(&dir.path().join("cluster"));
+        let advertised = |kind: &crate::substrate::cluster_deck::DeckKind| {
+            AttachResponse::hello(PROTOCOL_VERSION)
+                .with_capabilities()
+                .for_deck(kind)
+                .capabilities
+                .unwrap()
+        };
+        let machine = advertised(&crate::substrate::cluster_deck::DeckKind::Machine);
+        assert_eq!(machine, DAEMON_CAPABILITIES.to_vec());
+        let on_cluster = advertised(&cluster);
+        for capability in &constants {
+            let offered = on_cluster.iter().any(|c| c == capability);
+            let withheld = withheld_on_a_cluster_deck(capability).is_some();
+            assert!(
+                offered != withheld,
+                "{capability}: a cluster deck must advertise or withhold it (offered {offered}, withheld {withheld})"
+            );
+        }
+        for capability in CLUSTER_WITHHELD_CAPABILITIES {
+            assert!(constants.contains(capability), "{capability}");
+            assert!(
+                cfg!(not(unix)) || DAEMON_CAPABILITIES.contains(capability),
+                "{capability}: withholding what no deck advertises says nothing"
+            );
+        }
+        assert!(on_cluster.iter().any(|c| c == CAP_CLUSTER_DECK));
+        assert!(!machine.iter().any(|c| c == CAP_CLUSTER_DECK));
+    }
+
+    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, each verb it withholds: list a folder, list or resolve a project, prepare a team or a workflow from a path, start a prepared agent, read, approve or deny a project's trust, and edit its role commands. Each is answered with the same reason, which says to start from a repository, and no file under the folder named is read or written.
+    #[spec("substrate/start/004")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_004_a_cluster_deck_refuses_every_withheld_verb_early() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        let team = |op: &str| serde_json::json!({"op": op, "path": path, "orchestration": "dev", "task": "t"});
+        let mut withheld = std::collections::BTreeSet::new();
+        for request in [
+            serde_json::json!({"op": "list-directories", "path": path}),
+            serde_json::json!({"op": "list-projects", "path": path}),
+            serde_json::json!({"op": "resolve-project", "path": path}),
+            team("prepare-orchestration"),
+            team("prepare-workflow"),
+            serde_json::json!({"op": "start-prepared-agent", "prep_token": "x"}),
+            serde_json::json!({"op": "project-trust-state", "path": path, "orchestration": "dev"}),
+            serde_json::json!({
+                "op": "approve-project-trust", "path": path, "orchestration": "dev", "digest": "d",
+            }),
+            serde_json::json!({"op": "deny-trust-request", "id": 1, "digest": "d"}),
+            serde_json::json!({
+                "op": "set-project-role-commands", "path": path, "orchestration": "dev",
+                "expected_revision": "r", "roles": [],
+            }),
+        ] {
+            let parsed: AttachRequest = serde_json::from_value(request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+            withheld.insert(withheld_request(&parsed).expect("withheld"));
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(reply["error"], WITHHELD_ON_A_CLUSTER_DECK, "{request}");
+        }
+        assert!(
+            std::fs::read_dir(&project).unwrap().next().is_none(),
+            "nothing was written"
+        );
+        // Every withheld verb is asked; the rest of the table are options of
+        // those verbs.
+        let options = [
+            CAP_LIST_DIRECTORIES_OPTIONS,
+            CAP_PREPARE_DEADLINE,
+            CAP_PREPARED_ROLE_COMMAND,
+            CAP_KEEP_WORKTREE,
+        ];
+        for capability in CLUSTER_WITHHELD_CAPABILITIES {
+            assert!(
+                withheld.contains(capability) || options.contains(capability),
+                "{capability}"
+            );
+        }
         server.abort();
     }
 

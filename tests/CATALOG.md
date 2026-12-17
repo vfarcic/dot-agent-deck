@@ -22426,9 +22426,16 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/003 — The TUI's New agent form on a cluster deck sends what was typed, and comes back when the deck refuses it.
 - **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
 - **Agent:** none.
-- **Asserts:** the form says what an empty branch and subdirectory mean, where each size comes from and what Start approves; typing, Tab and a paste fill it, and Enter on the last field sends the repository, branch, subdirectory and the one size typed, named after the repository when no name was typed; nothing is sent without a repository or a command, and the form says which is missing; a refused start reopens the form with everything typed and the deck's reason, and a refusal of another start does not.
+- **Asserts:** the form says what an empty branch and subdirectory mean, where each size comes from and what Start approves; typing, Tab and a paste fill it, and Enter on the last field sends the repository, branch, subdirectory and the one size typed, named after the repository when no name was typed; nothing is sent without a repository or a command, and the form says which is missing; a refused start reopens the form with everything typed and the deck's reason, and a refusal of another start does not; on a terminal too short to show what Start approves, neither Start nor Enter starts anything, Start is not offered and the key row says to make the terminal taller.
 - **Does not assert:** the desktop's form (`substrate/work/004`), or the started agent (`substrate/pane/001`).
 - **Platform coverage:** mac+linux+windows.
+
+##### substrate/start/004 — A cluster deck withholds the verbs that work on its own folders.
+- **Layer:** fast unit (`src/daemon_protocol.rs`), with raw frames to a cluster deck's attach socket.
+- **Agent:** none.
+- **Asserts:** every `CAP_*` constant is either advertised or withheld by a cluster deck, never both; a machine deck advertises what it always did; listing folders, projects, preparing a team or workflow from a path, starting a prepared agent, and reading, approving, denying or editing a project's trust and role commands are each refused before any handler with one reason, and nothing is written under the folder named.
+- **Does not assert:** the clients' views of a withheld capability, which read the advertised set (`daemon_bridge`'s New agent and project reasons), or `stop-daemon` and `restart-daemon`, which stay advertised until M9b.
+- **Platform coverage:** mac+linux+windows for the capability walk; mac+linux for the raw frames.
 
 #### substrate/restart
 
