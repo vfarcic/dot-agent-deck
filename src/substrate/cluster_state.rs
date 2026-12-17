@@ -156,6 +156,15 @@ pub struct SavedStatus {
     pub timestamp: chrono::DateTime<chrono::Utc>,
 }
 
+/// PRD #2662 M9a (final review, finding 3): the next revision of a card
+/// status to save, taken where the deck folds the report it shows, so saves
+/// that finish out of order are put back in that order
+/// ([`crate::agent_link::remote_pty::RemoteLaunch::save_status`]).
+pub fn next_status_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
 impl SavedStatus {
     /// What the map keeps of a card of `agent_type` in hook session
     /// `session_id` that shows `status` (re-review of M9a part 2, finding
@@ -393,6 +402,10 @@ pub struct ClusterState {
     /// The session keys of the agents this process is deleting now: marked
     /// [`SavedAgent::closing`], and not yet a problem to show.
     deleting: Mutex<BTreeSet<String>>,
+    /// Why this process kept the host of an agent whose session ended on its
+    /// own (final audit of M9a, F1): it could not record that the agent was
+    /// closing. Not written: the map on disk is left as it was.
+    kept: Mutex<BTreeMap<String, String>>,
     /// The unconfirmed message ids of each agent this process adopted that
     /// its pane has not named yet (re-review of M9a part 2, finding 2): kept
     /// in the map, whatever this process's inbox holds, until it has.
@@ -470,6 +483,7 @@ impl ClusterState {
                     .collect(),
             ),
             deleting: Mutex::default(),
+            kept: Mutex::default(),
             unnamed: Mutex::default(),
             _lock: lock,
         });
@@ -587,7 +601,19 @@ impl ClusterState {
             }
         }
         self.lock_deleting().insert(session_key.to_string());
+        self.lock_kept().remove(session_key);
         Ok(())
+    }
+
+    /// `session_key`'s agent ended on its own, and its host was kept rather
+    /// than ended because [`Self::closing`] failed with `why` (final audit of
+    /// M9a, F1): shown by [`Self::not_deleted`] until a close records it.
+    pub fn kept(&self, session_key: &str, why: String) {
+        self.lock_kept().insert(session_key.to_string(), why);
+    }
+
+    fn lock_kept(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The session of `session_key`'s agent ended and `done` says whether
@@ -659,20 +685,28 @@ impl ClusterState {
     /// deleted: one sentence each.
     pub fn not_deleted(&self) -> Vec<String> {
         let deleting = self.lock_deleting().clone();
+        let kept = self.lock_kept().clone();
         self.lock_agents()
             .values()
             .filter_map(|agent| {
+                let sandbox = match &agent.host {
+                    SavedHost::Actor { name } => format!("the sandbox {name}"),
+                    #[allow(unreachable_patterns)]
+                    _ => "the host".to_string(),
+                };
+                if let Some(why) = kept.get(&agent.session_key) {
+                    return Some(format!(
+                        "agent {} ended, but {sandbox} was kept: {why}. \
+                         Close the agent to delete it.",
+                        agent.agent_id
+                    ));
+                }
                 let why = match agent.not_deleted.as_deref() {
                     Some(why) => why,
                     None if agent.closing && !deleting.contains(&agent.session_key) => {
                         "its deletion was not confirmed"
                     }
                     None => return None,
-                };
-                let sandbox = match &agent.host {
-                    SavedHost::Actor { name } => format!("the sandbox {name}"),
-                    #[allow(unreachable_patterns)]
-                    _ => "the host".to_string(),
                 };
                 Some(format!(
                     "agent {} was closed, but {sandbox} could not be deleted: {why}. \

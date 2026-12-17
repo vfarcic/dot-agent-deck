@@ -3913,6 +3913,83 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     control.leave();
 }
 
+/// Scenario: A daemon starts an agent on a host and leaves it running with one message it had not confirmed. The next daemon process adopts it, but registering the adopted pane is held while the host could already greet the adoption. The messages are not settled during the hold; once the pane is registered, it shows the restart notice and names the message, and only then are the ids settled.
+#[spec("substrate/restart/040")]
+#[test]
+fn restart_040_unconfirmed_messages_are_settled_only_once_the_adopted_pane_names_them() {
+    let served = serve_host();
+    let key = "40".repeat(32);
+    let launch = || {
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key(key.clone())
+    };
+    let first = launch();
+    let (boot_tx, boot) = std::sync::mpsc::channel();
+    first.on_first_attach(Box::new(move |id| {
+        let _ = boot_tx.send(id.to_string());
+    }));
+    let mut pty = first
+        .start(plain_start("stty -echo; echo ready; exec cat"))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut pty.reader, &mut seen, "ready");
+    let boot = boot.recv_timeout(Duration::from_secs(20)).unwrap();
+    first.leave();
+    drop(pty);
+
+    let next = launch().with_unconfirmed(vec!["m-unconfirmed-040".into()]);
+    let (told_tx, told) = std::sync::mpsc::channel();
+    next.on_unconfirmed_told(Box::new(move || {
+        let _ = told_tx.send(());
+    }));
+    let told = Arc::new(std::sync::Mutex::new(told));
+    let held = Arc::clone(&told);
+    let settled_while_held = Arc::new(AtomicBool::new(false));
+    let noted = Arc::clone(&settled_while_held);
+    // Long enough for the host to greet an adoption that does not wait.
+    next.hold_registration(Box::new(move || {
+        let early = held
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .is_ok();
+        noted.store(early, Ordering::SeqCst);
+    }));
+    let mut pty = next.adopt(1, boot, plain_start("exec cat")).unwrap();
+    assert!(
+        !settled_while_held.load(Ordering::SeqCst),
+        "the ids were settled before the adopted pane was registered"
+    );
+    let mut reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
+    let (shown_tx, shown) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let mut buf = [0u8; 4096];
+        while !text.contains("m-unconfirmed-040") {
+            match reader.read(&mut buf) {
+                Ok(n) if n > 0 => text.push_str(&String::from_utf8_lossy(&buf[..n])),
+                _ => break,
+            }
+        }
+        let _ = shown_tx.send(text);
+    });
+    let text = shown
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the adopted pane names its unconfirmed message");
+    assert!(text.contains(super::RESTART_NOTICE), "{text}");
+    assert!(text.contains("m-unconfirmed-040"), "{text}");
+    told.lock()
+        .unwrap()
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the ids are settled once the pane named them");
+    next.leave();
+}
+
 /// Scenario: A daemon starts an agent on a host whose dot-agent-deck is older than adoption, and leaves it running. The next daemon process tries to adopt it: the pane ends saying the image is too old for the agent to be taken back, the launch is cleaned up, and nothing typed reaches the agent.
 #[spec("substrate/restart/018")]
 #[test]
@@ -4101,6 +4178,336 @@ fn restart_020_a_sandbox_that_could_not_be_deleted_is_kept_and_deleted_again() {
     crate::agent_pty::adopt_or_remove(&last, |_| Ok(()), |_| unreachable!());
     drop(last);
     assert!(ClusterState::open(&state_dir).unwrap().agents().is_empty());
+}
+
+/// Scenario: A cluster deck adopts a running agent after a daemon restart, but its sandbox cannot be reached, so the session gives up on its own while the deck's state directory is read-only. The deck keeps the sandbox rather than deleting it without a record, leaves the saved entry as it was, and its Substrate settings say the sandbox was kept; closing the agent once the directory is writable deletes it.
+#[spec("substrate/restart/038")]
+#[test]
+fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, SavedHost};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicUsize;
+
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let key = "38".repeat(32);
+    let actor = || SavedHost::Actor {
+        name: "deck-1-p-restart-038".into(),
+    };
+
+    let first = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    first.set_cluster_state(Arc::clone(&state));
+    first.run_next_agent_on(
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key(key.clone())
+        .with_saved_host(actor()),
+    );
+    first
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r038".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !state.agents().iter().all(|a| a.started) {
+        assert!(Instant::now() < deadline, "the agent never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    first.shutdown_all();
+    drop(first);
+    drop(state);
+
+    // The next daemon adopts it over a host that never answers, so its
+    // session gives up on its own and its cleanup would delete the actor.
+    let deleted = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&deleted);
+    let next = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    next.set_cluster_state(Arc::clone(&state));
+    next.adopt_next_on(
+        RemoteLaunch::new_checked(
+            Arc::new(DirectTransport::Unix(served.dir.path().join("nobody.sock"))),
+            false,
+            None,
+            Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        )
+        .with_session_key(key.clone())
+        .with_saved_host(actor()),
+    );
+    next.adopt_saved_agents();
+    let ids = next.agent_ids();
+    assert_eq!(ids.len(), 1, "the agent is adopted");
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(20);
+    while state.not_deleted().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the session's end was not shown as a kept sandbox; deletions: {}",
+            deleted.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        deleted.load(Ordering::SeqCst),
+        0,
+        "the actor was deleted without a record"
+    );
+    let shown = state.not_deleted();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].contains("deck-1-p-restart-038")
+            && shown[0].contains("could not record that it is closing")
+            && shown[0].contains("Close the agent"),
+        "{}",
+        shown[0]
+    );
+    let map: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(state_dir.join("actor-map.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        map["agents"][0]["started"],
+        serde_json::json!(true),
+        "{map}"
+    );
+    assert_ne!(
+        map["agents"][0]["closing"],
+        serde_json::json!(true),
+        "{map}"
+    );
+
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    next.close_agent(&ids[0])
+        .expect("the close is recorded now");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while deleted.load(Ordering::SeqCst) == 0 || !state.agents().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the close did not delete the kept sandbox: {:?}",
+            state.agents()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
+    assert!(state.not_deleted().is_empty());
+    next.shutdown_all();
+}
+
+/// Scenario: A cluster deck folds two reports of one agent, Thinking and then Idle, but the save of the first finishes after the second's. The actor map keeps Idle, as the card last showed. After the pane restarts its agent, a save the deck read for the agent before the restart is not kept for the new one, whether it looks the agent up after the restart or had already found its launch before it.
+#[spec("substrate/restart/039")]
+#[test]
+fn restart_039_card_status_saves_keep_the_order_the_deck_folded_them() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::event::{AgentType, EventType};
+    use crate::substrate::cluster_state::{
+        ClusterState, SavedHost, SavedStatus, next_status_revision,
+    };
+
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let state = ClusterState::open(&state_dir).unwrap();
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.set_cluster_state(Arc::clone(&state));
+    registry.run_next_agent_on(
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key("39".repeat(32))
+        .with_saved_host(SavedHost::Actor {
+            name: "deck-1-p-restart-039".into(),
+        }),
+    );
+    let first = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r039".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !state.agents().iter().all(|a| a.started) {
+        assert!(Instant::now() < deadline, "the agent never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = |session: &str, event_type: EventType| SavedStatus {
+        session_id: session.into(),
+        agent_type: AgentType::ClaudeCode,
+        event_type,
+        timestamp: chrono::Utc::now(),
+    };
+    let saved = || {
+        state.agents()[0]
+            .status
+            .clone()
+            .map(|s| (s.session_id, s.event_type))
+    };
+
+    // Folded Thinking, then Idle; Idle's save finishes first.
+    let (thinking, idle) = (next_status_revision(), next_status_revision());
+    registry.save_card_status(&first, idle, &status("s-1", EventType::Idle));
+    registry.save_card_status(&first, thinking, &status("s-1", EventType::Thinking));
+    assert_eq!(
+        saved(),
+        Some(("s-1".into(), EventType::Idle)),
+        "the older fold is not saved over the newer"
+    );
+
+    // A save for the agent that already found its launch, then paused.
+    let resolved = registry
+        .remote_launch_of(&first)
+        .expect("the agent runs on a host");
+    // The pane restarts its agent; a save read for the agent before it is dropped.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(registry.respawn_agent_for_pane("r039", "exec cat"))
+        .expect("the pane restarts");
+    let next = registry
+        .pane_current_agent_id("r039")
+        .expect("the pane runs an agent");
+    assert_ne!(next, first);
+    let late = next_status_revision();
+    registry.save_card_status(&first, late, &status("s-1", EventType::Thinking));
+    assert_ne!(
+        saved(),
+        Some(("s-1".into(), EventType::Thinking)),
+        "the replaced agent's status is not saved"
+    );
+    resolved.save_status(
+        next_status_revision(),
+        &first,
+        &status("s-old", EventType::Thinking),
+    );
+    assert_ne!(
+        saved(),
+        Some(("s-old".into(), EventType::Thinking)),
+        "a save that found the launch before the restart is not kept for the next agent"
+    );
+    registry.save_card_status(
+        &next,
+        next_status_revision(),
+        &status("s-2", EventType::WaitingForInput),
+    );
+    assert_eq!(saved(), Some(("s-2".into(), EventType::WaitingForInput)));
+    registry.shutdown_all();
+}
+
+/// A launch on a host nobody serves, whose deletions `deleted` counts and
+/// whose step before its cleanup is `first` (recheck of M9a, R1).
+fn kept_back_launch(
+    dir: &std::path::Path,
+    deleted: &Arc<std::sync::atomic::AtomicUsize>,
+    first: super::BeforeCleanup,
+) -> Arc<RemoteLaunch> {
+    let counted = Arc::clone(deleted);
+    let launch = RemoteLaunch::new_checked(
+        Arc::new(DirectTransport::Unix(dir.join("nobody.sock"))),
+        false,
+        None,
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    );
+    launch.before_cleanup(first);
+    Arc::new(launch)
+}
+
+/// Scenario: An agent's session gives up on its host and the deck cannot record that the agent is closing, but a close records it while the session is still deciding to keep the sandbox. The close waits for that decision, finds the held-back deletion and runs it: the sandbox is deleted once, not left behind with nothing to delete it.
+#[spec("substrate/restart/041")]
+#[test]
+fn restart_041_a_close_during_the_hold_back_still_deletes_the_sandbox() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (paused_tx, paused) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let launch = kept_back_launch(
+        dir.path(),
+        &deleted,
+        Box::new(move || {
+            let _ = paused_tx.send(());
+            let _ = released.recv();
+            Err("the deck could not record that it is closing".into())
+        }),
+    );
+    let _pty = launch.start(plain_start("exec cat")).unwrap();
+    paused
+        .recv_timeout(super::FIRST_ATTACH_LIMIT + Duration::from_secs(20))
+        .expect("the session gives up and its cleanup asks to record the close");
+
+    // The close, recorded meanwhile, looks for the held-back deletion.
+    let closer = Arc::clone(&launch);
+    let (ended_tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended_tx.send(closer.end_withheld());
+    });
+    assert!(
+        ended.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the close did not wait for the session's decision"
+    );
+    release.send(()).unwrap();
+    assert!(
+        ended.recv_timeout(Duration::from_secs(20)).unwrap(),
+        "the close found the held-back deletion"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while deleted.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the sandbox was not deleted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
+}
+
+/// Scenario: An agent's session gives up on its host and its deletion is held back because the deck could not record the close. When the close comes and no thread can be started for the deletion, the close runs it itself: the sandbox is deleted once before the close returns.
+#[spec("substrate/restart/042")]
+#[test]
+fn restart_042_a_held_back_deletion_runs_on_the_close_when_no_thread_starts() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let launch = kept_back_launch(
+        dir.path(),
+        &deleted,
+        Box::new(|| Err("the deck could not record that it is closing".into())),
+    );
+    let mut pty = launch.start(plain_start("exec cat")).unwrap();
+    let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(20);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the session never gave up");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    super::REFUSE_CLEANUP_THREAD.store(true, Ordering::SeqCst);
+    let mut ran = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ran {
+        assert!(
+            Instant::now() < deadline,
+            "the deletion was never held back"
+        );
+        ran = launch.end_withheld();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    super::REFUSE_CLEANUP_THREAD.store(false, Ordering::SeqCst);
+    assert_eq!(
+        deleted.load(Ordering::SeqCst),
+        1,
+        "the close ran the deletion itself"
+    );
 }
 
 /// Scenario: A cluster deck starts an agent on a repository's branch in a subdirectory of its clone, over a link that does not pass the deck's folder, as an actor's does. The daemon leaves and the next one adopts the agent from its actor map; restarting the agent's pane then starts it again in the same subdirectory of the clone, not in the host's work directory.

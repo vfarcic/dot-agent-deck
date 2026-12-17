@@ -655,6 +655,36 @@ describe("useDeckRuntime agent cards (PRD #2374)", () => {
     expect(held(), "the successor's first list is shown, whatever revision the replaced one reached").toMatchObject({ instanceId: "process-b", revision: 1 });
   });
 
+  it("PRD #2662 M9a: a replaced process's card read that answers nothing after the successor's cards arrived leaves them shown", async () => {
+    const clusterDeck = (process: string) => {
+      const deck = createFixtureSnapshot("docs-restart");
+      return { ...deck, connection: { ...deck.connection, incarnation: "deck-agent-ids", process } };
+    };
+    let onFleet: ((fleet: DeckFleet) => void) | undefined;
+    bridge.subscribe.mockImplementation(async (fleetListener) => {
+      onFleet = fleetListener as (fleet: DeckFleet) => void;
+      return () => {};
+    });
+    cardsBridge.subscribeAgentCards = vi.fn(async () => () => {});
+    const reads: Array<(snapshot: AgentCardsSnapshot | null) => void> = [];
+    cardsBridge.agentCards = vi.fn(() => new Promise<AgentCardsSnapshot | null>((resolve) => { reads.push(resolve); }));
+    bridge.connect.mockResolvedValue([clusterDeck("process-a")]);
+    const { result } = renderConsuming();
+    await waitFor(() => expect(result.current.snapshot.connection.process).toBe("process-a"));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    const held = () => result.current.agentCards?.[FIXTURE_DAEMON_ID];
+
+    // The daemon restarts while process A's read is still out.
+    act(() => onFleet!([clusterDeck("process-b")]));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => { reads[1](cards("process-b", 1)); });
+    expect(held()).toMatchObject({ instanceId: "process-b", revision: 1 });
+
+    // Process A's read answers last, with nothing: it is not process B's answer.
+    await act(async () => { reads[0](null); });
+    expect(held()?.instanceId, "the successor's cards stay").toBe("process-b");
+  });
+
   it("drops a deck's cards when the daemon is replaced and shows nothing until the successor's arrive", async () => {
     let onFleet: ((fleet: DeckFleet) => void) | undefined;
     bridge.subscribe.mockImplementation(async (fleetListener) => {

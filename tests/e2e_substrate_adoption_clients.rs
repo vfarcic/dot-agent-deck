@@ -542,3 +542,115 @@ fn restart_037_a_close_the_deck_cannot_record_is_refused_and_the_agent_kept() {
     deck.wait_for_string("No active agents");
     assert!(listed(socket).is_empty());
 }
+
+/// The screen as one line of words, so a check is not split by where a
+/// long line wrapped.
+fn screen_words(deck: &common::TuiDeck) -> String {
+    deck.snapshot_grid()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The direct hosts' own directories under the deck's state directory: where
+/// each keeps its claim, and reads its test switches.
+fn host_dirs(state_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(state_dir.join("sd"))
+        .map(|dir| {
+            dir.filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.join("claim").is_file())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI and replace the deck's daemon while its host is paused. Before the host answers again, the deck's state directory is made read-only and the host is set to refuse the adoption for good, so the agent's session ends on its own while the deck cannot record that it is closing. The deck keeps the sandbox and keeps the agent listed, and the TUI's Substrate connection form shows a problem saying the agent ended and its sandbox was kept, and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
+#[spec("substrate/restart/043")]
+#[test]
+fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_deleted_by_a_close() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_fixture, deck) = tui_with_agent(&[], AGENT);
+    deck.wait_for_string("ADOPTION-READY");
+    let state_dir = deck.workdir().join("state");
+    assert!(
+        state_dir.join("actor-map.json").is_file(),
+        "the deck's state directory"
+    );
+    let hosts = agent_host_pids(&deck);
+    assert_eq!(hosts.len(), 1, "the agent's one host");
+    let frozen = Frozen::new(hosts.clone());
+
+    replace_tui_daemon(&deck);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            listed(deck.attach_socket_path()).len() == 1
+        }),
+        "the new daemon took the agent back"
+    );
+    for dir in host_dirs(&state_dir) {
+        std::fs::write(
+            dir.join(dot_agent_deck::agent_host::E2E_BEFORE_ADOPTION_FILE),
+            "",
+        )
+        .unwrap();
+    }
+    let writable = Writable(state_dir.clone());
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    drop(frozen);
+
+    // The deck's problems, as the form reads them when it opens.
+    let problems = || {
+        request(
+            deck.attach_socket_path(),
+            json!({"op":"get-substrate-settings"}),
+        )
+        .to_string()
+    };
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(60), || problems()
+            .contains("was kept")),
+        "the deck lists the kept sandbox as a problem: {}",
+        problems()
+    );
+    assert_eq!(
+        listed(deck.attach_socket_path()).len(),
+        1,
+        "the ended agent stays listed, for a client to close"
+    );
+    deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_until_grid("the kept sandbox's problem line", |grid| {
+        let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        words.contains("was kept")
+            && words.contains("could not record that it is closing")
+            && words.contains("Close the agent to delete it")
+    });
+    assert!(
+        hosts
+            .iter()
+            .all(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists()),
+        "the sandbox's host is kept"
+    );
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("Substrate connection");
+
+    drop(writable);
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(20), || {
+            agent_host_pids(&deck).is_empty()
+        }),
+        "closing the agent ended its host"
+    );
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("sleep_after");
+    assert!(
+        !screen_words(&deck).contains("was kept"),
+        "the problem went away"
+    );
+}
