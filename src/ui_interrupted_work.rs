@@ -273,6 +273,9 @@ pub(super) struct InterruptedWork {
     /// PRD #1790: the restart notice was raised from this process's
     /// automatic restore, so a dismissed one is not raised again.
     auto_notice_raised: bool,
+    /// Issue #2862: the person closed this process's automatic restore notice
+    /// in this TUI.
+    auto_notice_closed: bool,
     /// PRD #1790: when the list was last asked for again while the automatic
     /// restore was still bringing agents back.
     auto_polled: Option<std::time::Instant>,
@@ -317,6 +320,7 @@ impl Default for InterruptedWork {
             question_seen: Vec::new(),
             restore_capable: None,
             auto_notice_raised: false,
+            auto_notice_closed: false,
             auto_polled: None,
             saved_task_tx,
             saved_task_rx,
@@ -825,15 +829,38 @@ fn saved_task_sentence(
 /// PR #2646 review (Greptile P2): each process's words are kept beside the
 /// others until the notice is dismissed, so a replacement daemon's notice
 /// does not overwrite an earlier one the person has not read.
+///
+/// Issue #2862: the daemon process keeps a dismissal, so one made in another
+/// client, or before this TUI started, shows nothing here; and a notice goes
+/// once its daemon has nothing left to say.
 fn follow_auto_notice(ui: &mut UiState) {
-    let Some(text) = auto_restore_notice(ui) else {
+    let Some((process, covers, dismissed)) = own_auto_status(&ui.interrupted).map(|auto| {
+        (
+            auto.process.clone(),
+            auto.decided_runs.clone(),
+            auto.dismissed,
+        )
+    }) else {
         return;
     };
-    let Some((process, covers)) = own_auto_status(&ui.interrupted)
-        .map(|auto| (auto.process.clone(), auto.decided_runs.clone()))
-    else {
+    let text = if dismissed {
+        None
+    } else {
+        auto_restore_notice(ui)
+    };
+    let Some(text) = text else {
+        if let Some(notice) = ui.restart_notice.as_mut()
+            && notice.end_auto(&process, covers, dismissed)
+        {
+            super::close_restart_notice(ui);
+        }
         return;
     };
+    if ui.interrupted.auto_notice_closed {
+        // Closed here and the daemon has not heard of it: it did not answer.
+        send_notice_dismissed(process);
+        return;
+    }
     if !ui.interrupted.auto_notice_raised {
         ui.interrupted.auto_notice_raised = true;
         ui.restart_notice.get_or_insert_with(RestartNotice::default);
@@ -841,6 +868,43 @@ fn follow_auto_notice(ui: &mut UiState) {
     if let Some(notice) = ui.restart_notice.as_mut() {
         notice.follow_auto_covering(&process, covers, text);
     }
+}
+
+/// Issue #2862: the person is closing the restart notice: when it shows the
+/// attached daemon process's automatic restore, tell that process, which
+/// keeps it closed for both clients and for the next TUI.
+pub(super) fn tell_notice_dismissed(ui: &mut UiState) {
+    let Some(process) = own_auto_status(&ui.interrupted).map(|auto| auto.process.clone()) else {
+        return;
+    };
+    if ui
+        .restart_notice
+        .as_ref()
+        .is_some_and(|notice| notice.shows_auto(&process))
+    {
+        ui.interrupted.auto_notice_closed = true;
+        send_notice_dismissed(process);
+    }
+}
+
+/// Ask daemon process `process` to keep its notice closed. A failure is
+/// logged and not shown: the notice stays closed in this TUI, and would come
+/// back only when the TUI starts again.
+fn send_notice_dismissed(process: String) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        let sent =
+            tokio::time::timeout(DISMISS_TIMEOUT, client().dismiss_restart_notice(&process)).await;
+        match sent {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "restart notice: the daemon did not keep it closed")
+            }
+            Err(_) => tracing::warn!("restart notice: the daemon did not answer its dismissal"),
+        }
+    });
 }
 
 /// PRD #1790 stage 2: apply the answers that arrived since the last frame.

@@ -1475,6 +1475,14 @@ pub const CAP_AUTO_RESTORE: &str = "auto-restore";
 /// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
 pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
 
+/// Capability string for [`AttachRequest::DismissRestartNotice`] (issue
+/// #2862): the daemon remembers that the person closed its after-restart
+/// notice. Withheld by
+/// [`crate::daemon_client::DaemonClient::dismiss_restart_notice`] unless the
+/// daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only, like
+/// [`CAP_AUTO_RESTORE`], whose notice it is about.
+pub const CAP_DISMISS_RESTART_NOTICE: &str = "dismiss-restart-notice";
+
 /// Capability string for PRD #1790 Stage 4: the daemon's restore, automatic
 /// or a person's, brings an orchestration's or a dispatched unit's agents
 /// back as a team ([`crate::team_restore`]): a role in its seat, a task or
@@ -1719,6 +1727,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_RESTORE_AGENTS,
     CAP_AUTO_RESTORE,
     CAP_SEND_SAVED_TASK,
+    CAP_DISMISS_RESTART_NOTICE,
     CAP_RESTORE_TEAMS,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
@@ -2986,6 +2995,19 @@ pub enum AttachRequest {
         /// the id. Additive and optional on the wire; required by the daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
+    },
+    /// Issue #2862: the person closed the after-restart notice of daemon
+    /// process `instance` ([`daemon_instance_id`]), so
+    /// [`crate::interrupted_work::AutoRestoreStatus::dismissed`] says so to
+    /// every client for as long as that process runs. Refused for an agent
+    /// caller, whose person has not read it, and when `instance` is not this
+    /// process. Answered `ok`, also when it was closed already.
+    ///
+    /// **Withheld unless the daemon advertises
+    /// [`CAP_DISMISS_RESTART_NOTICE`]** on the connection that carries it, so
+    /// no [`PROTOCOL_VERSION`] bump.
+    DismissRestartNotice {
+        instance: String,
     },
     CloseAgents {
         selector: CloseSelector,
@@ -9737,6 +9759,17 @@ async fn handle_connection(
                     Ok(_) => AttachResponse::ok(),
                     Err(sentence) => AttachResponse::err(sentence.to_string()),
                 }
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::DismissRestartNotice { instance } => {
+            // Issue #2862. An agent caller never gets here
+            // (`crate::control_plane::agent_access`).
+            let resp = if try_daemon_instance_id().ok() == Some(instance.as_str()) {
+                registry.auto_restore().dismiss_notice();
+                AttachResponse::ok()
+            } else {
+                AttachResponse::err("the deck restarted since this notice was shown")
             };
             write_resp(&mut stream, &resp).await?
         }

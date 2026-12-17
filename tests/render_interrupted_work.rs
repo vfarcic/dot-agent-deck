@@ -189,7 +189,7 @@ fn journal_restore_111_a_long_automatic_notice_scrolls_to_its_last_outcome() {
     );
 }
 
-/// Scenario: the attached daemon brought "alpha-coder" back on its own and the restart notice is open; before the person dismisses it, a replacement daemon brings "bravo-coder" back. The notice shows both daemons' outcomes, keeps both when the replacement's list no longer reports its restore, and once closed with Esc and dismissed with `c` it is not raised again by the same daemon's list.
+/// Scenario: the attached daemon brought "alpha-coder" back on its own and the restart notice is open; before the person dismisses it, a replacement daemon brings "bravo-coder" back. The notice shows both daemons' outcomes, keeps both when the replacement's list no longer reports its restore, and once closed with Esc and dismissed with `c` it is not raised again by the same daemon's list. A third daemon's restore then raises a notice of its own in the same TUI.
 #[spec("journal/restore/111")]
 #[test]
 fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
@@ -211,6 +211,8 @@ fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
         key(KeyCode::Esc),
         ch('c'),
         InterruptedSeamStep::Listed(with_auto(replacement, "bravo-coder")),
+        InterruptedSeamStep::Attach("seam-daemon-3".to_string()),
+        InterruptedSeamStep::Listed(with_auto("seam-daemon-3", "charlie-coder")),
     ];
     let frames: Vec<String> =
         render_interrupted_work_to_buffers(&first, &[], UiMode::RestartNotice, &steps, 110, 32)
@@ -241,6 +243,58 @@ fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
         assert!(
             !frame.contains("alpha-coder") && !frame.contains("bravo-coder"),
             "a dismissed notice stays dismissed:\n{frame}"
+        );
+    }
+    let last = frames.last().unwrap();
+    assert!(
+        last.contains("charlie-coder"),
+        "a later restart still raises its own notice (issue #2862):\n{last}"
+    );
+}
+
+/// Scenario: The restart notice names two agents the deck did not bring back, and the person opens and closes the Interrupted work list three times. One agent is then dealt with by hand, so the next list names only the other, and the notice does too; once the list names neither, or says the person closed the notice in another client, the notice goes by itself. A list that says nothing of the restart takes nothing down.
+#[spec("journal/restore/291")]
+#[test]
+fn journal_restore_291_the_notice_goes_once_the_daemon_has_nothing_left_to_say() {
+    let listed = |names: &[&str], dismissed: bool| -> InterruptedList {
+        let mut wire = serde_json::to_value(three()).unwrap();
+        wire["auto_restore"] = serde_json::json!({
+            "process":INTERRUPTED_SEAM_FIRST_DAEMON, "phase":"settled", "claimed":[],
+            "dismissed":dismissed,
+            "outcomes":names.iter().map(|name| serde_json::json!({
+                "attempt":format!("r/{name}"), "name":name,
+                "outcome":"not_restored", "reason":"computer-restarted"
+            })).collect::<Vec<_>>()
+        });
+        serde_json::from_value(wire).unwrap()
+    };
+    let both = ["alpha-coder", "bravo-coder"];
+    for (last, why) in [
+        (listed(&[], false), "every agent was dealt with"),
+        (listed(&both, true), "it was closed in another client"),
+    ] {
+        // Opening the list asks the daemon for it again.
+        let mut steps = Vec::new();
+        for list in [three(), listed(&["bravo-coder"], false), last] {
+            steps.extend([
+                ch('I'),
+                InterruptedSeamStep::Listed(list),
+                key(KeyCode::Esc),
+            ]);
+        }
+        let shown = frames(&listed(&both, false), &steps);
+        for frame in [&shown[0], &shown[3]] {
+            assert!(frame.contains("alpha-coder, bravo-coder"), "{frame}");
+        }
+        let one = &shown[6];
+        assert!(
+            !one.contains("alpha-coder") && one.contains("Not brought back: bravo-coder"),
+            "{one}"
+        );
+        let none = &shown[9];
+        assert!(
+            !none.contains("bravo-coder") && !none.contains("The deck restarted"),
+            "{why}:\n{none}"
         );
     }
 }

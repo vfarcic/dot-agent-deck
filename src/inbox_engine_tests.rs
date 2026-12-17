@@ -4737,6 +4737,28 @@ fn hold_caps(hub: &InboxHub) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc:
     (entered, go)
 }
 
+/// Wait until `p`/`a`'s newest once-waiter, `peer`, has run the dispatch it
+/// makes after its `registered` line. A post sent before that can have its
+/// batch released by the waiter's own task, which then sits in the held caps
+/// write and cannot write what the test waits for. The line asked for here is
+/// written from the waiter's loop, which starts after that dispatch.
+async fn dispatched_its_own(hub: &InboxHub, peer: &mut Peer) {
+    let tx = hub.lock().waiters[&("p".to_string(), "a".to_string())]
+        .last()
+        .expect("the waiter is registered")
+        .tx
+        .clone();
+    tx.try_send(WaiterSignal::Line(Box::new(InboxWaitReply::keepalive())))
+        .expect("the waiter takes a line");
+    let line = tokio::time::timeout(Duration::from_secs(5), peer.lines.next_line())
+        .await
+        .expect("the waiter reaches its loop in time")
+        .unwrap()
+        .expect("the stream is still open");
+    let reply: InboxWaitReply = serde_json::from_str(&line).unwrap();
+    assert!(reply.keepalive, "{line}");
+}
+
 /// The id of `p`'s message about `body`, once it is listed.
 fn listed_id(hub: &InboxHub, body: &str) -> String {
     let subject = format!("about {body}");
@@ -4757,6 +4779,7 @@ async fn boundary_058_a_batch_superseded_before_its_release_is_not_handed() {
     let (hub, _state) = hub_with_spool(Duration::from_secs(30), Duration::from_secs(60));
     let mut older = open_once(&hub, Some(HOOK_INTEGRATION));
     assert!(older.next().await.registered.is_some());
+    dispatched_its_own(&hub, &mut older).await;
     let (entered, go) = hold_caps(&hub);
     let posting = {
         let hub = Arc::clone(&hub);
@@ -4941,6 +4964,7 @@ async fn boundary_060_a_late_caps_write_leaves_no_file_behind() {
     let (hub, _state) = hub_with_spool(Duration::from_secs(30), Duration::from_secs(5));
     let mut older = open_once(&hub, Some(HOOK_INTEGRATION));
     assert!(older.next().await.registered.is_some());
+    dispatched_its_own(&hub, &mut older).await;
     let (entered, go) = hold_caps(&hub);
     let posting = {
         let hub = Arc::clone(&hub);
@@ -4988,10 +5012,12 @@ async fn boundary_060_a_late_caps_write_leaves_no_file_behind() {
         attempt_state(&hub, "p", "a", &id, 1, 1),
         (Stage::NotHanded, true)
     );
-    assert!(
-        matches!(caps_file(&hub, &id, 1, 1), CapsLookup::Missing),
-        "the late caps file was removed with the attempt"
-    );
+    // The removal is queued and made by whichever thread takes it, so it can
+    // still be under way here, and below when the post has returned.
+    until("the late caps file to be removed with the attempt", || {
+        matches!(caps_file(&hub, &id, 1, 1), CapsLookup::Missing)
+    })
+    .await;
     assert_eq!(evidence_reserved(&hub, "p", "a"), 0);
 
     let posting = {
@@ -5015,10 +5041,11 @@ async fn boundary_060_a_late_caps_write_leaves_no_file_behind() {
     go.send(()).unwrap();
     posting.join().unwrap();
     *hub.hold_caps.lock().unwrap() = None;
-    assert!(
-        matches!(caps_file(&hub, &second, 1, 1), CapsLookup::Missing),
-        "a caps file written for an exited generation is removed"
-    );
+    until(
+        "a caps file written for an exited generation to be removed",
+        || matches!(caps_file(&hub, &second, 1, 1), CapsLookup::Missing),
+    )
+    .await;
     newer.close().await;
     older.close().await;
 }
@@ -5181,6 +5208,7 @@ async fn boundary_062_a_caps_write_that_never_returns_is_overtaken_by_its_stagin
     let (hub, _state, ticker) = hub_staged_by_its_clock(ack_wait);
     let mut waiter = open_once(&hub, Some(HOOK_INTEGRATION));
     assert!(waiter.next().await.registered.is_some());
+    dispatched_its_own(&hub, &mut waiter).await;
     let (entered, go) = hold_caps(&hub);
     let id = hub
         .post_direct(Recipient::bound("p", "a"), content("hung write"))
@@ -5234,6 +5262,7 @@ async fn boundary_062_a_caps_write_that_never_returns_is_overtaken_by_its_stagin
     let (hub, _state, ticker) = hub_staged_by_its_clock(ack_wait);
     let mut waiter = open_once(&hub, Some(HOOK_INTEGRATION));
     assert!(waiter.next().await.registered.is_some());
+    dispatched_its_own(&hub, &mut waiter).await;
     let (entered, go) = hold_caps(&hub);
     let id = hub
         .post_direct(Recipient::bound("p", "a"), content("cancelled while hung"))
