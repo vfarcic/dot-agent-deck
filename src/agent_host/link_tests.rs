@@ -21,6 +21,7 @@ struct Served {
     _dir: tempfile::TempDir,
     socket: std::path::PathBuf,
     hook_socket: std::path::PathBuf,
+    state: std::path::PathBuf,
 }
 
 async fn serve_host() -> Served {
@@ -62,6 +63,7 @@ async fn serve_host_with(
         _dir: dir,
         socket,
         hook_socket,
+        state,
     }
 }
 
@@ -69,6 +71,20 @@ async fn attach(
     socket: &std::path::Path,
     key: &str,
     out_acked: u64,
+) -> (
+    crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
+    Frame,
+) {
+    attach_as(socket, key, out_acked, false).await
+}
+
+/// [`attach`], as a daemon process that `adopt`s the host when set
+/// (PRD #2662 M9a).
+async fn attach_as(
+    socket: &std::path::Path,
+    key: &str,
+    out_acked: u64,
+    adopt: bool,
 ) -> (
     crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
     Frame,
@@ -85,7 +101,7 @@ async fn attach(
             daemon_version: "test".into(),
             session_key: key.into(),
             out_acked,
-            adopt: false,
+            adopt,
         }),
     )
     .await
@@ -1103,4 +1119,332 @@ async fn net_002_a_list_from_before_a_restart_never_replaces_the_restarts() {
     }
     assert_eq!(host.net.allow_list(), launch.allow_list());
     crate::platform::proc::force_kill_child_and_wait(&mut second.child, &second.process_group);
+}
+
+type RawLink =
+    crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>;
+
+/// PRD #2662 M9a: read `link` as a daemon that never acknowledges anything,
+/// until `until` holds for a frame; what it read, that frame last.
+async fn read_raw_until(link: &mut RawLink, until: impl Fn(&Frame) -> bool) -> Vec<Frame> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut read = Vec::new();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, session::recv(link))
+            .await
+            .unwrap_or_else(|_| panic!("timed out; read so far: {read:?}"))
+            .expect("the link is up");
+        let done = until(&frame);
+        read.push(frame);
+        if done {
+            return read;
+        }
+    }
+}
+
+/// The output in `frames`, as text.
+fn output_of(frames: &[Frame]) -> String {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Seq(_, Sequenced::Out { bytes, .. }) => Some(String::from_utf8_lossy(bytes)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// PRD #2662 M9a: a daemon process adopting `served`'s host with `key`: its
+/// end of the link, continued from the host's greeting as the daemon's
+/// adopting session continues it, the queue of what it delivers, and the
+/// greeting.
+async fn adopt(
+    served: &Served,
+    key: &str,
+) -> (
+    Arc<LinkEnd>,
+    mpsc::Receiver<Inbound>,
+    crate::agent_link::frame::Hello,
+    tokio::task::JoinHandle<session::PumpEnd>,
+) {
+    let (ws, hello) = attach_as(&served.socket, key, 0, true).await;
+    let Frame::Hello(hello) = hello else {
+        panic!("hello: {hello:?}")
+    };
+    let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+    end.adopt_peer(hello.in_applied, hello.input.unwrap_or_default());
+    let (tx, rx) = session::deliver_queue();
+    let pump_end = Arc::clone(&end);
+    let in_applied = hello.in_applied;
+    let pump = tokio::spawn(async move {
+        session::pump(
+            ws,
+            &pump_end,
+            in_applied,
+            &tx,
+            PumpOptions { ping_every: None },
+        )
+        .await
+    });
+    (end, rx, hello, pump)
+}
+
+/// Scenario: An agent runs a deck command over the host's attach socket. The old daemon receives the whole command and carries it out, but neither answers it nor acknowledges any of its frames, and then goes. A new daemon process adopts the host: the command's caller ends without an answer, and the new daemon is never handed the command, so it took effect once, by the old daemon.
+#[spec::spec("substrate/restart/008")]
+#[tokio::test]
+async fn restart_008_a_command_the_old_daemon_ran_is_not_run_again_and_its_caller_ends() {
+    let served = serve_host().await;
+    let key = "f".repeat(64);
+    let (mut old, hello) = attach(&served.socket, &key, 0).await;
+    assert!(matches!(hello, Frame::Hello(_)), "{hello:?}");
+    let attach_socket = served.hook_socket.with_file_name(super::ATTACH_SOCKET_NAME);
+    let attach_relay = served.hook_socket.with_file_name("relay-attach.sock");
+    let command = format!(
+        "{}echo ready; exec cat",
+        super::test_support::relays(&[(&attach_relay, &attach_socket)])
+    );
+    session::send(&mut old, &Frame::Seq(1, start(1, &command)))
+        .await
+        .unwrap();
+    let mut read = Vec::new();
+    // Until the agent is ready.
+    loop {
+        read.extend(read_raw_until(&mut old, |f| matches!(f, Frame::Seq(_, Sequenced::Out { .. }))).await);
+        if output_of(&read).contains("ready") {
+            break;
+        }
+    }
+    let caller = tokio::spawn(async move {
+        let mut stream = super::test_support::connect(&attach_relay).await;
+        stream.write_all(b"make-it-so\n").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply).await;
+        reply
+    });
+    // The old daemon reads the command whole and carries it out once.
+    let mut effects = 0;
+    let frames = read_raw_until(&mut old, |f| {
+        matches!(f, Frame::Seq(_, Sequenced::ConnEof { .. }))
+    })
+    .await;
+    let conn = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Seq(_, Sequenced::ConnOpen { conn, .. }) => Some(*conn),
+            _ => None,
+        })
+        .expect("the command's connection was opened");
+    let request: Vec<u8> = frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Seq(_, Sequenced::ConnData { conn: c, bytes }) if *c == conn => {
+                Some(bytes.clone())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if request == b"make-it-so\n" {
+        effects += 1;
+    }
+    assert_eq!(effects, 1, "the old daemon carried the command out");
+    // It goes without answering or acknowledging anything.
+    drop(old);
+
+    let (end, mut rx, _hello, pump) = adopt(&served, &key).await;
+    let reply = tokio::time::timeout(Duration::from_secs(20), caller)
+        .await
+        .expect("the command's caller ends")
+        .unwrap();
+    assert!(reply.is_empty(), "nobody answered it: {reply:?}");
+    // Whatever the host replays comes before what follows this keystroke.
+    end.push(Sequenced::In(b"after\n".to_vec())).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut seen = String::new();
+    while !seen.contains("after") {
+        let next = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out; output so far: {seen:?}"))
+            .expect("pump alive");
+        match next {
+            Inbound::Seq(Sequenced::Out { bytes, .. }) => {
+                seen.push_str(&String::from_utf8_lossy(&bytes))
+            }
+            Inbound::Seq(body) if body.is_conn() => {
+                // Handed again, the command would take effect a second time.
+                panic!("the new daemon was handed the old daemon's command: {body:?}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(effects, 1, "the command took effect once, by the old daemon");
+    pump.abort();
+}
+
+/// Scenario: The host admits keystrokes from the old daemon and holds them before writing them to the agent's terminal; the old daemon goes. A new daemon process adopts the host, whose greeting counts the held bytes as admitted and not done, and types more. Once the hold is lifted, the agent receives the held line and then the new one, each once, and the new daemon's count of keystrokes the host is done with goes on from the host's.
+#[spec::spec("substrate/restart/009")]
+#[tokio::test]
+async fn restart_009_keystrokes_held_before_the_terminal_arrive_once_after_adoption() {
+    let served = serve_host().await;
+    let key = "e".repeat(64);
+    let (mut old, _hello) = attach(&served.socket, &key, 0).await;
+    session::send(
+        &mut old,
+        &Frame::Seq(1, start(1, "stty -echo; echo ready; exec cat")),
+    )
+    .await
+    .unwrap();
+    let mut read = Vec::new();
+    while !output_of(&read).contains("ready") {
+        read.extend(read_raw_until(&mut old, |f| matches!(f, Frame::Seq(_, Sequenced::Out { .. }))).await);
+    }
+    let hold = served.state.join(super::E2E_HOLD_INPUT_WRITE_FILE);
+    std::fs::write(&hold, "hold").unwrap();
+    session::send(&mut old, &Frame::Seq(2, Sequenced::In(b"one\n".to_vec())))
+        .await
+        .unwrap();
+    // Admitted: the host acknowledges it, and writes nothing.
+    read_raw_until(&mut old, |f| matches!(f, Frame::Ack(n) if *n >= 2)).await;
+    drop(old);
+
+    let (end, mut rx, hello, pump) = adopt(&served, &key).await;
+    assert_eq!(hello.in_applied, 2);
+    assert_eq!(
+        hello.input,
+        Some(crate::agent_link::frame::HostInput {
+            admitted: 4,
+            done: 0,
+            discarded: 0,
+        }),
+        "the held bytes are admitted and not done"
+    );
+    end.push(Sequenced::In(b"two\n".to_vec())).unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    end.push(Sequenced::In(b"three\n".to_vec())).unwrap();
+    let (mut seen, mut events) = (String::new(), Vec::new());
+    output_until(&mut rx, &mut seen, &mut events, |s, _| s.contains("three")).await;
+    let after_ready = &seen[seen.find("ready").map_or(0, |at| at + 5)..];
+    for line in ["one", "two", "three"] {
+        assert_eq!(after_ready.matches(line).count(), 1, "{line}: {seen:?}");
+    }
+    assert!(
+        after_ready.find("one") < after_ready.find("two"),
+        "in order: {seen:?}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while end.peer_input_done() < 4 + 4 + 6 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "done: {}",
+            end.peer_input_done()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    pump.abort();
+}
+
+/// Scenario: The daemon goes, and while none is attached the agent's hooks report three statuses to the host; each hook returns at once. A new daemon process adopts the host and receives the three reports, in order.
+#[spec::spec("substrate/restart/010")]
+#[tokio::test]
+async fn restart_010_status_reported_while_the_deck_was_down_reaches_the_next_daemon() {
+    let served = serve_host().await;
+    let key = "d".repeat(64);
+    let (mut old, _hello) = attach(&served.socket, &key, 0).await;
+    let hook_relay = served.hook_socket.with_file_name("relay-hook.sock");
+    let command = format!(
+        "{}echo ready; exec cat",
+        super::test_support::relays(&[(&hook_relay, &served.hook_socket)])
+    );
+    session::send(&mut old, &Frame::Seq(1, start(1, &command)))
+        .await
+        .unwrap();
+    let mut read = Vec::new();
+    while !output_of(&read).contains("ready") {
+        read.extend(read_raw_until(&mut old, |f| matches!(f, Frame::Seq(_, Sequenced::Out { .. }))).await);
+    }
+    drop(old);
+    // Until the host has seen the daemon go.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for n in 0..3 {
+        let relay = hook_relay.clone();
+        tokio::time::timeout(Duration::from_secs(5), async move {
+            let mut stream = super::test_support::connect(&relay).await;
+            stream
+                .write_all(format!("{{\"probe\":\"status-{n}\"}}\n").as_bytes())
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+            let mut reply = Vec::new();
+            let _ = stream.read_to_end(&mut reply).await;
+        })
+        .await
+        .expect("a hook returns while no daemon is attached");
+    }
+    let (_end, mut rx, _hello, pump) = adopt(&served, &key).await;
+    let (mut seen, mut events) = (String::new(), Vec::new());
+    let reports = |events: &[Event]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(Event::hook_bytes)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .filter(|b| b.contains("status-"))
+            .collect()
+    };
+    output_until(&mut rx, &mut seen, &mut events, |_, e| reports(e).len() >= 3).await;
+    let reports = reports(&events);
+    for (n, report) in reports.iter().enumerate() {
+        assert!(report.contains(&format!("status-{n}")), "{reports:?}");
+    }
+    pump.abort();
+}
+
+/// Scenario: With no daemon attached, the agent reports more statuses than the host keeps. Every report is taken at once; the newest reports up to the host's limit are kept, in order, and one gap names the oldest ones that gave way, so the next daemon is told what it missed instead of waiting for it.
+#[spec::spec("substrate/restart/010")]
+#[test]
+fn restart_010_past_the_hosts_limit_the_oldest_reports_give_way_to_a_gap() {
+    use crate::agent_link::log::{HOST_LOG_HOOKS, OutLog};
+    let mut log = OutLog::new(Bound::HOST);
+    let over = 10;
+    let mut seqs = Vec::new();
+    for n in 0..HOST_LOG_HOOKS + over {
+        let report = format!("{{\"probe\":\"status-{n}\"}}\n");
+        let seq = log
+            .push(Sequenced::Event(Event::hook_of(
+                n as u32,
+                report.as_bytes(),
+                Some(1),
+            )))
+            .expect("a report is always taken");
+        seqs.push(seq);
+    }
+    let kept: Vec<_> = log.after(0).map(|(_, body)| body.clone()).collect();
+    let reports: Vec<String> = kept
+        .iter()
+        .filter_map(|body| match body {
+            Sequenced::Event(event) => event.hook_bytes(),
+            _ => None,
+        })
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect();
+    assert_eq!(reports.len(), HOST_LOG_HOOKS);
+    assert!(reports[0].contains(&format!("status-{over}\"")), "{}", reports[0]);
+    assert!(
+        reports[HOST_LOG_HOOKS - 1].contains(&format!("status-{}\"", HOST_LOG_HOOKS + over - 1)),
+        "the newest is kept"
+    );
+    let gaps: Vec<(u64, u64)> = kept
+        .iter()
+        .filter_map(|body| match body {
+            Sequenced::Event(Event::Gap { lost_from, lost_to }) => Some((*lost_from, *lost_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let (from, to) = gaps[0];
+    assert!(
+        from <= seqs[0] && to >= seqs[over - 1],
+        "the gap {from}..={to} names the reports that gave way, {}..={}",
+        seqs[0],
+        seqs[over - 1]
+    );
 }

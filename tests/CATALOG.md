@@ -22488,6 +22488,34 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the daemon's exit on either (`substrate/restart/001` and `/002`).
 - **Platform coverage:** every platform the unit tier runs on.
 
+##### substrate/restart/008 — A command the old daemon ran, unanswered and unacknowledged, is not run again, and its caller ends.
+- **Layer:** L0 unit over a real link (`src/agent_host/link_tests.rs`).
+- **Agent:** `cat` behind an attach relay, in an in-process agent host.
+- **Asserts:** the old daemon reads the agent's deck command whole and goes without answering or acknowledging any frame; a daemon process adopting the host is never handed the command, which so took effect once, and the command's caller ends with nothing written back.
+- **Does not assert:** a real deck command's effect on the deck's state (`substrate/restart/003` runs one end to end).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/009 — Keystrokes held before the terminal arrive once after adoption.
+- **Layer:** L0 unit over a real link (`src/agent_host/link_tests.rs`).
+- **Agent:** `cat` in an in-process agent host.
+- **Asserts:** the host admits keystrokes and holds them before writing them to the terminal (`E2E_HOLD_INPUT_WRITE_FILE`); the adopting daemon's greeting counts them admitted and not done; after the hold, the held line and the new daemon's lines each reach the agent once, in order, and the done count goes on from the host's.
+- **Does not assert:** keystrokes the old daemon queued that the host never admitted (they are lost, which the pane's notice says).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/010 — Status reported while the deck was down reaches the next daemon, up to the host's limit, then a gap.
+- **Layer:** L0 unit (`src/agent_host/link_tests.rs`): over a real link, and on the host's log.
+- **Agent:** `cat` behind a hook relay, in an in-process agent host.
+- **Asserts:** hooks reporting status while no daemon is attached return at once and reach the adopting daemon in order; past the host's limit every report is still taken, the newest up to the limit are kept in order, and one gap names the oldest that gave way.
+- **Does not assert:** how a client shows the gap.
+- **Platform coverage:** Unix for the link half; every platform the unit tier runs on for the log half.
+
+##### substrate/restart/011 — A daemon killed while Substrate makes the actor leaves no stray actor.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none: a transport whose actor request never gets its answer.
+- **Asserts:** the start is in the actor map, naming its actor, before Substrate is asked for it; the next daemon process, reading the saved state as it was at that moment, hands that actor to the remover, adopts nothing, and forgets the entry on disk.
+- **Does not assert:** Substrate's Control API deleting the actor (`substrate/kind/030` reaches a real one); the remover here is the test's.
+- **Platform coverage:** Unix.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

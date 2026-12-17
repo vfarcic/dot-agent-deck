@@ -91,6 +91,12 @@ pub const E2E_NET_BLOCKED_FILE: &str = "e2e-net-blocked";
 /// none of them done, so the daemon is told of none.
 pub const E2E_HOLD_INPUT_DONE_FILE: &str = "e2e-hold-input-done";
 
+/// PRD #2662 M9a: in an `e2e` or test build, while this file is in the
+/// host's state directory, keystrokes the host admitted are not written to
+/// the agent's terminal yet: held before the write, where
+/// [`E2E_HOLD_INPUT_DONE_FILE`] holds them after it.
+pub const E2E_HOLD_INPUT_WRITE_FILE: &str = "e2e-hold-input-write";
+
 /// How long the daemon has to send its `ATTACH` after the upgrade.
 const ATTACH_WAIT: Duration = Duration::from_secs(10);
 
@@ -917,6 +923,20 @@ fn e2e_mode_delay(host: &Host) -> Duration {
 /// long messages are kept in its project's.
 pub(crate) fn copies_dir(home: &std::path::Path) -> std::path::PathBuf {
     home.join(".dot-agent-deck")
+}
+
+/// In an `e2e` or test build: whether [`E2E_HOLD_INPUT_WRITE_FILE`] holds
+/// keystrokes before they are written.
+pub(crate) fn input_write_held(state: &std::path::Path) -> bool {
+    #[cfg(any(test, feature = "e2e"))]
+    {
+        state.join(E2E_HOLD_INPUT_WRITE_FILE).exists()
+    }
+    #[cfg(not(any(test, feature = "e2e")))]
+    {
+        let _ = state;
+        false
+    }
 }
 
 /// In an `e2e` build: whether [`E2E_HOLD_INPUT_DONE_FILE`] holds back the

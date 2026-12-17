@@ -3626,3 +3626,114 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
     assert!(!session.core.checking_out());
     session.end();
 }
+
+/// PRD #2662 M9a: a transport whose `prepare` (for Substrate, the request
+/// that makes the actor) copies the deck's saved state as it is on disk at
+/// that moment, which is what a daemon killed then leaves, says so, and then
+/// never gets its answer.
+#[derive(Debug)]
+struct AskedForAnActor {
+    state: std::path::PathBuf,
+    killed: std::path::PathBuf,
+    asked: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl crate::agent_link::transport::LinkTransport for AskedForAnActor {
+    fn prepare(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            for name in [
+                crate::substrate::cluster_state::FORMAT_FILE,
+                crate::substrate::cluster_state::MAP_FILE,
+            ] {
+                let _ = std::fs::copy(self.state.join(name), self.killed.join(name));
+            }
+            if let Some(asked) = self.asked.lock().unwrap().take() {
+                let _ = asked.send(());
+            }
+            std::future::pending::<Result<(), String>>().await
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(async { Err(std::io::Error::other("never made")) })
+    }
+
+    fn describe(&self) -> String {
+        "asked-for-an-actor".into()
+    }
+}
+
+/// Scenario: A cluster deck starts an agent, and the daemon is killed while Substrate is still making its actor: the deck's saved state is copied at that moment. The next daemon process, reading that copy, deletes the actor the start asked for and forgets it, and adopts nothing, so no actor is left behind.
+#[spec("substrate/restart/011")]
+#[test]
+fn restart_011_a_daemon_killed_while_substrate_makes_the_actor_leaves_no_stray_actor() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, SavedHost};
+
+    let dir = crate::test_temp::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let killed = dir.path().join("killed");
+    std::fs::create_dir_all(&killed).unwrap();
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let actor = "deck-1-p-killed-0123456789".to_string();
+    let launch = RemoteLaunch::new(
+        Arc::new(AskedForAnActor {
+            state: state.clone(),
+            killed: killed.clone(),
+            asked: std::sync::Mutex::new(Some(asked_tx)),
+        }),
+        false,
+        None,
+        Box::new(|| {}),
+    )
+    .with_session_key("ab".repeat(32))
+    .with_saved_host(SavedHost::Actor {
+        name: actor.clone(),
+    });
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.set_cluster_state(ClusterState::open(&state).unwrap());
+    registry.run_next_agent_on(launch);
+    registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "killed".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the start is under way");
+    asked
+        .recv_timeout(Duration::from_secs(20))
+        .expect("Substrate was asked for the actor");
+
+    // The next daemon process, on what the killed one left.
+    let next = ClusterState::open(&killed).unwrap();
+    let saved = next.agents();
+    assert_eq!(saved.len(), 1, "the start was written before Substrate was asked");
+    assert!(!saved[0].started);
+    assert_eq!(saved[0].host, SavedHost::Actor { name: actor.clone() });
+    let mut removed = Vec::new();
+    let mut adopted = 0;
+    crate::agent_pty::adopt_or_remove(
+        &next,
+        |saved| {
+            removed.push(saved.host.clone());
+            Ok(())
+        },
+        |_| {
+            adopted += 1;
+            Ok(String::new())
+        },
+    );
+    assert_eq!(removed, vec![SavedHost::Actor { name: actor }]);
+    assert_eq!(adopted, 0);
+    drop(next);
+    assert!(
+        ClusterState::open(&killed).unwrap().agents().is_empty(),
+        "the removed start is forgotten on disk"
+    );
+    registry.shutdown_all();
+}
