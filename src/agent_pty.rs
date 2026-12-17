@@ -2309,17 +2309,14 @@ fn keep_in_map(
         }
     }));
     let (state, key) = (Arc::clone(state), key.to_string());
-    launch.on_status(Arc::new(move |event| {
-        let Some(status) = crate::substrate::cluster_state::SavedStatus::of(event) else {
-            return;
-        };
+    launch.on_status(Arc::new(move |status| {
         let saved = state.update(&key, |kept| {
             if kept
                 .status
                 .as_ref()
-                .is_none_or(|was| !was.same_standing(&status))
+                .is_none_or(|was| !was.same_standing(status))
             {
-                kept.status = Some(status);
+                kept.status = Some(status.clone());
             }
         });
         if let Err(e) = saved {
@@ -21225,6 +21222,23 @@ impl AgentPtyRegistry {
         }
         #[cfg(not(unix))]
         let _ = (pane_id, agent_id);
+    }
+
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the card of the
+    /// agent in `pane_id` now stands as `status` says; the actor map keeps
+    /// it for an agent on a cluster deck's host. Nothing for any other pane.
+    #[cfg(unix)]
+    pub fn save_card_status(
+        &self,
+        pane_id: &str,
+        status: &crate::substrate::cluster_state::SavedStatus,
+    ) {
+        if let Some(launch) = self
+            .pane_current_agent_id(pane_id)
+            .and_then(|id| self.remote_launch_of(&id))
+        {
+            launch.save_status(status);
+        }
     }
 
     /// PRD #2662 M4: the agent host agent `id` runs on, if it runs on one.

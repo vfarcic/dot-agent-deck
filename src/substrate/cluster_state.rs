@@ -157,31 +157,37 @@ pub struct SavedStatus {
 }
 
 impl SavedStatus {
-    /// What the map keeps of `event`: working of any kind is kept as
-    /// `Thinking`, so the map is written when the agent's standing changes,
-    /// not at each tool it runs. `None` for an event that says nothing of
-    /// how the agent stands, or that the deck cannot show again without its
-    /// detail.
-    pub fn of(event: &crate::event::AgentEvent) -> Option<Self> {
+    /// What the map keeps of a card of `agent_type` in hook session
+    /// `session_id` that shows `status` (re-review of M9a part 2, finding
+    /// 1): the card's own standing, as the deck folded the agent's reports,
+    /// kept as the one event that shows it again. Working of any kind is
+    /// kept as `Thinking`, so the map is written when the standing changes,
+    /// not at each tool the agent runs. `None` for a status the deck cannot
+    /// show again from one event (blocked, with its reason), and for a
+    /// session id that is not plain ([`plain_session_id`]).
+    pub fn of_card(
+        session_id: &str,
+        agent_type: &crate::event::AgentType,
+        status: &crate::state::SessionStatus,
+        timestamp: chrono::DateTime<chrono::Utc>,
+    ) -> Option<Self> {
         use crate::event::EventType as E;
-        let event_type = match &event.event_type {
-            E::ToolStart
-            | E::ToolEnd
-            | E::Thinking
-            | E::Compacting
-            | E::SubagentStart
-            | E::SubagentStop => E::Thinking,
-            kept @ (E::WaitingForInput | E::PermissionRequest | E::Idle | E::Error) => kept.clone(),
+        use crate::state::SessionStatus as S;
+        let event_type = match status {
+            S::Thinking | S::Working | S::Compacting => E::Thinking,
+            S::WaitingForInput => E::WaitingForInput,
+            S::Idle | S::Waiting => E::Idle,
+            S::Error => E::Error,
             _ => return None,
         };
-        if !plain_session_id(&event.session_id) {
+        if !plain_session_id(session_id) {
             return None;
         }
         Some(Self {
-            session_id: event.session_id.clone(),
-            agent_type: event.agent_type.clone(),
+            session_id: session_id.to_string(),
+            agent_type: agent_type.clone(),
             event_type,
-            timestamp: event.timestamp,
+            timestamp,
         })
     }
 
@@ -1006,30 +1012,24 @@ mod tests {
         assert!(next.agents().is_empty());
     }
 
-    /// Scenario: An agent's hook report says how it stands with a session id. A UUID or a prefixed id is kept with the status the map saves; one that holds a token-shaped value, a control character or a space, or is far too long, makes the deck save no status at all, so a credential in that field never reaches the volume.
+    /// Scenario: The deck saves how an agent's card stands with the agent's session id. A UUID or a prefixed id is kept with the status; one that holds a token-shaped value, a control character or a space, or is far too long, makes the deck save no status at all, so a credential in that field never reaches the volume.
     #[spec("substrate/restart/032")]
     #[test]
     fn restart_032_a_status_is_saved_only_with_a_plain_session_id() {
-        let event = |session_id: &str| {
-            serde_json::from_value::<crate::event::AgentEvent>(serde_json::json!({
-                "session_id": session_id,
-                "agent_type": "claude_code",
-                "event_type": "idle",
-                "timestamp": "2026-12-17T00:00:00Z",
-            }))
-            .unwrap()
+        let of = |session_id: &str| {
+            SavedStatus::of_card(
+                session_id,
+                &crate::event::AgentType::ClaudeCode,
+                &crate::state::SessionStatus::Idle,
+                chrono::Utc::now(),
+            )
         };
         for kept in [
             "0b0f3c1e-7d3a-4a5b-9c1d-2e3f4a5b6c7d",
             "ses_4Fh2kQ9",
             "a.b:c",
         ] {
-            assert_eq!(
-                SavedStatus::of(&event(kept))
-                    .map(|s| s.session_id)
-                    .as_deref(),
-                Some(kept)
-            );
+            assert_eq!(of(kept).map(|s| s.session_id).as_deref(), Some(kept));
         }
         let token = format!("ghp_{}", "x".repeat(40));
         for refused in [
@@ -1040,7 +1040,7 @@ mod tests {
             String::new(),
             "x".repeat(129),
         ] {
-            assert!(SavedStatus::of(&event(&refused)).is_none(), "{refused:?}");
+            assert!(of(&refused).is_none(), "{refused:?}");
         }
     }
 }

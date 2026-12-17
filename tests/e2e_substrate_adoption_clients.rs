@@ -14,7 +14,7 @@ use dot_agent_deck::daemon_client::{DaemonClient, Incarnation};
 use repository::*;
 use serde_json::json;
 use spec::spec;
-use substrate_tui::tui_with_agent;
+use substrate_tui::{tui_with_agent, tui_with_agent_as};
 
 const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
 
@@ -281,6 +281,101 @@ fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
     deck.wait_for_string("may not have reached it");
     let grid = deck.snapshot_grid();
     assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// An OpenCode stand-in that reports, through `hook --agent opencode` in its
+/// sandbox, the events of `then` after a session and a prompt, prints
+/// `ready` and waits.
+fn opencode_reporting(then: &[&str], ready: &str) -> String {
+    let mut script = String::from(
+        "#!/bin/sh\nstty -echo\nh() { printf '%s' \"$1\" | \"$DOT_AGENT_DECK_EXE\" hook --agent opencode; }\n",
+    );
+    for event in [
+        r#"{"session_id":"ses_e2e2662","event":"session.created"}"#,
+        r#"{"session_id":"ses_e2e2662","event":"session.prompt","prompt":"go"}"#,
+    ]
+    .iter()
+    .chain(then)
+    {
+        script.push_str(&format!("h '{event}'\n"));
+    }
+    script.push_str(&format!("echo {ready}\nexec cat >/dev/null\n"));
+    script
+}
+
+/// The new daemon's status for the deck's one agent, once it reads `want`.
+fn status_becomes(deck: &common::TuiDeck, want: dot_agent_deck::state::SessionStatus) {
+    let status = || {
+        common::agent_records_on(deck.attach_socket_path())
+            .first()
+            .and_then(|record| record.live.as_ref().map(|live| live.status.clone()))
+    };
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || status()
+            == Some(want.clone())),
+        "the deck shows {want:?}: {:?}",
+        status()
+    );
+}
+
+/// Scenario: On a deck whose agents run in Substrate, an OpenCode agent's run fails: it reports an error and then the idle that ends the run, and its card reads Error, as the deck keeps it for OpenCode. Replace the deck's daemon while the TUI stays open. After the restart notice the card still reads Error, the status it showed, not the Idle the agent reported last.
+#[spec("substrate/restart/033")]
+#[test]
+fn restart_033_a_failed_opencode_run_still_reads_error_after_the_deck_is_replaced() {
+    let (_fixture, deck) = tui_with_agent_as(
+        &[],
+        &opencode_reporting(
+            &[
+                r#"{"session_id":"ses_e2e2662","event":"session.error"}"#,
+                r#"{"session_id":"ses_e2e2662","event":"session.idle"}"#,
+            ],
+            "OPENCODE-FAILED",
+        ),
+        "",
+        "opencode",
+    );
+    deck.wait_for_string("OPENCODE-FAILED");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Error);
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Error);
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: On a deck whose agents run in Substrate, an OpenCode agent ends its turn, so its card reads Idle, and then a subagent's tool call arrives, which the card does not follow. Replace the deck's daemon while the TUI stays open. After the restart notice the card still reads Idle, not Thinking: the deck kept what the card showed, not the subagent's report.
+#[spec("substrate/restart/034")]
+#[test]
+fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after_a_restart() {
+    let (_fixture, deck) = tui_with_agent_as(
+        &[],
+        &opencode_reporting(
+            &[
+                r#"{"session_id":"ses_e2e2662","event":"session.idle"}"#,
+                r#"{"session_id":"ses_e2e2662","event":"tool.execute.before","subagent_id":"child-1","tool_name":"bash","tool_input":{"command":"ls"}}"#,
+            ],
+            "OPENCODE-IDLE",
+        ),
+        "",
+        "opencode",
+    );
+    deck.wait_for_string("OPENCODE-IDLE");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Idle);
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Idle);
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");

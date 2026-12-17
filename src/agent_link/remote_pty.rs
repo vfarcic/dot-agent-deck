@@ -279,9 +279,8 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9a: where the host is, as the deck's actor map keeps it
     /// ([`Self::with_saved_host`]).
     saved_host: Option<crate::substrate::cluster_state::SavedHost>,
-    /// PRD #2662 M9a: told each status the agent reports
-    /// ([`Self::on_status`]).
-    statuses: StatusSavers,
+    /// PRD #2662 M9a: told how the agent's card stands ([`Self::on_status`]).
+    statuses: Mutex<Option<StatusSaver>>,
     /// PRD #2662 M9a: the messages an agent this launch adopts had not
     /// confirmed ([`Self::with_unconfirmed`]).
     unconfirmed: Vec<String>,
@@ -388,7 +387,7 @@ impl RemoteLaunch {
             checkout: None,
             on_attached: Mutex::new(None),
             saved_host: None,
-            statuses: StatusSavers::default(),
+            statuses: Mutex::default(),
             unconfirmed: Vec::new(),
             start_failure: StartFailure::default(),
         }
@@ -423,10 +422,23 @@ impl RemoteLaunch {
         self
     }
 
-    /// PRD #2662 M9a: told each status the agent reports, as the deck's hook
-    /// socket is handed it, for the actor map.
+    /// PRD #2662 M9a: told how the agent's card stands, for the actor map
+    /// ([`Self::save_status`]).
     pub fn on_status(&self, saver: StatusSaver) {
         *self.statuses.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
+    }
+
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the agent's card
+    /// now stands as `status` says, after the deck applied a report of it.
+    pub fn save_status(&self, status: &crate::substrate::cluster_state::SavedStatus) {
+        let saver = self
+            .statuses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(saver) = saver {
+            saver(status);
+        }
     }
 
     /// The repository the host clones for the agent, for the actor map.
@@ -536,7 +548,6 @@ impl RemoteLaunch {
                 adopt_boot_id: Some(boot_id),
                 adopt_generation: Some(generation),
                 on_attached: None,
-                statuses: Arc::clone(&self.statuses),
                 adopt_unconfirmed: self.unconfirmed.clone(),
                 start_failure: Arc::clone(&self.start_failure),
             },
@@ -953,7 +964,6 @@ impl RemoteLaunch {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take(),
-                statuses: Arc::clone(&self.statuses),
                 adopt_unconfirmed: Vec::new(),
                 start_failure: Arc::clone(&self.start_failure),
             },
@@ -1165,8 +1175,6 @@ struct Core {
     /// PRD #2662 M9a: the generation an adopting session registered, which
     /// the host must be running ([`OpenExtras::adopt_generation`]).
     adopt_generation: Option<u32>,
-    /// PRD #2662 M9a: told each status relayed to the deck.
-    statuses: StatusSavers,
     /// PRD #2662 M9a: the messages an adopted agent had not confirmed, named
     /// in its pane after the restart notice.
     adopt_unconfirmed: Vec<String>,
@@ -1197,12 +1205,9 @@ const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old 
 /// PRD #2662 M9a: told the host's boot id at a session's first attach.
 type OnAttached = Box<dyn FnOnce(&str) + Send>;
 
-/// PRD #2662 M9a: told each status an agent reports (review of M9a part 2,
-/// finding 7).
-pub type StatusSaver = Arc<dyn Fn(&crate::event::AgentEvent) + Send + Sync>;
-
-/// The [`StatusSaver`] a launch and its session share.
-type StatusSavers = Arc<Mutex<Option<StatusSaver>>>;
+/// PRD #2662 M9a: told how the agent's card stands each time the deck applies
+/// a report of it (review of M9a part 2, findings 7 and re-review 1).
+pub type StatusSaver = Arc<dyn Fn(&crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
 
 /// PRD #2662 M9a: what a session opened to adopt a running host, or to tell
 /// the deck its first attach, starts with ([`LinkSession::open_with`]).
@@ -1214,7 +1219,6 @@ struct OpenExtras {
     /// capability the adoption registers.
     adopt_generation: Option<u32>,
     on_attached: Option<OnAttached>,
-    statuses: StatusSavers,
     /// The ids of the messages the agent had not confirmed when the daemon
     /// before this one went.
     adopt_unconfirmed: Vec<String>,
@@ -1561,7 +1565,6 @@ impl LinkSession {
             leaving: AtomicBool::new(false),
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
-            statuses: extras.statuses,
             start_failure: extras.start_failure,
             adopt_unconfirmed: extras.adopt_unconfirmed,
         });
@@ -2896,7 +2899,6 @@ impl Core {
             self.end.control(hook_end(conn));
             return;
         }
-        self.tell_statuses(&lines);
         // This pane's turn first, in order; then a daemon-wide slot, refused
         // when there is none.
         let Ok(own) = Arc::clone(&self.relays).acquire_owned().await else {
@@ -2917,24 +2919,6 @@ impl Core {
             lines,
             (own, shared),
         ));
-    }
-
-    /// PRD #2662 M9a: tell the [`StatusSaver`] each status in `lines`, the
-    /// relayable lines of one hook.
-    fn tell_statuses(&self, lines: &[u8]) {
-        let saver = self
-            .statuses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(saver) = saver else {
-            return;
-        };
-        for line in lines.split(|b| *b == b'\n') {
-            if let Ok(event) = serde_json::from_slice::<crate::event::AgentEvent>(line) {
-                saver(&event);
-            }
-        }
     }
 
     /// The generation's output queue, while it is open.

@@ -14,10 +14,22 @@ pub fn tui_with_agent(env: &[(&str, &str)], script: &str) -> (tempfile::TempDir,
 }
 
 /// [`tui_with_agent`], on the repository's `branch` (empty for its own).
+#[allow(dead_code)]
 pub fn tui_with_agent_on(
     env: &[(&str, &str)],
     script: &str,
     branch: &str,
+) -> (tempfile::TempDir, common::TuiDeck) {
+    tui_with_agent_as(env, script, branch, "pi")
+}
+
+/// [`tui_with_agent_on`], with the agent's command named `name`, which is
+/// how the deck tells its kind (`pi`, `opencode`).
+pub fn tui_with_agent_as(
+    env: &[(&str, &str)],
+    script: &str,
+    branch: &str,
+    name: &str,
 ) -> (tempfile::TempDir, common::TuiDeck) {
     let fixture = common::harness_tempdir().unwrap();
     let widgets = fixture.path().join("widgets");
@@ -33,7 +45,7 @@ pub fn tui_with_agent_on(
     git(&["commit", "-q", "--allow-empty", "-m", "first"]);
     let bin = fixture.path().join("bin");
     transport_shim(&bin, &widgets, URL);
-    let stand_in = fixture.path().join("pi");
+    let stand_in = fixture.path().join(name);
     executable(&stand_in, script);
     let mut builder = common::TuiDeck::builder()
         .with_pty_size(160, 45)

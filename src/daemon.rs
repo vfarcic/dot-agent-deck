@@ -2865,7 +2865,29 @@ where
             })
         })
         .and_then(|generation| state.orchestrator_rearm_due(&event, generation));
+    // PRD #2662 M9a (re-review of M9a part 2, finding 1): what the actor map
+    // keeps of the card is the card as this apply leaves it, so a report the
+    // card does not follow (a subagent's tool, the Idle that ends a failed
+    // OpenCode run) is not saved as if it did. Read under this lock, saved
+    // after it.
+    #[cfg(unix)]
+    let card_report = registry
+        .cluster_state()
+        .and(event.pane_id.clone())
+        .map(|pane| (pane, event.agent_type.clone(), event.timestamp));
     state.apply_hook_event_watching_waiting(event, registry, attested_agent);
+    #[cfg(unix)]
+    let card_status = card_report.and_then(|(pane, agent_type, timestamp)| {
+        let status = state.pane_status_of(&pane)?;
+        let session = state.pane_hook_session_id(&pane)?;
+        crate::substrate::cluster_state::SavedStatus::of_card(
+            &session,
+            &agent_type,
+            &status,
+            timestamp,
+        )
+        .map(|saved| (pane, saved))
+    });
     // The session is the attempt's once the apply made it the pane's current
     // hook session: a report the state refused, or one about a conversation
     // the pane has moved past, records nothing. The tracker writes it only
@@ -2941,6 +2963,10 @@ where
         );
     }
     drop(state);
+    #[cfg(unix)]
+    if let Some((pane, status)) = card_status {
+        registry.save_card_status(&pane, &status);
+    }
     if let Some((pane_id, agent_id, epoch)) = reported_block {
         notify_orchestrator_of_quota_block(registry, &pane_id, &agent_id, epoch);
     }

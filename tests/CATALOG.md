@@ -22692,6 +22692,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a token shape the deck does not know.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/restart/033 — A failed OpenCode run still reads Error after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), the TUI on the direct host stand-in, with an OpenCode stand-in reporting through `hook --agent opencode` in its sandbox.
+- **Agent:** none (an OpenCode-shaped stand-in).
+- **Asserts:** after an error and the idle that ends the run, the deck's card reads Error; after the daemon is replaced under the open TUI, the new daemon's card still reads Error, not Idle.
+- **Does not assert:** a real OpenCode, or the desktop app.
+- **Platform coverage:** linux.
+
+##### substrate/restart/034 — A subagent's tool after the turn does not make the card busy after a restart.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), as `substrate/restart/033`.
+- **Agent:** none (an OpenCode-shaped stand-in).
+- **Asserts:** after the turn ends and a subagent's tool call arrives, the card reads Idle; after the daemon is replaced, it still reads Idle, not Thinking.
+- **Does not assert:** the background-work line, which the map does not keep.
+- **Platform coverage:** linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
