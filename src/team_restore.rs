@@ -242,6 +242,22 @@ pub fn worker_between_tasks(lines: &[Line], record: &LaunchRecord) -> bool {
     ) && !owes_task(lines, &record.attempt)
 }
 
+/// Issue #2863: whether starting `record`'s agent (`agent`) over does no task
+/// again: a team's worker between tasks ([`worker_between_tasks`]) whose
+/// recorded command gives it no task
+/// ([`crate::agent_registry::command_prompts`], PR #2873 review). An agent
+/// the deck cannot name is not judged, so it counts as one that may.
+pub fn start_over_repeats_no_task(
+    lines: &[Line],
+    record: &LaunchRecord,
+    agent: Option<&crate::event::AgentType>,
+) -> bool {
+    worker_between_tasks(lines, record)
+        && agent.is_some_and(|agent| {
+            !crate::agent_registry::command_prompts(agent, record.command.as_deref())
+        })
+}
+
 /// Decision 5 of 2026-12-01: `record`'s agent is a worker of a role that
 /// starts fresh for each task (`clear = true` in its project config as it
 /// reads now) and owes no task, so it comes back started over in its seat
@@ -696,8 +712,9 @@ fn dispatched_unit<'a>(
 /// up: each owed task's worker and every successor generation along that
 /// worker's `attempt_restored` chain, every attempt started under an owed
 /// task's orchestration (its orchestrator among them), and every attempt
-/// started under a dispatched unit that has neither reported nor closed, or
-/// under the orchestration it opened (its terminal agent among them).
+/// started under a dispatched unit that has not closed (issue #2863: one
+/// that reported among them), or under the orchestration it opened (its
+/// terminal agent among them).
 #[cfg(unix)]
 fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
     let owed = owed_tasks(lines);
@@ -727,20 +744,14 @@ fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
             works.insert(orchestration);
         }
     }
-    let mut reported: HashSet<&str> = HashSet::new();
+    // Issue #2863: a unit that reported is relinked too, as long as it has
+    // not ended, as `relink_units` carries it over.
     let mut ended: HashSet<&WorkId> = HashSet::new();
     for line in lines {
-        match &line.event {
-            Event::Reported {
-                unit_id: Some(unit),
-                ..
-            } => {
-                reported.insert(unit.as_str());
-            }
-            Event::Closed { work, how } if settles(*how) => {
-                ended.insert(work);
-            }
-            _ => {}
+        if let Event::Closed { work, how } = &line.event
+            && settles(*how)
+        {
+            ended.insert(work);
         }
     }
     let mut units: HashSet<&WorkId> = HashSet::new();
@@ -751,8 +762,7 @@ fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
             refs,
             ..
         } = &line.event
-            && let Some(unit_id) = refs.unit_id.as_deref()
-            && !reported.contains(unit_id)
+            && refs.unit_id.is_some()
             && !ended.contains(work)
         {
             units.insert(work);

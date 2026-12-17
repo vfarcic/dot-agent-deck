@@ -867,9 +867,11 @@ struct Target {
     /// A dispatched unit's start over: its saved task is read from the held
     /// folder and posted first ([`start`]).
     wants_task: bool,
-    /// Issue #2863: a start over of a team's worker that owes no task
-    /// ([`crate::team_restore::worker_between_tasks`]), as this request's read
-    /// found it: it has no task to do again beside an open pull request.
+    /// Issue #2863: a start over of a team's worker that owes no task and
+    /// whose command gives it none
+    /// ([`crate::team_restore::start_over_repeats_no_task`]), as this
+    /// request's read found it: it has no task to do again beside an open
+    /// pull request.
     between_tasks: bool,
 }
 
@@ -1393,7 +1395,11 @@ fn prepare(
             )
             .map_err(|reason| RestoreRefused::new(Some(agent.attempt.clone()), reason))?;
             target.between_tasks = want == Want::StartOver
-                && crate::team_restore::worker_between_tasks(&snap.read.lines, &target.record);
+                && crate::team_restore::start_over_repeats_no_task(
+                    &snap.read.lines,
+                    &target.record,
+                    target.agent_type.as_ref(),
+                );
             Ok(target)
         })
         .collect();
