@@ -1123,6 +1123,18 @@ pub const HARNESS_TURN_METADATA_KEY: &str = "harness_turn";
 /// `synthetic` inbox items.
 pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
 
+/// Issue #2846: `AgentEvent.metadata` key on a Claude Code `Stop`: the prompts
+/// the agent has scheduled for itself (`ScheduleWakeup`, `CronCreate`), as
+/// comma-separated [`crate::injected_prompt::scheduled_prompt_key`]s. Claude
+/// Code opens a turn with such a prompt through the same hook a typed one uses,
+/// with nothing saying so, and the keys are how the daemon recognises it.
+///
+/// Set by the hook CLI and read by the daemon's background record. Additive
+/// like [`HARNESS_TURN_METADATA_KEY`], and no privilege for the same reason: an
+/// older daemon ignores it and an older hook CLI never sets it, and both read
+/// the turn as a new one, the behaviour before this key.
+pub const SCHEDULED_PROMPTS_METADATA_KEY: &str = "scheduled_prompts";
+
 /// PRD #1631: the question an event raises, as a JSON-encoded
 /// [`crate::question::PendingQuestion`] riding the free-form `metadata` map.
 ///

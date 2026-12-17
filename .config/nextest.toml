@@ -315,6 +315,14 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'test(=status_waiting_008_real_claude_task_notification_turn_keeps_waiting)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+# Issue #2846: `status/waiting/030`'s live case waits for a scheduled wake-up (60
+# to about 120s after the call) inside a 170-ping background command, then for
+# that command to end and 45s more for the turn that reports it. 8 x 60s. The
+# filter tracks the test function name.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_030_real_claude_scheduled_wakeup_turn_keeps_waiting)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # Issue #2542: `status/waiting/009`'s self-wake case is the same shape on a real
 # OpenCode: a 20-ping and a 150-ping background command, and the turn OpenCode
 # starts by itself to report the short one, after the agent's own start-up.
