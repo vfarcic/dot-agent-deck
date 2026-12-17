@@ -2283,6 +2283,7 @@ impl SavedStart<'_> {
             generation: 1,
             started: false,
             not_deleted: None,
+            closing: false,
             checkout,
             allowed: Vec::new(),
             status: None,
@@ -2327,8 +2328,26 @@ fn keep_in_map(
     }));
 }
 
+/// PRD #2662 M9a: how the actor map follows the end of `launch`'s agent of
+/// `key`: marked closing before its host is ended (re-audit of M9a part 2,
+/// R2), then forgotten, or kept with why its actor could not be deleted.
+#[cfg(unix)]
+fn settle_in_map(
+    launch: &crate::agent_link::remote_pty::RemoteLaunch,
+    state: &Arc<crate::substrate::cluster_state::ClusterState>,
+    key: &str,
+) {
+    let ended = Arc::clone(state);
+    let ended_key = key.to_string();
+    launch.then_after_cleanup(Box::new(move |done| ended.ended(&ended_key, done)));
+    let closing = Arc::clone(state);
+    let closing_key = key.to_string();
+    launch.before_cleanup(Box::new(move || closing.closing(&closing_key)));
+}
+
 /// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
-/// started, or closed with an actor that could not be deleted then, is handed
+/// started, or closed with an actor that could not be deleted then or whose
+/// deletion was never confirmed ([`crate::substrate::cluster_state::SavedAgent::closing`]), is handed
 /// to `remove` and forgotten once that succeeds (kept, with the reason, for
 /// the next start to try again otherwise); every other one to `adopt`. An
 /// agent that cannot be adopted stays in the map, its reason logged.
@@ -2339,7 +2358,7 @@ pub(crate) fn adopt_or_remove(
     mut adopt: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<String, String>,
 ) {
     for saved in state.agents() {
-        if !saved.started || saved.not_deleted.is_some() {
+        if !saved.started || saved.closing || saved.not_deleted.is_some() {
             let removed = remove(&saved);
             match &removed {
                 Ok(()) => {
@@ -16916,9 +16935,7 @@ impl AgentPtyRegistry {
                 tracing::warn!(error = %e, "cluster state: the actor map could not be written");
             }
         }));
-        let ended = Arc::clone(&state);
-        let ended_key = key.clone();
-        launch.then_after_cleanup(Box::new(move |done| ended.ended(&ended_key, done)));
+        settle_in_map(launch, &state, &key);
         keep_in_map(launch, &state, &key);
         launch.start(start).inspect_err(|_| {
             // A session never opened asked nothing of the host, nor of
@@ -17111,16 +17128,10 @@ impl AgentPtyRegistry {
             Some(launch) => launch,
             None => crate::substrate::launch::adopt(self, saved)?,
         });
-        let forget = self.cluster_state();
-        let key = saved.session_key.clone();
-        if let Some(state) = &forget {
-            keep_in_map(&launch, state, &key);
+        if let Some(state) = self.cluster_state() {
+            settle_in_map(&launch, &state, &saved.session_key);
+            keep_in_map(&launch, &state, &saved.session_key);
         }
-        launch.then_after_cleanup(Box::new(move |done| {
-            if let Some(state) = forget {
-                state.ended(&key, done);
-            }
-        }));
         let host: HostLaunch = Some(launch);
         let opts = SpawnOptions {
             command: saved.command.as_deref(),

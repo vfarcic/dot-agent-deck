@@ -468,6 +468,18 @@ impl RemoteLaunch {
         }
     }
 
+    /// PRD #2662 M9a (re-audit R2): run `first` before the cleanup, whatever
+    /// runs after it.
+    pub fn before_cleanup(&self, first: Box<dyn FnOnce() + Send>) {
+        let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(then) = cleanup.take() {
+            *cleanup = Some(Box::new(move || {
+                first();
+                then()
+            }));
+        }
+    }
+
     /// PRD #2662 M9a: run the cleanup now, without a session: stop the host
     /// or delete its actor, and say whether that was done. For an agent the
     /// daemon before this one left behind.

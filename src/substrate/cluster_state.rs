@@ -24,7 +24,7 @@
 //! adopted: registered again under its own id and pane, its link attached
 //! anew, its agent never started again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -115,6 +115,13 @@ pub struct SavedAgent {
     /// settings name it meanwhile ([`ClusterState::not_deleted`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_deleted: Option<String>,
+    /// Its session ended and the deck began deleting its actor (re-audit of
+    /// M9a part 2, R2). Written before the deletion is asked for, so it does
+    /// not depend on the write of [`Self::not_deleted`]'s reason after a
+    /// deletion fails: an agent so marked is never adopted, and each daemon
+    /// start deletes it again until that is confirmed, as one with a reason.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closing: bool,
     /// The repository its host cloned, with the branch and the folder the
     /// agent starts in (review of M9a part 2, finding 4): an adopted agent's
     /// pane restart starts there again, in the clone the host kept. Its URL
@@ -167,6 +174,9 @@ impl SavedStatus {
             kept @ (E::WaitingForInput | E::PermissionRequest | E::Idle | E::Error) => kept.clone(),
             _ => return None,
         };
+        if !plain_session_id(&event.session_id) {
+            return None;
+        }
         Some(Self {
             session_id: event.session_id.clone(),
             agent_type: event.agent_type.clone(),
@@ -198,6 +208,24 @@ impl SavedStatus {
     }
 }
 
+/// The longest session id the map keeps.
+const SESSION_ID_MAX: usize = 128;
+
+/// Whether `id`, which the agent's hook report supplies, has the shape of a
+/// session id the map may keep (re-audit of M9a part 2, R3): at most
+/// [`SESSION_ID_MAX`] letters, digits and `-`, `_`, `.`, `:`, the characters
+/// of the UUIDs and prefixed ids the supported agents report, and no known
+/// token ([`super::repository::holds_credential`]). A status with any other
+/// is not saved.
+fn plain_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= SESSION_ID_MAX
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        && !super::repository::holds_credential(id)
+}
+
 /// What [`MAP_FILE`] holds.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Map {
@@ -215,7 +243,7 @@ struct Map {
 /// Whether the state in `dir` may be used by this build, read before
 /// anything is written there: `Err` holds why the daemon stops.
 pub fn check(dir: &Path) -> Result<(), String> {
-    match std::fs::read(dir.join(FORMAT_FILE)) {
+    match read_trusted(&dir.join(FORMAT_FILE)) {
         Ok(bytes) => {
             let format = parse_format(&bytes).ok_or_else(|| {
                 format!(
@@ -250,9 +278,9 @@ fn parse_format(bytes: &[u8]) -> Option<u64> {
 
 fn read_map(dir: &Path) -> Result<Map, String> {
     let path = dir.join(MAP_FILE);
-    match std::fs::read(&path) {
+    match read_trusted(&path) {
         Ok(bytes) => {
-            let map: Map = serde_json::from_slice(&bytes).map_err(|e| {
+            let mut map: Map = serde_json::from_slice(&bytes).map_err(|e| {
                 format!(
                     "This deck's actor map {} cannot be read ({e}), so the agents it lists \
                      cannot be found again. It was not started: restore the file, or move it \
@@ -262,6 +290,13 @@ fn read_map(dir: &Path) -> Result<Map, String> {
             })?;
             if map.format > FORMAT {
                 return Err(NEWER.into());
+            }
+            // Re-audit of M9a part 2, R1: the ids are printed in the agent's
+            // pane; anything not shaped as an inbox message id is dropped.
+            for agent in &mut map.agents {
+                agent
+                    .unconfirmed
+                    .retain(|id| crate::inbox::is_valid_message_id(id));
             }
             Ok(map)
         }
@@ -273,6 +308,75 @@ fn read_map(dir: &Path) -> Result<Map, String> {
     }
 }
 
+/// Read the deck's own file at `path` (re-audit of M9a part 2, R1): opened
+/// without following a symlink, it must be a regular file this process's
+/// user owns that no other user can write. Anything else is refused, as an
+/// unreadable file is: the map says which actors the deck deletes, and the
+/// state directory being owner-only now says nothing of a file put there
+/// before it was.
+fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return std::io::Error::new(std::io::ErrorKind::InvalidData, "it is a symlink");
+        }
+        e
+    })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "it is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != crate::platform::paths::current_uid() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("it is owned by uid {}, not this deck's", metadata.uid()),
+            ));
+        }
+        if metadata.mode() & 0o022 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "another user can write it",
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Refuse a state directory another user owns (re-audit of M9a part 2, R1):
+/// [`crate::platform::fsperm::ensure_owner_only_dir`] makes it owner-only,
+/// which a daemon running as root does to anyone's directory.
+#[cfg(unix)]
+fn refuse_foreign_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
+    let ours = crate::platform::paths::current_uid();
+    if metadata.uid() != ours {
+        return Err(format!(
+            "{}: it is owned by uid {}, not this deck's (uid {ours}), so its saved state cannot              be trusted. It was not started.",
+            dir.display(),
+            metadata.uid()
+        ));
+    }
+    Ok(())
+}
+
 /// The deck's saved state while its daemon runs.
 #[derive(Debug)]
 pub struct ClusterState {
@@ -280,6 +384,9 @@ pub struct ClusterState {
     agent_ids: String,
     next_agent_id: AtomicU64,
     agents: Mutex<BTreeMap<String, SavedAgent>>,
+    /// The session keys of the agents this process is deleting now: marked
+    /// [`SavedAgent::closing`], and not yet a problem to show.
+    deleting: Mutex<BTreeSet<String>>,
     /// Held for the daemon's life.
     _lock: std::fs::File,
 }
@@ -303,6 +410,8 @@ impl ClusterState {
         // written: the map holds link session keys and pane capabilities.
         crate::platform::fsperm::ensure_owner_only_dir(dir)
             .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
+        #[cfg(unix)]
+        refuse_foreign_dir(dir)?;
         // Early, so a newer deck's state is refused without waiting for the
         // lock; and again once it is held, which is the check that counts:
         // another process may have moved the format while this one waited.
@@ -341,6 +450,7 @@ impl ClusterState {
                     .map(|agent| (agent.session_key.clone(), agent))
                     .collect(),
             ),
+            deleting: Mutex::default(),
             _lock: lock,
         });
         if fresh {
@@ -435,26 +545,71 @@ impl ClusterState {
         written
     }
 
+    /// The session of `session_key`'s agent ended, and its host is about to
+    /// be ended (re-audit of M9a part 2, R2): mark it
+    /// [`SavedAgent::closing`] first, so a later daemon start deletes it
+    /// rather than adopting it even when what [`Self::ended`] writes is lost.
+    /// A write that fails keeps the mark in memory, for the next write of
+    /// the map to carry.
+    pub fn closing(&self, session_key: &str) {
+        let mut agents = self.lock_agents();
+        let Some(agent) = agents.get_mut(session_key) else {
+            return;
+        };
+        self.lock_deleting().insert(session_key.to_string());
+        if agent.closing {
+            return;
+        }
+        agent.closing = true;
+        if let Err(e) = self.write(&agents) {
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written; the agent being closed is marked in memory only");
+        }
+    }
+
     /// The session of `session_key`'s agent ended and `done` says whether
     /// its host was ended with it: forget the agent once it was, and keep it
-    /// with the reason otherwise, for the next daemon start to end it.
+    /// with the reason otherwise, for the next daemon start to end it. A
+    /// failed write keeps the entry as [`Self::closing`] left it, in memory
+    /// with the reason too, so this process names it and the next start
+    /// deletes it rather than adopting it.
     pub fn ended(&self, session_key: &str, done: &Result<(), String>) {
         let kept = match done {
             Ok(()) => self.forget(session_key),
-            Err(why) => self.update(session_key, |kept| kept.not_deleted = Some(why.clone())),
+            Err(why) => {
+                let mut agents = self.lock_agents();
+                match agents.get_mut(session_key) {
+                    Some(agent) => {
+                        agent.not_deleted = Some(why.clone());
+                        self.write(&agents)
+                    }
+                    None => Ok(()),
+                }
+            }
         };
+        self.lock_deleting().remove(session_key);
         if let Err(e) = kept {
             tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
     }
 
+    fn lock_deleting(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.deleting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// What a person is shown of the agents whose actor could not be
     /// deleted: one sentence each.
     pub fn not_deleted(&self) -> Vec<String> {
+        let deleting = self.lock_deleting().clone();
         self.lock_agents()
             .values()
             .filter_map(|agent| {
-                let why = agent.not_deleted.as_deref()?;
+                let why = match agent.not_deleted.as_deref() {
+                    Some(why) => why,
+                    None if agent.closing && !deleting.contains(&agent.session_key) => {
+                        "its deletion was not confirmed"
+                    }
+                    None => return None,
+                };
                 let sandbox = match &agent.host {
                     SavedHost::Actor { name } => format!("the sandbox {name}"),
                     #[allow(unreachable_patterns)]
@@ -482,8 +637,8 @@ impl ClusterState {
 }
 
 /// Write `bytes` to `path` in `dir` whole or not at all, readable by its owner
-/// only, through a temporary file freshly made under a name nobody can
-/// guess ([`crate::agent_hook_config::write_atomic_owner_only`]).
+/// only, through a temporary file created exclusively, under a random name
+/// ([`crate::agent_hook_config::write_atomic_owner_only`]).
 fn write_owner_only(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::agent_hook_config::write_atomic_owner_only(dir, path, bytes)
 }
@@ -551,6 +706,7 @@ mod tests {
             generation: 1,
             started: false,
             not_deleted: None,
+            closing: false,
             checkout: None,
             allowed: Vec::new(),
             status: None,
@@ -599,6 +755,12 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join(FORMAT_FILE), &format).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(
+                dir.path().join(FORMAT_FILE),
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )
+            .unwrap();
             assert_eq!(ClusterState::open(dir.path()).unwrap_err(), NEWER);
             assert!(!dir.path().join(LOCK_FILE).exists());
         }
@@ -732,5 +894,153 @@ mod tests {
             registry.reserve_spawn_in_for_test(cwd.path()).unwrap(),
             next.to_string()
         );
+    }
+
+    /// Scenario: A deck's state folder is made owner-only, but an actor map or format file left in it before then is a symlink, or one another user can write, or a folder; the deck refuses to start rather than trust it. A map whose unconfirmed message ids include text that is not an inbox id (a terminal escape, a sentence) is read with those dropped and the real id kept, so only real ids reach the agent's pane.
+    #[spec("substrate/restart/030")]
+    #[test]
+    fn restart_030_a_map_the_deck_cannot_trust_is_refused_and_odd_ids_are_dropped() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let own = || Ok::<_, &'static str>("p".to_string());
+        let root = crate::test_temp::tempdir().unwrap();
+        let map = r#"{"format":1,"agents":[]}"#;
+
+        let linked = root.path().join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        let planted = root.path().join("planted.json");
+        std::fs::write(&planted, map).unwrap();
+        symlink(&planted, linked.join(MAP_FILE)).unwrap();
+        let why = ClusterState::open_as(&linked, own).unwrap_err();
+        assert!(why.contains("symlink"), "{why}");
+
+        let writable = root.path().join("writable");
+        std::fs::create_dir(&writable).unwrap();
+        std::fs::write(writable.join(MAP_FILE), map).unwrap();
+        std::fs::set_permissions(
+            writable.join(MAP_FILE),
+            std::fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        let why = ClusterState::open_as(&writable, own).unwrap_err();
+        assert!(why.contains("another user can write it"), "{why}");
+
+        let format = root.path().join("format");
+        std::fs::create_dir(&format).unwrap();
+        symlink(&planted, format.join(FORMAT_FILE)).unwrap();
+        assert!(ClusterState::open_as(&format, own).is_err());
+
+        let folder = root.path().join("folder");
+        std::fs::create_dir_all(folder.join(MAP_FILE)).unwrap();
+        let why = ClusterState::open_as(&folder, own).unwrap_err();
+        assert!(why.contains("not a regular file"), "{why}");
+
+        let dir = root.path().join("state");
+        let state = ClusterState::open_as(&dir, own).unwrap();
+        let real = "m-abcdefgh-0123456789abcdef";
+        let mut saved = agent("1");
+        saved.unconfirmed = vec![
+            real.to_string(),
+            "\u{1b}]0;owned\u{7}".to_string(),
+            "not a message".to_string(),
+        ];
+        state.save(saved).unwrap();
+        drop(state);
+        let state = ClusterState::open_as(&dir, own).unwrap();
+        assert_eq!(state.agents()[0].unconfirmed, [real]);
+    }
+
+    /// Scenario: A person closes a running agent while the cluster is unreachable and the deck's state volume turns read-only. The deck marks the agent closing before it asks for the deletion; the deletion fails and the reason cannot be written, but this process still names the agent as a problem. The next daemon start finds the mark: it deletes the agent's sandbox again rather than adopting it, names it until that works, and forgets it once it does.
+    #[spec("substrate/restart/031")]
+    #[test]
+    fn restart_031_a_close_whose_deletion_was_not_confirmed_is_deleted_not_adopted() {
+        use std::os::unix::fs::PermissionsExt;
+        let own = || Ok::<_, &'static str>("p".to_string());
+        let root = crate::test_temp::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let state = ClusterState::open_as(&dir, own).unwrap();
+        let mut running = agent("1");
+        running.started = true;
+        state.save(running.clone()).unwrap();
+
+        state.closing(&running.session_key);
+        assert!(
+            state.not_deleted().is_empty(),
+            "not a problem while it is being deleted"
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        state.ended(
+            &running.session_key,
+            &Err("the cluster is unreachable".into()),
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let named = state.not_deleted();
+        assert_eq!(named.len(), 1);
+        assert!(named[0].contains("the cluster is unreachable"), "{named:?}");
+        drop(state);
+
+        let next = ClusterState::open_as(&dir, own).unwrap();
+        let named = next.not_deleted();
+        assert_eq!(named.len(), 1);
+        assert!(
+            named[0].contains("its deletion was not confirmed"),
+            "{named:?}"
+        );
+        let (mut removed, mut adopted) = (Vec::new(), Vec::new());
+        crate::agent_pty::adopt_or_remove(
+            &next,
+            |saved| {
+                removed.push(saved.agent_id.clone());
+                Err("still unreachable".into())
+            },
+            |saved| {
+                adopted.push(saved.agent_id.clone());
+                Ok(saved.agent_id.clone())
+            },
+        );
+        assert_eq!(
+            (removed.as_slice(), adopted.as_slice()),
+            (["1".to_string()].as_slice(), [].as_slice())
+        );
+        assert!(next.not_deleted()[0].contains("still unreachable"));
+        crate::agent_pty::adopt_or_remove(&next, |_| Ok(()), |_| panic!("never adopted"));
+        assert!(next.agents().is_empty());
+    }
+
+    /// Scenario: An agent's hook report says how it stands with a session id. A UUID or a prefixed id is kept with the status the map saves; one that holds a token-shaped value, a control character or a space, or is far too long, makes the deck save no status at all, so a credential in that field never reaches the volume.
+    #[spec("substrate/restart/032")]
+    #[test]
+    fn restart_032_a_status_is_saved_only_with_a_plain_session_id() {
+        let event = |session_id: &str| {
+            serde_json::from_value::<crate::event::AgentEvent>(serde_json::json!({
+                "session_id": session_id,
+                "agent_type": "claude_code",
+                "event_type": "idle",
+                "timestamp": "2026-12-17T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        for kept in [
+            "0b0f3c1e-7d3a-4a5b-9c1d-2e3f4a5b6c7d",
+            "ses_4Fh2kQ9",
+            "a.b:c",
+        ] {
+            assert_eq!(
+                SavedStatus::of(&event(kept))
+                    .map(|s| s.session_id)
+                    .as_deref(),
+                Some(kept)
+            );
+        }
+        let token = format!("ghp_{}", "x".repeat(40));
+        for refused in [
+            token.clone(),
+            format!("session.{token}"),
+            "a\u{1b}[2J".to_string(),
+            "two words".to_string(),
+            String::new(),
+            "x".repeat(129),
+        ] {
+            assert!(SavedStatus::of(&event(&refused)).is_none(), "{refused:?}");
+        }
     }
 }

@@ -22671,6 +22671,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the start that asked for it (`substrate/restart/019` for a pane restart).
 - **Platform coverage:** Unix.
 
+##### substrate/restart/030 — A map the deck cannot trust is refused, and odd ids are dropped.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** an actor map that is a symlink, one another user can write, or a folder, and a format file that is a symlink, each stop the state from opening; a saved map's unconfirmed ids are read back with everything not shaped as an inbox message id dropped.
+- **Does not assert:** a map or folder owned by another uid, which needs a second account (the refusal is the same check as the writable one); the pane line that names the ids (`substrate/restart/025`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/031 — A close whose deletion was not confirmed is deleted, not adopted.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`), with `agent_pty::adopt_or_remove`.
+- **Agent:** none.
+- **Asserts:** an agent marked closing is no problem while it is being deleted; a failed deletion whose reason cannot be written is still named by this process; the next opening names it as not confirmed, deletes it rather than adopting it, names the newer reason while that fails, and forgets it once it works.
+- **Does not assert:** the mark's write failing too (then nothing on disk tells the next start, which adopts it), or the deletion against a cluster (`substrate/restart/020`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/032 — A status is saved only with a plain session id.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a UUID or prefixed session id is kept with the saved status; one that holds a known token after a separator, a control character, a space, nothing, or more than 128 characters, saves no status.
+- **Does not assert:** a token shape the deck does not know.
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
