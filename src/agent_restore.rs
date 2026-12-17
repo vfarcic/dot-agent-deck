@@ -2805,6 +2805,8 @@ async fn start(
         }
     });
     let opts = SpawnOptions {
+        repository: None,
+        size: None,
         command: record.command.as_deref(),
         cwd: record.cwd.as_deref(),
         display_name: record.name.as_deref(),

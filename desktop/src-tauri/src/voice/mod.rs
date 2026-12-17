@@ -346,7 +346,8 @@ pub struct VoiceNewAgent {
 pub struct VoiceNewAgentForm {
     /// The deck the form is about — the wire `deckId` the flow captured.
     pub deck_id: String,
-    /// The chosen directory, as the deck spelled it.
+    /// The chosen directory, as the deck spelled it; empty on a deck in a
+    /// cluster, whose form has none (PRD #2662 M9a).
     pub path: String,
     /// The Mode chips offered, in the order the row shows them. A disabled
     /// namesake orchestration chip is NOT here: it cannot be chosen by a click

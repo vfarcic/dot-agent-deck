@@ -1701,7 +1701,6 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         None,
         None,
         Arc::new(super::NetState::default()),
-        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1876,7 +1875,6 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         None,
         None,
         Arc::new(super::NetState::default()),
-        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3035,7 +3033,6 @@ fn a_mailbox_adopted_as_the_link_comes_up_is_told_it_is_up() {
         None,
         None,
         Arc::new(super::NetState::default()),
-        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3563,7 +3560,6 @@ fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
             None,
             Some(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>),
             Arc::new(super::NetState::default()),
-            None,
         )
         .expect("a session");
         let core = Arc::clone(&session.core);
@@ -3608,7 +3604,6 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
         None,
         None,
         Arc::new(super::NetState::default()),
-        None,
     )
     .expect("the session opens");
     let mut spec = identity_spec(1, "pane", "agent", "token");
@@ -3617,10 +3612,8 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
     spec.generation = 2;
     spec.checkout = Some(crate::agent_link::frame::Checkout {
         name: "project".into(),
-        url: Some("https://github.com/o/project.git".into()),
-        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        url: "https://github.com/o/project.git".into(),
         branch: None,
-        bundle: None,
         subdir: None,
     });
     let _checkout = session.start_generation(spec, None).unwrap();
@@ -3631,186 +3624,4 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
         .finish(2, portable_pty::ExitStatus::with_exit_code(1), None);
     assert!(!session.core.checking_out());
     session.end();
-}
-
-/// A session for an agent with a project, over a link that carries nothing
-/// by itself: the test is the host. What the deck sends is in the link's
-/// queues, and what the test puts in `host` is taken as the host's frames.
-struct ProjectLink {
-    session: Arc<super::LinkSession>,
-    host: tokio::sync::mpsc::Sender<crate::agent_link::session::Inbound>,
-    _runtime: tokio::runtime::Runtime,
-    _scratch: tempfile::TempDir,
-}
-
-impl ProjectLink {
-    /// `bundle`: what the start has for the host to ask for.
-    fn new(bundle: std::fs::File) -> Self {
-        use crate::agent_link::session;
-        let scratch = crate::test_temp::tempdir().unwrap();
-        let root = scratch.path().canonicalize().unwrap();
-        let repo = root.join("proj");
-        std::fs::create_dir(&repo).unwrap();
-        fixture(&repo, &root, &["init", "-q", "-b", "main"]);
-        let commit = fixture_commit(&repo, &root, "a.txt");
-        let plan = crate::substrate::work::CheckoutPlan {
-            spec: crate::agent_link::frame::Checkout {
-                name: "proj".into(),
-                url: None,
-                commit,
-                branch: Some("main".into()),
-                bundle: Some(bundle.metadata().unwrap().len()),
-                subdir: None,
-            },
-            bundle: Some(bundle),
-        };
-        let session = super::LinkSession::open(
-            Arc::new(NeverAnswers),
-            None,
-            None,
-            Box::new(|| {}),
-            (24, 80),
-            Arc::new(std::sync::Mutex::new(None)),
-            None,
-            None,
-            Arc::new(super::NetState::default()),
-            Some(Arc::new(super::checkout::Project::new(plan))),
-        )
-        .expect("the session opens");
-        drop(
-            session
-                .start_generation(identity_spec(1, "pane", "agent", "token"), None)
-                .unwrap(),
-        );
-        session.core.set_link(super::LinkState::Connected);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let (host, frames) = session::deliver_queue();
-        let inlet = Arc::new(super::Inlet::new(frames));
-        runtime.spawn(Arc::clone(&session.core).consume(inlet));
-        Self {
-            session,
-            host,
-            _runtime: runtime,
-            _scratch: scratch,
-        }
-    }
-
-    fn says(&self, body: crate::agent_link::frame::Sequenced) {
-        self.host
-            .blocking_send(crate::agent_link::session::Inbound::Seq(body))
-            .expect("the deck takes frames");
-    }
-}
-
-impl Drop for ProjectLink {
-    fn drop(&mut self) {
-        self.session.end();
-    }
-}
-
-fn fixture(dir: &std::path::Path, root: &std::path::Path, args: &[&str]) -> String {
-    let out = crate::git_env::fixture_git(dir, root)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-fn fixture_commit(dir: &std::path::Path, root: &std::path::Path, file: &str) -> String {
-    std::fs::write(dir.join(file), file).unwrap();
-    fixture(dir, root, &["add", "-A"]);
-    fixture(dir, root, &["commit", "-q", "-m", file]);
-    fixture(dir, root, &["rev-parse", "HEAD"])
-}
-
-/// A bundle larger than the link's log takes, so its sender waits.
-fn large_bundle() -> std::fs::File {
-    let file = tempfile::tempfile().unwrap();
-    file.set_len(64 << 20).unwrap();
-    file
-}
-
-/// What `count` says once it has said the same for a while: the session's own
-/// tasks are running by then.
-fn steady(count: impl Fn() -> usize) -> usize {
-    let (mut last, mut since) = (count(), Instant::now());
-    while since.elapsed() < Duration::from_millis(300) {
-        std::thread::sleep(Duration::from_millis(10));
-        let now = count();
-        if now != last {
-            (last, since) = (now, Instant::now());
-        }
-    }
-    last
-}
-
-/// Wait until `count` says no more than `most`; what it said last.
-fn settles(count: impl Fn() -> usize, most: usize) -> usize {
-    let by = Instant::now() + Duration::from_secs(2);
-    loop {
-        let now = count();
-        if now <= most || Instant::now() > by {
-            return now;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Scenario: A host asks for its project's commits forty times over, and takes none of them. One transfer runs, the others are refused, and when the host closes that one it ends at once, with nothing left running for any of them.
-#[spec("substrate/work/001")]
-#[test]
-fn work_001_a_host_gets_one_transfer_of_its_project_and_can_end_it() {
-    use crate::agent_link::frame::{ConnKind, Sequenced};
-    let link = ProjectLink::new(large_bundle());
-    let core = Arc::clone(&link.session.core);
-    let running = || Arc::strong_count(&core);
-    let before = steady(running);
-    for conn in 0..40 {
-        link.says(Sequenced::ConnOpen {
-            conn,
-            kind: ConnKind::BundleIn,
-            generation: 1,
-        });
-    }
-    // The refusals' own tasks end once the log has room for them.
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(core.conns.lock().unwrap().len(), 1, "one transfer");
-    for conn in 0..40 {
-        link.says(Sequenced::ConnClose { conn });
-    }
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(core.conns.lock().unwrap().len(), 0, "and then none");
-    core.end.ack_for_test(u64::MAX);
-    assert!(settles(running, before) <= before, "a transfer still runs");
-}
-
-/// Scenario: An agent's pane closes while the deck is still sending its project's commits to a host that takes none. The transfer ends with the agent, at once.
-#[spec("substrate/work/001")]
-#[test]
-fn work_001_closing_the_pane_ends_the_transfer_of_its_project() {
-    use crate::agent_link::frame::{ConnKind, Sequenced};
-    let link = ProjectLink::new(large_bundle());
-    let core = Arc::clone(&link.session.core);
-    let running = || Arc::strong_count(&core);
-    let before = steady(running);
-    link.says(Sequenced::ConnOpen {
-        conn: 1,
-        kind: ConnKind::BundleIn,
-        generation: 1,
-    });
-    let by = Instant::now() + Duration::from_secs(5);
-    while running() == before {
-        assert!(Instant::now() < by, "the transfer never started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    core.finish(1, portable_pty::ExitStatus::with_exit_code(0), None);
-    assert!(
-        settles(running, before) <= before,
-        "the transfer still runs"
-    );
 }

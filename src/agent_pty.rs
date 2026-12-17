@@ -989,6 +989,12 @@ pub struct SpawnOptions<'a> {
     pub command: Option<&'a str>,
     /// Working directory for the spawned process.
     pub cwd: Option<&'a str>,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of `cwd` ([`crate::substrate::repository`]).
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    /// PRD #2662 M9a: on a deck in a cluster, the size of the agent's sandbox;
+    /// a number it leaves out is the deck's default.
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     /// Optional human-readable label for the agent (M2.11). Captured into
     /// `RunningAgent::display_name` and echoed back to clients via
     /// `list_agents` so renamed panes survive a reconnect. The PTY child
@@ -1051,11 +1057,24 @@ pub struct SpawnOptions<'a> {
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
+/// PRD #2662 M9a: the place of an agent on a deck on a machine, which has no
+/// use for a repository or a size.
+fn on_this_machine(opts: &SpawnOptions<'_>) -> Result<HostLaunch, AgentPtyError> {
+    if opts.repository.is_some() || opts.size.is_some() {
+        return Err(AgentPtyError::Spawn(
+            crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.into(),
+        ));
+    }
+    Ok(None)
+}
+
 impl Default for SpawnOptions<'_> {
     fn default() -> Self {
         Self {
             command: None,
             cwd: None,
+            repository: None,
+            size: None,
             display_name: None,
             rows: 24,
             cols: 80,
@@ -16605,7 +16624,7 @@ impl AgentPtyRegistry {
             return Ok(Some(launch));
         }
         if !self.deck_kind.is_cluster() {
-            return Ok(None);
+            return on_this_machine(opts);
         }
         crate::inbox_hub::off_the_executor(|| crate::substrate::launch::build(self, opts))
             .map(|launch| Some(Arc::new(launch)))
@@ -16613,8 +16632,8 @@ impl AgentPtyRegistry {
     }
 
     #[cfg(not(unix))]
-    fn place(self: &Arc<Self>, _opts: &mut SpawnOptions<'_>) -> Result<HostLaunch, AgentPtyError> {
-        Ok(None)
+    fn place(self: &Arc<Self>, opts: &mut SpawnOptions<'_>) -> Result<HostLaunch, AgentPtyError> {
+        on_this_machine(opts)
     }
 
     /// Spawn a new agent and return its registry id.
@@ -19607,6 +19626,8 @@ impl AgentPtyRegistry {
             .or_else(|| AgentType::from_command(Some(command)))
             .or(spawn_agent_type);
         let opts = SpawnOptions {
+            repository: None,
+            size: None,
             command: Some(command),
             cwd: cwd.as_deref(),
             display_name: display_name.as_deref(),
@@ -20151,6 +20172,8 @@ impl AgentPtyRegistry {
         let origin = orchestration_instance_of(identity.tab_membership.as_ref())
             .and_then(|instance| self.origin_of_instance(instance));
         self.spawn_agent(SpawnOptions {
+            repository: None,
+            size: None,
             command: Some(command),
             cwd: identity.cwd.as_deref(),
             display_name: identity.display_name.as_deref(),

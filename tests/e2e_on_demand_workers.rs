@@ -1958,6 +1958,7 @@ fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_
     let deck = launch_with(
         TuiDeck::builder()
             .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+            .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
             .without_agent_credentials(),
     );
     let git = |args: &[&str]| {

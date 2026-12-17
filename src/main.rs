@@ -1222,7 +1222,7 @@ enum SubstrateAction {
     /// anthropic_key_secret, claude_sign_in (api_key or subscription),
     /// claude_token_secret, openai_key_secret, git_token_secret, git_hosts,
     /// network.allow, network.defaults (on or off), size.cpu, size.memory,
-    /// checkout.max_bundle (256Mi), sleep_after (90s, 5m, 1h or off).
+    /// sleep_after (90s, 5m, 1h or off).
     /// No key holds a secret (the *_secret keys name a Kubernetes Secret).
     Set {
         /// The setting to change.

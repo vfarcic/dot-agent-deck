@@ -41,6 +41,8 @@ fn delivery_007_hook_teaches_daemon_agent_type_for_reconnect() {
     // later hook event can be matched to it.
     let resp = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -139,6 +141,8 @@ fn live_006_fresh_tui_renders_live_working_status_on_reconnect() {
     // tagged with a known pane id and a distinctive display name.
     let resp = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,
@@ -284,6 +288,8 @@ fn live_012_agent_event_status_survives_real_tui_reconnect() {
         spawn_daemon_serve_with_env(None, "0", &[("DOT_AGENT_DECK_HOOK_PROVENANCE", "warn")]);
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,
@@ -362,6 +368,8 @@ fn live_019_a_reconnected_event_stream_catches_the_card_up() {
         spawn_daemon_serve_with_env(None, "0", &[("DOT_AGENT_DECK_HOOK_PROVENANCE", "warn")]);
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

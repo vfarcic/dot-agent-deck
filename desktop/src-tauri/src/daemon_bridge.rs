@@ -6574,6 +6574,8 @@ mod tests {
     #[cfg(unix)]
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
+            repository: None,
+            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: Some(name.into()),

@@ -90,6 +90,7 @@ use dot_agent_deck::daemon_client::{
 };
 use dot_agent_deck::daemon_stop::{StopError, StopOutcome, WireStopOutcome, run_daemon_stop};
 use dot_agent_deck::event::{AgentType, BroadcastMsg, PreparedOrchestration, ProjectRole};
+use dot_agent_deck::substrate::{repository::RepositorySource, settings::SizeSettings};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
@@ -855,6 +856,8 @@ fn configured_role_start_options(
     cols: u16,
 ) -> StartAgentOptions {
     StartAgentOptions {
+        repository: None,
+        size: None,
         command: None,
         cwd: Some(cwd.to_string()),
         display_name: Some(role.name.clone()),
@@ -7092,6 +7095,10 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
+    /// PRD #2662 M9a: what a deck in a cluster starts the agent from, and the
+    /// agent's own size. The client library refuses both for another deck.
+    repository: Option<RepositorySource>,
+    size: Option<SizeSettings>,
 }
 
 /// What an authoring start aimed at a deck without the `authoring-kind`
@@ -7188,7 +7195,12 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
+        repository,
+        size,
     } = request;
+    // As the TUI's form does: an agent given no name takes its repository's.
+    let display_name =
+        display_name.or_else(|| repository.as_ref().and_then(RepositorySource::name));
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
         cwd.as_deref(),
@@ -7231,6 +7243,8 @@ async fn start_agent_action(
         cols,
         env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
         agent_type,
+        repository,
+        size,
         ..Default::default()
     };
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
@@ -8250,6 +8264,8 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
+            repository,
+            size,
         } => {
             let started = start_agent_action(
                 &state,
@@ -8261,6 +8277,8 @@ async fn desktop_run_action(
                     rows,
                     cols,
                     authoring_kind,
+                    repository,
+                    size,
                 },
             )
             .await?;
@@ -13204,6 +13222,8 @@ command = "configured-planner"
 
         let client = DaemonClient::new(socket);
         let options = || StartAgentOptions {
+            repository: None,
+            size: None,
             command: None,
             cwd: Some("/canonical/project".into()),
             display_name: Some("builder".into()),

@@ -5,14 +5,14 @@
 use std::sync::Arc;
 
 use super::cluster_deck::{DeckKind, NOT_FOR_MODES, ONLY_IN_A_CLUSTER};
-use super::{actors, credentials};
+use super::{actors, credentials, repository};
 use crate::agent_link::remote_pty::{NetworkPolicy, RemoteLaunch};
 use crate::agent_link::transport::Sleeper;
 use crate::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions, TabMembership};
 
 /// The launch of the agent `opts` describes, with what its sandbox needs added
 /// to its environment, or why this deck cannot start it. Blocking: it reads
-/// the settings and the project. Nothing is created in the cluster before the
+/// the settings. Nothing is created in the cluster before the
 /// launch starts.
 pub(crate) fn build(
     registry: &Arc<AgentPtyRegistry>,
@@ -36,7 +36,7 @@ pub(crate) fn build(
         #[cfg(feature = "e2e")]
         DeckKind::Direct => {
             use crate::agent_link::direct;
-            return direct::provision(&pane, opts.cwd, registry.hook_socket())
+            return direct::provision(&pane, opts, registry.hook_socket())
                 .map(|launch| direct::with_network(launch, &pane))
                 .map_err(|e| e.to_string());
         }
@@ -44,8 +44,8 @@ pub(crate) fn build(
     // Audit A11-2: read before the settings, so an agent whose settings a deck
     // allow saved over before it was published is caught up then.
     let deck_revision = registry.deck_network().revision();
-    let settings =
-        super::settings::load_from(&registry.deck_network().settings_path()).map_err(|reason| {
+    let mut settings = super::settings::load_from(&registry.deck_network().settings_path())
+        .map_err(|reason| {
             format!("the Substrate settings could not be read: {reason}. Nothing was started.")
         })?;
     // Before the network is numbered: a value that is not valid reads as
@@ -56,6 +56,8 @@ pub(crate) fn build(
     let deck_revision = registry
         .deck_network()
         .observe(deck_revision, &settings.network);
+    // PRD #2662 M9a: the repository it works on, and its own size.
+    let checkout = repository::prepare(opts, &mut settings)?;
     // PRD #2662 M5a: each credential the agent reads reaches it only through
     // the gateway; the agent holds placeholders the gateway replaces
     // ([`credentials`]).
@@ -74,8 +76,9 @@ pub(crate) fn build(
     // PRD #2662 M5a: a network too long for one policy is refused here.
     plan.egress("", &[])?;
     let allow = plan.allow_list(&[]);
-    // PRD #2662 M5b: the project it works on.
-    let checkout = super::work::for_start(opts.cwd, &plan.settings, &allow)?;
+    let checkout = checkout
+        .map(|checkout| repository::reachable(checkout, &allow))
+        .transpose()?;
     let transport = Arc::new(
         actors::SubstrateTransport::new(plan)
             .map_err(|e| format!("cannot make a session key for the agent: {e}"))?,

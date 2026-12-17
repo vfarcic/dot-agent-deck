@@ -3945,6 +3945,9 @@ const DOWN: &[u8] = b"\x1b[B";
 
 /// The daemon is a cluster deck without a cluster, its agents on direct hosts.
 const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
+/// Such a deck also starts agents and teams by directory, as these scenes do,
+/// until a team starts from a repository (PRD #2662 M9f).
+const DIRECTORIES_ENV: &str = dot_agent_deck::substrate::repository::E2E_DIRECTORIES_ENV;
 
 /// Open the Substrate connection form on a fresh deck.
 fn open_substrate_form() -> TuiDeck {
@@ -4310,6 +4313,7 @@ fn substrate_form() -> TuiDeck {
         builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
             .with_env(DIRECT_ENV, "1")
+            .with_env(DIRECTORIES_ENV, "1")
     });
     deck.wait_for_string("No active agents");
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
@@ -4322,6 +4326,24 @@ fn substrate_form() -> TuiDeck {
     deck.send_keys(b"\t\t");
     deck.send_keys(b"sh agent.sh");
     deck
+}
+
+/// Scenario: Press Ctrl+N on a deck in a cluster, type a repository, a memory
+/// of 16Gi and a command. Capture New agent with the repository, where each
+/// size comes from and what Start approves.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_new_agent() {
+    html_dir();
+    let deck = launch_with(|builder| builder.with_env(DIRECT_ENV, "1"));
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository:");
+    // Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
+    deck.send_keys(b"https://github.com/acme/widgets\t\t\t\t16Gi\t\tclaude");
+    capture(&deck, "substrate-new-agent", |grid| {
+        grid.contains("16Gi, set here") && grid.contains("Command:      claude")
+    });
 }
 
 /// Scenario: Start an agent in Substrate and give it a task, leave its pane
@@ -4555,7 +4577,8 @@ fn substrate_team_on(
             builder
                 .with_launch_subdir(DOCS_PROJECT_DIR)
                 .impersonating_pane_signals()
-                .with_env(dot_agent_deck::agent_link::direct::DIRECT_ENV, "1"),
+                .with_env(DIRECT_ENV, "1")
+                .with_env(DIRECTORIES_ENV, "1"),
         )
     });
     let project = deck.workdir().join(DOCS_PROJECT_DIR);

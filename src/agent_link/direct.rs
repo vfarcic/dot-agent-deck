@@ -149,23 +149,21 @@ fn host_dir(root: &Path, key: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Start a direct host for the pane `key`, relaying hooks into
-/// `hook_socket`. As in an actor (PRD #2662 M5b), a `cwd` in a git repository
-/// gives the agent a checkout of it in the host's own `work/`; any other
-/// `cwd` the agent runs in itself, which an actor could not.
+/// `hook_socket`. As in an actor, the agent works on a clone of the repository
+/// `opts` names, in the host's own `work/`; under
+/// [`E2E_DIRECTORIES_ENV`](crate::substrate::repository::E2E_DIRECTORIES_ENV)
+/// it runs in `opts.cwd` itself, which an actor could not.
 pub fn provision(
     key: &str,
-    cwd: Option<&str>,
+    opts: &crate::agent_pty::SpawnOptions<'_>,
     hook_socket: Option<PathBuf>,
 ) -> Result<RemoteLaunch, AgentPtyError> {
     let fail = |what: &str, e: &dyn std::fmt::Display| {
         AgentPtyError::Spawn(format!("the direct agent host: {what}: {e}"))
     };
     // First, so a refusal starts no host.
-    let settings =
-        crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
-            .unwrap_or_default();
-    let checkout =
-        crate::substrate::work::for_start(cwd, &settings, &[]).map_err(AgentPtyError::Spawn)?;
+    let checkout = crate::substrate::repository::prepare(opts, &mut Default::default())
+        .map_err(AgentPtyError::Spawn)?;
     let exe = std::env::current_exe().map_err(|e| fail("no executable", &e))?;
     let root = crate::config::state_dir().join(HOSTS_DIR);
     let dir = host_dir(&root, &host_key(key)).map_err(|e| fail("no directory", &e))?;
@@ -175,7 +173,8 @@ pub fn provision(
             .map_err(|e| fail("no hold", &e))?;
     }
     let own_work = dir.join("work");
-    let work = cwd
+    let work = opts
+        .cwd
         .filter(|c| checkout.is_none() && Path::new(c).is_dir())
         .map(PathBuf::from)
         .unwrap_or_else(|| own_work.clone());

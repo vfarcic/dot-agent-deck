@@ -43,6 +43,7 @@ fn haiku_delegate(sleepy: bool) {
     let mut builder = common::TuiDeck::builder()
         .with_pty_size(220, 60)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
         .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540");
     if sleepy {
         builder = builder

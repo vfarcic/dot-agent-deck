@@ -68,10 +68,6 @@ pub enum ConnKind {
     Hook = 1,
     /// The host's agent attach endpoint: the attach protocol's frames.
     Attach = 2,
-    /// PRD #2662 M5b: the host asks for the bundle of the checkout its
-    /// `START` named ([`Checkout::bundle`]): the daemon sends its bytes and
-    /// half-closes. Opened only for a `START` that says there is one.
-    BundleIn = 3,
 }
 
 impl ConnKind {
@@ -79,7 +75,6 @@ impl ConnKind {
         match value {
             1 => Some(ConnKind::Hook),
             2 => Some(ConnKind::Attach),
-            3 => Some(ConnKind::BundleIn),
             _ => None,
         }
     }
@@ -488,31 +483,23 @@ pub struct StartSpec {
     /// The revision of `allow` ([`Self::allow_stamp`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub allow_revision: u64,
-    /// PRD #2662 M5b: the project to give the agent before it starts.
+    /// PRD #2662 M5b: the repository to clone for the agent before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
 }
 
-/// PRD #2662 M5b: a project for the agent's host to check out before it
-/// starts the agent ([`StartSpec::checkout`]).
+/// PRD #2662 M5b: a repository for the agent's host to clone before it starts
+/// the agent ([`StartSpec::checkout`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkout {
     /// The folder under the host's work directory.
     pub name: String,
-    /// The remote to clone, over HTTPS and with no credential in it; `None`
-    /// when everything is in the bundle.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// The commit to check out.
-    pub commit: String,
-    /// The branch to check it out on; `None` for a detached HEAD.
+    /// The HTTPS URL to clone, with no credential in it.
+    pub url: String,
+    /// The branch to clone it on; `None` for the repository's default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// How many bytes of git bundle the daemon holds for this checkout (the
-    /// commits the remote does not have); `None` when there are none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle: Option<u64>,
-    /// The folder inside the project to start the agent in.
+    /// The folder inside the repository to start the agent in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdir: Option<String>,
 }

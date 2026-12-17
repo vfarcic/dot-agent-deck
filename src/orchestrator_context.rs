@@ -368,13 +368,11 @@ const SHARED_CHECKOUT: &str = "\nEvery instance shares this orchestration's work
 /// where its team works. It runs there too, so nothing it writes reaches a
 /// worker but through a task or a pushed branch.
 const SANDBOXES_SECTION: &str = "\n## Sandboxes\n\n\
-     You and every worker run in Agent Substrate, each in a sandbox of its own with its own \
-     checkout of the project. No agent sees another's files, commits or worktrees, so a path in \
-     your checkout means nothing to a worker: put what it needs in the task itself.\n\n\
+     You and every worker run in Agent Substrate, each in a sandbox of its own. No agent sees \
+     another's files, commits or worktrees, so a path in your sandbox means nothing to a worker: \
+     put what it needs in the task itself.\n\n\
      Exchange work through pushed branches. Have a worker push its branch and name it in its \
-     report, and tell the next worker to fetch that branch. A checkout is made when its sandbox \
-     is created, from the commit the project is on then: commits made later do not reach it, \
-     and neither do changes nobody committed.\n\n\
+     report, and tell the next worker to fetch that branch.\n\n\
      Closing an agent deletes its sandbox and everything in it, and nothing is saved first: \
      before you close one, have it push whatever you want to keep.\n";
 

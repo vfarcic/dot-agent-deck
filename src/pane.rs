@@ -313,6 +313,11 @@ pub struct AgentSpawnOptions<'a> {
     /// restore already brought the same agent back. `false` for every other
     /// start.
     pub from_snapshot: bool,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of a directory, and the size of its sandbox
+    /// ([`crate::daemon_client::StartAgentOptions`]).
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    pub size: Option<crate::substrate::settings::SizeSettings>,
 }
 
 impl Default for AgentSpawnOptions<'_> {
@@ -330,6 +335,8 @@ impl Default for AgentSpawnOptions<'_> {
             remember_command: false,
             authoring_kind: None,
             from_snapshot: false,
+            repository: None,
+            size: None,
         }
     }
 }

@@ -2733,6 +2733,21 @@ pub enum AttachRequest {
         command: Option<String>,
         #[serde(default)]
         cwd: Option<String>,
+        /// PRD #2662 M9a: the repository the agent works on, in place of
+        /// `cwd`. A deck in a cluster starts agents from nothing else, and
+        /// takes the request as its approval: it is refused to agents
+        /// ([`crate::control_plane`]), so a person sent it. A deck on a
+        /// machine refuses it.
+        ///
+        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**, as is
+        /// `size`: an older one drops the key and would start the agent in its
+        /// home. No `PROTOCOL_VERSION` bump: additive optional fields.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<crate::substrate::repository::RepositorySource>,
+        /// PRD #2662 M9a: the size of the agent's sandbox; a number it leaves
+        /// out is the deck's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::substrate::settings::SizeSettings>,
         #[serde(default = "default_rows")]
         rows: u16,
         #[serde(default = "default_cols")]
@@ -8964,6 +8979,8 @@ async fn handle_connection(
                 AttachRequest::StartAgent {
                     command,
                     cwd,
+                    repository: None,
+                    size: None,
                     rows,
                     cols,
                     env,
@@ -9319,6 +9336,8 @@ async fn handle_connection(
         AttachRequest::StartAgent {
             command,
             cwd,
+            repository,
+            size,
             rows,
             cols,
             env,
@@ -9837,12 +9856,17 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            // PRD #2662 M9a: an agent nobody named is called by its repository.
+            let display_name =
+                display_name.or_else(|| repository.as_ref().and_then(|from| from.name()));
             let agent_type_for_kind = agent_type.clone();
             let tab_membership_for_kind = tab_membership.clone();
             let authored = authoring_kind.is_some() || client_seeded_kind.is_some();
             let opts = SpawnOptions {
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
+                repository,
+                size,
                 display_name: display_name.as_deref(),
                 rows,
                 cols,
@@ -16995,6 +17019,8 @@ mod tests {
     #[test]
     fn request_serde_round_trip() {
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -17034,6 +17060,8 @@ mod tests {
         // that doesn't carry `display_name`, and the field must not be
         // present in JSON when it's None.
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -17076,6 +17104,8 @@ mod tests {
         // PRD #76 M2.12: tab_membership round-trips through the wire format
         // and survives `serde_json::from_str` on a foreign client.
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -17114,6 +17144,8 @@ mod tests {
     #[test]
     fn start_agent_with_orchestration_tab_membership_round_trip() {
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -19386,6 +19418,8 @@ mod tests {
         assert_eq!(CAP_AUTHORING_KIND, "authoring-kind");
 
         let start = |authoring_kind| AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/srv/repo".into()),
             rows: 24,

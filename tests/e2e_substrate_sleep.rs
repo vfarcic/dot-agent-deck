@@ -93,6 +93,7 @@ fn spawn_daemon() -> common::DaemonProc {
         "0",
         &[
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
             ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
             (
                 "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
@@ -399,6 +400,7 @@ fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(220, 60)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1")
         .with_env(
             "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",

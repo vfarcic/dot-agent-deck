@@ -63,9 +63,7 @@ use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
 use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
-use crate::substrate::work::CheckoutPlan;
 
-mod checkout;
 mod conns;
 mod mode;
 mod net;
@@ -266,9 +264,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5a: what the agent may reach, and what its host reported
     /// its network refused ([`Self::with_network`]).
     net: Arc<NetState>,
-    /// PRD #2662 M5b: the project the agent is given, and what came back of
-    /// its work ([`Self::with_checkout`]).
-    project: Option<Arc<checkout::Project>>,
+    /// PRD #2662 M5b: the repository the agent works on
+    /// ([`Self::with_checkout`]).
+    checkout: Option<super::frame::Checkout>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -342,16 +340,16 @@ impl RemoteLaunch {
             terminal: Mutex::new(None),
             sleeper: None,
             net: Arc::new(NetState::default()),
-            project: None,
+            checkout: None,
         }
     }
 
-    /// PRD #2662 M5b: the agent works on a checkout of `plan`'s project,
+    /// PRD #2662 M5b: the agent works on a clone of `checkout`'s repository,
     /// made on its host before it starts. A host that cannot make one is
     /// refused at its greeting, so the agent never starts in an empty folder
     /// instead.
-    pub fn with_checkout(mut self, plan: CheckoutPlan) -> Self {
-        self.project = Some(Arc::new(checkout::Project::new(plan)));
+    pub fn with_checkout(mut self, checkout: super::frame::Checkout) -> Self {
+        self.checkout = Some(checkout);
         self
     }
 
@@ -702,7 +700,6 @@ impl RemoteLaunch {
             self.session_key.clone(),
             self.sleeper.clone(),
             Arc::clone(&self.net),
-            self.project.clone(),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -732,10 +729,7 @@ impl RemoteLaunch {
             role: start.role,
             allow: allow.hosts,
             allow_revision: allow.stamp.revision,
-            checkout: self
-                .project
-                .as_ref()
-                .map(|project| project.plan.spec.clone()),
+            checkout: self.checkout.clone(),
         };
         let reader = session.start_generation(spec, start.receipt_spool)?;
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
@@ -839,9 +833,6 @@ struct Core {
     /// PRD #2662 M5a: the agent's network, which the host's reports of
     /// refused names update.
     net: Arc<NetState>,
-    /// PRD #2662 M5b: the project the agent is given, whose bundle the host
-    /// asks for ([`Core::push_bundle`]).
-    project: Option<Arc<checkout::Project>>,
     /// The keystroke bytes pushed to the log since the session opened.
     in_sent: Mutex<u64>,
     /// The daemon's AGENT attach endpoint, for the agent's attach
@@ -1121,7 +1112,6 @@ impl LinkSession {
         session_key: Option<String>,
         sleeper: Option<Arc<dyn Sleeper>>,
         net: Arc<NetState>,
-        project: Option<Arc<checkout::Project>>,
     ) -> std::io::Result<Arc<Self>> {
         let session_key = match session_key {
             Some(key) => key,
@@ -1166,7 +1156,6 @@ impl LinkSession {
             activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
             net,
-            project,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -1406,11 +1395,18 @@ impl Core {
     }
 
     /// No command from the agent is in flight, every keystroke was written,
-    /// and its project is not being checked out.
+    /// and its repository is not being cloned.
     fn link_quiet(&self) -> bool {
         // The deck's own inbox waiter waits for the agent's mail for as long
         // as the agent is idle: it is not a command in flight.
         !self.commands_open() && !self.input_outstanding() && !self.checking_out()
+    }
+
+    /// Whether the host is still cloning the agent's repository.
+    fn checking_out(&self) -> bool {
+        self.lock_gens()
+            .values()
+            .any(|g| g.preparing && g.exit.is_none())
     }
 
     /// Keystrokes pushed that the host has not reported written.

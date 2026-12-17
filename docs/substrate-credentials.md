@@ -12,9 +12,9 @@ DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate 
 | `git_token_secret` | `namespace/secret`, a Secret with two keys: `basic` and `token` | `basic` to each host in `git_hosts`, for `git` over HTTPS; `token` to `api.github.com`, for `gh` | every agent |
 | `git_hosts` | the git hosts, comma-separated (`github.com` when unset) | | every agent's `git` |
 
-The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies the next time an agent starts, a restarted role included. A role restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
+The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies the next time an agent starts, a restart in its pane included. A pane restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
 
-Nothing else from the deck's machine is sent along: an agent in Substrate, an orchestration role included, does not get your environment variables. To give a role one that is not a secret, such as a log level, write it into the role's `command` in `.dot-agent-deck.toml`, as in `RUST_LOG=debug claude`.
+Nothing else from the deck's machine is sent along: an agent in Substrate does not get your environment variables. To give it one that is not a secret, such as a log level, write it into the **Command** you start it with, as in `RUST_LOG=debug claude`.
 
 The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
 
@@ -111,7 +111,7 @@ A running agent the cluster refuses after **Allow on this deck** keeps its list:
 
 While a saved setting that decides what agents reach or sign in with (`network.*`, `git_hosts`, `claude_sign_in` or one of the Secret settings) is not valid, for example after `settings.toml` was edited by hand, the deck refuses to allow a site, to change its network or to restart an agent, and names the setting. Running agents keep what they can reach. Correct it with `dot-agent-deck substrate set`.
 
-Sites allowed for an agent stay allowed when its orchestration role restarts, a `clear = true` worker started over included. When a site allowed on the deck no longer fits in its list, the role restarts without it and its card says `Network not updated`.
+Sites allowed for an agent stay allowed when the agent is restarted in its pane. When a site allowed on the deck no longer fits in its list, it restarts without it and its card says `Network not updated`.
 
 ## What a sleeping agent's snapshot holds, and who can read it
 

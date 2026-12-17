@@ -1010,6 +1010,12 @@ pub fn run_now_outcome_from_agents(agents: &Option<Vec<String>>) -> RunNowOutcom
 pub struct StartAgentOptions {
     pub command: Option<String>,
     pub cwd: Option<String>,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of `cwd`. The start is refused here, with nothing sent,
+    /// when the daemon is not such a deck.
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    /// PRD #2662 M9a: the size of the agent's sandbox, as `repository`.
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     /// Human-readable label captured into the daemon's per-agent registry
     /// (M2.11). Forwarded as `AttachRequest::StartAgent.display_name`; the
     /// daemon validates it via `is_valid_display_name` and stores `None`
@@ -1074,6 +1080,8 @@ impl Default for StartAgentOptions {
         Self {
             command: None,
             cwd: None,
+            repository: None,
+            size: None,
             display_name: None,
             rows: 24,
             cols: 80,
@@ -2979,10 +2987,25 @@ impl DaemonClient {
             client_seeded_kind,
             from_snapshot,
         } = kind;
+        // PRD #2662 M9a: asked of this call's own `Hello`, as an authoring
+        // start's is: an older daemon would drop the fields and start the
+        // agent in its home.
+        if (opts.repository.is_some() || opts.size.is_some())
+            && !self
+                .fresh_capabilities()
+                .await?
+                .supports(crate::daemon_protocol::CAP_CLUSTER_DECK)
+        {
+            return Err(ClientError::Server(
+                crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.into(),
+            ));
+        }
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
             command: opts.command,
             cwd: opts.cwd,
+            repository: opts.repository,
+            size: opts.size,
             display_name: opts.display_name,
             rows: opts.rows,
             cols: opts.cols,
@@ -11572,6 +11595,8 @@ start = true
             &mut rd,
             &mut wr,
             &AttachRequest::StartAgent {
+                repository: None,
+                size: None,
                 command: Some("cat".into()),
                 cwd: Some("/tmp".into()),
                 rows: 24,
@@ -13142,6 +13167,8 @@ mod protocol_gate_tests {
 
     fn start() -> StartAgentOptions {
         StartAgentOptions {
+            repository: None,
+            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: None,

@@ -239,6 +239,8 @@ impl InstalledDaemon {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).expect("stand-in mode");
         let cwd = self._dir.path().to_str().unwrap().to_owned();
         let response = self.request(&AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some(format!("/bin/sh {}", shell_path(&script))),
             cwd: Some(cwd.clone()),
             rows: 24,

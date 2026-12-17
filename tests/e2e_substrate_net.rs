@@ -45,6 +45,7 @@ fn net_004_the_tui_shows_a_blocked_host_and_allows_it_on_the_deck() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let script = deck.workdir().join("net-004.sh");
@@ -164,6 +165,7 @@ fn net_011_a_running_tui_shows_and_clears_network_not_updated() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
         .with_env(NETWORK_ENV, "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");

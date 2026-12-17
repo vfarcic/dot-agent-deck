@@ -65,8 +65,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         ("git_hosts", "github.com,gitlab.example.com"),
         ("network.allow", "pypi.org,*.example.com"),
         ("network.defaults", "off"),
-        // PRD #2662 M5b: the `[checkout]` table.
-        ("checkout.max_bundle", "1Gi"),
     ] {
         text = edit(&text, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
     }
@@ -83,7 +81,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         "{text}"
     );
     assert!(text.contains("[size]"), "{text}");
-    assert!(text.contains("[checkout]"), "{text}");
     for key in settings::KEYS {
         assert!(parsed.get(key).is_some(), "{key} round-trips");
     }
@@ -141,12 +138,6 @@ fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
     assert_eq!(
         shown.entry("size.memory").unwrap().value.as_deref(),
         Some("4Gi")
-    );
-    assert_eq!(
-        shown
-            .entry("checkout.max_bundle")
-            .and_then(|e| e.value.as_deref()),
-        Some("256Mi")
     );
     let image = shown.entry("image").unwrap();
     assert!(
@@ -211,7 +202,6 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("size.cpu", "-1", "more than zero"),
         ("size.memory", "4GB", "size"),
         ("size.memory", "0Gi", "usable"),
-        ("checkout.max_bundle", "big", "size"),
         ("colour", "blue", "unknown Substrate setting"),
         ("control_api", "api:443", "unknown Substrate setting"),
         ("claude_sign_in", "oauth", "takes api_key or subscription"),

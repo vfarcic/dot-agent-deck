@@ -373,6 +373,9 @@ pub enum UiMode {
     /// by the `blocked_hosts` key (default `b`). Its state lives in
     /// `UiState::blocked`.
     BlockedHosts,
+    /// PRD #2662 M9a: New agent on a deck in a cluster, which starts one from
+    /// a repository. Its state lives in `UiState::repository_form`.
+    RepositoryForm,
     /// Issue #1635: the upgrade dialog, opened by the `open_upgrade` key
     /// (default `u`) or a click on the footer's update badge. Its state lives
     /// in `UiState::upgrade_dialog`.
@@ -2091,6 +2094,9 @@ struct UiState {
     substrate: substrate_view::SubstrateForm,
     /// PRD #2662 M5a: the blocked hosts list, while it is open.
     blocked: Option<blocked_view::BlockedDialog>,
+    /// PRD #2662 M9a: New agent on a deck in a cluster, from its opening until
+    /// the start it sends is accepted.
+    repository_form: Option<repository_view::RepositoryForm>,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -3057,6 +3063,7 @@ impl UiState {
             interrupted: Default::default(),
             substrate: Default::default(),
             blocked: None,
+            repository_form: None,
             trust_prompt: None,
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
@@ -6889,6 +6896,10 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of `dir`, and the size of its sandbox.
+    repository: Option<crate::substrate::repository::RepositorySource>,
+    size: Option<crate::substrate::settings::SizeSettings>,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -7169,6 +7180,8 @@ pub enum Action {
     OpenBlockedHosts,
     /// PRD #2662 M5a: a key or click in the blocked hosts list.
     Blocked(blocked_view::Press),
+    /// PRD #2662 M9a: a press in New agent on a deck in a cluster.
+    Repository(repository_view::Press),
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
@@ -8121,6 +8134,10 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     // PRD #2662: a paste into the Substrate connection form's edit.
     if ui.mode == UiMode::SubstrateConnection {
         substrate_view::paste(ui, text);
+        return;
+    }
+    if ui.mode == UiMode::RepositoryForm {
+        repository_view::paste(ui, text);
         return;
     }
     if ui.mode == UiMode::PaneInput
@@ -12573,6 +12590,8 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
+            repository: None,
+            size: None,
         };
     }
     NewPaneRequest {
@@ -12582,6 +12601,8 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
+        repository: None,
+        size: None,
     }
 }
 
@@ -12836,6 +12857,8 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::AntigravityNotice
         // PRD #2662: and so does the Substrate form.
         || mode == UiMode::SubstrateConnection
+        // PRD #2662 M9a: and New agent on a deck in a cluster.
+        || mode == UiMode::RepositoryForm
     {
         return None;
     }
@@ -13156,6 +13179,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::SubstrateConnection
             // PRD #2662 M5a: and the blocked hosts list's.
             | UiMode::BlockedHosts
+            // PRD #2662 M9a: and New agent's on a deck in a cluster.
+            | UiMode::RepositoryForm
             // PRD #1666 §6.4: so do the deck-messages picker's.
             | UiMode::InboxAttention
             // PRD #1666 part 2 (G-fix7d): and the restart
@@ -13212,6 +13237,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::SubstrateConnection
         // PRD #2662 M5a: and the blocked hosts list.
         | UiMode::BlockedHosts
+        // PRD #2662 M9a: and New agent on a deck in a cluster.
+        | UiMode::RepositoryForm
         // Issue #142: the Schedules manager is a topmost modal as well.
         // The wheel over it belongs to ITS list (handled before this guard),
         // never to whatever pane the centered dialog happens to cover.
@@ -13677,7 +13704,13 @@ fn dispatch_action(
 ) -> Flow {
     match action {
         // ===== PRD #80 global command actions (formerly inline in run_tui) =====
-        // Ctrl+n: new pane (open directory picker).
+        // Ctrl+n: new pane (open directory picker, or on a deck in a cluster
+        // the form that asks for a repository).
+        Action::NewPane
+            if pane.deck_in_cluster() && !crate::substrate::repository::e2e_directories() =>
+        {
+            repository_view::open(ui)
+        }
         Action::NewPane => open_new_pane_dir_picker(ui),
         // Ctrl+l: toggle the orchestration sidebar/pane-column split (PRD
         // #336). The split is GLOBAL — one press changes every orchestration
@@ -14677,6 +14710,9 @@ fn dispatch_action(
                     // so the UI maps below mirror EXACTLY what the daemon has —
                     // no separate normalization helper to drift (M2.11 fixup 4).
                     let form_name = Some(req.name.as_str());
+                    // PRD #2662 M9a: an agent started from a repository has
+                    // no directory here.
+                    let dir = req.repository.is_none().then_some(dir_str.as_str());
                     // PRD #76 M2.15: pre-compute spawn dims via the
                     // shared layout helpers so the agent PTY opens
                     // at the eventual size (no 24×80 → resize
@@ -14689,8 +14725,10 @@ fn dispatch_action(
                     // `cmd` were both resolved before the dims block.
                     match pane.create_pane_with_options(
                         cmd,
-                        Some(&dir_str),
+                        dir,
                         AgentSpawnOptions {
+                            repository: req.repository.clone(),
+                            size: req.size.clone(),
                             display_name: form_name,
                             // Issue #1199: a dashboard card has no tab
                             // membership.
@@ -14732,7 +14770,7 @@ fn dispatch_action(
                                     attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
                                 st.insert_placeholder_session_learned(
                                     new_id.clone(),
-                                    Some(dir_str.clone()),
+                                    dir.map(str::to_string),
                                     None,
                                     new_agent_id,
                                     learned_from,
@@ -14741,20 +14779,27 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            adopt_opened_plain_pane(
-                                ui,
-                                &new_id,
-                                config::SavedPane {
-                                    dir: dir_str.clone(),
-                                    name: req.name.clone(),
-                                    command: req.command,
-                                    mode: None,
-                                    // PRD #89 M2b.2: capture is a later step
-                                    // (M2b.3); the schema field exists now so
-                                    // older/newer snapshots round-trip.
-                                    orchestration: None,
-                                },
-                            );
+                            // PRD #2662 M9a: an agent started from a
+                            // repository is not saved to be started again: its
+                            // work is in its sandbox, and Start approved one
+                            // start.
+                            if let Some(dir) = dir {
+                                adopt_opened_plain_pane(
+                                    ui,
+                                    &new_id,
+                                    config::SavedPane {
+                                        dir: dir.to_string(),
+                                        name: req.name.clone(),
+                                        command: req.command,
+                                        mode: None,
+                                        // PRD #89 M2b.2: capture is a later step
+                                        // (M2b.3); the schema field exists now so
+                                        // older/newer snapshots round-trip.
+                                        orchestration: None,
+                                    },
+                                );
+                            }
+                            ui.repository_form = None;
                             // PRD #196: this is a successful INTERACTIVE spawn
                             // (the orchestration path has its own branch above);
                             // the plain card was genuinely created, so commit the
@@ -14790,8 +14835,12 @@ fn dispatch_action(
                             // dashboard layout dims (above); the pre-draw
                             // `resize_panes_to_layout` reconciles it to the
                             // exact rect next frame. No resize here.
+                            let from = match &req.repository {
+                                Some(repository) => format!("from {}", repository.url),
+                                None => format!("in {dir_str}"),
+                            };
                             ui.status_message = Some((
-                                format!("Created agent {new_id} in {dir_str}"),
+                                format!("Created agent {new_id} {from}"),
                                 std::time::Instant::now(),
                             ));
                             // PRD #196: the plain card was genuinely created on
@@ -14804,7 +14853,10 @@ fn dispatch_action(
                                 record_antigravity_start(ui);
                             }
                         }
+                        Err(PaneError::CommandFailed(why))
+                            if repository_view::refused(ui, &why) => {}
                         Err(e) => {
+                            ui.repository_form = None;
                             ui.status_message =
                                 Some((format!("New agent failed: {e}"), std::time::Instant::now()));
                         }
@@ -15174,6 +15226,21 @@ fn dispatch_action(
             }
         }
         Action::Blocked(press) => blocked_view::press(ui, press),
+        Action::Repository(press) => {
+            if let Some(request) = repository_view::press(ui, press) {
+                return dispatch_action(
+                    Action::SpawnPane(request),
+                    ui,
+                    pane,
+                    state,
+                    tab_manager,
+                    snapshot,
+                    filtered,
+                    selected_id,
+                    frame_area,
+                );
+            }
+        }
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -20227,6 +20294,7 @@ fn handle_key_event(
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
             UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
             UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
+            UiMode::RepositoryForm => repository_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -21544,6 +21612,8 @@ pub fn run_tui(
                     // which the daemon refuses for an agent it already
                     // brought back on its own.
                     from_snapshot: true,
+                    repository: None,
+                    size: None,
                 },
             ) {
                 Ok((new_id, _resolved)) => {
@@ -25235,6 +25305,11 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         && let Some(dialog) = ui.blocked.as_ref()
     {
         ui.modal_button_rects = blocked_view::render(frame, area, dialog);
+    }
+    if ui.mode == UiMode::RepositoryForm
+        && let Some(form) = ui.repository_form.as_ref()
+    {
+        ui.modal_button_rects = repository_view::render(frame, area, form);
     }
     if ui.mode == UiMode::InboxAttention
         && let Some(dialog) = ui.inbox_attention.as_ref()
@@ -38656,6 +38731,8 @@ mod tests {
                 orchestration_config: Some(cfg(name)),
                 seed_prompt: None,
                 authoring_kind: None,
+                repository: None,
+                size: None,
             };
             let _ = dispatch_action(
                 Action::SpawnPane(Box::new(req)),
@@ -52682,6 +52759,8 @@ mod tests {
         // basename (transition_after_dir_pick), so req.name = FORM_TITLE while
         // orchestration_config still carries the canonical CONFIG_NAME.
         let req = NewPaneRequest {
+            repository: None,
+            size: None,
             dir: cwd.clone(),
             name: FORM_TITLE.to_string(),
             command: String::new(),
@@ -54142,6 +54221,8 @@ mod tests {
 
     fn open_request(dir: &std::path::Path, config: &OrchestrationConfig) -> Action {
         Action::SpawnPane(Box::new(NewPaneRequest {
+            repository: None,
+            size: None,
             dir: dir.to_path_buf(),
             name: config.name.clone(),
             command: String::new(),
@@ -55967,6 +56048,8 @@ mod tests {
     /// produces for the "regular dashboard pane" branch under test (PRD #154).
     fn plain_card_request(dir: &str) -> NewPaneRequest {
         NewPaneRequest {
+            repository: None,
+            size: None,
             dir: std::path::PathBuf::from(dir),
             name: "card".to_string(),
             command: "echo hi".to_string(),
@@ -63267,6 +63350,10 @@ mod substrate_view;
 // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
 #[path = "ui_blocked.rs"]
 mod blocked_view;
+
+// PRD #2662 M9a: New agent on a deck in a cluster.
+#[path = "ui_repository_form.rs"]
+mod repository_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

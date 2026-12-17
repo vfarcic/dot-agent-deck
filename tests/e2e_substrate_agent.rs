@@ -153,7 +153,10 @@ fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+        ],
     );
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-002", false);
@@ -199,7 +202,10 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+        ],
     );
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-003", true);
@@ -301,6 +307,7 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     let deck = common::TuiDeck::builder()
         .with_pty_size(160, 45)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let script = deck.workdir().join("substrate-stand-in.sh");

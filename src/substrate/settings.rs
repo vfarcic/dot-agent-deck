@@ -15,9 +15,6 @@
 //! [size]
 //! cpu = "2"
 //! memory = "4Gi"
-//!
-//! [checkout]
-//! max_bundle = "1Gi"
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -33,9 +30,6 @@ pub const SETTINGS_FILE: &str = "substrate.toml";
 pub const DEFAULT_CPU: &str = "2";
 /// The default memory of an agent's actor.
 pub const DEFAULT_MEMORY: &str = "4Gi";
-/// PRD #2662 M5b: the default of `checkout.max_bundle`
-/// ([`super::work::DEFAULT_MAX_BUNDLE`]).
-pub const DEFAULT_MAX_BUNDLE: &str = "256Mi";
 
 /// Every key a client may read or set, in the order `substrate show` prints
 /// them.
@@ -51,7 +45,6 @@ pub const KEYS: &[&str] = &[
     "network.defaults",
     "size.cpu",
     "size.memory",
-    "checkout.max_bundle",
     "sleep_after",
 ];
 
@@ -101,9 +94,6 @@ pub fn describe(key: &str) -> &'static str {
         "sleep_after" => {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
         }
-        "checkout.max_bundle" => {
-            "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
-        }
         _ => "",
     }
 }
@@ -149,26 +139,10 @@ pub struct SubstrateSettings {
     /// PRD #2662 M4: how long an idle agent waits before it sleeps, or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after: Option<String>,
-    /// PRD #2662 M5b: the `[checkout]` table.
-    #[serde(default, skip_serializing_if = "CheckoutSettings::is_empty")]
-    pub checkout: CheckoutSettings,
 }
 
-/// PRD #2662 M5b: the `[checkout]` table.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckoutSettings {
-    /// The largest bundle of commits sent to an agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bundle: Option<String>,
-}
-
-impl CheckoutSettings {
-    fn is_empty(&self) -> bool {
-        self.max_bundle.is_none()
-    }
-}
-
-/// The `[size]` table.
+/// The `[size]` table, and the size one start asks for
+/// ([`crate::agent_pty::SpawnOptions::size`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizeSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,7 +188,6 @@ impl SubstrateSettings {
             "size.cpu" => self.size.cpu.as_deref(),
             "size.memory" => self.size.memory.as_deref(),
             "sleep_after" => self.sleep_after.as_deref(),
-            "checkout.max_bundle" => self.checkout.max_bundle.as_deref(),
             _ => None,
         }
     }
@@ -233,7 +206,6 @@ impl SubstrateSettings {
             "size.cpu" => &mut self.size.cpu,
             "size.memory" => &mut self.size.memory,
             "sleep_after" => &mut self.sleep_after,
-            "checkout.max_bundle" => &mut self.checkout.max_bundle,
             _ => return None,
         })
     }
@@ -253,17 +225,6 @@ impl SubstrateSettings {
         // Review R2-L1: a value set again is the one the key holds now.
         self.withheld.retain(|(k, _)| k != key);
         Ok(())
-    }
-
-    /// PRD #2662 M5b: `checkout.max_bundle` in bytes; its default when unset
-    /// or not a size.
-    pub fn max_bundle(&self) -> u64 {
-        self.checkout
-            .max_bundle
-            .as_deref()
-            .and_then(|v| parse_bytes(v).ok())
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .unwrap_or(super::work::DEFAULT_MAX_BUNDLE)
     }
 
     /// The required keys that are not set, in [`REQUIRED`]'s order. A key
@@ -453,7 +414,7 @@ pub fn claude_sign_in(settings: &SubstrateSettings) -> ClaudeSignIn {
 
 /// Why `value` is refused for holding a control or direction character: shown
 /// escaped it is not the value, and stripped it can name something else.
-fn hidden_characters_refused(value: &str) -> Result<(), String> {
+pub(super) fn hidden_characters_refused(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err("it contains a control character or a line break".into());
     }
@@ -507,7 +468,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
             _ => Err("it is not on or off".into()),
         },
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
-        "size.memory" | "checkout.max_bundle" => parse_bytes(value).map(|_| value.to_string()),
+        "size.memory" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
     }
@@ -806,7 +767,6 @@ fn default_for(key: &str) -> Option<String> {
         "size.cpu" => Some(DEFAULT_CPU.into()),
         "size.memory" => Some(DEFAULT_MEMORY.into()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
-        "checkout.max_bundle" => Some(DEFAULT_MAX_BUNDLE.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
         "claude_sign_in" => Some(claude_sign_in_word(ClaudeSignIn::ApiKey).into()),
@@ -1523,7 +1483,7 @@ mod credential_settings_tests {
         assert!(applied.problems().is_empty(), "{:?}", applied.problems());
     }
 
-    /// Scenario: Write `substrate.toml` by hand so that a fabricated token is the wrong type for its setting (a string where the size, network or checkout table goes, a list or a table where a string goes) or breaks the file's syntax, then load it and try to save a setting into it. The deck refuses the file naming the file, the line and the setting when it knows it, and never the token or the line's text.
+    /// Scenario: Write `substrate.toml` by hand so that a fabricated token is the wrong type for its setting (a string where the size or network table goes, a list or a table where a string goes) or breaks the file's syntax, then load it and try to save a setting into it. The deck refuses the file naming the file, the line and the setting when it knows it, and never the token or the line's text.
     #[spec("substrate/creds/012")]
     #[test]
     fn creds_012_an_unreadable_settings_file_is_reported_without_its_values() {
@@ -1532,11 +1492,6 @@ mod credential_settings_tests {
         for (text, line, key) in [
             (format!("size = \"{FAKE_TOKEN}\"\n"), 2, Some("size")),
             (format!("network = \"{FAKE_TOKEN}\"\n"), 2, Some("network")),
-            (
-                format!("checkout = \"{FAKE_TOKEN}\"\n"),
-                2,
-                Some("checkout"),
-            ),
             (
                 format!("git_hosts = [\"{FAKE_TOKEN}\"]\n"),
                 2,

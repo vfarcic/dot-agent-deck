@@ -42,6 +42,7 @@ const DECK_LOG: &str = "deck.log";
 const PLACEMENT_LOG_LEVEL: &str = "dot_agent_deck::request_origin=debug";
 
 use dot_agent_deck::agent_link::direct::DIRECT_ENV;
+use dot_agent_deck::substrate::repository::E2E_DIRECTORIES_ENV;
 
 struct Plane {
     daemon: common::DaemonProc,
@@ -923,7 +924,10 @@ fn team_role(name: &str, index: usize) -> Value {
 }
 
 fn direct_plane() -> Plane {
-    Plane::with_client(|_| "client.sock".into(), &[(DIRECT_ENV, "1")])
+    Plane::with_client(
+        |_| "client.sock".into(),
+        &[(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")],
+    )
 }
 
 /// A deck that runs its agents in Substrate, or one that runs them here.
@@ -1050,7 +1054,7 @@ fn creds_005_a_sandbox_has_none_of_the_decks_machines_variables() {
             ),
         ];
         if cluster {
-            extra.push((DIRECT_ENV, "1"));
+            extra.extend([(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")]);
         }
         let plane = Plane::with_client(|_| "client.sock".into(), &extra);
         // The stand-in, after writing the environment it was started with.
@@ -1215,6 +1219,7 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
         |_| "client.sock".into(),
         &[
             (DIRECT_ENV, "1"),
+            (E2E_DIRECTORIES_ENV, "1"),
             (
                 dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
                 "1",
@@ -1809,7 +1814,7 @@ fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     // Status comes from the test process, as in the existing synthetic
     // doorbell tests. Readiness/mode evidence is never supplied by it.
     let daemon = inbox::daemon_unbound(match placement {
-        "substrate" => &[(DIRECT_ENV, "1")],
+        "substrate" => &[(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")],
         _ => &[],
     });
     std::fs::write(

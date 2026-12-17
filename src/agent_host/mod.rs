@@ -184,8 +184,6 @@ pub struct Host {
     agent: agent::AgentSlot,
     hooks: hooks::Pending,
     conns: conns::Conns,
-    /// PRD #2662 M5b: the bundles arriving for checkouts.
-    bundles: checkout::Bundles,
     next_conn: AtomicU32,
     /// The connections not yet past their `ATTACH` ([`server::Admission`]).
     pub(crate) admission: Arc<server::Admission>,
@@ -231,7 +229,6 @@ impl Host {
             agent: agent::AgentSlot::default(),
             hooks: hooks::Pending::default(),
             conns: conns::Conns::default(),
-            bundles: checkout::Bundles::default(),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
             mail,
@@ -552,9 +549,6 @@ impl Host {
                     | Sequenced::ConnEof { .. }
                     | Sequenced::ConnClose { .. }),
                 ) => {
-                    let Some(body) = self.bundles.deliver(body).await else {
-                        continue;
-                    };
                     if let Some(conn) = self.conns.deliver(body) {
                         self.push(Sequenced::ConnClose { conn });
                     }

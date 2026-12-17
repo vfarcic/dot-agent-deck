@@ -1829,6 +1829,8 @@ fn spawn_one(
         env.push(("SHELL".to_string(), shell));
     }
     let opts = SpawnOptions {
+        repository: None,
+        size: None,
         command,
         cwd: Some(cwd),
         display_name: Some(display_name.unwrap_or(task_name)),
