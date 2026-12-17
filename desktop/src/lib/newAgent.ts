@@ -147,6 +147,8 @@ export interface DeckChoice {
    * (its connection's `listingOptions`); absent when it does not.
    */
   listingOptions?: true;
+  /** PRD #2662 M9a — the deck runs its agents in a cluster, which start from a repository; absent when it does not. */
+  clusterDeck?: true;
 }
 
 /**
@@ -165,7 +167,7 @@ export function deckChoices(fleet: DeckFleet): DeckChoice[] {
     const deckId = deck.connection.deckId;
     if (deckId === undefined) return [];
     const reason = deckUnavailableShort(deck.connection);
-    return [{ deckId, name: deckName(deck.connection), deckKind: deck.connection.deckKind ?? "local", ...(reason === undefined ? {} : { reason }), ...(deck.connection.listingOptions ? { listingOptions: true as const } : {}) }];
+    return [{ deckId, name: deckName(deck.connection), deckKind: deck.connection.deckKind ?? "local", ...(reason === undefined ? {} : { reason }), ...(deck.connection.listingOptions ? { listingOptions: true as const } : {}), ...(deck.connection.clusterDeck ? { clusterDeck: true as const } : {}) }];
   });
 }
 

@@ -818,6 +818,8 @@ impl TabManager {
                 remember_command: false,
                 authoring_kind: None,
                 from_snapshot: false,
+                repository: None,
+                size: None,
             };
             let (pane_id, _resolved) = match self.pane_controller.create_pane_with_options(
                 Some(&role.command),

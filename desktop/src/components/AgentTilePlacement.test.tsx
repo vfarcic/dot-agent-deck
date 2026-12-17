@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { createFixtureStartedAgent } from "../data/fixture";
 import { AgentTile } from "./AgentTile";
+import { START_FAILED_NOTICE } from "../lib/terminalInput";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
 
@@ -19,4 +20,17 @@ it("substrate/pane: shows the Substrate badge with its link state, and none for 
   }
   rerender(card(undefined));
   expect(screen.queryByTestId("placement-badge-9")).toBeNull();
+});
+
+/// Scenario: An agent on a cluster deck whose start failed for good is shown as the TUI's card shows it: the badge reads `Substrate · start failed`, the tile carries `Did not start:` with the reason, never `link lost`, and its terminal takes no input and says the agent did not start and that closing it starts over.
+it("substrate/pane: an agent whose start failed reads start failed, with its reason, and its terminal takes no input", () => {
+  const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
+  const line = "Did not start: the cluster has no room for the agent: no worker has room for the actor";
+  render(<AgentTile agent={{ ...original, placement: "Substrate · start failed", startFailedLine: line }} mode="live"
+    tab="terminal" onTabChange={vi.fn()}
+    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
+  expect(screen.getByTestId("placement-badge-9")).toHaveTextContent("Substrate · start failed");
+  expect(screen.getByTestId("start-failed-line-9")).toHaveTextContent(line);
+  expect(screen.getByText(START_FAILED_NOTICE)).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("link lost");
 });

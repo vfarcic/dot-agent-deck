@@ -304,7 +304,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
     );
 }
 
-/// Scenario: serve the attach protocol of a deck in a cluster whose control API is a listener of this test, then ask for the connection check, a settings change and a settings read as a process the daemon cannot place (as an agent's pane that hid itself would be): all three are refused with PRD #1886's client-only refusal, nothing reaches the control API and the settings file is unchanged. The same check asked as a person runs, and reaches it.
+/// Scenario: Serve the attach protocol of a cluster deck and ask for settings, a connection check and a repository start as a process the daemon cannot place, as with an agent hiding its pane. These requests are refused even when the start claims approval; no actor is requested and the saved settings stay unchanged, while a person's connection check reaches the API.
 #[spec("substrate/check/004")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
@@ -396,6 +396,26 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
             assert_eq!(control["state"], "fail", "{tested}");
             assert!(dialled.load(Ordering::SeqCst) > 0, "{tested}");
         } else {
+            let start = ask(
+                &endpoint,
+                json!({
+                    "op":"start-agent", "command":"pi", "agent_type":"pi",
+                    "repository":{"url":"https://github.com/acme/widgets","branch":"main"},
+                    "size":{"cpu":"1","memory":"2Gi"},
+                    // Caller-supplied approval cannot turn an agent into a person.
+                    "approved":true,
+                }),
+            )
+            .await;
+            assert_eq!(
+                start["ok"], false,
+                "an agent cannot approve a repository start: {start}"
+            );
+            assert_eq!(start["error"], CLIENT_ONLY_REFUSED_FROM_AGENT, "{start}");
+            assert!(
+                registry.is_empty(),
+                "a refused repository start creates no agent"
+            );
             assert_eq!(tested["ok"], false, "{tested}");
             assert_eq!(tested["error"], CLIENT_ONLY_REFUSED_FROM_AGENT);
             assert!(tested.get("substrate_test").is_none(), "{tested}");

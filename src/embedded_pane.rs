@@ -446,6 +446,10 @@ pub enum PaneLostReason {
     /// now, named no daemon process, so there is no telling whether it is the
     /// one the pane's agent ran under. Not attached, for the same reason.
     DeckUnidentified,
+    /// PRD #2662 M9a: the pane's agent never started: the daemon lists it,
+    /// still, with its start failed ([`crate::agent_pty::LinkView::StartFailed`]),
+    /// until the pane is closed. Nothing will come back to attach to.
+    StartFailed,
 }
 
 impl PaneLostReason {
@@ -468,6 +472,7 @@ impl PaneLostReason {
             Self::DeckUnidentified => {
                 "The deck did not identify itself, so this pane was not reconnected — pane is disconnected. Close it to start over."
             }
+            Self::StartFailed => START_FAILED_MESSAGE,
         }
     }
 
@@ -476,6 +481,12 @@ impl PaneLostReason {
         "disconnected"
     }
 }
+
+/// PRD #2662 M9a: what typing into the pane of an agent that never started
+/// says; the desktop's terminal says the same (`START_FAILED_NOTICE` in its
+/// `terminalInput.ts`, CLAUDE.md rule 22).
+pub const START_FAILED_MESSAGE: &str =
+    "The agent did not start — pane is disconnected. Close it to start over.";
 
 /// The error every pane-input path returns when its send finds no receiver.
 ///
@@ -2254,6 +2265,9 @@ impl EmbeddedPaneController {
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
         // PRD #1790 review R7: a replay of the saved workspace.
         from_snapshot: bool,
+        // PRD #2662 M9a: what a deck in a cluster starts the agent from.
+        repository: Option<crate::substrate::repository::RepositorySource>,
+        size: Option<crate::substrate::settings::SizeSettings>,
     ) -> Result<String, PaneError> {
         // Tag the spawned process so daemon-spawned agents see
         // DOT_AGENT_DECK_PANE_ID and can emit hook events back to this
@@ -2270,6 +2284,8 @@ impl EmbeddedPaneController {
         let runtime = self.runtime.clone();
 
         let opts = StartAgentOptions {
+            repository,
+            size,
             command: command.map(|c| c.to_string()),
             cwd: cwd.map(|c| c.to_string()),
             display_name: Some(label.clone()),
@@ -4581,6 +4597,15 @@ async fn run_pane_io_task(
                 });
                 break 'outer;
             }
+            Err(ReattachEnd::StartFailed) => {
+                tracing::info!(
+                    pane_id = %pane_id,
+                    reason = "start-failed",
+                    "auto-reattach: the pane's agent never started; not reattaching"
+                );
+                *lost.lock().unwrap() = Some(PaneLostReason::StartFailed);
+                break 'outer;
+            }
             Err(ReattachEnd::GaveUp(gave_up)) => {
                 // See the `warn!` rationale above: terminal and user-visible.
                 // `reason` now separates "the daemon stopped answering" from
@@ -4622,6 +4647,9 @@ async fn run_pane_io_task(
 
 /// How a [`resolve_and_reattach`] lookup ended without an attach.
 enum ReattachEnd {
+    /// PRD #2662 M9a: the daemon lists the pane's agent with its start
+    /// failed: it never ran, and nothing will take its place.
+    StartFailed,
     /// It ran out its budget; the struct says why.
     GaveUp(ReattachGiveUp),
     /// PRD #1666 part 2 (G-fix5): a check on the lookup's bound handle refused
@@ -4878,10 +4906,20 @@ async fn resolve_and_reattach(
                 // with the count, so neither can survive as stale evidence.
                 trailing_list_errors = 0;
                 last_list_error = None;
-                let new_id_opt = records
+                let listed = records
                     .into_iter()
-                    .find(|r| r.pane_id_env.as_deref() == Some(pane_id_env))
-                    .map(|r| r.id);
+                    .find(|r| r.pane_id_env.as_deref() == Some(pane_id_env));
+                // PRD #2662 M9a: an agent whose start failed stays listed until
+                // its pane is closed, and attaching to it again would only end
+                // again.
+                if listed.as_ref().is_some_and(|r| {
+                    r.placement
+                        .as_ref()
+                        .is_some_and(|p| p.link == crate::agent_pty::LinkView::StartFailed)
+                }) {
+                    return Err(ReattachEnd::StartFailed);
+                }
+                let new_id_opt = listed.map(|r| r.id);
                 match new_id_opt {
                     None => {
                         // AUTHORITATIVE: the daemon answered and has no agent for
@@ -5875,6 +5913,8 @@ impl PaneController for EmbeddedPaneController {
             opts.remember_command,
             opts.authoring_kind,
             opts.from_snapshot,
+            opts.repository,
+            opts.size,
         );
         result.map(|id| (id, resolved))
     }
@@ -6672,6 +6712,7 @@ mod tests {
             PaneLostReason::AgentGone,
             PaneLostReason::DeckRestarted,
             PaneLostReason::DeckUnidentified,
+            PaneLostReason::StartFailed,
         ] {
             let msg = reason.user_message();
             assert!(

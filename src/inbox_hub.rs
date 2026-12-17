@@ -4099,12 +4099,15 @@ impl InboxHub {
 
     /// Part 2 §2.4: release the once batches [`engine::dispatch`] staged.
     /// Each one's caps files are written off the executor and outside the
-    /// lock, so a slow spool holds up the call that staged that batch, while
-    /// other threads' inbox calls go on taking the lock; the batch is then
-    /// revalidated and sent under the lock ([`engine::release`]). R2-R02: a
-    /// batch whose generation or waiter is already gone gets no caps file,
-    /// and one whose generation went during the write has its files queued
-    /// for removal, which is best effort ([`engine::REMOVAL_TRIES`]).
+    /// lock. The staged batches are shared, so a slow spool holds up
+    /// whichever call's spool work ([`Self::after_receipts`]) takes the
+    /// batch, which need not be the one that staged it: it can be a waiter's
+    /// own serve task. Other threads' inbox calls go on taking the lock; the
+    /// batch is then revalidated and sent under the lock ([`engine::release`]).
+    /// R2-R02: a batch whose generation or waiter is already gone gets no
+    /// caps file, and one whose generation went during the write has its
+    /// files queued for removal, which is best effort
+    /// ([`engine::REMOVAL_TRIES`]).
     fn release_staged(&self) {
         loop {
             let staged = std::mem::take(&mut self.lock().receipts.staged);

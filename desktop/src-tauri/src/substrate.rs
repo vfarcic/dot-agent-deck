@@ -265,18 +265,6 @@ pub(crate) async fn allow(
     }
 }
 
-/// PRD #2662 M5b: how long the New agent form waits for its note.
-const NOTE_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// PRD #2662 M5b: what an agent in Substrate does not get of directory
-/// `path`. The form works without it, so a deck that cannot say is `None`.
-pub(crate) async fn project_note(client: &DaemonClient, path: &str) -> Option<String> {
-    match tokio::time::timeout(NOTE_TIMEOUT, client.project_preview(path)).await {
-        Ok(Ok(GatedQuery::Answered(Some(preview)))) => preview.note(),
-        _ => None,
-    }
-}
-
 /// Run the connection check on the deck's daemon.
 pub(crate) async fn test(
     client: &DaemonClient,

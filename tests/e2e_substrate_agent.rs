@@ -7,6 +7,10 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/substrate_agent.rs"]
 mod substrate_agent;
 
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use std::io::Write;
 use std::sync::Arc;
 
@@ -153,7 +157,10 @@ fn host_002_attached_client_types_receives_hooks_and_stops_the_agent() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+        ],
     );
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-002", false);
@@ -199,7 +206,10 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
-        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
+        ],
     );
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-003", true);
@@ -294,30 +304,51 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     );
 }
 
-/// Scenario: On a deck whose agents run in Substrate, open the new-agent form, start a shell stand-in and type into its attached pane. The TUI must display its Substrate placement and hook status, and closing the selected agent must end the host's agent.
+/// Scenario: On a deck whose agents run in Substrate, open the new-agent form, type a repository, its branch and a shell stand-in as the command, and press Enter. The stand-in prints a file of that branch, from its clone; type into its attached pane. The TUI must display its Substrate placement and hook status, and closing the selected agent must end the host's agent.
 #[spec("substrate/pane/001")]
 #[test]
 fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
+    let fixture = common::harness_tempdir().unwrap();
+    let widgets = fixture.path().join("widgets");
+    std::fs::create_dir(&widgets).unwrap();
+    let git = |args: &[&str]| {
+        let out = common::fixture_git(&widgets, fixture.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&["checkout", "-q", "-b", "feature"]);
+    std::fs::write(widgets.join("on-feature.txt"), "SUBSTRATE_READY\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "second"]);
+    let bin = fixture.path().join("bin");
+    repository::transport_shim(&bin, &widgets, repository::URL);
+    let pid_file = fixture.path().join("substrate-agent.pid");
+    let stand_in = fixture.path().join("pi");
+    repository::executable(
+        &stand_in,
+        &format!(
+            "#!/bin/sh\nstty -echo\nprintf '%s\\n' \"$$\" > {}\ncat on-feature.txt\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; \"$DOT_AGENT_DECK_EXE\" agent-event --type running; done\n",
+            shlex::try_quote(&pid_file.to_string_lossy()).unwrap()
+        ),
+    );
     let deck = common::TuiDeck::builder()
         .with_pty_size(160, 45)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
-    let script = deck.workdir().join("substrate-stand-in.sh");
-    std::fs::write(&script, "stty -echo\nprintf '%s\\n' \"$$\" > substrate-agent.pid\nprintf 'SUBSTRATE_READY\\n'\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; \"$DOT_AGENT_DECK_EXE\" agent-event --type running; done\n").unwrap();
     deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("Tab: switch");
-    // Field order: Mode, Name, Command.
-    deck.send_keys(b"\t\t");
-    deck.send_keys(
-        format!(
-            "sh {}",
-            shlex::try_quote(&script.to_string_lossy()).unwrap()
-        )
-        .as_bytes(),
-    );
+    deck.wait_for_string("Repository:");
+    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{}\tfeature\t\t\t\t\t", repository::URL).as_bytes());
+    deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
     deck.wait_for_string("SUBSTRATE_READY");
     deck.wait_for_string("Substrate");
@@ -333,7 +364,7 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     deck.send_keys(b"\x04");
     deck.wait_for_string("Thinking");
     deck.wait_for_string("Substrate");
-    let pid: i32 = std::fs::read_to_string(deck.workdir().join("substrate-agent.pid"))
+    let pid: i32 = std::fs::read_to_string(&pid_file)
         .unwrap()
         .trim()
         .parse()

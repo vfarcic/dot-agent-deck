@@ -2,7 +2,7 @@ import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon
 import { BellRing, ChevronDown, ChevronUp, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { cardStatusClass, cardStatusLabel, disabledReasonSentence, exactTextSegments, hasMarkers, MARKER_CLOSE, MARKER_OPEN, markerTitle, resultSentence, type CardResults, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
+import { cardIncarnation, cardStatusClass, cardStatusLabel, disabledReasonSentence, exactTextSegments, hasMarkers, MARKER_CLOSE, MARKER_OPEN, markerTitle, resultSentence, type CardResults, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
 import { cardTone, issueLabels, referenceUrl, referenceView, rollupSegments, rollupSentence, type CardKind, type IssueLabelView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle, domIdentity } from "../lib/displayText";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
@@ -21,7 +21,7 @@ export type CardControls = Pick<VoiceActionContext, "showAgentCard" | "runCardAc
 
 /** The card a control names: its deck, agent and the daemon process that listed it. */
 export function cardRef(card: PlacedCard): { deckId: string; agentId: string; incarnation: string } {
-  return { deckId: card.deckId, agentId: card.entry.agent_id, incarnation: card.entry.instance_id };
+  return { deckId: card.deckId, agentId: card.entry.agent_id, incarnation: cardIncarnation(card) };
 }
 
 /** A small label saying who a piece of text comes from: the agent's own word, or something the deck checked. */

@@ -43,6 +43,22 @@ export function writeOverviewMode(mode: OverviewMode): void {
 export interface PlacedCard {
   deckId: string;
   entry: AgentCardEntry;
+  /**
+   * PRD #2662 M9a — the incarnation the card's agent is named by, where it is
+   * not the process that listed the card (`entry.instance_id`): on a deck
+   * whose agent ids outlive its process, the deck's. Absent otherwise.
+   */
+  incarnation?: string;
+}
+
+/** PRD #2662 M9a — the incarnation `card`'s agent is named by: its listing process's, translated to the deck's where the deck names one. */
+export function cardIncarnation(card: Pick<PlacedCard, "entry" | "incarnation">): string {
+  return card.incarnation ?? card.entry.instance_id;
+}
+
+/** PRD #2662 M9a — the daemon process a deck's connection names, which its card lists are named by. */
+export function connectionProcess(connection: { incarnation?: string; process?: string }): string | undefined {
+  return connection.process ?? connection.incarnation;
 }
 
 /**
@@ -64,13 +80,16 @@ export function cardTarget(card: PlacedCard): AgentCardTarget {
  * daemon's display order. A deck that is not answering, or whose daemon has no
  * cards, contributes none.
  */
-export function placeCards(decks: readonly { deckId: string | undefined; connected: boolean }[], cards: Readonly<Record<string, AgentCardsSnapshot>> | undefined): PlacedCard[] {
+export function placeCards(decks: readonly { deckId: string | undefined; connected: boolean; incarnation?: string; process?: string }[], cards: Readonly<Record<string, AgentCardsSnapshot>> | undefined): PlacedCard[] {
   if (!cards) return [];
   return decks.flatMap((deck) => {
     if (!deck.connected || deck.deckId === undefined) return [];
     const snapshot = cards[deck.deckId];
     const deckId = deck.deckId;
-    return snapshot ? snapshot.entries.map((entry) => ({ deckId, entry })) : [];
+    // PRD #2662 M9a: a card listed by the process the deck's connection
+    // names is the card of an agent named by the deck's incarnation.
+    const translated = (entry: AgentCardEntry) => (deck.process !== undefined && deck.incarnation !== undefined && entry.instance_id === deck.process ? { incarnation: deck.incarnation } : {});
+    return snapshot ? snapshot.entries.map((entry) => ({ deckId, entry, ...translated(entry) })) : [];
   });
 }
 
@@ -439,10 +458,11 @@ export function exactTextString(value: string): string {
  */
 export type CardResults = Readonly<Record<string, CardActionResult | { outcome: "pending" } | { outcome: "failed"; message: string }>>;
 
-/** A deck as the cards view needs it: whether it is connected, and the daemon process its connection names. */
+/** A deck as the cards view needs it: whether it is connected, and the daemon process its connection names (`process` where it is not the incarnation, PRD #2662 M9a). */
 export interface CardsConnection {
   connected: boolean;
   incarnation?: string;
+  process?: string;
 }
 
 /**
@@ -453,7 +473,8 @@ export interface CardsConnection {
  */
 export function acceptCardsSnapshot(held: AgentCardsSnapshot | undefined, next: AgentCardsSnapshot, connection: CardsConnection | undefined): boolean {
   if (!connection?.connected) return false;
-  if (connection.incarnation !== undefined && next.instanceId !== connection.incarnation) return false;
+  const process = connectionProcess(connection);
+  if (process !== undefined && next.instanceId !== process) return false;
   return !(held && held.instanceId === next.instanceId && next.revision < held.revision);
 }
 
@@ -471,10 +492,13 @@ export function acceptCardsSnapshot(held: AgentCardsSnapshot | undefined, next: 
  */
 export type CardListing = "listed" | "omitted" | "awaiting";
 
-export function cardListing(snapshot: AgentCardsSnapshot | undefined, connection: { incarnation?: string }, agentId: string, incarnation: string | undefined): CardListing {
+export function cardListing(snapshot: AgentCardsSnapshot | undefined, connection: { incarnation?: string; process?: string }, agentId: string, incarnation: string | undefined): CardListing {
   if (incarnation !== undefined && connection.incarnation !== undefined && connection.incarnation !== incarnation) return "omitted";
-  if (!snapshot || (connection.incarnation !== undefined && snapshot.instanceId !== connection.incarnation)) return "awaiting";
-  return snapshot.entries.some((entry) => entry.agent_id === agentId && (incarnation === undefined || entry.instance_id === "" || entry.instance_id === incarnation)) ? "listed" : "omitted";
+  const process = connectionProcess(connection);
+  if (!snapshot || (process !== undefined && snapshot.instanceId !== process)) return "awaiting";
+  // PRD #2662 M9a: an entry of the connection's process is named by the deck's incarnation.
+  const named = (instanceId: string) => (connection.process !== undefined && instanceId === connection.process ? connection.incarnation : instanceId);
+  return snapshot.entries.some((entry) => entry.agent_id === agentId && (incarnation === undefined || entry.instance_id === "" || named(entry.instance_id) === incarnation)) ? "listed" : "omitted";
 }
 
 /**
@@ -486,7 +510,8 @@ export function cardListing(snapshot: AgentCardsSnapshot | undefined, connection
 export function reconcileCards(held: Readonly<Record<string, AgentCardsSnapshot>>, connections: ReadonlyMap<string, CardsConnection>): Readonly<Record<string, AgentCardsSnapshot>> {
   const kept = Object.entries(held).filter(([deckId, snapshot]) => {
     const connection = connections.get(deckId);
-    return connection?.connected === true && (connection.incarnation === undefined || connection.incarnation === snapshot.instanceId);
+    const process = connection && connectionProcess(connection);
+    return connection?.connected === true && (process === undefined || process === snapshot.instanceId);
   });
   return kept.length === Object.keys(held).length ? held : Object.fromEntries(kept);
 }

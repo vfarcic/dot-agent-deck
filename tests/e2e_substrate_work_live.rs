@@ -6,6 +6,10 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,7 +33,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Scenario: In the TUI, on a deck whose agents run in Substrate (the direct host stand-in), open the New agent form on a git repository with one uncommitted file, read that the uncommitted change stays here, and start interactive Claude Haiku. Ask it to write a uniquely named sentinel file and commit it. Its card shows it working and then Idle, and the commit with the sentinel is in its own checkout, while the person's branch and files are as they were.
+/// Scenario: Open New agent on a cluster deck using the direct provisioner, enter a fixture repository and read the one-start approval, then start real interactive Claude Haiku. Ask it to read a uniquely named file that came from the clone, copy its contents to a new file and commit it; the pane shows its real turn and Idle, and the source repository stays unchanged.
 #[spec("substrate/live/004")]
 #[test]
 fn live_004_haiku_commits_in_its_own_checkout() {
@@ -38,19 +42,27 @@ fn live_004_haiku_commits_in_its_own_checkout() {
         "run this OAuth-only scenario with ANTHROPIC_API_KEY unset"
     );
     skip_unless!(common::check_claude_available());
+    let fixture = common::harness_tempdir().unwrap();
+    let project = fixture.path().join("widgets");
+    std::fs::create_dir(&project).unwrap();
+    repository::transport_shim(&fixture.path().join("bin"), &project, repository::URL);
+    let path = format!(
+        "{}:{}",
+        fixture.path().join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("PATH", path)
         .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
-    // The deck's own folder is the project: the form opens on it.
-    let project = deck.workdir().to_path_buf();
     let run = |args: &[&str]| git(&project, args).unwrap();
-    // The harness made the folder a repository; its branch is named here.
-    run(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    run(&["init", "-q", "-b", "main"]);
     std::fs::write(project.join("readme.txt"), "hello\n").unwrap();
-    run(&["add", "readme.txt"]);
+    std::fs::write(project.join(SENTINEL), format!("{NONCE}\n")).unwrap();
+    run(&["add", "readme.txt", SENTINEL]);
     run(&["commit", "-q", "-m", "first"]);
     let head = run(&["rev-parse", "HEAD"]);
 
@@ -64,10 +76,10 @@ fn live_004_haiku_commits_in_its_own_checkout() {
     std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" ");
-    deck.wait_for_string("Uncommitted changes stay on this machine");
-    deck.send_keys(b"\t\t");
+    deck.wait_for_string("Repository");
+    deck.wait_for_string("hooks included");
+    deck.send_keys(repository::URL.as_bytes());
+    deck.send_keys(b"\tmain\t\t1\t2Gi\t\t");
     // A stand-in named claude, so the deck takes the command for Claude's. It
     // waits until its private home in the host is seeded and becomes the real
     // one; nothing reaches a model before that.
@@ -84,7 +96,7 @@ fn live_004_haiku_commits_in_its_own_checkout() {
     );
     let record = common::agent_records_on(deck.attach_socket_path()).remove(0);
     let pane = record.pane_id_env.clone().expect("the agent's pane");
-    let pointer = project.join(format!("state/sd/{pane}.current"));
+    let pointer = deck.workdir().join(format!("state/sd/{pane}.current"));
     let host = PathBuf::from(std::fs::read_to_string(pointer).unwrap().trim());
     let home = host.join("home");
     let checkout = std::fs::read_dir(host.join("work"))
@@ -122,7 +134,7 @@ fn live_004_haiku_commits_in_its_own_checkout() {
         &events,
         &record.id,
         &format!(
-            "Use Bash to write exactly {NONCE} followed by a newline to {SENTINEL} in the current directory, then git add that file and git commit it with the message sentinel. Do not push and do not change any other file. Then reply DONE and end your turn."
+            "Read {SENTINEL} in the current directory. Use Bash to copy its exact contents to seen-{SENTINEL}, git add the new file and git commit it with the message sentinel. Include the contents you read in your reply. Do not push and do not change any other file. Then reply DONE and end your turn."
         ),
         SENTINEL,
     );
@@ -143,7 +155,15 @@ fn live_004_haiku_commits_in_its_own_checkout() {
         "{}",
         deck.snapshot_grid()
     );
-    let made = format!("main:{SENTINEL}");
+    assert!(
+        deck.stream_text()
+            .get(boundary..)
+            .unwrap_or_default()
+            .contains(NONCE),
+        "Haiku must discover the nonce in the cloned file:\n{}",
+        deck.snapshot_grid()
+    );
+    let made = format!("main:seen-{SENTINEL}");
     assert!(
         common::wait_until(LIMIT, || git(&checkout, &["show", &made]).as_deref()
             == Ok(NONCE)),
@@ -152,7 +172,7 @@ fn live_004_haiku_commits_in_its_own_checkout() {
     );
     assert_eq!(git(&project, &["rev-parse", "main"]).unwrap(), head);
     assert!(
-        !project.join(SENTINEL).exists(),
+        !project.join(format!("seen-{SENTINEL}")).exists(),
         "the person's files are theirs"
     );
 }

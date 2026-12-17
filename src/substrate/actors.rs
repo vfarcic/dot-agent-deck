@@ -677,6 +677,27 @@ impl SubstrateTransport {
         })
     }
 
+    /// PRD #2662 M9a: the transport to `actor`, which a daemon process
+    /// before this one made for the session key `session_key`: nothing is
+    /// made, and closing the agent deletes it.
+    pub fn adopted(plan: Plan, session_key: String, actor: String) -> Self {
+        Self {
+            conn: Arc::new(Connection::new(&plan)),
+            actor,
+            made: tokio::sync::OnceCell::new_with(Some(Ok(()))),
+            next_dial: Mutex::new(None),
+            attempted: Arc::new(AtomicBool::new(true)),
+            session_key,
+            delete_limit: DELETE_LIMIT,
+            network: Mutex::new(plan.settings.network.clone()),
+            access: Mutex::new(super::credentials::Access::with(
+                plan.credentials.clone(),
+                &plan.settings,
+            )),
+            plan,
+        }
+    }
+
     /// The session key the actor's host admits: the daemon's session
     /// attaches with it ([`crate::agent_link::remote_pty::RemoteLaunch::with_session_key`]).
     pub fn session_key(&self) -> &str {
@@ -702,7 +723,11 @@ impl SubstrateTransport {
     /// cancelled, and one started here runs on this cleanup's runtime's
     /// blocking pool, which dropping the runtime would wait on for as long
     /// as the read takes; the runtime is let go without waiting instead.
-    pub fn cleanup(&self) -> Box<dyn FnOnce() + Send> {
+    ///
+    /// Security audit of M9a part 2, finding 6: it says whether the actor is
+    /// gone (deleted, or never made), and why not otherwise, so the deck's
+    /// actor map keeps an agent whose actor may still be there.
+    pub fn cleanup(&self) -> crate::agent_link::remote_pty::Cleanup {
         let conn = Arc::clone(&self.conn);
         let actor = self.actor.clone();
         let attempted = Arc::clone(&self.attempted);
@@ -710,7 +735,7 @@ impl SubstrateTransport {
         Box::new(move || {
             if !attempted.load(Ordering::SeqCst) {
                 tracing::debug!(%actor, "substrate: no actor was created, nothing to delete");
-                return;
+                return Ok(());
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -719,7 +744,7 @@ impl SubstrateTransport {
                 Ok(runtime) => runtime,
                 Err(e) => {
                     tracing::warn!(%actor, error = %e, "substrate: the actor could not be deleted");
-                    return;
+                    return Err(e.to_string());
                 }
             };
             // The timeout is built inside `block_on`: a `tokio::time::Sleep`
@@ -730,12 +755,17 @@ impl SubstrateTransport {
             // read on a stalled mount may still be running.
             runtime.shutdown_background();
             match outcome {
-                Ok(Ok(())) => tracing::info!(%actor, "substrate: deleted the agent's actor"),
+                Ok(Ok(())) => {
+                    tracing::info!(%actor, "substrate: deleted the agent's actor");
+                    Ok(())
+                }
                 Ok(Err(e)) => {
-                    tracing::warn!(%actor, error = %e, "substrate: the agent's actor could not be deleted; delete it with kubectl ate delete actor")
+                    tracing::warn!(%actor, error = %e, "substrate: the agent's actor could not be deleted; delete it with kubectl ate delete actor");
+                    Err(e)
                 }
                 Err(_) => {
-                    tracing::warn!(%actor, "substrate: deleting the agent's actor did not finish; delete it with kubectl ate delete actor")
+                    tracing::warn!(%actor, "substrate: deleting the agent's actor did not finish; delete it with kubectl ate delete actor");
+                    Err(format!("Substrate did not answer within {limit:?}"))
                 }
             }
         })
@@ -1291,7 +1321,7 @@ mod tests {
         let cleanup = transport.cleanup();
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            cleanup();
+            let _ = cleanup();
             let _ = done.send(());
         });
         entered
@@ -1452,7 +1482,7 @@ mod tests {
         let deck = fixture::with_control_api(dir.path(), &address);
         let transport = SubstrateTransport::new(plan_on(deck)).unwrap();
         let started = Instant::now();
-        (transport.cleanup())();
+        assert_eq!((transport.cleanup())(), Ok(()));
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",

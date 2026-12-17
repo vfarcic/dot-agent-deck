@@ -83,6 +83,37 @@ pub const NET_HOLD_FILE: &str = "e2e-net-hold";
 /// attach (see the module docs).
 pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH";
 
+/// In the daemon's environment: every direct host's start fails for good
+/// with this value as its reason, as an actor's start does when Substrate
+/// refuses it ("the cluster has no room for the agent: …"). The host is
+/// started and then stopped by the launch's cleanup, as a refused actor is
+/// deleted.
+pub const START_FAIL_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL";
+
+/// The direct transport whose preparation fails with `why`
+/// ([`START_FAIL_ENV`]).
+#[derive(Debug)]
+struct RefusedStart {
+    inner: DirectTransport,
+    why: String,
+}
+
+impl super::transport::LinkTransport for RefusedStart {
+    fn prepare(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { Err(self.why.clone()) })
+    }
+
+    fn dial(
+        &self,
+    ) -> super::transport::BoxFuture<'_, std::io::Result<Box<dyn super::transport::LinkIo>>> {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
 /// In the daemon's environment: `1` gives each direct host the stand-in
 /// sleeper (see the module docs).
 pub const SLEEP_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP";
@@ -149,23 +180,21 @@ fn host_dir(root: &Path, key: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Start a direct host for the pane `key`, relaying hooks into
-/// `hook_socket`. As in an actor (PRD #2662 M5b), a `cwd` in a git repository
-/// gives the agent a checkout of it in the host's own `work/`; any other
-/// `cwd` the agent runs in itself, which an actor could not.
+/// `hook_socket`. As in an actor, the agent works on a clone of the repository
+/// `opts` names, in the host's own `work/`; under
+/// [`E2E_DIRECTORIES_ENV`](crate::substrate::repository::E2E_DIRECTORIES_ENV)
+/// it runs in `opts.cwd` itself, which an actor could not.
 pub fn provision(
     key: &str,
-    cwd: Option<&str>,
+    opts: &crate::agent_pty::SpawnOptions<'_>,
     hook_socket: Option<PathBuf>,
 ) -> Result<RemoteLaunch, AgentPtyError> {
     let fail = |what: &str, e: &dyn std::fmt::Display| {
         AgentPtyError::Spawn(format!("the direct agent host: {what}: {e}"))
     };
     // First, so a refusal starts no host.
-    let settings =
-        crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
-            .unwrap_or_default();
-    let checkout =
-        crate::substrate::work::for_start(cwd, &settings, &[]).map_err(AgentPtyError::Spawn)?;
+    let checkout = crate::substrate::repository::prepare(opts, &mut Default::default())
+        .map_err(AgentPtyError::Spawn)?;
     let exe = std::env::current_exe().map_err(|e| fail("no executable", &e))?;
     let root = crate::config::state_dir().join(HOSTS_DIR);
     let dir = host_dir(&root, &host_key(key)).map_err(|e| fail("no directory", &e))?;
@@ -175,7 +204,8 @@ pub fn provision(
             .map_err(|e| fail("no hold", &e))?;
     }
     let own_work = dir.join("work");
-    let work = cwd
+    let work = opts
+        .cwd
         .filter(|c| checkout.is_none() && Path::new(c).is_dir())
         .map(PathBuf::from)
         .unwrap_or_else(|| own_work.clone());
@@ -231,7 +261,7 @@ pub fn provision(
         .map_err(|e| fail("cannot start", &e))?;
     let addr_file = dir.join(crate::agent_host::LISTEN_ADDR_FILE);
     let deadline = Instant::now() + LISTEN_LIMIT;
-    let addr = loop {
+    let addr: std::net::SocketAddr = loop {
         if let Ok(text) = std::fs::read_to_string(&addr_file)
             && let Some(addr) = text.strip_prefix("tcp:").and_then(|a| a.parse().ok())
         {
@@ -251,6 +281,11 @@ pub fn provision(
         std::thread::sleep(Duration::from_millis(20));
     };
     tracing::info!(dir = %dir.display(), %addr, "direct agent host started");
+    let saved = crate::substrate::cluster_state::SavedHost::Direct {
+        dir: dir.clone(),
+        addr: addr.to_string(),
+        pid: child.id(),
+    };
     let sleeper = Arc::new(DirectSleeper::new(child.id(), dir));
     let thaw = Arc::clone(&sleeper);
     let cleanup = Box::new(move || {
@@ -262,13 +297,16 @@ pub fn provision(
         // `work` itself: without a checkout that is the caller's `cwd`.
         let _ = std::fs::remove_dir_all(own_work);
     });
-    let launch = RemoteLaunch::new(
-        Arc::new(DirectTransport::Tcp(addr)),
-        true,
-        hook_socket,
-        cleanup,
-    )
-    .with_session_key(session_key);
+    let transport: Arc<dyn super::transport::LinkTransport> = match std::env::var(START_FAIL_ENV) {
+        Ok(why) if !why.is_empty() => Arc::new(RefusedStart {
+            inner: DirectTransport::Tcp(addr),
+            why,
+        }),
+        _ => Arc::new(DirectTransport::Tcp(addr)),
+    };
+    let launch = RemoteLaunch::new(transport, true, hook_socket, cleanup)
+        .with_session_key(session_key)
+        .with_saved_host(saved);
     let launch = match checkout {
         Some(checkout) => launch.with_checkout(checkout),
         None => launch,
@@ -278,6 +316,77 @@ pub fn provision(
     } else {
         launch
     })
+}
+
+/// PRD #2662 M9a: the launch over the direct host in `dir`, listening on
+/// `addr`, which a daemon process before this one started as process `pid`
+/// and left running. Closing the agent stops that process, while it is
+/// still the host of `dir`.
+pub fn adopt(
+    dir: &Path,
+    addr: &str,
+    pid: u32,
+    session_key: String,
+    hook_socket: Option<PathBuf>,
+) -> Result<RemoteLaunch, String> {
+    let socket: std::net::SocketAddr = addr
+        .parse()
+        .map_err(|e| format!("the direct agent host's address {addr}: {e}"))?;
+    let sleeper = Arc::new(DirectSleeper::new(pid, dir.to_path_buf()));
+    let thaw = Arc::clone(&sleeper);
+    let host_dir = dir.to_path_buf();
+    let cleanup = Box::new(move || {
+        thaw.thaw();
+        stop_adopted_host(pid, &host_dir);
+        let _ = std::fs::remove_dir_all(host_dir.join("work"));
+    });
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Tcp(socket)),
+        true,
+        hook_socket,
+        cleanup,
+    )
+    .with_session_key(session_key)
+    .with_saved_host(crate::substrate::cluster_state::SavedHost::Direct {
+        dir: dir.to_path_buf(),
+        addr: addr.to_string(),
+        pid,
+    });
+    Ok(if std::env::var(SLEEP_ENV).as_deref() == Ok("1") {
+        launch.with_sleeper(sleeper)
+    } else {
+        launch
+    })
+}
+
+/// Whether process `pid` is the agent host of `dir`, by its command line, so
+/// a pid the system has since given to another process is never signalled.
+fn is_host_of(pid: u32, dir: &Path) -> bool {
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let dir = dir.as_os_str().as_encoded_bytes();
+    let mut args = cmdline.split(|b| *b == 0);
+    args.any(|arg| arg == b"agent-host") && cmdline.split(|b| *b == 0).any(|arg| arg == dir)
+}
+
+/// Stop the adopted host `pid` of `dir`: `SIGTERM`, then `SIGKILL` after
+/// three seconds, each only while the process is still that host.
+fn stop_adopted_host(pid: u32, dir: &Path) {
+    let signal = |signo| {
+        if is_host_of(pid, dir) {
+            // SAFETY: `kill(2)` on a pid just read back as the host of `dir`.
+            unsafe {
+                libc::kill(pid as libc::pid_t, signo);
+            }
+        }
+    };
+    signal(libc::SIGTERM);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && is_host_of(pid, dir) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    signal(libc::SIGKILL);
 }
 
 /// `launch`, the direct host started for the pane `key`, with, under

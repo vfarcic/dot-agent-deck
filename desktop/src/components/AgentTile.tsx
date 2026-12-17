@@ -529,6 +529,11 @@ export function AgentTile({
             {agent.blockedLine && (
               <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
             )}
+            {/* PRD #2662 M9a: the agent never started, in the TUI card's
+                words. Display only; the tile's close is how it ends. */}
+            {agent.startFailedLine && (
+              <p className="agent-delivery-notice" role="status" data-testid={`start-failed-line-${agent.id}`}>{agent.startFailedLine}</p>
+            )}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}
             {backgroundText && (

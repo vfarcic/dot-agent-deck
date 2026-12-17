@@ -1028,6 +1028,22 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
+  /// Scenario: A connected cluster deck's snapshot names its deck's id as the incarnation and the daemon process beside it; the mapped connection keeps both. A disconnected one keeps neither, and a machine deck's snapshot, which names no process, maps none.
+  it("PRD #2662 M9a: maps a connected cluster deck's process beside its incarnation", async () => {
+    const { mapDesktopSnapshot } = await import("./bridge");
+    const cluster = structuredClone(snapshot);
+    cluster.connection.status = "connected";
+    cluster.connection.incarnation = "deck-agent-ids";
+    cluster.connection.process = "process-a";
+    expect(mapDesktopSnapshot(cluster).connection).toMatchObject({ incarnation: "deck-agent-ids", process: "process-a" });
+    const gone = structuredClone(cluster);
+    gone.connection.status = "disconnected";
+    expect(mapDesktopSnapshot(gone).connection).not.toHaveProperty("process");
+    const machine = structuredClone(cluster);
+    delete machine.connection.process;
+    expect(mapDesktopSnapshot(machine).connection).not.toHaveProperty("process");
+  });
+
   /// Scenario: Stop a daemon, then send Stop, orchestration close and a voice answer from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
   it("sends stop_daemon and preserves the listed incarnation on card actions through the live bridge", async () => {
     const { TauriDeckBridge, mapDesktopSnapshot } = await import("./bridge");
@@ -3543,6 +3559,43 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
     expect(invoke).toHaveBeenCalledWith("desktop_terminal_write", { sessionId: `session-agent-1-${reattachGeneration}`, data: [120] });
     // Healing the dead pane must not drag in the eight nobody is looking at.
     expect(attachedAgentIds()).toEqual(["agent-1", "agent-1"]);
+    await bridge.dispose();
+  });
+
+  /**
+   * Scenario: a deck lists agent-1 as an agent whose start failed for good
+   * (PRD #2662 M9a). Its shown terminal attaches once and the deck ends that
+   * stream after sending the pane; the next snapshots attach it no more,
+   * where any other ended terminal is attached again, so its pane keeps what
+   * it showed and nothing replays it over and over.
+   */
+  it("does not re-attach the terminal of an agent whose start failed once the deck ended it", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    const failed = () => {
+      const dto = fleetSnapshot();
+      dto.agents[0].startFailedLine = "Did not start: the cluster has no room for the agent";
+      return dto;
+    };
+    listeners.get("desktop://snapshot")?.({ payload: failed() });
+    await settle();
+
+    await bridge.setShownTerminals([on("agent-1")]);
+    await settle();
+    const firstGeneration = attachCalls().length;
+    expect(attachedAgentIds()).toEqual(["agent-1"]);
+
+    listeners.get("desktop://terminal-state")?.({
+      payload: { agentId: "agent-1", sessionId: `session-agent-1-${firstGeneration}`, generation: firstGeneration, state: "end" },
+    });
+    listeners.get("desktop://snapshot")?.({ payload: failed() });
+    await settle();
+    await bridge.setShownTerminals([on("agent-1")]);
+    await settle();
+
+    expect(attachedAgentIds()).toEqual(["agent-1"]);
     await bridge.dispose();
   });
 

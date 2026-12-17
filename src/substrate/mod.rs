@@ -24,6 +24,7 @@ pub mod ateapi_v1;
 pub mod check;
 pub mod cli;
 pub mod cluster_deck;
+pub mod cluster_state;
 pub mod control;
 pub mod credentials;
 pub mod deck_network;
@@ -31,6 +32,7 @@ pub mod egress;
 pub mod kube;
 #[cfg(unix)]
 pub mod launch;
+pub mod repository;
 pub mod router;
 pub mod settings;
 pub mod sleep;
@@ -38,7 +40,6 @@ pub mod sleep;
 pub mod sleep_monitor;
 #[cfg(feature = "e2e")]
 pub mod test_hooks;
-pub mod work;
 
 /// How long a client (the CLI, the TUI, the desktop app) waits for the
 /// daemon to read or write the Substrate settings, from connecting through

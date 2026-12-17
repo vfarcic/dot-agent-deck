@@ -1020,6 +1020,11 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         // written, so the count never runs ahead of the room.
         'pieces: while let Ok(Some(Piece { bytes, mut room })) = input_rx.recv() {
             for chunk in bytes.chunks(PTY_WRITE_CHUNK) {
+                // PRD #2662 M9a's hold before the write
+                // (`E2E_HOLD_INPUT_WRITE_FILE`).
+                while super::input_write_held(&state_dir) && !writer_ledger.ended() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 if writer_ledger.ended()
                     || writer
                         .write_all(chunk)

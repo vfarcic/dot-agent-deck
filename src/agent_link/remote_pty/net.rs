@@ -158,6 +158,21 @@ pub type InFlight<'a> = &'a (dyn Fn() -> Option<NetworkSettings> + Sync);
 /// it among the others and the starts' (audit A15-1).
 pub type Notifier = Arc<dyn Fn(Option<NetAllow>) + Send + Sync>;
 
+/// PRD #2662 M9a: told the hosts allowed for the agent alone each time
+/// that list changes in force, so the deck's actor map keeps it for the
+/// next daemon process (review of M9a part 2, finding 7). `Err` says why it
+/// could not be kept.
+pub type OwnSaver = Arc<dyn Fn(&[String]) -> Result<(), String> + Send + Sync>;
+
+/// PRD #2662 M9a (re-review of M9a part 2, finding 6): what an allow for the
+/// agent alone answers when it is in force but the deck could not keep it.
+fn not_kept(why: &str) -> String {
+    format!(
+        "the site is allowed now, but the deck could not save that, so it will not be allowed \
+         after the deck restarts: {why}"
+    )
+}
+
 /// Why a change was not written: its pane closed first.
 pub const CLOSED: &str = "the agent's pane closed before its network was written";
 
@@ -294,6 +309,11 @@ pub struct NetState {
     inner: Mutex<Inner>,
     policy: Mutex<Option<Arc<dyn NetworkPolicy>>>,
     notifier: Mutex<Option<Notifier>>,
+    own_saver: Mutex<Option<OwnSaver>>,
+    /// PRD #2662 M9a (final review, finding 4): the last save of the agent's
+    /// own hosts failed, so the next one is tried even when they are
+    /// unchanged.
+    own_unsaved: std::sync::atomic::AtomicBool,
     /// Something was queued, or the session ended.
     wake: Notify,
     /// The session ended: a write under way is let go.
@@ -488,6 +508,41 @@ impl NetState {
             inner.list_revision += 1;
         }
         *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    /// PRD #2662 M9a: the hosts a person allowed for this agent alone, as
+    /// the daemon process before this one left them in force: an adopted
+    /// agent's next policy is made with them, so its actor keeps reaching
+    /// them. Set before the session starts.
+    pub fn restore_own(&self, hosts: Vec<String>) {
+        self.lock().agent = hosts;
+    }
+
+    /// PRD #2662 M9a: what is told each time the hosts allowed for this
+    /// agent alone change in force ([`OwnSaver`]).
+    pub fn set_own_saver(&self, saver: OwnSaver) {
+        *self.own_saver.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
+    }
+
+    /// Tell the [`OwnSaver`] of `own`, the agent's own hosts now in force,
+    /// when they are not `before` or the last save failed; `Err` when it
+    /// could not keep them.
+    fn save_own(&self, before: &[String], own: Vec<String>) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        if before == own.as_slice() && !self.own_unsaved.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let saver = self
+            .own_saver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let saved = match saver {
+            Some(saver) => saver(&own),
+            None => Ok(()),
+        };
+        self.own_unsaved.store(saved.is_err(), Ordering::SeqCst);
+        saved
     }
 
     /// What is told of each change ([`Notifier`]).
@@ -999,11 +1054,17 @@ impl NetState {
         }
         let Some(policy) = policy else {
             let target = Self::target(&inner, None, [&op]);
+            let before = inner.agent.clone();
             Self::put_in_force(&mut inner, None, [&op], target, None);
             let list = Self::list_for_host(&inner);
+            let own = inner.agent.clone();
             drop(inner);
+            let kept = self.save_own(&before, own);
             self.notify(list);
-            return Ok(Pending::settled(Ok(())));
+            return Ok(Pending::settled(match (&op, kept) {
+                (Op::Agent(_), Err(why)) => Err(not_kept(&why)),
+                _ => Ok(()),
+            }));
         };
         if let Some(in_flight) = in_flight {
             Self::fits(&inner, policy.as_ref(), &op, in_flight().as_ref())?;
@@ -1199,12 +1260,14 @@ impl NetState {
                 () = &mut closing => return false,
             }
         };
+        let mut own = None;
         let (outcome, list) = {
             let mut inner = self.lock();
             inner.writing.clear();
             let ops = batch.iter().map(|q| &q.op);
             match written {
                 Ok(granted) => {
+                    let before = inner.agent.clone();
                     Self::put_in_force(
                         &mut inner,
                         Some(policy.as_ref()),
@@ -1212,6 +1275,7 @@ impl NetState {
                         target,
                         Some(granted),
                     );
+                    own = Some((before, inner.agent.clone()));
                     (Ok(()), Self::list_for_host(&inner))
                 }
                 Err(failed) => {
@@ -1230,10 +1294,15 @@ impl NetState {
                 }
             }
         };
+        // Kept before anyone is answered: an allow for the agent alone that
+        // the deck could not keep answers so, though it is in force, since
+        // the next daemon process would not keep it.
+        let kept = own.map_or(Ok(()), |(before, now)| self.save_own(&before, now));
         for queued in batch {
             if let Some(reply) = queued.reply {
-                let outcome = match (&passed, &queued.op) {
-                    (Some(why), Op::Deck { .. }) => Err(why.clone()),
+                let outcome = match (&passed, &queued.op, &kept) {
+                    (Some(why), Op::Deck { .. }, _) => Err(why.clone()),
+                    (_, Op::Agent(_), Err(why)) if outcome.is_ok() => Err(not_kept(why)),
                     _ => outcome.clone(),
                 };
                 let _ = reply.send(outcome);
@@ -2780,6 +2849,51 @@ mod writer_tests {
                 }
             }
             agent.net.close();
+        }
+    }
+
+    /// Scenario: A person allows a site for an agent on a cluster deck while the deck cannot write its saved state, once with no policy writer and once through one that accepts the write. The site is allowed each time (the agent's own list holds it), but the allow does not answer done: it says the site is allowed now and will not be after the deck restarts, with the reason, and allowing the same site again says so again. Once saving works again, allowing the same site again saves it and answers done, and so does the next allow.
+    #[spec("substrate/restart/036")]
+    #[tokio::test]
+    async fn restart_036_an_allow_the_deck_could_not_keep_says_so() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let saver = |failing: &Arc<AtomicBool>, saved: &Arc<Mutex<Vec<String>>>| -> OwnSaver {
+            let failing = Arc::clone(failing);
+            let saved = Arc::clone(saved);
+            Arc::new(move |hosts| {
+                if failing.load(Ordering::SeqCst) {
+                    Err("the actor map could not be written: read-only file system".into())
+                } else {
+                    *saved.lock().unwrap() = hosts.to_vec();
+                    Ok(())
+                }
+            })
+        };
+        for written in [false, true] {
+            let net = if written {
+                writer(&Arc::new(Recorder::new(&[], &[], None)))
+            } else {
+                let net = Arc::new(NetState::default());
+                net.set(Vec::new(), None);
+                net
+            };
+            let failing = Arc::new(AtomicBool::new(true));
+            let saved = Arc::new(Mutex::new(Vec::new()));
+            net.set_own_saver(saver(&failing, &saved));
+            let why = net.allow("pypi.org", None).await.unwrap_err();
+            assert!(why.contains("allowed now"), "{why}");
+            assert!(why.contains("read-only file system"), "{why}");
+            assert_eq!(net.lock().agent, ["pypi.org"], "it is in force");
+            // The same site again, while saving still fails: not done either.
+            let again = net.allow("pypi.org", None).await.unwrap_err();
+            assert!(again.contains("allowed now"), "{again}");
+            assert!(saved.lock().unwrap().is_empty());
+
+            failing.store(false, Ordering::SeqCst);
+            net.allow("pypi.org", None).await.unwrap();
+            assert_eq!(*saved.lock().unwrap(), ["pypi.org"], "the repeat saves it");
+            net.allow("docs.rs", None).await.unwrap();
+            assert_eq!(*saved.lock().unwrap(), ["pypi.org", "docs.rs"]);
         }
     }
 }

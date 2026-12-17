@@ -2659,26 +2659,23 @@ describe("approve_project_commands — the voice row (PRD #1885)", () => {
   });
 });
 
-describe("the project note (PRD #2662 M5b)", () => {
-  /** Scenario: on a deck installed in a cluster, open New agent on a project with uncommitted changes. The form asks the deck about that directory once and says that they stay on its machine; with the schedule mode chosen, whose agent such a deck refuses, it does not. */
-  it("substrate/work/004: says what an agent in Substrate does not get of the project", async () => {
-    const note = "Uncommitted changes stay on this machine (2 files)";
-    const projectNote = vi.fn(async (_deckId: string, _path: string): Promise<string | undefined> => note);
-    const newAgentOptions = vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), authoringKinds: ["schedule"] }));
-    renderDialog({ ...fakeRuntime({ newAgentOptions }), projectNote });
-    await reachForm();
-    expect(await screen.findByTestId("new-agent-project-note")).toHaveTextContent(note);
-    expect(projectNote).toHaveBeenCalledExactlyOnceWith(LOCAL, expect.stringMatching(/^\//));
-    fireEvent.click(await screen.findByTestId("new-agent-mode-schedule"));
-    expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
-  });
-
-  /** Scenario: on any other deck, which has nothing to say about the directory, the form shows no note. */
-  it("shows nothing for a deck whose agents run on its own machine", async () => {
-    const projectNote = vi.fn(async (): Promise<string | undefined> => undefined);
-    renderDialog({ ...fakeRuntime(), projectNote });
-    await reachForm();
-    await waitFor(() => expect(projectNote).toHaveBeenCalled());
-    expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
+describe("a deck in a cluster (PRD #2662 M9a)", () => {
+  /** Scenario: open New agent on a cluster deck, fill its repository, branch and subdirectory, and override its default memory size. The form shows where each size comes from and says Start approves the repository's settings and hooks for this one start; machine decks retain the directory form in the adjacent control test. */
+  it("substrate/work/004: starts from a repository with size sources and one-start approval", async () => {
+    const runtime = fakeRuntime({ fleet: [deck(LOCAL, { deckKind: "local", clusterDeck: true })] });
+    renderDialog(runtime);
+    const repository = await screen.findByRole("textbox", { name: /^Repository$/i });
+    fireEvent.change(repository, { target: { value: "https://github.com/acme/widgets" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Branch$/i }), { target: { value: "feature" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Subdirectory$/i }), { target: { value: "packages/app" } });
+    expect(screen.getByTestId("new-agent-cpu-source")).toHaveTextContent("the deck's default");
+    expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("the deck's default");
+    fireEvent.change(screen.getByRole("textbox", { name: /^Memory$/i }), { target: { value: "2Gi" } });
+    expect(screen.getByTestId("new-agent-memory-source")).toHaveTextContent("set here");
+    expect(screen.getByTestId("new-agent-approval")).toHaveTextContent("The agent loads the repository's own settings, hooks included. Start approves that for this one start.");
+    expect(screen.queryByTestId("new-agent-directory-list")).toBeNull();
+    expect(screen.queryByTestId("new-agent-mode-none")).toBeNull();
+    expect(runtime.listDirectories).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /^Start$/i })).toBeEnabled();
   });
 });

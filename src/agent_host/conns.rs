@@ -129,6 +129,17 @@ impl Conns {
         self.lock().remove(&conn);
     }
 
+    /// PRD #2662 M9a: end every open connection now, its agent's end closed
+    /// with nothing more written: the daemon that served them is gone, and
+    /// what it may have done for them is for the agent to check. How many.
+    pub(crate) fn close_all(&self) -> usize {
+        let open = std::mem::take(&mut *self.lock());
+        for entry in open.values() {
+            let _ = entry.stop.send(Some(Stop::Now));
+        }
+        open.len()
+    }
+
     /// Hand the daemon's frame for a connection to it. Never waits: a
     /// connection whose queue is full is closed, and its number returned,
     /// so the caller tells the daemon. A close, and an overflow, also reach

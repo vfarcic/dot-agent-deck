@@ -19,10 +19,15 @@ mod substrate_kind;
 #[path = "support/substrate_team.rs"]
 mod team;
 
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::LinkView;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
+use dot_agent_deck::substrate::repository::RepositorySource;
 use spec::spec;
 use substrate_kind::*;
 
@@ -36,6 +41,352 @@ const HOOK_PAYLOAD: &str = r#"{"session_id":"kind-001-hook","hook_event_name":"U
 
 /// How long deleting the actor may take once the pane stopped.
 const DELETED: Duration = Duration::from_secs(90);
+
+/// A fresh daemon on the host using only the cluster's dummy git credential.
+fn repository_deck() -> Option<(KindCluster, repository::DeckProcess, DeckCleanup)> {
+    common::dummy_credentials_only();
+    let Some(cluster) = kind_cluster() else {
+        skip_kind("repository scenarios need DAD_SUBSTRATE_KIND_KUBECONFIG");
+        return None;
+    };
+    let Some(image) = cluster.image.clone() else {
+        skip_kind("repository scenarios need the KinD agent image");
+        return None;
+    };
+    let (secret, stub) = match kind_004_fixture(&cluster) {
+        Ok(fixture) => fixture,
+        Err(why) => {
+            skip_kind(&why);
+            return None;
+        }
+    };
+    let mut deck = repository::DeckProcess::new();
+    let (key, value) = cluster.deck_env();
+    deck.with_env(key, value);
+    deck.with_env("DOT_AGENT_DECK_E2E_CREDENTIAL_STUB", &stub);
+    deck.with_env("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500");
+    deck.with_env("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200");
+    deck.spawn(true);
+    deck.wait_ready();
+    let cleanup = cluster.cleanup_deck(&deck.socket);
+    let defaults = [
+        ("image", image),
+        ("size.cpu", "500m".into()),
+        ("size.memory", "1Gi".into()),
+        ("git_token_secret", secret),
+    ];
+    for (key, value) in defaults {
+        let reply = repository::request(
+            &deck.socket,
+            serde_json::json!({"op":"set-substrate-setting","key":key,"value":value}),
+        );
+        assert_eq!(reply["ok"], true, "set {key}: {reply}");
+    }
+    Some((cluster, deck, cleanup))
+}
+
+fn start_repository_actor(deck: &repository::DeckProcess, pane: &str, script: &str) -> String {
+    let command = format!("env sh -c {}", shlex::try_quote(script).unwrap());
+    let mut body =
+        repository::start_request(&command, pane, "https://github.com/dot-deck/fixture.git");
+    body["repository"]["branch"] = serde_json::json!("main");
+    body["repository"]
+        .as_object_mut()
+        .unwrap()
+        .remove("subdirectory");
+    let reply = repository::request(&deck.socket, body);
+    assert_eq!(reply["ok"], true, "repository actor start: {reply}");
+    reply["id"].as_str().unwrap().into()
+}
+
+async fn repository_output(
+    pane: &mut dot_agent_deck::daemon_client::AttachConnection,
+    seen: &mut String,
+    marker: &str,
+) {
+    tokio::time::timeout(FIRST_START, async {
+        while !seen.contains(marker) {
+            match pane.next_output().await.unwrap() {
+                Some(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                None => panic!("actor pane ended before {marker:?}:\n{seen}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("actor pane never showed {marker:?}:\n{seen}"));
+}
+
+/// Scenario: On the developer KinD cluster, start an agent from the stub git server with one CPU and 2Gi, overriding the smaller deck default. Its terminal reads the committed sentinel, Substrate records the requested limits on the actor's template, and closing it deletes the actor; only the dummy git Secret is used.
+#[spec("substrate/kind/036")]
+#[test]
+fn kind_036_repository_clone_uses_the_chosen_size_and_close_deletes_actor() {
+    let Some((cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let script =
+        "stty -echo; printf 'CLONED:'; cat pushed.txt; printf 'KIND036-READY\\n'; exec cat";
+    let id = start_repository_actor(&deck, "kind-036", script);
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    let mut attached = rt.block_on(client.attach(&id)).unwrap();
+    let mut seen = String::new();
+    rt.block_on(repository_output(&mut attached, &mut seen, "KIND036-READY"));
+    assert!(
+        seen.contains("CLONED:pushed"),
+        "the actor must clone the stub repository:\n{seen}"
+    );
+    let actor = actor_of(&cluster, &deck.socket, "kind-036").unwrap();
+    let limits = rt.block_on(repository_actor_limits(&cluster, &actor));
+    assert_eq!(
+        limits.cpu_millicores, 1000,
+        "the per-start CPU overrides 500m"
+    );
+    assert_eq!(
+        limits.memory_bytes,
+        2 * 1024 * 1024 * 1024,
+        "the per-start memory overrides 1Gi"
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+    wait_deleted(&cluster, &actor, DELETED);
+}
+
+/// Scenario: Fill both KinD workers with shell agents started by this test, then start a third agent of the same size. Its attached terminal must show Substrate's no-room reason promptly, the deck lists it as a start that failed with that reason, and closing it removes its record; the fixture closes the two filler agents afterward.
+#[spec("substrate/kind/037")]
+#[test]
+fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
+    let Some((_cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    // The script's WorkerPool has two workers, each with a 3Gi ceiling.
+    // Each 2Gi actor therefore occupies one worker; both belong to this test.
+    let mut fillers = Vec::new();
+    for pane in ["kind-037-fill-one", "kind-037-fill-two"] {
+        let id = start_repository_actor(
+            &deck,
+            pane,
+            "stty -echo; printf 'KIND037-FILLER-READY\\n'; exec cat",
+        );
+        let mut attached = rt.block_on(client.attach(&id)).unwrap();
+        rt.block_on(repository_output(
+            &mut attached,
+            &mut String::new(),
+            "KIND037-FILLER-READY",
+        ));
+        fillers.push(attached);
+    }
+    let rejected = start_repository_actor(&deck, "kind-037-rejected", "exec cat");
+    let mut pane = rt.block_on(client.attach(&rejected)).unwrap();
+    let reason = "the cluster has no room for the agent: no worker has room for the actor";
+    let mut seen = String::new();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !seen.contains(reason) {
+                let bytes = pane
+                    .next_output()
+                    .await
+                    .expect("read the rejected agent's terminal")
+                    .unwrap_or_else(|| {
+                        panic!("the pane ended without its no-room reason:\n{seen}")
+                    });
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no placement refusal in the pane within 30s:\n{seen}"));
+    });
+    // A start that failed stays listed as failed, with its reason, until the
+    // person closes its pane; it is never left pending.
+    assert!(
+        common::wait_until(Duration::from_secs(30), || rt
+            .block_on(client.list_agents())
+            .unwrap()
+            .iter()
+            .any(|record| record.id == rejected
+                && record.placement.as_ref().is_some_and(|p| p.link
+                    == LinkView::StartFailed
+                    && p.start_error
+                        .as_deref()
+                        .is_some_and(|why| why.contains(reason))))),
+        "a rejected start must end as failed with its reason rather than stay pending"
+    );
+    // Observe the separate stream-lifetime question without weakening the
+    // placement/error assertions above or requiring a product change here.
+    let stream_ended = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match pane.next_output().await {
+                    Ok(Some(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                    Ok(None) => return true,
+                    Err(error) => panic!("reading the refusal stream: {error}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    });
+    rt.block_on(client.stop_agent(&rejected)).unwrap();
+    assert!(
+        common::wait_until(Duration::from_secs(30), || rt
+            .block_on(client.list_agents())
+            .unwrap()
+            .iter()
+            .all(|record| record.id != rejected)),
+        "closing the failed agent must remove its record"
+    );
+    eprintln!("KIND037 refusal={seen:?}; record_removed=true; stream_ended={stream_ended}");
+}
+
+fn kind_replacement(signal: i32) {
+    use dot_agent_deck::substrate::ateapi_v1::ActorState;
+    {
+        let Some((cluster, mut deck, _cleanup)) = repository_deck() else {
+            return;
+        };
+        let sleeping = start_repository_actor(
+            &deck,
+            "kind-030-sleep",
+            "stty -echo; printf 'SLEEP-READY\\n'; \"$DOT_AGENT_DECK_EXE\" agent-event --type finished; exec cat",
+        );
+        let script = r#"stty -echo
+"$DOT_AGENT_DECK_EXE" agent-event --type running
+printf 'WORK-READY\n'
+while IFS= read -r line; do
+    case "$line" in
+        command) (printf 'COMMAND-STARTED\n'; "$DOT_AGENT_DECK_EXE" inbox fetch > "$HOME/command-output" 2>&1; printf 'COMMAND-EXIT:%s\n' "$?" > "$HOME/command-result"; cat "$HOME/command-output" "$HOME/command-result") & ;;
+        counts) for word in before crossing after; do count=$(grep -c "^$word$" "$HOME/received" || true); printf 'COUNT:%s:%s\n' "$word" "$count"; done; test ! -f "$HOME/command-result" || cat "$HOME/command-result" ;;
+        *) printf '%s\n' "$line" >> "$HOME/received"; printf 'APPLIED:%s\n' "$line" ;;
+    esac
+done"#;
+        let working = start_repository_actor(&deck, "kind-030-work", script);
+        let rt = repository::runtime();
+        let client = DaemonClient::new(deck.socket.clone());
+        let mut old = rt.block_on(client.attach(&working)).unwrap();
+        let mut seen = String::new();
+        rt.block_on(repository_output(&mut old, &mut seen, "WORK-READY"));
+        let sleep_actor = actor_of(&cluster, &deck.socket, "kind-030-sleep").unwrap();
+        let work_actor = actor_of(&cluster, &deck.socket, "kind-030-work").unwrap();
+        assert!(
+            common::wait_until(Duration::from_secs(60), || rt
+                .block_on(actor_state(&cluster, &sleep_actor))
+                == Some(ActorState::Suspended as i32)),
+            "the idle actor must first sleep"
+        );
+        rt.block_on(old.write_input(b"before\ncommand\n")).unwrap();
+        rt.block_on(repository_output(&mut old, &mut seen, "COMMAND-STARTED"));
+        let _ = rt.block_on(old.write_input(b"crossing\n"));
+        deck.replace(signal, true);
+        drop(old);
+        let records = repository::request(&deck.socket, serde_json::json!({"op":"list-agents"}));
+        for id in [&working, &sleeping] {
+            assert!(
+                records["agent_records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *id),
+                "the same agent must survive replacement: {records}"
+            );
+        }
+        assert_eq!(
+            actor_of(&cluster, &deck.socket, "kind-030-work").as_deref(),
+            Some(work_actor.as_str())
+        );
+        assert_eq!(
+            rt.block_on(actor_state(&cluster, &sleep_actor)),
+            Some(ActorState::Suspended as i32),
+            "replacement must not wake the sleeping actor"
+        );
+        let mut new = rt.block_on(client.attach(&working)).unwrap();
+        let mut output = String::new();
+        rt.block_on(repository_output(
+            &mut new,
+            &mut output,
+            repository::RESTART_NOTICE,
+        ));
+        rt.block_on(new.write_input(b"after\ncounts\n")).unwrap();
+        rt.block_on(repository_output(&mut new, &mut output, "COUNT:after:1"));
+        assert!(output.contains("COUNT:before:1"), "{output}");
+        assert!(
+            output.contains("COUNT:crossing:0") || output.contains("COUNT:crossing:1"),
+            "input must arrive at most once: {output}"
+        );
+        // A redraw cannot prove whether an agent's command ran. This only
+        // bounds the concurrent command; the held-RPC replay case is lower-level.
+        rt.block_on(repository_output(&mut new, &mut output, "COMMAND-EXIT:"));
+        for (id, actor) in [(&working, &work_actor), (&sleeping, &sleep_actor)] {
+            rt.block_on(client.stop_agent(id)).unwrap();
+            wait_deleted(&cluster, actor, DELETED);
+        }
+    }
+}
+
+/// Scenario: Start working and sleeping agents on KinD and replace the test daemon once with SIGTERM and once with SIGKILL while typing and a deck command are under way. Each replacement must keep those agents, an independent receipt file counts input at most once, the command ends, and the sleeping actor stays asleep.
+#[spec("substrate/kind/030")]
+#[test]
+fn kind_030_daemon_replacement_preserves_working_and_sleeping_actors() {
+    common::dummy_credentials_only();
+    let failed: Vec<_> = [libc::SIGTERM, libc::SIGKILL]
+        .into_iter()
+        .filter(|&signal| std::panic::catch_unwind(|| kind_replacement(signal)).is_err())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "daemon replacement failed for signals {failed:?}; each case's failure is above"
+    );
+}
+
+async fn repository_actor_limits(
+    cluster: &KindCluster,
+    actor: &str,
+) -> dot_agent_deck::substrate::ateapi_v1::Resources {
+    use dot_agent_deck::substrate::{
+        ateapi_v1 as api, cluster_deck::ClusterDeck, control::control_api_server_name,
+    };
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+    let deck = ClusterDeck::load(cluster.deck_dir()).unwrap();
+    let tls = ClientTlsConfig::new()
+        .domain_name(control_api_server_name())
+        .ca_certificate(Certificate::from_pem(deck.substrate_ca().unwrap()));
+    let channel = Endpoint::from_shared(format!("https://{}", deck.install().control_api))
+        .unwrap()
+        .tls_config(tls)
+        .unwrap()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .connect()
+        .await
+        .unwrap();
+    let mut client = api::control_client::ControlClient::new(channel);
+    let bearer: tonic::metadata::MetadataValue<_> =
+        format!("Bearer {}", deck.control_api_token().unwrap())
+            .parse()
+            .unwrap();
+    let mut request = tonic::Request::new(api::GetActorRequest {
+        actor: Some(api::ObjectRef {
+            atespace: cluster.atespace.clone(),
+            name: actor.into(),
+        }),
+    });
+    request
+        .metadata_mut()
+        .insert("authorization", bearer.clone());
+    let actor = client.get_actor(request).await.unwrap().into_inner();
+    let mut request = tonic::Request::new(api::GetActorTemplateRequest {
+        actor_template: actor.actor_template,
+    });
+    request.metadata_mut().insert("authorization", bearer);
+    client
+        .get_actor_template(request)
+        .await
+        .unwrap()
+        .into_inner()
+        .resources
+        .unwrap()
+        .limits
+        .unwrap()
+}
 
 fn text(out: &std::process::Output) -> String {
     format!(
@@ -54,7 +405,7 @@ fn skip_kind(why: &str) {
     eprintln!("SKIP: [e2e] {why}");
 }
 
-/// Scenario: run a daemon as a deck installed in the KinD cluster, set to the deck's agent image, then start a shell agent. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
+/// Scenario: Run a cluster deck on KinD with the deck's agent image and start a shell agent through Substrate's router. Its first line and echoed input reach the attached terminal, its authenticated status hook reaches the daemon from inside the sandbox, and the record names a connected actor. Stopping the agent deletes its actor; prints SKIP without the cluster or image.
 #[spec("substrate/kind/001")]
 #[test]
 fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
@@ -79,8 +430,10 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.push(cluster.deck_env());
+    env.push(("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"));
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"));
     let daemon = common::spawn_cluster_daemon_serve(&env);
+    let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
     let events = daemon.subscribe_events();
     let cwd = daemon.home.clone();
     for (key, value) in settings(&image) {
@@ -216,11 +569,13 @@ fn kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes() {
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.extend([
         cluster.deck_env(),
+        ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
         ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"),
         ("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500"),
         ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
     ]);
     let daemon = common::spawn_cluster_daemon_serve(&env);
+    let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
     for (key, value) in settings(&image) {
         let set = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, &value]);
         assert!(set.status.success(), "set {key}: {}", text(&set));
@@ -374,7 +729,7 @@ done"#;
     );
 }
 
-/// Scenario: Attach the TUI to a team of two shells on a cluster deck on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, fetch its report with substantial history already in the orchestrator's terminal; the report must still appear, and the worker's fresh pane and card still say Substrate and use the same actor. Stopping the worker deletes that actor; prints SKIP without the cluster or image.
+/// Scenario: Attach the TUI to two shells on KinD, delegate tasks, and fetch the worker's reports, including after substantial terminal history. Clearing the worker preserves its actor and Substrate badge; stopping it deletes its actor, and fixture teardown also deletes the orchestrator's actor.
 #[spec("substrate/kind/002")]
 #[test]
 fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
@@ -396,8 +751,12 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
         builder = builder.with_env(key, value);
     }
     let (dir, at) = cluster.deck_env();
-    builder = builder.with_env(dir, at).with_cluster_daemon();
+    builder = builder
+        .with_env(dir, at)
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_cluster_daemon();
     let deck = builder.launch_with_fixture("minimal");
+    let cleanup = cluster.cleanup_deck(deck.attach_socket_path());
     deck.wait_for_string("No active agents");
     for (key, value) in settings(&image) {
         let set = deck.run_deck_cli(deck.workdir(), &["substrate", "set", key, &value]);
@@ -409,6 +768,8 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
     team::wait_output(&deck, &orchestrator, "TEAM-READY:", remaining(FIRST_START));
     let worker = team::start(&deck, "worker", &command);
     team::wait_output(&deck, &worker, "TEAM-READY:", remaining(FIRST_START));
+    let orchestrator_actor = actor_of(&cluster, deck.attach_socket_path(), "orchestrator")
+        .expect("the orchestrator's actor");
     let actor = actor_of(&cluster, deck.attach_socket_path(), "worker").expect("its actor");
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
@@ -528,42 +889,9 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
     rt.block_on(DaemonClient::new(deck.attach_socket_path().into()).stop_agent(&current))
         .unwrap();
     wait_deleted(&cluster, &actor, remaining(DELETED));
-}
-
-/// Stops the fixture agent when the test fails, discarding its synthetic
-/// work so a broken checkout cannot prevent its actor from being deleted.
-struct StopOnPanic {
-    socket: std::path::PathBuf,
-    id: String,
-}
-
-impl Drop for StopOnPanic {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        let Ok(rt) = tokio::runtime::Runtime::new() else {
-            return;
-        };
-        let client = DaemonClient::new(self.socket.clone());
-        let pane = rt
-            .block_on(client.list_agents())
-            .ok()
-            .and_then(|records| records.into_iter().find(|r| r.id == self.id))
-            .and_then(|r| r.pane_id_env);
-        let cluster = kind_cluster();
-        let actor = std::panic::catch_unwind(|| {
-            actor_of(cluster.as_ref()?, &self.socket, pane.as_deref()?)
-        })
-        .ok()
-        .flatten();
-        let _ = rt.block_on(client.stop_agent(&self.id));
-        // The daemon deletes the actor after the stop; wait for it, so the
-        // daemon is not dropped first.
-        if let (Some(actor), Some(cluster)) = (actor, cluster) {
-            let _ = std::panic::catch_unwind(|| wait_deleted(&cluster, &actor, DELETED));
-        }
-    }
+    drop(cleanup);
+    drop(deck);
+    wait_deleted(&cluster, &orchestrator_actor, Duration::from_secs(5));
 }
 
 /// What `kind/004` needs beyond the cluster and the image: the dummy Secret
@@ -577,34 +905,6 @@ fn kind_004_fixture(cluster: &KindCluster) -> Result<(String, String), String> {
         "the KinD cluster's env file names no stub upstream (run scripts/substrate-kind.sh stub)",
     )?;
     Ok((secret, stub))
-}
-
-/// The project `kind/004`'s agent works on, in `dir`: the commit the stub's
-/// git server serves, made here again (the same content, author and dates
-/// give it the same id), and one more that was never pushed.
-fn stub_project(dir: &std::path::Path, nonce: &str) {
-    let git = |args: &[&str]| {
-        let mut command = common::fixture_git(dir, dir.parent().unwrap());
-        for who in ["AUTHOR", "COMMITTER"] {
-            command
-                .env(format!("GIT_{who}_NAME"), "DOT Deck")
-                .env(format!("GIT_{who}_EMAIL"), "dot-deck@example.invalid")
-                .env(format!("GIT_{who}_DATE"), "1700000000 +0000");
-        }
-        let out = command.args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", text(&out));
-    };
-    std::fs::create_dir_all(dir).unwrap();
-    git(&["init", "-q", "-b", "main"]);
-    std::fs::write(dir.join("pushed.txt"), "pushed\n").unwrap();
-    git(&["add", "pushed.txt"]);
-    git(&["commit", "-q", "-m", "fixture"]);
-    let remote = format!("https://github.com/{nonce}/fixture.git");
-    git(&["remote", "add", "origin", &remote]);
-    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    std::fs::write(dir.join("unpushed.txt"), "unpushed\n").unwrap();
-    git(&["add", "unpushed.txt"]);
-    git(&["commit", "-q", "-m", "not pushed"]);
 }
 
 /// The stub's log lines for this run, as JSON.
@@ -631,7 +931,7 @@ fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. The agent works on a git project: its pushed commit is cloned in the actor from the stub's git server, which takes the injected git credential only, and its unpushed one comes from the deck. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
+/// Scenario: Start an OpenCode shell stand-in in a KinD actor with dummy Secrets, a stub upstream, and curated registries off; its terminal shows the repository sentinel cloned through the injected git credential. Its environment contains only placeholders, while curl, git and `claude -p` reach the stub with the dummy credentials substituted. A refused pypi.org lookup appears in the blocked list, and allowing it clears the list and lets the terminal reach that host; prints SKIP without the cluster, image, dummy Secret or stub.
 #[spec("substrate/kind/004")]
 #[test]
 fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
@@ -667,6 +967,7 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
         stub.as_str(),
     ));
     let daemon = common::spawn_cluster_daemon_serve(&env);
+    let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
     let cwd = daemon.home.clone();
     let mut set: Vec<(&str, String)> = settings(&image);
     set.extend([
@@ -684,10 +985,8 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
     // Each probe prints a marker; the agent then runs each typed line.
     // The stub and the nonce are in the script: a pane's own variables stay
     // on this machine.
-    let project = cwd.join("widgets");
-    stub_project(&project, &nonce);
     let script = format!("S='{stub}'; N='{nonce}'\n")
-        + r#"printf 'kind4-checkout-%s\n' "$(cat pushed.txt unpushed.txt | tr '\n' '-')"
+        + r#"printf 'kind4-checkout-%s\n' "$(tr '\n' '-' < pushed.txt)"
 printf 'kind4-strangers-%s\n' "${KIND4_STRANGER:-none}"
 printf 'kind4-dummies-in-env-%s\n' "$(env | grep -c DUMMY-)"
 for v in "ANTHROPIC_API_KEY=sk-ant-dad-placeholder-" "OPENAI_API_KEY=sk-dad-placeholder-" "GH_TOKEN=dad-placeholder-"; do
@@ -713,7 +1012,10 @@ while IFS= read -r line; do sh -c "$line"; done
     let started = rt
         .block_on(client.start_form_agent(StartAgentOptions {
             command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
-            cwd: Some(project.to_string_lossy().into()),
+            repository: Some(RepositorySource {
+                url: format!("https://github.com/{nonce}/fixture"),
+                ..Default::default()
+            }),
             agent_type: Some(dot_agent_deck::event::AgentType::OpenCode),
             env: vec![
                 ("DOT_AGENT_DECK_PANE_ID".into(), "kind-004".into()),
@@ -725,10 +1027,6 @@ while IFS= read -r line; do sh -c "$line"; done
         }))
         .expect("the start is answered");
     let id = started.agent_id;
-    let _cleanup = StopOnPanic {
-        socket: daemon.attach_socket.clone(),
-        id: id.clone(),
-    };
     let mut attached = rt.block_on(client.attach(&id)).expect("attach");
     let mut seen = String::new();
     let read_until = |attached: &mut dot_agent_deck::daemon_client::AttachConnection,
@@ -756,8 +1054,8 @@ while IFS= read -r line; do sh -c "$line"; done
     );
 
     assert!(
-        seen.contains("kind4-checkout-pushed-unpushed-"),
-        "the agent starts in its project: {seen}"
+        seen.contains("kind4-checkout-pushed-"),
+        "the agent starts in its clone: {seen}"
     );
     assert!(
         seen.contains("kind4-strangers-none"),
@@ -898,12 +1196,11 @@ while IFS= read -r line; do sh -c "$line"; done
 
 /// Starts `script` as an agent of `kind` in an actor and reads its pane until
 /// `marker`; answers the agent's id, its actor and what the pane printed. The
-/// agent is stopped if the caller panics before it stops it.
+/// fixture closes the agent if the caller panics before it stops it.
 struct Kind005Agent {
     id: String,
     actor: String,
     seen: String,
-    _cleanup: StopOnPanic,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -931,10 +1228,6 @@ fn kind_005_start(
         }))
         .expect("the start is answered");
     let id = started.agent_id;
-    let cleanup = StopOnPanic {
-        socket: socket.to_path_buf(),
-        id: id.clone(),
-    };
     let mut attached = rt.block_on(client.attach(&id)).expect("attach");
     let mut seen = String::new();
     let until = Instant::now() + limit;
@@ -950,12 +1243,7 @@ fn kind_005_start(
         }
     });
     let actor = actor_of(cluster, socket, pane).expect("its actor");
-    Kind005Agent {
-        id,
-        actor,
-        seen,
-        _cleanup: cleanup,
-    }
+    Kind005Agent { id, actor, seen }
 }
 
 /// Scenario: with dummy credentials and a stub upstream in KinD, choose subscription sign-in and check a Claude Code shell's placeholder-only environment and `claude -p` request, then check an OpenCode stand-in retains the API key. Start interactive Claude Code with the actor's seeded HOME and deck hooks, post an inbox task, and require its pane to show the stub's authentication error and its prompt hook to reach the deck. Both Claude modes must send the injected dummy Bearer token and OAuth beta without an API key; prints SKIP without the cluster, image, dummy Secret or stub.
@@ -984,12 +1272,14 @@ fn kind_005_claude_code_signs_in_with_a_subscription_token() {
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.push(cluster.deck_env());
+    env.push(("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"));
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600"));
     env.push((
         dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV,
         stub.as_str(),
     ));
     let daemon = common::spawn_cluster_daemon_serve(&env);
+    let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
     let cwd = daemon.home.clone();
     let mut set: Vec<(&str, String)> = settings(&image);
     set.extend([

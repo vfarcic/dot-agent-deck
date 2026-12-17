@@ -58,8 +58,18 @@ function leaseState(agent: AgentSession): SendResult | undefined {
   return undefined;
 }
 
+/**
+ * PRD #2662 M9a — what typing into the terminal of an agent whose start
+ * failed for good says: the words the TUI shows when you type into the same
+ * pane (`embedded_pane::START_FAILED_MESSAGE`, CLAUDE.md rule 22).
+ */
+export const START_FAILED_NOTICE = "The agent did not start — pane is disconnected. Close it to start over.";
+
 /** Resolve one agent's terminal-input state. */
 export function terminalInputState(agent: AgentSession): TerminalInputState {
+  // Before the lease: the agent never ran, so nothing about its pane is
+  // being claimed, and this is the sentence that says what to do.
+  if (agent.startFailedLine) return { state: undefined, readOnly: true, tone: "blocked", notice: START_FAILED_NOTICE };
   const lease = leaseState(agent);
   if (lease) {
     return {

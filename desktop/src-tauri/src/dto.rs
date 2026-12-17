@@ -11,6 +11,7 @@ use dot_agent_deck::daemon_client::{Endpoint, Incarnation};
 use dot_agent_deck::daemon_protocol::PROTOCOL_VERSION;
 use dot_agent_deck::event::{AgentType, ProjectOrchestration, ResolvedProject, Writable};
 use dot_agent_deck::state::SessionStatus;
+use dot_agent_deck::substrate::{repository::RepositorySource, settings::SizeSettings};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::JavaScriptChannelId;
 
@@ -568,6 +569,14 @@ pub struct DesktopConnection {
     /// connected.
     #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
     pub incarnation: Incarnation,
+    /// PRD #2662 M9a: on a deck whose agent ids outlive its process (a
+    /// cluster deck), `incarnation` names the deck and this names the daemon
+    /// process that answered, which is what that process's own lists (its
+    /// agent cards) are named by. Absent where the two are the same, so a
+    /// machine deck's connection is as it was, and on a snapshot that is not
+    /// connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<Incarnation>,
 }
 
 /// One hook-binary notice as the webview reads it (issue #1637). Every string
@@ -1084,6 +1093,12 @@ pub struct DesktopAgent {
     /// absent when nothing, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
+    /// PRD #2662 M9a: the card's line for an agent whose start failed for
+    /// good, `Did not start: <why>`, in the TUI card's words
+    /// ([`dot_agent_deck::agent_pty::PlacementView::start_failed_line`]);
+    /// absent otherwise, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_failed_line: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -1614,6 +1629,14 @@ pub enum DesktopAction {
         /// exists to prevent, one hop earlier.
         #[serde(default)]
         authoring_kind: Option<AuthoringKind>,
+        /// PRD #2662 M9a: what a deck in a cluster clones and starts the agent
+        /// in, in place of `cwd`. The user's press of Start is the approval
+        /// of what that repository brings, so voice never sends this.
+        #[serde(default)]
+        repository: Option<RepositorySource>,
+        /// PRD #2662 M9a: the agent's own size, where it is not the deck's.
+        #[serde(default)]
+        size: Option<SizeSettings>,
     },
     /// Start one of a project's orchestrations on the deck `deck_id` names,
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the
@@ -2875,6 +2898,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .and_then(|p| p.network_note.as_deref())
             .map(dot_agent_deck::untrusted_text::without_substrate_frame),
+        start_failed_line: record
+            .placement
+            .as_ref()
+            .and_then(|p| p.start_failed_line())
+            .map(safe_message),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -4495,6 +4523,7 @@ pub(crate) fn disconnected_snapshot(
             trust_requests: Vec::new(),
             agent_permissions: None,
             incarnation: Incarnation::default(),
+            process: None,
         },
         agents: Vec::new(),
         // Issue #887: nothing answered, so this daemon reported no revision.
@@ -6665,6 +6694,32 @@ mod tests {
     /// absent one decodes as a plain start, and a kind this build does not know
     /// fails the decode rather than reaching a deck as a plain start with no
     /// seed.
+    /// PRD #2662 M9a: what the New agent form sends for a deck in a cluster.
+    #[test]
+    fn a_start_agent_action_carries_a_repository_and_a_size() {
+        let action = serde_json::json!({
+            "type": "start_agent",
+            "deckId": "deck",
+            "command": "claude",
+            "repository": { "url": "https://github.com/acme/widgets", "branch": "feature" },
+            "size": { "memory": "8Gi" },
+        });
+        match serde_json::from_value(action) {
+            Ok(DesktopAction::StartAgent {
+                repository: Some(repository),
+                size: Some(size),
+                cwd: None,
+                ..
+            }) => {
+                assert_eq!(repository.url, "https://github.com/acme/widgets");
+                assert_eq!(repository.branch.as_deref(), Some("feature"));
+                assert_eq!(repository.subdirectory, None);
+                assert_eq!((size.cpu, size.memory.as_deref()), (None, Some("8Gi")));
+            }
+            _ => panic!("the repository or the size did not decode"),
+        }
+    }
+
     #[test]
     fn a_start_agent_action_carries_a_closed_authoring_kind() {
         let decode = |kind: Option<&str>| {
@@ -6693,6 +6748,8 @@ mod tests {
             decode(None),
             Ok(DesktopAction::StartAgent {
                 authoring_kind: None,
+                repository: None,
+                size: None,
                 ..
             })
         ));

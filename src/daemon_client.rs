@@ -260,9 +260,30 @@ impl Incarnation {
     /// A daemon that named no process.
     pub const UNNAMED: Self = Self(None);
 
-    /// The incarnation a `Hello` reply names.
+    /// The incarnation a `Hello` reply names: PRD #2662 M9a, the id the
+    /// deck's agent ids belong to when it advertises that they outlive its
+    /// process ([`crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS`]),
+    /// so an id learned from one process of a cluster deck is bound to every
+    /// process of it, and a client keeps its panes across a restart;
+    /// otherwise the process itself.
     pub fn of_hello(resp: &AttachResponse) -> Self {
-        Self(resp.instance_id.clone())
+        let outlives = resp.capabilities.as_ref().is_some_and(|caps| {
+            caps.iter()
+                .any(|c| c == crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS)
+        });
+        match &resp.agent_ids {
+            Some(ids) if outlives => Self(Some(ids.clone())),
+            _ => Self(resp.instance_id.clone()),
+        }
+    }
+
+    /// Whether a handle bound to `self` may send to the daemon whose `Hello`
+    /// is `resp`: one that names the same incarnation ([`Self::of_hello`]),
+    /// or, for a binding to a process (a card list's, say), the same process
+    /// ([`AttachResponse::instance_id`]). Never for an unnamed one.
+    pub fn admits(&self, resp: &AttachResponse) -> bool {
+        self.same_process(&Self::of_hello(resp))
+            || self.same_process(&Self(resp.instance_id.clone()))
     }
 
     /// The process identity, or `None` for a daemon that named none.
@@ -1010,6 +1031,12 @@ pub fn run_now_outcome_from_agents(agents: &Option<Vec<String>>) -> RunNowOutcom
 pub struct StartAgentOptions {
     pub command: Option<String>,
     pub cwd: Option<String>,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of `cwd`. The start is refused here, with nothing sent,
+    /// when the daemon is not such a deck.
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    /// PRD #2662 M9a: the size of the agent's sandbox, as `repository`.
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     /// Human-readable label captured into the daemon's per-agent registry
     /// (M2.11). Forwarded as `AttachRequest::StartAgent.display_name`; the
     /// daemon validates it via `is_valid_display_name` and stores `None`
@@ -1074,6 +1101,8 @@ impl Default for StartAgentOptions {
         Self {
             command: None,
             cwd: None,
+            repository: None,
+            size: None,
             display_name: None,
             rows: 24,
             cols: 80,
@@ -1192,6 +1221,12 @@ pub struct AgentListing {
     /// on one of these records to ([`DaemonClient::bound_to`]). `None` from an
     /// ungated, unbound handle, which sends no `Hello` and so learns none.
     pub incarnation: Option<Incarnation>,
+    /// PRD #2662 M9a: the daemon process the same `Hello` named
+    /// ([`AttachResponse::instance_id`]). It differs from
+    /// [`Self::incarnation`] only on a deck whose agent ids outlive its
+    /// process, where the process's own lists (its agent cards) are named by
+    /// it rather than by the incarnation. `None` exactly when `incarnation` is.
+    pub process: Option<Incarnation>,
 }
 
 /// Sanitize a single `AgentRecord` echoed by the daemon before it reaches the
@@ -2275,12 +2310,28 @@ impl DaemonClient {
     async fn admitted_connect_learning(
         &self,
     ) -> Result<(TransportReadHalf, TransportWriteHalf, Option<Incarnation>), ClientError> {
+        let (rd, wr, named) = self.admitted_connect_naming().await?;
+        Ok((rd, wr, named.map(|(incarnation, _)| incarnation)))
+    }
+
+    /// [`Self::admitted_connect_learning`], also answering the daemon process
+    /// ([`Self::protocol_hello_naming`]).
+    async fn admitted_connect_naming(
+        &self,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            Option<(Incarnation, Incarnation)>,
+        ),
+        ClientError,
+    > {
         if !self.protocol_gate && self.bound.is_none() {
             let (rd, wr) = self.connect().await?;
             return Ok((rd, wr, None));
         }
-        let (rd, wr, _, incarnation) = self.protocol_hello(true).await?;
-        Ok((rd, wr, Some(incarnation)))
+        let (rd, wr, _, incarnation, process) = self.protocol_hello_naming(true).await?;
+        Ok((rd, wr, Some((incarnation, process))))
     }
 
     /// Issue #405's protocol check on a fresh connection: one `Hello`, `Ok`
@@ -2310,6 +2361,27 @@ impl DaemonClient {
             TransportReadHalf,
             TransportWriteHalf,
             DaemonCapabilities,
+            Incarnation,
+        ),
+        ClientError,
+    > {
+        let (rd, wr, capabilities, incarnation, _) = self.protocol_hello_naming(follow_on).await?;
+        Ok((rd, wr, capabilities, incarnation))
+    }
+
+    /// [`Self::protocol_hello`], also answering the daemon process the reply
+    /// named ([`AttachResponse::instance_id`]). PRD #2662 M9a: on a deck whose
+    /// agent ids outlive its process the incarnation is the deck's, and what
+    /// the process itself names (its card list) is told apart by this.
+    async fn protocol_hello_naming(
+        &self,
+        follow_on: bool,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
             Incarnation,
         ),
         ClientError,
@@ -2352,6 +2424,7 @@ impl DaemonClient {
         };
         let capabilities = self.store_capabilities_from_hello(&resp);
         let incarnation = Incarnation::of_hello(&resp);
+        let process = Incarnation(resp.instance_id.clone());
         // After the capabilities are stored: the reply is this endpoint's
         // current daemon, which is all the cache describes. What a mismatch
         // refuses is this request, aimed at the process before it. A binding
@@ -2361,7 +2434,7 @@ impl DaemonClient {
             if bound.is_unnamed() || incarnation.is_unnamed() {
                 return Err(ClientError::DaemonUnnamed);
             }
-            if !bound.same_process(&incarnation) {
+            if !bound.admits(&resp) {
                 return Err(ClientError::DaemonRestarted);
             }
         }
@@ -2371,7 +2444,7 @@ impl DaemonClient {
                     .into(),
             ));
         }
-        Ok((rd, wr, capabilities, incarnation))
+        Ok((rd, wr, capabilities, incarnation, process))
     }
 
     /// List daemon-side agents. Returns one [`AgentRecord`] per agent,
@@ -2402,7 +2475,8 @@ impl DaemonClient {
     /// the rest. Both go down one code path, so the sanitisation and the
     /// older-daemon fallback below cannot differ between them.
     pub async fn list_agents_detailed(&self) -> Result<AgentListing, ClientError> {
-        let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
+        let (mut rd, mut wr, named) = self.admitted_connect_naming().await?;
+        let (incarnation, process) = named.unzip();
         let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents).await?;
         if !resp.ok {
             return Err(ClientError::Server(
@@ -2427,6 +2501,7 @@ impl DaemonClient {
                 ended_roles,
                 on_demand_instance_agents,
                 incarnation,
+                process,
             });
         }
         Ok(AgentListing {
@@ -2471,6 +2546,7 @@ impl DaemonClient {
             ended_roles,
             on_demand_instance_agents,
             incarnation,
+            process,
         })
     }
 
@@ -2979,10 +3055,25 @@ impl DaemonClient {
             client_seeded_kind,
             from_snapshot,
         } = kind;
+        // PRD #2662 M9a: asked of this call's own `Hello`, as an authoring
+        // start's is: an older daemon would drop the fields and start the
+        // agent in its home.
+        if (opts.repository.is_some() || opts.size.is_some())
+            && !self
+                .fresh_capabilities()
+                .await?
+                .supports(crate::daemon_protocol::CAP_CLUSTER_DECK)
+        {
+            return Err(ClientError::Server(
+                crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.into(),
+            ));
+        }
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
             command: opts.command,
             cwd: opts.cwd,
+            repository: opts.repository,
+            size: opts.size,
             display_name: opts.display_name,
             rows: opts.rows,
             cols: opts.cols,
@@ -4071,7 +4162,6 @@ impl DaemonClient {
                 include_hidden: options.include_hidden,
                 include_symlinks: options.include_symlinks,
                 filter: options.filter.clone(),
-                project: false,
             },
         )
         .await?;
@@ -4094,36 +4184,6 @@ impl DaemonClient {
             return Ok(GatedQuery::Unsupported);
         }
         Ok(GatedQuery::Answered(listing))
-    }
-
-    /// PRD #2662 M5b: what an agent started in Substrate for directory `path`
-    /// gets of it, for the New agent form; `None` when the deck cannot say.
-    /// **Withheld unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_CLUSTER_DECK`].**
-    pub async fn project_preview(
-        &self,
-        path: &str,
-    ) -> Result<GatedQuery<Option<crate::substrate::work::ProjectPreview>>, ClientError> {
-        let req = AttachRequest::ListDirectories {
-            path: Some(path.to_string()),
-            include_hidden: false,
-            include_symlinks: false,
-            filter: None,
-            project: true,
-        };
-        match self
-            .substrate_request(
-                &req,
-                "list-directories",
-                crate::daemon_protocol::CAP_CLUSTER_DECK,
-            )
-            .await?
-        {
-            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
-            GatedQuery::Answered(resp) => Ok(GatedQuery::Answered(
-                resp.directories.and_then(|listing| listing.project),
-            )),
-        }
     }
 
     /// PRD #1223 M2 — what a new-agent form needs to know about this deck: its
@@ -10264,7 +10324,6 @@ mod tests {
                             server_listings.fetch_add(1, Ordering::SeqCst);
                             let mut resp = AttachResponse::ok();
                             resp.directories = Some(crate::directory_listing::DirectoryListing {
-                                project: None,
                                 path: "/".into(),
                                 parent: None,
                                 entries: Vec::new(),
@@ -11604,6 +11663,8 @@ start = true
             &mut rd,
             &mut wr,
             &AttachRequest::StartAgent {
+                repository: None,
+                size: None,
                 command: Some("cat".into()),
                 cwd: Some("/tmp".into()),
                 rows: 24,
@@ -13174,6 +13235,8 @@ mod protocol_gate_tests {
 
     fn start() -> StartAgentOptions {
         StartAgentOptions {
+            repository: None,
+            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: None,
@@ -13935,6 +13998,34 @@ mod incarnation_binding_tests {
             "missing incarnation must fail closed:\n{}",
             failures.join("\n")
         );
+    }
+
+    /// Scenario: a cluster deck's Hello names its process and, advertised by a capability, the id its agent ids belong to. A client binds the ids it learns to the latter, so a handle bound to it is admitted by the next process of the deck as well, and a handle bound to the process (a card list's) by that process alone; a deck that does not advertise the capability is bound by its process, whatever else its Hello carries.
+    #[spec("substrate/restart/028")]
+    #[test]
+    fn restart_028_ids_are_bound_to_the_deck_whose_agent_ids_outlive_its_process() {
+        let hello = |process: &str, advertised: bool| {
+            let mut resp = AttachResponse::hello(crate::daemon_protocol::PROTOCOL_VERSION);
+            resp.instance_id = Some(process.to_string());
+            resp.agent_ids = Some("deck-ids".to_string());
+            resp.capabilities = Some(if advertised {
+                vec![crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string()]
+            } else {
+                Vec::new()
+            });
+            resp
+        };
+        let named = |name: &str| Incarnation::from(Some(name.to_string()));
+        let (first, next) = (hello("process-1", true), hello("process-2", true));
+        assert_eq!(Incarnation::of_hello(&first), named("deck-ids"));
+        assert!(Incarnation::of_hello(&first).admits(&next));
+        assert!(named("process-1").admits(&first));
+        assert!(!named("process-1").admits(&next));
+        assert!(!named("another-deck").admits(&next));
+        assert!(!Incarnation::UNNAMED.admits(&next));
+        let unadvertised = hello("process-3", false);
+        assert_eq!(Incarnation::of_hello(&unadvertised), named("process-3"));
+        assert!(!named("deck-ids").admits(&unadvertised));
     }
 
     /// Scenario: two daemons that name no process are never the same process, and a handle bound to one — or answered by one — is refused as a deck that did not identify itself, not as a restart; two named alike are the same process.

@@ -162,6 +162,32 @@ it.each(["table", "cards"] as const)("substrate/pane/001: %s shows each role's p
   check("10");
 });
 
+/// Scenario: A cluster deck, whose agents are named by the deck's id while its card list is named by the daemon process that answered, shows its agents. Each agent's card is matched to it: the table marks the coder's row as needing you and Show card opens the coder's card, bound to the deck's id; the Cards view marks each card Substrate.
+it("PRD #2662 M9a: a cluster deck's cards are its agents' cards", () => {
+  const deck = fleet()[0];
+  const agents = deck.agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, incarnation: "deck-agent-ids", placement: "Substrate" }));
+  const cluster = { ...deck, connection: { ...deck.connection, clusterDeck: true, incarnation: "deck-agent-ids", process: INSTANCE }, agents };
+  const navigate = vi.fn();
+  render(<OverviewWithCardPane runtime={runtime({ fleet: [cluster], snapshot: cluster })} onNavigate={navigate} />);
+  const coderRow = screen.getByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_DAEMON_ID, id: "7" })}`);
+  expect(within(coderRow).getByTestId("overview-needs-you")).toBeTruthy();
+  fireEvent.click(within(coderRow).getByTestId("overview-row-menu"));
+  fireEvent.click(within(coderRow).getByTestId("overview-row-show-card"));
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "agent", agentId: "7", incarnation: "deck-agent-ids" }));
+  expect(screen.getByTestId("agent-card-panel").getAttribute("data-card-key")).toBe("pane-7/7");
+});
+
+/// Scenario: The Cards view of a cluster deck marks each agent's card Substrate, as the agent's row says, though the card list names the daemon process and the agents the deck's id.
+it("PRD #2662 M9a: a cluster deck's cards show their agents' placement", () => {
+  const deck = fleet()[0];
+  const agents = deck.agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, incarnation: "deck-agent-ids", placement: "Substrate" }));
+  const cluster = { ...deck, connection: { ...deck.connection, clusterDeck: true, incarnation: "deck-agent-ids", process: INSTANCE }, agents };
+  render(<AgentOverview runtime={runtime({ fleet: [cluster], snapshot: cluster })} onNavigate={vi.fn()} />);
+  fireEvent.click(screen.getByTestId("overview-mode-cards"));
+  expect(shownNames()).toEqual(["coder", "tester", "lone"]);
+  for (const name of ["coder", "tester", "lone"]) expect(screen.getByRole("article", { name: name === "coder" ? "coder, needs you" : name })).toHaveTextContent("Substrate");
+});
+
 describe("the dashboard's cards (PRD #2374)", () => {
   /// Scenario: switch to Cards, then toggle Needs you only from the top bar's ⋯ menu. The preference is remembered, the ⋯ counts the one agent that needs the user, and the daemon's card order stays put while unmarked cards fade.
   it("switches to cards, remembers it, and shows the daemon's cards in its order", () => {

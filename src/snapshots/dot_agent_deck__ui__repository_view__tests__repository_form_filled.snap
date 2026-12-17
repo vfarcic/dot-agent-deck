@@ -1,0 +1,26 @@
+---
+source: src/ui_repository_form.rs
+expression: text
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+            ┌ New Agent ───────────────────────────────────────────────────────────────┐            
+            │ Repository:   https://github.com/acme/widgets                            │            
+            │ Branch:       feature                                                    │            
+            │ Subdirectory: packages/app                                               │            
+            │ CPU:          2, the deck's default                                      │            
+            │ Memory:       16Gi, set here                                             │            
+            │ Name:         the repository's name                                      │            
+            │ Command:      claude                                                     │            
+            │                                                                          │            
+            │ The agent loads the repository's own settings, hooks included. Start     │            
+            │ approves that for this one start.                                        │            
+            │                                                                          │            
+            │ [Start] [Cancel]                                                         │            
+            │ Tab/↑↓: fields  Enter: next  Ctrl+u: clear  Esc: cancel                  │            
+            └──────────────────────────────────────────────────────────────────────────┘

@@ -109,8 +109,12 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
         builder = builder.with_env(key, value);
     }
     let (dir, at) = cluster.deck_env();
-    builder = builder.with_env(dir, at).with_cluster_daemon();
+    builder = builder
+        .with_env(dir, at)
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_cluster_daemon();
     let deck = builder.launch_with_fixture("minimal");
+    let _cleanup = cluster.cleanup_deck(deck.attach_socket_path());
     deck.wait_for_string("No active agents");
     let mut settings = settings(&image);
     settings.push(("anthropic_key_secret", secret_ref));

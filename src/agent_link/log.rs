@@ -278,9 +278,50 @@ impl OutLog {
         }
     }
 
+    /// PRD #2662 M9a: number this log on from `seq`, the newest entry the
+    /// peer applied from the process this one replaces, as if that process's
+    /// entries had been this log's and acknowledged. What was pushed already
+    /// is numbered after them. Only a log nothing was acknowledged from yet
+    /// moves.
+    pub fn continue_after(&mut self, seq: u64) {
+        if self.acked != 0 || seq == 0 {
+            return;
+        }
+        for (entry, _) in &mut self.entries {
+            *entry += seq;
+        }
+        self.tail += seq;
+        self.acked = seq;
+    }
+
+    /// PRD #2662 M9a: drop every logical connection's entry, its peer
+    /// evidence included ([`is_conn_entry`]): the daemon they were for is
+    /// gone. Their numbers are skipped, which the peer's [`Applied`] allows.
+    pub fn drop_conn_entries(&mut self) -> usize {
+        let before = self.entries.len();
+        let kept: VecDeque<_> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .filter(|(_, body)| {
+                let conn = is_conn_entry(body);
+                if conn {
+                    self.bytes -= body.weight();
+                    self.conn_bytes -= body.weight();
+                }
+                !conn
+            })
+            .collect();
+        self.entries = kept;
+        before - self.entries.len()
+    }
+
     /// The kept entries numbered after `seq`, oldest first.
     pub fn after(&self, seq: u64) -> impl Iterator<Item = &(u64, Sequenced)> {
         self.entries.iter().filter(move |(s, _)| *s > seq)
+    }
+
+    /// Whether any entry waits for the peer's acknowledgement.
+    pub fn pending(&self) -> bool {
+        !self.entries.is_empty()
     }
 
     /// The oldest kept `seq`, 0 when nothing is kept.

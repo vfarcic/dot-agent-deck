@@ -91,6 +91,17 @@ pub const E2E_NET_BLOCKED_FILE: &str = "e2e-net-blocked";
 /// none of them done, so the daemon is told of none.
 pub const E2E_HOLD_INPUT_DONE_FILE: &str = "e2e-hold-input-done";
 
+/// PRD #2662 M9a: in an `e2e` or test build, while this file is in the
+/// host's state directory, keystrokes the host admitted are not written to
+/// the agent's terminal yet: held before the write, where
+/// [`E2E_HOLD_INPUT_DONE_FILE`] holds them after it.
+pub const E2E_HOLD_INPUT_WRITE_FILE: &str = "e2e-hold-input-write";
+
+/// PRD #2662 M9a: in an `e2e` or test build, while this file is in the
+/// host's state directory, the host answers as one from before adoption: it
+/// ignores an attach's `adopt` and sends no keystroke counts in its `HELLO`.
+pub const E2E_BEFORE_ADOPTION_FILE: &str = "e2e-before-adoption";
+
 /// How long the daemon has to send its `ATTACH` after the upgrade.
 const ATTACH_WAIT: Duration = Duration::from_secs(10);
 
@@ -142,8 +153,10 @@ pub struct HostOptions {
     /// The deck binary the agent's hooks run (`DOT_AGENT_DECK_EXE`).
     pub exe: PathBuf,
     /// Exit (ending the agent's process group) once the process that
-    /// started the host is gone: the e2e direct provisioner's host, a child
-    /// of the daemon, never outlives it.
+    /// started the host is gone and no daemon has been attached for
+    /// [`ORPHAN_GRACE`]: the e2e direct provisioner's host, a child of the
+    /// daemon, outlives a daemon another one replaces, as an actor does
+    /// (PRD #2662 M9a), and not one nobody replaces.
     pub exit_with_parent: bool,
     /// A file whose text ends in the [`crate::agent_link::claim_commitment`]
     /// of the session key the provisioning daemon attaches with: for an
@@ -178,14 +191,18 @@ pub struct Host {
     /// The live connection's cancel switch. `attached` changes only under
     /// this lock, so the two never disagree.
     current: Mutex<Option<Arc<Notify>>>,
+    /// PRD #2662 M9a: held by a connection from its greeting until its pump
+    /// is dropped. A new attach takes it before it purges the old daemon's
+    /// commands and reads the counts its `HELLO` sends, so the displaced
+    /// connection's reader can no longer admit a frame that would move them
+    /// (security audit of M9a part 2, finding 7).
+    reading: tokio::sync::Mutex<()>,
     attached: AtomicBool,
     /// Attaches accepted since the host started.
     attaches: AtomicU32,
     agent: agent::AgentSlot,
     hooks: hooks::Pending,
     conns: conns::Conns,
-    /// PRD #2662 M5b: the bundles arriving for checkouts.
-    bundles: checkout::Bundles,
     next_conn: AtomicU32,
     /// The connections not yet past their `ATTACH` ([`server::Admission`]).
     pub(crate) admission: Arc<server::Admission>,
@@ -226,12 +243,12 @@ impl Host {
             session_key: Mutex::new(None),
             boot_id: Mutex::new(None),
             current: Mutex::new(None),
+            reading: tokio::sync::Mutex::new(()),
             attached: AtomicBool::new(false),
             attaches: AtomicU32::new(0),
             agent: agent::AgentSlot::default(),
             hooks: hooks::Pending::default(),
             conns: conns::Conns::default(),
-            bundles: checkout::Bundles::default(),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
             mail,
@@ -350,6 +367,33 @@ impl Host {
             host: self.as_ref(),
             cancel: Arc::clone(&cancel),
         };
+        // The displaced connection's pump is gone before anything below
+        // reads or purges what it could still change.
+        let _reading = tokio::select! {
+            biased;
+            () = cancel.notified() => return,
+            reading = tokio::time::timeout(ATTACH_WAIT, self.reading.lock()) => match reading {
+                Ok(reading) => reading,
+                Err(_) => {
+                    tracing::warn!("agent host: the connection this attach replaces did not end; refusing it");
+                    return;
+                }
+            },
+        };
+        // PRD #2662 M9a: a new daemon process adopts this host. The commands
+        // the one before it was serving end here, unanswered, and their
+        // frames go: nobody is left to answer them, and the new daemon must
+        // not run them again.
+        let before_adoption = before_adoption(&self.options.state);
+        if attach.adopt && !before_adoption {
+            let closed = self.conns.close_all();
+            let dropped = self.link.drop_conn_frames();
+            tracing::info!(
+                closed,
+                dropped,
+                "agent host: a new daemon process adopts this host"
+            );
+        }
         let (state, generation) = self.agent.state();
         let (out_head, out_tail) = self.link.out_range();
         let hello = Hello {
@@ -361,8 +405,15 @@ impl Host {
             out_head,
             out_tail,
             in_applied: self.link.applied(),
+            input: (!before_adoption).then(|| self.link.input_counts()),
         };
-        if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
+        let hello = Frame::Hello(hello);
+        let greeted = tokio::select! {
+            biased;
+            () = cancel.notified() => false,
+            sent = session::send(&mut ws, &hello) => sent.is_ok(),
+        };
+        if !greeted {
             return;
         }
         {
@@ -383,8 +434,9 @@ impl Host {
         }
         tracing::info!("agent host: a daemon attached");
         let ended = tokio::select! {
-            ended = session::pump(ws, &self.link, attach.out_acked, &self.inbound, PumpOptions { ping_every: None }) => Some(ended),
+            biased;
             () = cancel.notified() => None,
+            ended = session::pump(ws, &self.link, attach.out_acked, &self.inbound, PumpOptions { ping_every: None }) => Some(ended),
         };
         tracing::info!(?ended, "agent host: the link connection ended");
     }
@@ -552,9 +604,6 @@ impl Host {
                     | Sequenced::ConnEof { .. }
                     | Sequenced::ConnClose { .. }),
                 ) => {
-                    let Some(body) = self.bundles.deliver(body).await else {
-                        continue;
-                    };
                     if let Some(conn) = self.conns.deliver(body) {
                         self.push(Sequenced::ConnClose { conn });
                     }
@@ -792,9 +841,14 @@ async fn flush_mail(host: Arc<Host>) {
     }
 }
 
+/// How long a host whose parent is gone waits, detached, for a daemon to
+/// adopt it ([`HostOptions::exit_with_parent`]).
+pub const ORPHAN_GRACE: Duration = Duration::from_secs(60);
+
 /// End the agent's process group and exit on `SIGTERM`, `SIGINT`, or — with
-/// `with_parent` — once the host's parent is gone. Its agent runs in a
-/// session of its own, so it would otherwise outlive the host.
+/// `with_parent` — once the host's parent is gone and no daemon has been
+/// attached for [`ORPHAN_GRACE`]. Its agent runs in a session of its own, so
+/// it would otherwise outlive the host.
 async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
     use tokio::signal::unix::{SignalKind, signal};
     let (Ok(mut term), Ok(mut int)) = (
@@ -807,10 +861,16 @@ async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
     // SAFETY: `getppid(2)` has no preconditions.
     let parent = unsafe { libc::getppid() };
     let orphaned = async {
+        let mut detached_since: Option<tokio::time::Instant> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             // SAFETY: as above.
-            if with_parent && unsafe { libc::getppid() } != parent {
+            if !with_parent || unsafe { libc::getppid() } == parent || host.attached() {
+                detached_since = None;
+                continue;
+            }
+            let since = *detached_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() >= ORPHAN_GRACE {
                 return;
             }
         }
@@ -818,7 +878,7 @@ async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
     tokio::select! {
         _ = term.recv() => tracing::info!("agent host: SIGTERM"),
         _ = int.recv() => tracing::info!("agent host: SIGINT"),
-        () = orphaned => tracing::info!("agent host: its parent is gone"),
+        () = orphaned => tracing::info!("agent host: its parent is gone, and no daemon adopted it"),
     }
     host.agent.kill_all();
     std::process::exit(0);
@@ -900,6 +960,34 @@ fn e2e_mode_delay(host: &Host) -> Duration {
 /// long messages are kept in its project's.
 pub(crate) fn copies_dir(home: &std::path::Path) -> std::path::PathBuf {
     home.join(".dot-agent-deck")
+}
+
+/// In an `e2e` or test build: whether [`E2E_BEFORE_ADOPTION_FILE`] makes
+/// the host answer as one from before adoption.
+fn before_adoption(state: &std::path::Path) -> bool {
+    #[cfg(any(test, feature = "e2e"))]
+    {
+        state.join(E2E_BEFORE_ADOPTION_FILE).exists()
+    }
+    #[cfg(not(any(test, feature = "e2e")))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// In an `e2e` or test build: whether [`E2E_HOLD_INPUT_WRITE_FILE`] holds
+/// keystrokes before they are written.
+pub(crate) fn input_write_held(state: &std::path::Path) -> bool {
+    #[cfg(any(test, feature = "e2e"))]
+    {
+        state.join(E2E_HOLD_INPUT_WRITE_FILE).exists()
+    }
+    #[cfg(not(any(test, feature = "e2e")))]
+    {
+        let _ = state;
+        false
+    }
 }
 
 /// In an `e2e` build: whether [`E2E_HOLD_INPUT_DONE_FILE`] holds back the
@@ -1072,6 +1160,7 @@ mod tests {
 
     fn attach(key: &str, link: u32) -> Attach {
         Attach {
+            adopt: false,
             link,
             daemon_version: "t".into(),
             session_key: key.into(),

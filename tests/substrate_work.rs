@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-//! PRD #2662 M5b: an agent's project, over the real link to the real agent
+//! PRD #2662 M5b: an agent's repository, over the real link to the real agent
 //! host binary (`dot-agent-deck agent-host`) on this machine.
 
 dot_agent_deck_test_harness::link!();
@@ -11,9 +11,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dot_agent_deck::agent_link::frame::Checkout;
 use dot_agent_deck::agent_link::remote_pty::{RemoteLaunch, RemoteStart};
 use dot_agent_deck::agent_link::transport::DirectTransport;
-use dot_agent_deck::substrate::work::{CheckoutPlan, DEFAULT_MAX_BUNDLE, Seed, plan};
 use spec::spec;
 
 /// An agent host of the built binary, stopped with this.
@@ -62,14 +62,14 @@ impl HostProcess {
         }
     }
 
-    fn launch(&self, plan: CheckoutPlan) -> RemoteLaunch {
+    fn launch(&self, checkout: Checkout) -> RemoteLaunch {
         RemoteLaunch::new(
             Arc::new(DirectTransport::Unix(self.root.join("l.sock"))),
             false,
             None,
             Box::new(|| {}),
         )
-        .with_checkout(plan)
+        .with_checkout(checkout)
     }
 
     fn work(&self) -> PathBuf {
@@ -104,36 +104,30 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A repository with no remote: two commits on `feature/x`, a folder
-/// `pkg`, and one uncommitted file. Larger than the link's log, so its
-/// bundle arrives in many frames.
-fn project(root: &Path) -> PathBuf {
-    let dir = root.join("solo");
+/// A repository with two commits on `feature/x`, beside `main`, and a folder
+/// `pkg`.
+fn repository(root: &Path) -> PathBuf {
+    let dir = root.join("remote");
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
-    git(&dir, &["init", "-q", "-b", "feature/x"]);
+    git(&dir, &["init", "-q", "-b", "main"]);
     std::fs::write(dir.join("pkg/a.txt"), "a").unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "a"]);
-    let mut x = 0x9e37_79b9_7f4a_7c15u64;
-    let noise: Vec<u8> = std::iter::repeat_with(|| {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        x as u8
-    })
-    .take(1 << 20)
-    .collect();
-    std::fs::write(dir.join("noise"), noise).unwrap();
+    git(&dir, &["checkout", "-q", "-b", "feature/x"]);
+    std::fs::write(dir.join("pkg/b.txt"), "b").unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "b"]);
-    std::fs::write(dir.join("pkg/secret.env"), "KEY=1").unwrap();
+    git(&dir, &["checkout", "-q", "main"]);
     dir
 }
 
-fn planned(dir: &Path) -> CheckoutPlan {
-    match plan(dir, DEFAULT_MAX_BUNDLE, &[]).unwrap() {
-        Seed::Checkout(plan) => *plan,
-        Seed::Empty(why) => panic!("{why:?}"),
+/// A clone of `url`; a path stands for a URL where no gateway is.
+fn clone_of(url: &str) -> Checkout {
+    Checkout {
+        name: "solo".into(),
+        url: url.into(),
+        branch: None,
+        subdir: None,
     }
 }
 
@@ -162,26 +156,29 @@ fn read_until(reader: &mut dyn Read, seen: &mut String, needle: &str) {
     }
 }
 
-/// Scenario: Start an agent on a host with a project that has no remote, choosing a folder inside it. The agent starts in that folder of a checkout on the same branch, with both commits and without the uncommitted file. It changes a file and is restarted: the next one starts in the same checkout, with the change there.
+/// Scenario: Start an agent on a host with a repository, naming a branch and a folder inside it. The agent starts in that folder of a clone on that branch, with its commits. It changes a file and is restarted: the next one starts in the same clone, with the change there.
 #[spec("substrate/work/001")]
 #[test]
-fn work_001_an_agent_starts_in_a_checkout_of_its_project() {
+fn work_001_an_agent_starts_in_a_clone_of_its_repository() {
     let host = HostProcess::start();
-    let repo = project(&host.root);
-    let launch = host.launch(planned(&repo.join("pkg")));
+    let repo = repository(&host.root);
+    let launch = host.launch(Checkout {
+        branch: Some("feature/x".into()),
+        subdir: Some("pkg".into()),
+        ..clone_of(repo.to_str().unwrap())
+    });
     let mut pty = launch
         .start(start(
-            "pwd; git branch --show-current; git rev-list --count HEAD; ls; echo mine > mine.txt; echo first-$((40+2)); sleep 60",
+            "pwd; git branch --show-current; git rev-list --count HEAD; ls | cat; echo mine > mine.txt; echo first-$((40+2)); sleep 60",
         ))
         .unwrap();
     let mut seen = String::new();
     read_until(&mut *pty.reader, &mut seen, "first-42");
     let at = host.work().join("solo/pkg");
     let lines: Vec<&str> = seen.lines().map(str::trim).collect();
-    for line in [at.to_str().unwrap(), "feature/x", "2", "a.txt"] {
+    for line in [at.to_str().unwrap(), "feature/x", "2", "a.txt", "b.txt"] {
         assert!(lines.contains(&line), "no {line:?} in {seen:?}");
     }
-    assert!(!seen.contains("secret.env"), "{seen:?}");
     assert!(
         seen.contains("[dot-agent-deck]"),
         "the pane says what happens"
@@ -202,16 +199,13 @@ fn work_001_an_agent_starts_in_a_checkout_of_its_project() {
     pty.child.kill().unwrap();
 }
 
-/// Scenario: Start an agent on a project whose remote cannot be cloned. The agent never starts; its pane ends with git's reason.
+/// Scenario: Start an agent on a repository that cannot be cloned. The agent never starts; its pane ends with git's reason.
 #[spec("substrate/work/001")]
 #[test]
-fn work_001_a_project_that_cannot_be_cloned_ends_the_start_with_gits_reason() {
+fn work_001_a_repository_that_cannot_be_cloned_ends_the_start_with_gits_reason() {
     let host = HostProcess::start();
-    let mut plan = planned(&project(&host.root));
-    plan.spec.url = Some(host.root.join("gone.git").to_str().unwrap().into());
-    plan.spec.bundle = None;
-    plan.bundle = None;
-    let launch = host.launch(plan);
+    let gone = host.root.join("gone.git");
+    let launch = host.launch(clone_of(gone.to_str().unwrap()));
     let mut pty = launch.start(start("echo must-not-$((40+2))")).unwrap();
     let mut seen = String::new();
     pty.reader.read_to_string(&mut seen).unwrap();
@@ -223,20 +217,16 @@ fn work_001_a_project_that_cannot_be_cloned_ends_the_start_with_gits_reason() {
     assert!(!pty.child.wait().unwrap().success());
 }
 
-/// Scenario: The project's remote accepts the connection and never answers, so the checkout hangs. Stopping the agent ends it within seconds, and the git it ran is gone; the link still answers meanwhile, so the stop is confirmed by the host rather than given up on.
+/// Scenario: The git host accepts the connection and never answers, so the clone hangs. Stopping the agent ends it within seconds, and the git it ran is gone; the link still answers meanwhile, so the stop is confirmed by the host rather than given up on.
 #[spec("substrate/work/001")]
 #[test]
-fn work_001_stopping_an_agent_ends_a_checkout_that_hangs() {
+fn work_001_stopping_an_agent_ends_a_clone_that_hangs() {
     let host = HostProcess::start();
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/o/r.git", silent.local_addr().unwrap());
-    let mut plan = planned(&project(&host.root));
-    plan.spec.url = Some(url.clone());
-    plan.spec.bundle = None;
-    plan.bundle = None;
-    let launch = host.launch(plan);
+    let launch = host.launch(clone_of(&url));
     let mut pty = launch.start(start("echo must-not-$((40+2))")).unwrap();
-    // Git is connected: the checkout runs, and will not end by itself.
+    // Git is connected: the clone runs, and will not end by itself.
     silent.set_nonblocking(true).unwrap();
     let by = Instant::now() + Duration::from_secs(20);
     let _conn = loop {
@@ -274,12 +264,12 @@ fn running(text: &str) -> bool {
     String::from_utf8_lossy(&out.stdout).contains(text)
 }
 
-/// Scenario: Type a line while the agent's project is still being checked out. The agent reads that line once it starts.
+/// Scenario: Type a line while the agent's repository is still being cloned. The agent reads that line once it starts.
 #[spec("substrate/work/001")]
 #[test]
-fn work_001_what_is_typed_during_the_checkout_reaches_the_agent() {
+fn work_001_what_is_typed_during_the_clone_reaches_the_agent() {
     let host = HostProcess::start();
-    let launch = host.launch(planned(&project(&host.root)));
+    let launch = host.launch(clone_of(repository(&host.root).to_str().unwrap()));
     let mut pty = launch
         .start(start("read line; echo got-$line-$((40+2)); sleep 60"))
         .unwrap();

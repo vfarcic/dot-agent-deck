@@ -1453,6 +1453,15 @@ pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 /// true of the build: [`AttachResponse::for_deck`] adds it.
 pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
 
+/// PRD #2662 M9a: this deck's agent ids outlive its daemon process: its
+/// `Hello` names, in [`AttachResponse::agent_ids`], the id they belong to,
+/// which a later process of the same deck names too, with the same agents
+/// under the same ids. A client that sees the same value after a reconnect
+/// keeps the panes it holds, though [`AttachResponse::instance_id`] names
+/// another process. Advertised by a cluster deck ([`AttachResponse::for_deck`]),
+/// not on [`DAEMON_CAPABILITIES`]; additive, so no [`PROTOCOL_VERSION`] bump.
+pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
+
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2733,6 +2742,21 @@ pub enum AttachRequest {
         command: Option<String>,
         #[serde(default)]
         cwd: Option<String>,
+        /// PRD #2662 M9a: the repository the agent works on, in place of
+        /// `cwd`. A deck in a cluster starts agents from nothing else, and
+        /// takes the request as its approval: it is refused to agents
+        /// ([`crate::control_plane`]), so a person sent it. A deck on a
+        /// machine refuses it.
+        ///
+        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**, as is
+        /// `size`: an older one drops the key and would start the agent in its
+        /// home. No `PROTOCOL_VERSION` bump: additive optional fields.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<crate::substrate::repository::RepositorySource>,
+        /// PRD #2662 M9a: the size of the agent's sandbox; a number it leaves
+        /// out is the deck's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::substrate::settings::SizeSettings>,
         #[serde(default = "default_rows")]
         rows: u16,
         #[serde(default = "default_cols")]
@@ -3779,12 +3803,6 @@ pub enum AttachRequest {
         /// describes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
-        /// PRD #2662 M5b: say what an agent started in Substrate for the
-        /// directory gets of it ([`crate::directory_listing::DirectoryListing::project`]).
-        /// **Sent only to a daemon advertising [`CAP_CLUSTER_DECK`]**, and
-        /// omitted when `false`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        project: bool,
     },
     /// PRD #1223 M2: what a new-agent form needs to know about this deck — its
     /// configured default command, the agent registry it was built with and
@@ -5299,6 +5317,14 @@ pub struct AttachResponse {
     /// older client ignores the key and an older daemon omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// PRD #2662 M9a: on a cluster deck's live `Hello` reply, the id this
+    /// deck's agent ids belong to, which every daemon process of the deck
+    /// names alike ([`CAP_AGENT_IDS_OUTLIVE_PROCESS`]). The same value after a
+    /// reconnect means each agent id still names the agent it named. It says
+    /// nothing of the process, which [`Self::instance_id`] names. Additive and
+    /// optional, so no [`PROTOCOL_VERSION`] bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ids: Option<String>,
     /// Issue #1760: a service manager started this daemon and starts it again
     /// after a failure-status exit (`crate::daemon_restart::Supervisor`), on the
     /// live daemon's `Hello` reply only. A local restart onto a new build then
@@ -5587,6 +5613,38 @@ pub(crate) fn send_saved_task_refusal(
         (Some(theirs), Some(ours)) if theirs == ours => None,
         _ => Some(crate::interrupted_work::SAVED_TASK_OTHER_PROCESS),
     }
+}
+
+/// PRD #2662 M9a: on a cluster deck, the id its agent ids belong to, which an
+/// earlier daemon process of the deck chose ([`keep_agent_ids_of`]).
+static AGENT_IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// PRD #2662 M9a: this process's agent ids belong to `id`, which a client
+/// is told in [`AttachResponse::agent_ids`]. For a cluster deck, whose next
+/// daemon process adopts its running agents under the same ids and never
+/// hands an id out again
+/// ([`crate::substrate::cluster_state::ClusterState::agent_ids`]): a client
+/// then finds every agent id naming the agent it named, and keeps its panes.
+/// [`AttachResponse::instance_id`] still names this process alone. The first
+/// call wins.
+pub fn keep_agent_ids_of(id: String) {
+    let _ = AGENT_IDS.set(id);
+}
+
+/// Whether `instance`, which a client names an agent's daemon with, names
+/// this one: this process ([`try_daemon_instance_id`]), or the id this
+/// process's agent ids belong to ([`keep_agent_ids_of`]).
+fn names_this_daemon(instance: Option<&str>) -> bool {
+    names_daemon(
+        instance,
+        try_daemon_instance_id().ok(),
+        AGENT_IDS.get().map(String::as_str),
+    )
+}
+
+/// [`names_this_daemon`]'s rule, on its values.
+fn names_daemon(instance: Option<&str>, process: Option<&str>, agent_ids: Option<&str>) -> bool {
+    instance.is_some_and(|theirs| process == Some(theirs) || agent_ids == Some(theirs))
 }
 
 /// PRD #1666 part 2 (G-fix6): [`daemon_instance_id`], or why this process
@@ -5883,21 +5941,26 @@ impl AttachResponse {
     }
 
     /// PRD #2662: advertise [`CAP_CLUSTER_DECK`] for a deck installed in its
-    /// cluster, beside what [`Self::with_capabilities`] advertised.
+    /// cluster, beside what [`Self::with_capabilities`] advertised, less what
+    /// such a deck withholds ([`withheld_on_a_cluster_deck`]).
     pub fn for_deck(mut self, kind: &crate::substrate::cluster_deck::DeckKind) -> Self {
         if let Some(capabilities) = self.capabilities.as_mut().filter(|_| kind.is_cluster()) {
+            capabilities.retain(|c| withheld_on_a_cluster_deck(c).is_none());
             capabilities.push(CAP_CLUSTER_DECK.to_string());
+            capabilities.push(CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string());
         }
         self
     }
 
     /// PRD #1487: name this daemon process on a handshake reply
-    /// ([`Self::instance_id`]). Only the live daemon's `Hello` handler calls
-    /// it. A process with no identity, which the daemon refuses to start as
-    /// ([`try_daemon_instance_id`]), names none, and a client then sends no
-    /// action aimed at an agent it listed.
+    /// ([`Self::instance_id`]); PRD #2662 M9a: and, on a cluster deck, the id
+    /// its agent ids belong to ([`Self::agent_ids`]). Only the live daemon's
+    /// `Hello` handler calls it. A process with no identity, which the daemon
+    /// refuses to start as ([`try_daemon_instance_id`]), names none, and a
+    /// client then sends no action aimed at an agent it listed.
     pub fn with_instance_id(mut self) -> Self {
         self.instance_id = try_daemon_instance_id().ok().map(str::to_string);
+        self.agent_ids = AGENT_IDS.get().cloned();
         self
     }
 }
@@ -7262,6 +7325,125 @@ fn serves_tokenless_orchestration_for_test() -> bool {
 /// installed in a cluster serves it. Exhaustive with no wildcard arm, as
 /// [`crate::control_plane::agent_access`] is: a new [`AttachRequest`] variant
 /// does not compile until someone decides it here.
+/// PRD #2662 M9a (design section 9): why a deck in a cluster offers none of
+/// the verbs that work on its own folders. Its agents start from a
+/// repository, in sandboxes of their own.
+pub const WITHHELD_ON_A_CLUSTER_DECK: &str = "this deck runs its agents in sandboxes in its \
+     cluster, which start from a git repository, so it has no folders of its own to list, prepare \
+     a team or workflow from, or trust. Start an agent from a repository instead.";
+
+/// PRD #2662 M9a (design section 9): the capabilities a deck in a cluster
+/// withholds, with their verbs refused before any handler
+/// ([`withheld_request`]). Every other capability a deck on a machine
+/// advertises, a deck in a cluster advertises too.
+///
+/// `stop-daemon` and `restart-daemon`, which the design lists here, stay
+/// advertised in M9a: the TUI's Stop and the tests' teardown still stop a
+/// cluster deck through them until M9b withholds them with `KIND_SHUTDOWN`.
+pub const CLUSTER_WITHHELD_CAPABILITIES: &[&str] = &[
+    CAP_LIST_DIRECTORIES,
+    CAP_LIST_DIRECTORIES_OPTIONS,
+    CAP_LIST_PROJECTS,
+    CAP_RESOLVE_PROJECT,
+    CAP_PREPARE_ORCHESTRATION,
+    CAP_PREPARE_WORKFLOW,
+    CAP_PREPARE_DEADLINE,
+    CAP_PREPARED_ROLE_COMMAND,
+    CAP_START_PREPARED_AGENT,
+    CAP_PROJECT_TRUST,
+    CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
+    CAP_KEEP_WORKTREE,
+];
+
+/// Why a deck in a cluster withholds `capability`, or `None` when it offers
+/// it. In an `e2e` build that lets a cluster deck start agents in directories
+/// ([`crate::substrate::repository::E2E_DIRECTORIES_ENV`]), nothing is
+/// withheld: its tests of teams start from folders until M9f.
+pub fn withheld_on_a_cluster_deck(capability: &str) -> Option<&'static str> {
+    (CLUSTER_WITHHELD_CAPABILITIES.contains(&capability)
+        && !crate::substrate::repository::e2e_directories())
+    .then_some(WITHHELD_ON_A_CLUSTER_DECK)
+}
+
+/// The withheld capability ([`CLUSTER_WITHHELD_CAPABILITIES`]) `request`
+/// needs, or `None` when a cluster deck serves it.
+fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
+    match request {
+        AttachRequest::ListDirectories { .. } => Some(CAP_LIST_DIRECTORIES),
+        AttachRequest::ListProjects { .. } => Some(CAP_LIST_PROJECTS),
+        AttachRequest::ResolveProject { .. } => Some(CAP_RESOLVE_PROJECT),
+        AttachRequest::PrepareOrchestration { .. } => Some(CAP_PREPARE_ORCHESTRATION),
+        AttachRequest::PrepareWorkflow { .. } => Some(CAP_PREPARE_WORKFLOW),
+        AttachRequest::StartPreparedAgent { .. } => Some(CAP_START_PREPARED_AGENT),
+        AttachRequest::ProjectTrustState { .. } | AttachRequest::ApproveProjectTrust { .. } => {
+            Some(CAP_PROJECT_TRUST)
+        }
+        AttachRequest::DenyTrustRequest { .. } => Some(CAP_TRUST_REQUESTS),
+        AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
+        AttachRequest::GetSubstrateSettings
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection
+        | AttachRequest::ListAgents
+        | AttachRequest::StartAgent { .. }
+        | AttachRequest::StopAgent { .. }
+        | AttachRequest::ListOutcomes
+        | AttachRequest::ListInterruptedWork { .. }
+        | AttachRequest::ShowInterrupted { .. }
+        | AttachRequest::ReclaimInterrupted { .. }
+        | AttachRequest::DismissInterrupted { .. }
+        | AttachRequest::RestoreInterrupted { .. }
+        | AttachRequest::StartOverInterrupted { .. }
+        | AttachRequest::SendSavedTask { .. }
+        | AttachRequest::CloseAgents { .. }
+        | AttachRequest::AddressedMessage { .. }
+        | AttachRequest::AttachStream { .. }
+        | AttachRequest::SetViewerShown { .. }
+        | AttachRequest::Snapshot { .. }
+        | AttachRequest::Resize { .. }
+        | AttachRequest::SetAgentLabel { .. }
+        | AttachRequest::SubscribeEvents { .. }
+        | AttachRequest::SubscribeEventsWithSnapshot { .. }
+        | AttachRequest::SubscribeTurnReplies { .. }
+        | AttachRequest::Hello { .. }
+        | AttachRequest::ReloadSchedules
+        | AttachRequest::RunNow { .. }
+        | AttachRequest::DispatchWorktreeClosePreview { .. }
+        | AttachRequest::FocusGained { .. }
+        | AttachRequest::AnswerQuestion { .. }
+        | AttachRequest::RecordOrchestratorContext { .. }
+        | AttachRequest::StopDaemon { .. }
+        | AttachRequest::NewAgentOptions { .. }
+        | AttachRequest::SeedLastCommand { .. }
+        | AttachRequest::PostMessage { .. }
+        | AttachRequest::GenerateConfig { .. }
+        | AttachRequest::InboxRetry { .. }
+        | AttachRequest::InboxCancel { .. }
+        | AttachRequest::ListInbox { .. }
+        | AttachRequest::RestartDaemon { .. }
+        | AttachRequest::HostMetrics
+        | AttachRequest::ListAgentCards
+        | AttachRequest::AgentCardCatalog
+        | AttachRequest::InvokeCardAction { .. }
+        | AttachRequest::InvokeCardActionBatch { .. }
+        | AttachRequest::CardCatalogEdit { .. }
+        | AttachRequest::AgentOpened { .. }
+        | AttachRequest::ListFleetViews
+        | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::SendFleetViewMessage { .. }
+        | AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. }
+        | AttachRequest::TypedPressStatus { .. }
+        | AttachRequest::FleetControl { .. }
+        | AttachRequest::AnswerAgentPermission { .. }
+        | AttachRequest::WatchAgentPermissions => None,
+        #[cfg(feature = "e2e")]
+        AttachRequest::E2eComposerControl { .. } => None,
+    }
+}
+
 fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
     match request {
         AttachRequest::GetSubstrateSettings
@@ -7588,8 +7770,8 @@ async fn allow_on_deck(
             Err(_) => slow.push(agent),
         }
     }
-    let kind = registry.deck_kind().clone();
-    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&kind).ok())
+    let reading = Arc::clone(registry);
+    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&reading).ok())
         .await
         .ok()
         .flatten();
@@ -8628,16 +8810,23 @@ static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_
 /// PRD #2662: the daemon's Substrate settings as a client sees them; `Err`
 /// on a deck that is not in a cluster. A file that cannot be read answers the
 /// empty settings with the reason among its problems.
+///
+/// PRD #2662 M9a (security audit of M9a part 2, finding 6): its problems also
+/// name each closed agent whose sandbox could not be deleted, which the deck
+/// tries again at its next start.
 fn substrate_settings_view(
-    kind: &crate::substrate::cluster_deck::DeckKind,
+    registry: &AgentPtyRegistry,
 ) -> Result<crate::substrate::settings::SubstrateSettingsView, String> {
     use crate::substrate::{cluster_deck::ONLY_IN_A_CLUSTER, settings};
-    let install = kind.install().ok_or(ONLY_IN_A_CLUSTER)?;
+    let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
     let path = settings::settings_path();
-    let (stored, problems) = match settings::load_from(&path) {
+    let (stored, mut problems) = match settings::load_from(&path) {
         Ok(stored) => (stored, Vec::new()),
         Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
     };
+    if let Some(state) = registry.cluster_state() {
+        problems.extend(state.not_deleted());
+    }
     Ok(settings::view(&stored, &path, install, problems))
 }
 
@@ -8892,6 +9081,14 @@ async fn handle_connection(
         write_resp(&mut stream, &AttachResponse::err(refused)).await?;
         return Ok(());
     }
+    // PRD #2662 M9a: and what a deck in a cluster withholds, before any
+    // handler reads a path. A client asks only what the deck advertised.
+    if registry.deck_kind().is_cluster()
+        && let Some(refused) = withheld_request(&req).and_then(withheld_on_a_cluster_deck)
+    {
+        write_resp(&mut stream, &AttachResponse::err(refused)).await?;
+        return Ok(());
+    }
 
     // PRD #819 audit follow-up: `StartPreparedAgent` is `StartAgent` plus a
     // REQUIRED token, so it is normalised into the base shape and an explicit
@@ -8970,6 +9167,8 @@ async fn handle_connection(
                 AttachRequest::StartAgent {
                     command,
                     cwd,
+                    repository: None,
+                    size: None,
                     rows,
                     cols,
                     env,
@@ -9066,6 +9265,10 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
+            // PRD #2662 M9a: a person's client also sees the agents whose
+            // start failed, until their panes are closed.
+            records.extend(registry.failed_start_records());
+            records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
             // PRD #162: enrich each registry record with the daemon's live,
             // event-derived session state so a reconnecting TUI restores the
             // real status / agent type / active tool / tool count / prompt
@@ -9325,6 +9528,8 @@ async fn handle_connection(
         AttachRequest::StartAgent {
             command,
             cwd,
+            repository,
+            size,
             rows,
             cols,
             env,
@@ -9843,12 +10048,17 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            // PRD #2662 M9a: an agent nobody named is called by its repository.
+            let display_name =
+                display_name.or_else(|| repository.as_ref().and_then(|from| from.name()));
             let agent_type_for_kind = agent_type.clone();
             let tab_membership_for_kind = tab_membership.clone();
             let authored = authoring_kind.is_some() || client_seeded_kind.is_some();
             let opts = SpawnOptions {
                 command: command.as_deref(),
                 cwd: cwd.as_deref(),
+                repository,
+                size,
                 display_name: display_name.as_deref(),
                 rows,
                 cols,
@@ -10359,10 +10569,18 @@ async fn handle_connection(
         } => {
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
+            // PRD #2662 M9a: a client names a cluster deck's agent by the
+            // id its agent ids belong to, which names this process too.
+            let ours = try_daemon_instance_id().ok();
+            let instance = if names_this_daemon(instance.as_deref()) {
+                ours
+            } else {
+                instance.as_deref()
+            };
             let resp = if let Some(refused) = send_saved_task_refusal(
                 from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await,
-                instance.as_deref(),
-                try_daemon_instance_id().ok(),
+                instance,
+                ours,
             ) {
                 AttachResponse::err(refused.to_string())
             } else {
@@ -10808,16 +11026,17 @@ async fn handle_connection(
             if crate::substrate::test_hooks::get_unanswered().await {
                 return Ok(());
             }
-            let kind = registry.deck_kind().clone();
-            let resp =
-                match tokio::task::spawn_blocking(move || substrate_settings_view(&kind)).await {
-                    Ok(Ok(view)) => AttachResponse {
-                        substrate_settings: Some(view),
-                        ..AttachResponse::ok()
-                    },
-                    Ok(Err(reason)) => AttachResponse::err(reason),
-                    Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
-                };
+            let reading = Arc::clone(&registry);
+            let resp = match tokio::task::spawn_blocking(move || substrate_settings_view(&reading))
+                .await
+            {
+                Ok(Ok(view)) => AttachResponse {
+                    substrate_settings: Some(view),
+                    ..AttachResponse::ok()
+                },
+                Ok(Err(reason)) => AttachResponse::err(reason),
+                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
+            };
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::SetSubstrateSetting { key, value } => {
@@ -10831,7 +11050,7 @@ async fn handle_connection(
                 let saving = Arc::clone(&registry);
                 let result = tokio::task::spawn_blocking(move || {
                     edit_substrate_setting(&saving, &edit)?;
-                    substrate_settings_view(saving.deck_kind())
+                    substrate_settings_view(&saving)
                 })
                 .await;
                 match result {
@@ -11436,22 +11655,14 @@ async fn handle_connection(
             include_hidden,
             include_symlinks,
             filter,
-            project,
         } => {
             let options = crate::directory_listing::DirectoryListingOptions {
                 include_hidden,
                 include_symlinks,
                 filter,
             };
-            let project = project && registry.deck_kind().is_cluster();
             let resp = match crate::new_agent_options::run_new_agent_query(move || {
-                let mut listing =
-                    crate::directory_listing::list_directories(path.as_deref(), &options)?;
-                if project {
-                    let dir = std::path::Path::new(&listing.path);
-                    listing.project = crate::substrate::work::preview(dir);
-                }
-                Ok::<_, String>(listing)
+                crate::directory_listing::list_directories(path.as_deref(), &options)
             })
             .await
             {
@@ -13563,6 +13774,9 @@ async fn handle_attach_stream(
     // read it as end-of-stream. A legacy attach gets a receiver that is never
     // ready, which parks that arm forever without affecting the others.
     let mut geometry_rx = handle.geometry_rx;
+    // PRD #2662 M9a: `None` once the bus is gone, whose closing the output
+    // arm reports itself.
+    let mut streams_ended = Some(handle.streams_ended);
     #[cfg(any(test, feature = "e2e"))]
     let attach_e2e = AttachE2e::of(client_id.as_deref());
     let output_loop = async move {
@@ -13655,6 +13869,30 @@ async fn handle_attach_stream(
                     // aborted — so unreachable in practice). Break rather than
                     // busy-spin on a permanently-ready closed channel.
                     None => break,
+                },
+                // PRD #2662 M9a: the agent never started, and its entry stays
+                // for its clients to show and close: what was published
+                // before goes out, then the stream ends, as for an agent that
+                // exited.
+                ended = async {
+                    match streams_ended.as_mut() {
+                        Some(ended) => ended.wait_for(|ended| *ended).await.map(|_| ()),
+                        None => std::future::pending().await,
+                    }
+                } => match ended {
+                    Ok(()) => {
+                        let mut written = true;
+                        while let Ok(bytes) = rx.try_recv() {
+                            if !write_or_timeout(&mut wr, KIND_STREAM_OUT, &bytes).await {
+                                written = false;
+                                break;
+                            }
+                        }
+                        let reason: &[u8] = if written { &[] } else { b"timeout" };
+                        let _ = write_or_timeout(&mut wr, KIND_STREAM_END, reason).await;
+                        break;
+                    }
+                    Err(_) => streams_ended = None,
                 },
             }
         }
@@ -14705,6 +14943,120 @@ mod tests {
             );
         }
         assert!(!settings.parent().unwrap().exists(), "nothing was written");
+        server.abort();
+    }
+
+    /// Scenario: walk every `CAP_*` constant in this file. A deck on a machine advertises what it always did; a deck in a cluster advertises each capability or withholds it, never both and never neither, and withholds exactly the table's (PRD #2662 M9a, design section 9).
+    #[spec("substrate/start/004")]
+    #[cfg(unix)]
+    #[test]
+    fn start_004_every_capability_is_advertised_or_withheld_on_a_cluster_deck() {
+        let source = include_str!("daemon_protocol.rs");
+        let constants: Vec<&str> = source
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub const CAP_"))
+            .filter_map(|rest| rest.split_once(": &str = \""))
+            .filter_map(|(_, value)| value.split_once('"').map(|(value, _)| value))
+            .collect();
+        assert!(constants.len() > 40, "{constants:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = crate::substrate::cluster_deck::fixture::kind(&dir.path().join("cluster"));
+        let advertised = |kind: &crate::substrate::cluster_deck::DeckKind| {
+            AttachResponse::hello(PROTOCOL_VERSION)
+                .with_capabilities()
+                .for_deck(kind)
+                .capabilities
+                .unwrap()
+        };
+        let machine = advertised(&crate::substrate::cluster_deck::DeckKind::Machine);
+        assert_eq!(machine, DAEMON_CAPABILITIES.to_vec());
+        let on_cluster = advertised(&cluster);
+        for capability in &constants {
+            let offered = on_cluster.iter().any(|c| c == capability);
+            let withheld = withheld_on_a_cluster_deck(capability).is_some();
+            assert!(
+                offered != withheld,
+                "{capability}: a cluster deck must advertise or withhold it (offered {offered}, withheld {withheld})"
+            );
+        }
+        for capability in CLUSTER_WITHHELD_CAPABILITIES {
+            assert!(constants.contains(capability), "{capability}");
+            assert!(
+                cfg!(not(unix)) || DAEMON_CAPABILITIES.contains(capability),
+                "{capability}: withholding what no deck advertises says nothing"
+            );
+        }
+        assert!(on_cluster.iter().any(|c| c == CAP_CLUSTER_DECK));
+        assert!(!machine.iter().any(|c| c == CAP_CLUSTER_DECK));
+    }
+
+    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, each verb it withholds: list a folder, list or resolve a project, prepare a team or a workflow from a path, start a prepared agent, read, approve or deny a project's trust, and edit its role commands. Each is answered with the same reason, which says to start from a repository, and no file under the folder named is read or written.
+    #[spec("substrate/start/004")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_004_a_cluster_deck_refuses_every_withheld_verb_early() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        let team = |op: &str| serde_json::json!({"op": op, "path": path, "orchestration": "dev", "task": "t"});
+        let mut withheld = std::collections::BTreeSet::new();
+        for request in [
+            serde_json::json!({"op": "list-directories", "path": path}),
+            serde_json::json!({"op": "list-projects", "path": path}),
+            serde_json::json!({"op": "resolve-project", "path": path}),
+            team("prepare-orchestration"),
+            team("prepare-workflow"),
+            serde_json::json!({"op": "start-prepared-agent", "prep_token": "x"}),
+            serde_json::json!({"op": "project-trust-state", "path": path, "orchestration": "dev"}),
+            serde_json::json!({
+                "op": "approve-project-trust", "path": path, "orchestration": "dev", "digest": "d",
+            }),
+            serde_json::json!({"op": "deny-trust-request", "id": 1, "digest": "d"}),
+            serde_json::json!({
+                "op": "set-project-role-commands", "path": path, "orchestration": "dev",
+                "expected_revision": "r", "roles": [],
+            }),
+        ] {
+            let parsed: AttachRequest = serde_json::from_value(request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+            withheld.insert(withheld_request(&parsed).expect("withheld"));
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(reply["error"], WITHHELD_ON_A_CLUSTER_DECK, "{request}");
+        }
+        assert!(
+            std::fs::read_dir(&project).unwrap().next().is_none(),
+            "nothing was written"
+        );
+        // Every withheld verb is asked; the rest of the table are options of
+        // those verbs.
+        let options = [
+            CAP_LIST_DIRECTORIES_OPTIONS,
+            CAP_PREPARE_DEADLINE,
+            CAP_PREPARED_ROLE_COMMAND,
+            CAP_KEEP_WORKTREE,
+        ];
+        for capability in CLUSTER_WITHHELD_CAPABILITIES {
+            assert!(
+                withheld.contains(capability) || options.contains(capability),
+                "{capability}"
+            );
+        }
         server.abort();
     }
 
@@ -17009,6 +17361,8 @@ mod tests {
     #[test]
     fn request_serde_round_trip() {
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -17048,6 +17402,8 @@ mod tests {
         // that doesn't carry `display_name`, and the field must not be
         // present in JSON when it's None.
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("/bin/sh".into()),
             cwd: None,
             rows: 24,
@@ -17090,6 +17446,8 @@ mod tests {
         // PRD #76 M2.12: tab_membership round-trips through the wire format
         // and survives `serde_json::from_str` on a foreign client.
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -17128,6 +17486,8 @@ mod tests {
     #[test]
     fn start_agent_with_orchestration_tab_membership_round_trip() {
         let req = AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/work".into()),
             rows: 24,
@@ -18125,25 +18485,6 @@ mod tests {
         let resp: AttachResponse = serde_json::from_str(r#"{"ok":true,"fieldFromTheFuture":true}"#)
             .expect("a response carrying unknown fields must still decode");
         assert!(resp.ok);
-    }
-
-    /// PRD #2662 M5b: what a listing says of a project is omitted from the
-    /// wire unless asked, so a request or an answer without it is byte for
-    /// byte what an older build reads and writes.
-    #[test]
-    fn the_project_question_is_omitted_when_unset() {
-        let mut listing = plain_listing_request(Some("/srv"));
-        if let AttachRequest::ListDirectories { project, .. } = &mut listing {
-            *project = true;
-        }
-        assert_eq!(
-            serde_json::to_value(listing).unwrap(),
-            serde_json::json!({"op": "list-directories", "path": "/srv", "project": true})
-        );
-        let old = serde_json::json!({"path": "/srv", "parent": "/", "entries": []});
-        let old: crate::directory_listing::DirectoryListing = serde_json::from_value(old).unwrap();
-        assert_eq!(old.project, None);
-        assert!(serde_json::to_value(&old).unwrap().get("project").is_none());
     }
 
     /// Issue #1958 (U1): `keep_worktree` is omitted from the wire when
@@ -19289,6 +19630,21 @@ mod tests {
     }
 
     #[test]
+    fn a_daemon_is_named_by_its_process_or_by_its_agent_ids() {
+        let named = |instance| names_daemon(instance, Some("this-process"), Some("first-process"));
+        assert!(named(Some("this-process")));
+        assert!(named(Some("first-process")));
+        assert!(!named(Some("another-process")));
+        assert!(!named(None));
+        assert!(!names_daemon(
+            Some("first-process"),
+            Some("this-process"),
+            None
+        ));
+        assert!(!names_daemon(Some("x"), None, None));
+    }
+
+    #[test]
     fn instance_id_is_additive_and_names_this_process() {
         let plain = serde_json::to_value(AttachResponse::hello(PROTOCOL_VERSION)).unwrap();
         assert!(
@@ -19419,6 +19775,8 @@ mod tests {
         assert_eq!(CAP_AUTHORING_KIND, "authoring-kind");
 
         let start = |authoring_kind| AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude".into()),
             cwd: Some("/srv/repo".into()),
             rows: 24,
@@ -19561,7 +19919,6 @@ mod tests {
             include_hidden: false,
             include_symlinks: false,
             filter: None,
-            project: false,
         }
     }
 
@@ -19577,7 +19934,6 @@ mod tests {
             include_hidden: true,
             include_symlinks: true,
             filter: Some("work".into()),
-            project: false,
         };
         let json = serde_json::to_value(&set).unwrap();
         assert_eq!(
@@ -19631,7 +19987,6 @@ mod tests {
                 include_hidden: false,
                 include_symlinks: false,
                 filter: None,
-                project: false,
             }
         ));
         let decoded: AttachRequest =

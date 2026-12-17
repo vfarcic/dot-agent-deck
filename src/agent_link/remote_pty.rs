@@ -50,7 +50,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -63,9 +63,7 @@ use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
 use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
-use crate::substrate::work::CheckoutPlan;
 
-mod checkout;
 mod conns;
 mod mode;
 mod net;
@@ -206,6 +204,10 @@ pub enum LinkState {
     Waking = 5,
     /// PRD #2662 M4: the host could not be woken; a trigger tries again.
     WakeFailed = 6,
+    /// PRD #2662 M9a: the agent never started: its host could not be made,
+    /// reached or greeted before its first attach (the cluster had no room
+    /// for it, say). Ends the session for good, as [`Self::Failed`] does.
+    StartFailed = 7,
 }
 
 impl LinkState {
@@ -219,6 +221,7 @@ impl LinkState {
             LinkState::Asleep => crate::agent_pty::LinkView::Asleep,
             LinkState::Waking => crate::agent_pty::LinkView::Waking,
             LinkState::WakeFailed => crate::agent_pty::LinkView::WakeFailed,
+            LinkState::StartFailed => crate::agent_pty::LinkView::StartFailed,
         }
     }
 
@@ -230,6 +233,7 @@ impl LinkState {
             4 => LinkState::Asleep,
             5 => LinkState::Waking,
             6 => LinkState::WakeFailed,
+            7 => LinkState::StartFailed,
             _ => LinkState::Starting,
         }
     }
@@ -245,7 +249,7 @@ pub struct RemoteLaunch {
     /// The daemon's own hook socket, hooks are relayed into.
     hook_socket: Option<PathBuf>,
     /// Run when the session ends: stops the host (or deletes its actor).
-    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    cleanup: Mutex<Option<Cleanup>>,
     /// The session [`Self::start`] opened, for [`Self::view`].
     session: Mutex<std::sync::Weak<LinkSession>>,
     /// Told each change of the link's state, once the registry has
@@ -266,10 +270,44 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5a: what the agent may reach, and what its host reported
     /// its network refused ([`Self::with_network`]).
     net: Arc<NetState>,
-    /// PRD #2662 M5b: the project the agent is given, and what came back of
-    /// its work ([`Self::with_checkout`]).
-    project: Option<Arc<checkout::Project>>,
+    /// PRD #2662 M5b: the repository the agent works on
+    /// ([`Self::with_checkout`]).
+    checkout: Option<super::frame::Checkout>,
+    /// PRD #2662 M9a: told the host's boot id at the session's first attach
+    /// ([`Self::on_first_attach`]).
+    on_attached: Mutex<Option<OnAttached>>,
+    /// PRD #2662 M9a: where the host is, as the deck's actor map keeps it
+    /// ([`Self::with_saved_host`]).
+    saved_host: Option<crate::substrate::cluster_state::SavedHost>,
+    /// PRD #2662 M9a: told how the agent's card stands ([`Self::on_status`]).
+    statuses: Mutex<Option<StatusSaver>>,
+    /// PRD #2662 M9a (final review, finding 3): the revision of the last
+    /// status saved ([`Self::save_status`]); held while one is saved.
+    status_revision: Mutex<u64>,
+    /// PRD #2662 M9a: the messages an agent this launch adopts had not
+    /// confirmed ([`Self::with_unconfirmed`]).
+    unconfirmed: Vec<String>,
+    /// PRD #2662 M9a: told once [`Self::unconfirmed`] were named in the
+    /// pane ([`Self::on_unconfirmed_told`]).
+    unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
+    /// PRD #2662 M9a: why the agent never started, once its session ended
+    /// for good before its first attach ([`LinkState::StartFailed`]). Kept
+    /// here, past the session, so an ended pane still says it.
+    start_failure: StartFailure,
+    /// PRD #2662 M9a: asked before the agent is closed ([`Self::may_close`]).
+    close_gate: Mutex<Option<CloseGate>>,
+    /// Test seam ([`Self::hold_registration`]).
+    #[cfg(test)]
+    before_registration: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// PRD #2662 M9a (final audit, F1): the cleanup a session that ended on
+    /// its own did not run, because what [`Self::before_cleanup`] added
+    /// refused it; [`Self::end_withheld`] runs it once the agent is closed.
+    withheld: Arc<Mutex<Option<Cleanup>>>,
 }
+
+/// PRD #2662 M9a: where a session records why its agent never started
+/// ([`RemoteLaunch::start_error`]).
+type StartFailure = Arc<Mutex<Option<String>>>;
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
 /// a batch handed to its inbox waiter, an open typed delivery) still needs
@@ -330,6 +368,25 @@ impl RemoteLaunch {
         hook_socket: Option<PathBuf>,
         cleanup: Box<dyn FnOnce() + Send>,
     ) -> Self {
+        Self::new_checked(
+            transport,
+            pass_cwd,
+            hook_socket,
+            Box::new(move || {
+                cleanup();
+                Ok(())
+            }),
+        )
+    }
+
+    /// PRD #2662 M9a: [`Self::new`] with a cleanup that says whether it
+    /// ended the host: an actor's deletion can fail.
+    pub fn new_checked(
+        transport: Arc<dyn LinkTransport>,
+        pass_cwd: bool,
+        hook_socket: Option<PathBuf>,
+        cleanup: Cleanup,
+    ) -> Self {
         Self {
             transport,
             pass_cwd,
@@ -342,16 +399,334 @@ impl RemoteLaunch {
             terminal: Mutex::new(None),
             sleeper: None,
             net: Arc::new(NetState::default()),
-            project: None,
+            checkout: None,
+            on_attached: Mutex::new(None),
+            saved_host: None,
+            statuses: Mutex::default(),
+            status_revision: Mutex::new(0),
+            unconfirmed: Vec::new(),
+            unconfirmed_told: Mutex::default(),
+            start_failure: StartFailure::default(),
+            close_gate: Mutex::new(None),
+            #[cfg(test)]
+            before_registration: Mutex::new(None),
+            withheld: Arc::default(),
         }
     }
 
-    /// PRD #2662 M5b: the agent works on a checkout of `plan`'s project,
+    /// PRD #2662 M9a: the host is `host`, which the deck's actor map keeps so
+    /// that a new daemon process can adopt the agent.
+    pub fn with_saved_host(mut self, host: crate::substrate::cluster_state::SavedHost) -> Self {
+        self.saved_host = Some(host);
+        self
+    }
+
+    /// PRD #2662 M9a: the sites allowed for this agent alone, as the daemon
+    /// process before this one left them in force. Set before the session
+    /// starts.
+    pub fn with_own_hosts(self, hosts: Vec<String>) -> Self {
+        self.net.restore_own(hosts);
+        self
+    }
+
+    /// PRD #2662 M9a: told the sites allowed for this agent alone each time
+    /// they change in force, for the actor map.
+    pub fn on_own_hosts(&self, saver: net::OwnSaver) {
+        self.net.set_own_saver(saver);
+    }
+
+    /// PRD #2662 M9a: the ids of the messages the agent this launch adopts
+    /// had not confirmed when the daemon before this one went: its pane
+    /// names them after the restart notice, since they are not sent again.
+    pub fn with_unconfirmed(mut self, ids: Vec<String>) -> Self {
+        self.unconfirmed = ids;
+        self
+    }
+
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 2): run `told` once
+    /// the adopting session named [`Self::with_unconfirmed`]'s messages in
+    /// the pane, after the host greeted it; never, when it did not.
+    pub fn on_unconfirmed_told(&self, told: UnconfirmedTold) {
+        *self
+            .unconfirmed_told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(told);
+    }
+
+    /// PRD #2662 M9a: told how the agent's card stands, for the actor map
+    /// ([`Self::save_status`]).
+    pub fn on_status(&self, saver: StatusSaver) {
+        *self.statuses.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
+    }
+
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the agent's card
+    /// now stands as `status` says, after the deck applied a report of it.
+    /// `revision` orders the saves as the deck folded the reports
+    /// ([`crate::substrate::cluster_state::next_status_revision`]): one older
+    /// than a status already saved is dropped (final review, finding 3).
+    /// `agent_id` is the agent the status was read for: the saver keeps it
+    /// only while the map still names that agent (recheck R2).
+    pub fn save_status(
+        &self,
+        revision: u64,
+        agent_id: &str,
+        status: &crate::substrate::cluster_state::SavedStatus,
+    ) {
+        let mut last = self
+            .status_revision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if revision <= *last {
+            return;
+        }
+        *last = revision;
+        let saver = self
+            .statuses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(saver) = saver {
+            saver(agent_id, status);
+        }
+    }
+
+    /// The repository the host clones for the agent, for the actor map.
+    pub fn checkout(&self) -> Option<&super::frame::Checkout> {
+        self.checkout.as_ref()
+    }
+
+    /// PRD #2662 M9a: where the host is, for the actor map, with the session
+    /// key it admits; `None` for a launch the map cannot keep.
+    pub fn saved_host(&self) -> Option<(&crate::substrate::cluster_state::SavedHost, &str)> {
+        Some((self.saved_host.as_ref()?, self.session_key.as_deref()?))
+    }
+
+    /// PRD #2662 M9a: the newest generation started on this launch's
+    /// session, while it is open.
+    pub fn last_generation(&self) -> Option<u32> {
+        self.live_session()
+            .map(|s| s.core.next_generation().saturating_sub(1))
+    }
+
+    /// PRD #2662 M9a: tell `told` the host's boot id when the session
+    /// [`Self::start`] opens first attaches to it. Set before the start.
+    pub fn on_first_attach(&self, told: OnAttached) {
+        *self.on_attached.lock().unwrap_or_else(|e| e.into_inner()) = Some(told);
+    }
+
+    /// PRD #2662 M9a: wrap the cleanup the session runs when it ends, so
+    /// `then` runs after it and is told whether it ended the host. Not for a
+    /// session left for the next daemon ([`Self::leave`]), which runs no
+    /// cleanup.
+    pub fn then_after_cleanup(&self, then: AfterCleanup) {
+        let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(first) = cleanup.take() {
+            *cleanup = Some(Box::new(move || {
+                let done = first();
+                then(&done);
+                done
+            }));
+        }
+    }
+
+    /// PRD #2662 M9a: ask `gate` before the agent is closed, and refuse the
+    /// close with its reason when it says no ([`Self::may_close`]).
+    pub fn gate_close(&self, gate: CloseGate) {
+        *self.close_gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    }
+
+    /// PRD #2662 M9a: whether the agent may be closed now: `Err` says why
+    /// not, and the close is then refused with the agent left as it was.
+    /// `Ok` for a launch with no gate.
+    pub fn may_close(&self) -> Result<(), String> {
+        match &*self.close_gate.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(gate) => gate(),
+            None => Ok(()),
+        }
+    }
+
+    /// PRD #2662 M9a (re-audit R2): run `first` before the cleanup, whatever
+    /// runs after it. When `first` says no (final audit, F1), the cleanup
+    /// does not run: the host is left as it is, and the cleanup is kept for
+    /// [`Self::end_withheld`].
+    ///
+    /// `first` runs holding the slot the cleanup is kept in (recheck R1), so
+    /// a close that recorded itself meanwhile either finds the cleanup kept,
+    /// once `first` has said no, or has already made `first` say yes.
+    pub fn before_cleanup(&self, first: BeforeCleanup) {
+        let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(then) = cleanup.take() {
+            let withheld = Arc::clone(&self.withheld);
+            *cleanup = Some(Box::new(move || {
+                let mut slot = withheld.lock().unwrap_or_else(|e| e.into_inner());
+                match first() {
+                    Ok(()) => {
+                        drop(slot);
+                        then()
+                    }
+                    Err(why) => {
+                        *slot = Some(then);
+                        Err(why)
+                    }
+                }
+            }));
+        }
+    }
+
+    /// PRD #2662 M9a (recheck R1): whether a cleanup is held back for
+    /// [`Self::end_withheld`]: the host was kept, and a close ends it.
+    pub fn holds_back(&self) -> bool {
+        self.withheld
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// PRD #2662 M9a (final audit, F1): run the cleanup a session that ended
+    /// on its own held back ([`Self::before_cleanup`]), on a thread of its
+    /// own, as the session's would have, or on this one when no thread can
+    /// be started (recheck R1). Waits while the session is deciding whether
+    /// to hold it back. `false` when none was held back.
+    pub fn end_withheld(&self) -> bool {
+        let Some(cleanup) = self
+            .withheld
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return false;
+        };
+        *PENDING_CLEANUPS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let job = Arc::new(Mutex::new(Some(cleanup)));
+        let theirs = Arc::clone(&job);
+        let spawned = if refuse_cleanup_thread() {
+            Err(std::io::Error::other("refused by the test"))
+        } else {
+            std::thread::Builder::new()
+                .name("agent-link-cleanup".into())
+                .spawn(move || {
+                    let cleanup = theirs.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    // What it says goes to what [`Self::then_after_cleanup`] added.
+                    if let Some(cleanup) = cleanup {
+                        let _ = cleanup();
+                    }
+                    cleanup_finished();
+                })
+                .map(drop)
+        };
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "agent link: no thread for the held-back cleanup; it runs here");
+            let cleanup = job.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(cleanup) = cleanup {
+                let _ = cleanup();
+            }
+            cleanup_finished();
+        }
+        true
+    }
+
+    /// PRD #2662 M9a: run the cleanup now, without a session: stop the host
+    /// or delete its actor, and say whether that was done. For an agent the
+    /// daemon before this one left behind.
+    pub fn remove_host(&self) -> Result<(), String> {
+        let cleanup = self
+            .cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| "its host is already being ended".to_string())?;
+        cleanup()
+    }
+
+    /// PRD #2662 M9a: whether this launch's session was opened: until then
+    /// nothing was asked of its host, nor of Substrate.
+    pub fn opened(&self) -> bool {
+        self.cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    }
+
+    /// PRD #2662 M9a: adopt `generation` of an agent another daemon process
+    /// started on this launch's host, whose boot id that daemon read as
+    /// `boot_id`: a session that attaches to the running agent, and the PTY
+    /// over it. Nothing is started on the host, and nothing is made in the
+    /// cluster.
+    pub fn adopt(
+        &self,
+        generation: u32,
+        boot_id: String,
+        start: RemoteStart,
+    ) -> Result<AgentPty, AgentPtyError> {
+        let cleanup = self
+            .cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| AgentPtyError::Spawn("this agent host was already adopted".into()))?;
+        let session = LinkSession::open_with(
+            Arc::clone(&self.transport),
+            self.hook_socket.clone(),
+            self.attach_service
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            cleanup,
+            (start.rows, start.cols),
+            Arc::clone(&self.watcher),
+            self.session_key.clone(),
+            self.sleeper.clone(),
+            Arc::clone(&self.net),
+            OpenExtras {
+                adopt_boot_id: Some(boot_id),
+                adopt_generation: Some(generation),
+                on_attached: None,
+                adopt_unconfirmed: self.unconfirmed.clone(),
+                unconfirmed_told: self
+                    .unconfirmed_told
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take(),
+                start_failure: Arc::clone(&self.start_failure),
+            },
+        )
+        .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
+        let core = Arc::clone(&session.core);
+        #[cfg(test)]
+        if let Some(hold) = self
+            .before_registration
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            hold();
+        }
+        let adopted = self.start_on(session, generation, start, false);
+        // Registered, or failed and ending: either way the link may go on
+        // (final review of M9a, finding 2).
+        core.registered.store(true, Ordering::SeqCst);
+        core.registered_now.notify_one();
+        adopted
+    }
+
+    /// PRD #2662 M9a (final review, finding 2): run `hold` in
+    /// [`Self::adopt`] after its session opened and before its generation
+    /// is registered.
+    #[cfg(test)]
+    pub(crate) fn hold_registration(&self, hold: Box<dyn FnOnce() + Send>) {
+        *self
+            .before_registration
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hold);
+    }
+
+    /// PRD #2662 M5b: the agent works on a clone of `checkout`'s repository,
     /// made on its host before it starts. A host that cannot make one is
     /// refused at its greeting, so the agent never starts in an empty folder
     /// instead.
-    pub fn with_checkout(mut self, plan: CheckoutPlan) -> Self {
-        self.project = Some(Arc::new(checkout::Project::new(plan)));
+    pub fn with_checkout(mut self, checkout: super::frame::Checkout) -> Self {
+        self.checkout = Some(checkout);
         self
     }
 
@@ -575,6 +950,26 @@ impl RemoteLaunch {
             .unwrap_or_default()
     }
 
+    /// PRD #2662 M9a: the daemon is going, and leaves this agent running on
+    /// its host for the next daemon process to adopt. What was queued for
+    /// the host is given [`LEAVE_FLUSH`] to reach it; then the session ends
+    /// without stopping the host or deleting its actor, and no signal of the
+    /// teardown reaches the agent.
+    pub fn leave(&self) {
+        let Some(session) = self.live_session() else {
+            return;
+        };
+        session.core.leaving.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + LEAVE_FLUSH;
+        while session.core.end.out_pending()
+            && session.core.link_state() == LinkState::Connected
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.end();
+    }
+
     fn live_session(&self) -> Option<Arc<LinkSession>> {
         self.session
             .lock()
@@ -596,6 +991,15 @@ impl RemoteLaunch {
     /// attach endpoint. Without it they are refused. Set before
     /// [`Self::start`].
     pub fn serve_attach_with(&self, service: AgentAttachService) {
+        // PRD #2662 M9a: a session already open (an agent adopted before the
+        // daemon served its endpoints) takes it from now on too.
+        if let Some(session) = self.live_session() {
+            *session
+                .core
+                .attach_service
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&service));
+        }
         *self
             .attach_service
             .lock()
@@ -622,6 +1026,9 @@ impl RemoteLaunch {
     /// Where the link stands: [`LinkState::Starting`] before
     /// [`Self::start`], and after the session ended.
     pub fn link_state(&self) -> LinkState {
+        if self.start_error().is_some() {
+            return LinkState::StartFailed;
+        }
         self.session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -630,11 +1037,22 @@ impl RemoteLaunch {
             .unwrap_or(LinkState::Starting)
     }
 
+    /// PRD #2662 M9a: why the agent never started, the words its pane's last
+    /// line says ([`LinkState::StartFailed`]); `None` for an agent that did,
+    /// or has not finished starting.
+    pub fn start_error(&self) -> Option<String> {
+        self.start_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
     pub fn view(&self) -> crate::agent_pty::PlacementView {
         crate::agent_pty::PlacementView {
             link: self.link_state().view(),
             wake_error: self.wake_error(),
+            start_error: self.start_error(),
             blocked: self.blocked(),
             network_note: self.network_note(),
         }
@@ -681,7 +1099,7 @@ impl RemoteLaunch {
             .filter(|s| !s.core.stopping.load(Ordering::SeqCst));
         if let Some(session) = live {
             let generation = session.core.next_generation();
-            return self.start_on(session, generation, start);
+            return self.start_on(session, generation, start, true);
         }
         let cleanup = self
             .cleanup
@@ -689,7 +1107,7 @@ impl RemoteLaunch {
             .unwrap_or_else(|e| e.into_inner())
             .take()
             .ok_or_else(|| AgentPtyError::Spawn("this agent host was already started".into()))?;
-        let session = LinkSession::open(
+        let session = LinkSession::open_with(
             Arc::clone(&self.transport),
             self.hook_socket.clone(),
             self.attach_service
@@ -702,19 +1120,33 @@ impl RemoteLaunch {
             self.session_key.clone(),
             self.sleeper.clone(),
             Arc::clone(&self.net),
-            self.project.clone(),
+            OpenExtras {
+                adopt_boot_id: None,
+                adopt_generation: None,
+                on_attached: self
+                    .on_attached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take(),
+                adopt_unconfirmed: Vec::new(),
+                unconfirmed_told: None,
+                start_failure: Arc::clone(&self.start_failure),
+            },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
-        self.start_on(session, 1, start)
+        self.start_on(session, 1, start, true)
     }
 
-    /// Start `generation` of the agent on `session`, and the PTY over it.
+    /// Start `generation` of the agent on `session`, and the PTY over it;
+    /// without `run`, the PTY over the generation already running there
+    /// (PRD #2662 M9a).
     fn start_on(
         &self,
         session: Arc<LinkSession>,
         generation: u32,
         start: RemoteStart,
+        run: bool,
     ) -> Result<AgentPty, AgentPtyError> {
         // Counted before anything can fail, so the child's drop (on any
         // path below) is what lets the session go.
@@ -732,12 +1164,9 @@ impl RemoteLaunch {
             role: start.role,
             allow: allow.hosts,
             allow_revision: allow.stamp.revision,
-            checkout: self
-                .project
-                .as_ref()
-                .map(|project| project.plan.spec.clone()),
+            checkout: self.checkout.clone(),
         };
-        let reader = session.start_generation(spec, start.receipt_spool)?;
+        let reader = session.start_generation(spec, start.receipt_spool, run)?;
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
             mode: Arc::clone(&session.core.mode),
             core: Arc::downgrade(&session.core),
@@ -765,6 +1194,22 @@ impl RemoteLaunch {
             launch_dir_moved_from: None,
             launch_dir_identity: None,
         })
+    }
+}
+
+/// TEST: [`RemoteLaunch::end_withheld`] finds no thread to start
+/// (recheck of M9a, R1).
+#[cfg(test)]
+pub(crate) static REFUSE_CLEANUP_THREAD: AtomicBool = AtomicBool::new(false);
+
+fn refuse_cleanup_thread() -> bool {
+    #[cfg(test)]
+    {
+        REFUSE_CLEANUP_THREAD.load(Ordering::SeqCst)
+    }
+    #[cfg(not(test))]
+    {
+        false
     }
 }
 
@@ -834,14 +1279,11 @@ struct Core {
     /// Why the session ended for good, once it has: a generation started
     /// after that ends at once with it.
     failed: Mutex<Option<String>>,
-    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    cleanup: Mutex<Option<Cleanup>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
     /// PRD #2662 M5a: the agent's network, which the host's reports of
     /// refused names update.
     net: Arc<NetState>,
-    /// PRD #2662 M5b: the project the agent is given, whose bundle the host
-    /// asks for ([`Core::push_bundle`]).
-    project: Option<Arc<checkout::Project>>,
     /// The keystroke bytes pushed to the log since the session opened.
     in_sent: Mutex<u64>,
     /// The daemon's AGENT attach endpoint, for the agent's attach
@@ -853,6 +1295,10 @@ struct Core {
     /// deck still holds ([`RemoteChild`]) and each restart's
     /// [`SessionHold`]. The last to let go ends the session.
     keepers: Mutex<u32>,
+    /// PRD #2662 M9a: how many generations this session started, so the
+    /// host failing to start its first is told apart from a later one's
+    /// ([`Self::did_not_start`]).
+    starts: AtomicU32,
     /// Whether the host was ever attached: until then it is sent no mail
     /// ([`super::mail::MailLink`]).
     greeted: Arc<AtomicBool>,
@@ -897,7 +1343,122 @@ struct Core {
     /// sleeping agent while one is held is a restart, which wakes it, and
     /// otherwise a stop, which does not.
     holds: std::sync::atomic::AtomicU32,
+    /// PRD #2662 M9a: this session adopts a host another daemon process
+    /// started, until its first attach ([`RemoteLaunch::adopt`]).
+    adopting: AtomicBool,
+    /// PRD #2662 M9a: the daemon is going and leaves the agent running for
+    /// the next one: no signal reaches it, and the cleanup does not run
+    /// ([`RemoteLaunch::leave`]).
+    leaving: AtomicBool,
+    /// PRD #2662 M9a: told the host's boot id at the first attach, so the
+    /// deck's actor map records the agent as started.
+    on_attached: Mutex<Option<OnAttached>>,
+    /// PRD #2662 M9a: the generation an adopting session registered, which
+    /// the host must be running ([`OpenExtras::adopt_generation`]).
+    adopt_generation: Option<u32>,
+    /// PRD #2662 M9a: the messages an adopted agent had not confirmed, named
+    /// in its pane after the restart notice.
+    adopt_unconfirmed: Vec<String>,
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 2): told once
+    /// [`Self::adopt_unconfirmed`] were named in the pane.
+    unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
+    /// PRD #2662 M9a (final review, finding 2): the adopted generation is
+    /// registered, so a greeting has a pane to name the restart and the
+    /// unconfirmed messages in. An adopting session attempts nothing before.
+    registered: AtomicBool,
+    registered_now: Notify,
+    /// PRD #2662 M9a: where [`Self::fail_for_good`] records why an agent
+    /// it never greeted did not start, for its launch to keep.
+    start_failure: StartFailure,
 }
+
+/// PRD #2662 M9a: what ends an agent's host once its session ends: stops
+/// it, or deletes its actor. `Err` says why that was not done (security audit
+/// of M9a part 2, finding 6).
+pub type Cleanup = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// PRD #2662 M9a: run before a [`Cleanup`] ([`RemoteLaunch::before_cleanup`]);
+/// `Err` says why the cleanup must not run yet.
+pub type BeforeCleanup = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// PRD #2662 M9a: told after a [`Cleanup`] whether it ended the host.
+pub type AfterCleanup = Box<dyn FnOnce(&Result<(), String>) + Send>;
+
+/// PRD #2662 M9a: asked before an agent is closed ([`RemoteLaunch::gate_close`]);
+/// `Err` says why it may not be.
+pub type CloseGate = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// PRD #2662 M9a: why a host running another generation of the agent than
+/// the deck saved is not adopted.
+const ADOPTED_ANOTHER_GENERATION: &str = "the agent was restarted in its pane while DOT Deck \
+     restarted, and DOT Deck did not save which start of it runs there, so it cannot be taken \
+     back: start it again";
+
+/// PRD #2662 M9a: why a host from before adoption is not adopted.
+const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old to be taken \
+     back after DOT Deck restarts, so the agent cannot be taken back: start it again, and \
+     rebuild the image to keep agents across restarts";
+
+/// PRD #2662 M9a: told the host's boot id at a session's first attach.
+type OnAttached = Box<dyn FnOnce(&str) + Send>;
+
+/// PRD #2662 M9a: told once an adopted agent's unconfirmed messages were
+/// named in its pane ([`RemoteLaunch::on_unconfirmed_told`]).
+pub type UnconfirmedTold = Box<dyn FnOnce() + Send>;
+
+/// PRD #2662 M9a: told how the agent's card stands each time the deck applies
+/// a report of it (review of M9a part 2, findings 7 and re-review 1).
+pub type StatusSaver =
+    Arc<dyn Fn(&str, &crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
+
+/// PRD #2662 M9a: what a session opened to adopt a running host, or to tell
+/// the deck its first attach, starts with ([`LinkSession::open_with`]).
+#[derive(Default)]
+struct OpenExtras {
+    /// The host's boot id, as the daemon that started it read it.
+    adopt_boot_id: Option<String>,
+    /// The generation the deck's actor map saved for it, whose agent id and
+    /// capability the adoption registers.
+    adopt_generation: Option<u32>,
+    on_attached: Option<OnAttached>,
+    /// The ids of the messages the agent had not confirmed when the daemon
+    /// before this one went.
+    adopt_unconfirmed: Vec<String>,
+    /// Told once they were named in the pane.
+    unconfirmed_told: Option<UnconfirmedTold>,
+    /// Where the session records why the agent never started.
+    start_failure: StartFailure,
+}
+
+/// PRD #2662 M9a: what the pane shows once a new daemon process adopted its
+/// agent. Its output so far is not on the new daemon, and keystrokes sent
+/// while the deck restarted may or may not have reached the agent.
+pub const RESTART_NOTICE: &str = "DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.";
+
+/// PRD #2662 M9a: the most message ids [`unconfirmed_notice`] names.
+const UNCONFIRMED_NAMED: usize = 5;
+
+/// PRD #2662 M9a: what the pane of an adopted agent says of the messages it
+/// had not confirmed when the deck restarted (review of M9a part 2, finding
+/// 7): they may not have reached it, and they are not sent again.
+pub fn unconfirmed_notice(ids: &[String]) -> String {
+    let mut named = ids
+        .iter()
+        .take(UNCONFIRMED_NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.len() > UNCONFIRMED_NAMED {
+        named.push_str(&format!(" and {} more", ids.len() - UNCONFIRMED_NAMED));
+    }
+    format!(
+        "Messages sent to this agent before DOT Deck restarted may not have reached it, and are not sent again: {named}. Ask their senders to send them again if they are still needed."
+    )
+}
+
+/// PRD #2662 M9a: how long a leaving session waits for the host to take what
+/// it queued (keystrokes typed just before the deck went).
+const LEAVE_FLUSH: Duration = Duration::from_secs(1);
 
 /// PRD #2662 M4: one pane's way between awake and asleep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1110,6 +1671,7 @@ fn live_generation(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> Option<&Gen
 }
 
 impl LinkSession {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn open(
         transport: Arc<dyn LinkTransport>,
@@ -1121,8 +1683,38 @@ impl LinkSession {
         session_key: Option<String>,
         sleeper: Option<Arc<dyn Sleeper>>,
         net: Arc<NetState>,
-        project: Option<Arc<checkout::Project>>,
     ) -> std::io::Result<Arc<Self>> {
+        Self::open_with(
+            transport,
+            hook_socket,
+            attach_service,
+            Box::new(move || {
+                cleanup();
+                Ok(())
+            }),
+            size,
+            watcher,
+            session_key,
+            sleeper,
+            net,
+            OpenExtras::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_with(
+        transport: Arc<dyn LinkTransport>,
+        hook_socket: Option<PathBuf>,
+        attach_service: Option<AgentAttachService>,
+        cleanup: Cleanup,
+        size: (u16, u16),
+        watcher: Arc<Mutex<Option<LinkWatcher>>>,
+        session_key: Option<String>,
+        sleeper: Option<Arc<dyn Sleeper>>,
+        net: Arc<NetState>,
+        extras: OpenExtras,
+    ) -> std::io::Result<Arc<Self>> {
+        let adopting = extras.adopt_boot_id.is_some();
         let session_key = match session_key {
             Some(key) => key,
             None => super::random_hex(32)?,
@@ -1135,12 +1727,18 @@ impl LinkSession {
             hook_socket,
             relays: Arc::new(Semaphore::new(RELAYS_PER_PANE)),
             session_key,
-            boot_id: Mutex::new(None),
+            boot_id: Mutex::new(extras.adopt_boot_id),
             end,
             gens: Mutex::new(HashMap::new()),
             exited: Condvar::new(),
             size: Mutex::new(size),
-            link: AtomicU8::new(LinkState::Starting as u8),
+            // An adopted agent is running: its pane is not starting, it is
+            // being reached again.
+            link: AtomicU8::new(if adopting {
+                LinkState::Reconnecting as u8
+            } else {
+                LinkState::Starting as u8
+            }),
             stopping: AtomicBool::new(false),
             stop: Notify::new(),
             failed: Mutex::new(None),
@@ -1150,6 +1748,7 @@ impl LinkSession {
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
             keepers: Mutex::new(0),
+            starts: AtomicU32::new(0),
             greeted: Arc::new(AtomicBool::new(false)),
             mails: Mutex::new(HashMap::new()),
             pump_up: AtomicBool::new(false),
@@ -1166,7 +1765,15 @@ impl LinkSession {
             activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
             net,
-            project,
+            adopting: AtomicBool::new(adopting),
+            leaving: AtomicBool::new(false),
+            on_attached: Mutex::new(extras.on_attached),
+            adopt_generation: extras.adopt_generation,
+            start_failure: extras.start_failure,
+            adopt_unconfirmed: extras.adopt_unconfirmed,
+            unconfirmed_told: Mutex::new(extras.unconfirmed_told),
+            registered: AtomicBool::new(!adopting),
+            registered_now: Notify::new(),
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -1194,9 +1801,13 @@ impl LinkSession {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take();
+                // PRD #2662 M9a: a daemon leaving its agents for the next one
+                // stops neither the host nor its actor.
+                let cleanup = cleanup.filter(|_| !thread_core.leaving.load(Ordering::SeqCst));
                 // For Substrate, deleting the actor: it runs its own runtime.
                 if let Some(cleanup) = cleanup {
-                    cleanup();
+                    // What it says goes to what [`RemoteLaunch::then_after_cleanup`] added.
+                    let _ = cleanup();
                 }
                 // Whatever else the run left (a pending relay), the session
                 // is over. Let go of without waiting for its blocking pool
@@ -1231,6 +1842,7 @@ impl LinkSession {
         &self,
         spec: StartSpec,
         receipt_spool: Option<PathBuf>,
+        run: bool,
     ) -> Result<RemoteReader, AgentPtyError> {
         let owner = StatusOwner::of(&spec.env);
         if let (Some(pane_id), Some(agent_id)) = (owner.pane_id.clone(), owner.agent_id.clone()) {
@@ -1245,6 +1857,7 @@ impl LinkSession {
             self.core.adopt_mail(spec.generation, mail);
         }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
+        self.core.starts.fetch_add(1, Ordering::SeqCst);
         // The generation's identity is published with it, in one insert:
         // what an earlier generation's hook or connection is bound to is
         // that generation's own, never this one's (review SF-R2-1).
@@ -1259,15 +1872,18 @@ impl LinkSession {
             },
         );
         let generation = spec.generation;
-        self.core
-            .end
-            .push(Sequenced::Start(Box::new(spec)))
-            .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
-        // PRD #2662 M4 (review R5-7): a generation started on a session
-        // that sleeps (a restart whose old generation already ended) wakes
-        // its host, which then takes the START from the log; on an awake
-        // one it counts as activity.
-        self.core.wake(WakeTrigger::Restart);
+        // PRD #2662 M9a: an adopted generation is already running.
+        if run {
+            self.core
+                .end
+                .push(Sequenced::Start(Box::new(spec)))
+                .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+            // PRD #2662 M4 (review R5-7): a generation started on a session
+            // that sleeps (a restart whose old generation already ended)
+            // wakes its host, which then takes the START from the log; on an
+            // awake one it counts as activity.
+            self.core.wake(WakeTrigger::Restart);
+        }
         // The session may have failed before this generation was there for
         // `fail_all` to end.
         let failed = self
@@ -1292,6 +1908,11 @@ impl LinkSession {
 
     fn signal(self: &Arc<Self>, generation: u32, signo: i32) -> bool {
         if self.core.exit_status(generation).is_some() {
+            return true;
+        }
+        // PRD #2662 M9a: a daemon leaving its agents to the next one does
+        // not stop them on its way out.
+        if self.core.leaving.load(Ordering::SeqCst) {
             return true;
         }
         self.core.bump_activity();
@@ -1406,11 +2027,18 @@ impl Core {
     }
 
     /// No command from the agent is in flight, every keystroke was written,
-    /// and its project is not being checked out.
+    /// and its repository is not being cloned.
     fn link_quiet(&self) -> bool {
         // The deck's own inbox waiter waits for the agent's mail for as long
         // as the agent is idle: it is not a command in flight.
         !self.commands_open() && !self.input_outstanding() && !self.checking_out()
+    }
+
+    /// Whether the host is still cloning the agent's repository.
+    fn checking_out(&self) -> bool {
+        self.lock_gens()
+            .values()
+            .any(|g| g.preparing && g.exit.is_none())
     }
 
     /// Keystrokes pushed that the host has not reported written.
@@ -1556,16 +2184,19 @@ impl Core {
         }
     }
 
-    /// A line in every running generation's pane. Never waits.
-    fn tell_panes(&self, line: &str) {
+    /// A line in every running generation's pane. Never waits. `true` when
+    /// some pane's output took it.
+    fn tell_panes(&self, line: &str) -> bool {
+        let mut taken = false;
         for out in self
             .lock_gens()
             .values()
             .filter(|g| g.exit.is_none())
             .filter_map(|g| g.out.as_ref())
         {
-            let _ = out.try_send(line.as_bytes().to_vec());
+            taken |= out.try_send(line.as_bytes().to_vec()).is_ok();
         }
+        taken
     }
 
     /// Ask `sleeper` whether a host whose suspend erred is asleep (Qodo
@@ -1678,11 +2309,15 @@ impl Core {
                 }
             }
         }
-        let asleep = {
-            let mut sleep = self.lock_sleep();
-            sleep.phase = SleepPhase::Asleep;
-            !sleep.wake_asked
-        };
+        self.lock_sleep().phase = SleepPhase::Asleep;
+        self.rest_and_wake(sleeper).await
+    }
+
+    /// Asleep: wait for a wake, without dialling meanwhile, then wake the
+    /// host ([`Self::sleep_and_wake`]'s second half, and where an adopted
+    /// host that is asleep starts, PRD #2662 M9a).
+    async fn rest_and_wake(&self, sleeper: Arc<dyn Sleeper>) -> Slept {
+        let asleep = !self.lock_sleep().wake_asked;
         if asleep {
             tracing::info!(host = %self.transport.describe(), "agent link: the agent is asleep");
             self.set_link(LinkState::Asleep);
@@ -1913,7 +2548,16 @@ impl Core {
     }
 
     fn set_link(&self, state: LinkState) {
-        let before = self.link.swap(state as u8, Ordering::SeqCst);
+        // PRD #2662 M9a: an agent that never started stays so, whatever its
+        // host's link does after.
+        let Ok(before) = self
+            .link
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                (now != LinkState::StartFailed as u8).then_some(state as u8)
+            })
+        else {
+            return;
+        };
         if before != state as u8
             && let Some(watcher) = self
                 .watcher
@@ -2005,9 +2649,92 @@ impl Core {
     }
 
     /// End the session for good with `why`.
+    /// PRD #2662 M9a: the first greeting of a host this daemon process
+    /// adopts. The link goes on from where the daemon before it left it: this
+    /// end's log is numbered after what the host applied, and its keystroke
+    /// counts become this session's, so keystrokes typed since are neither
+    /// lost nor sent twice. The pane is told that the deck restarted, and the
+    /// agent is asked to redraw its screen (`SIGWINCH`), since the output
+    /// before it went with the old daemon.
+    fn continue_from(&self, hello: &super::frame::Hello) {
+        // Present: a host without it is refused at the greeting.
+        let input = hello.input.unwrap_or_default();
+        self.end.adopt_peer(hello.in_applied, input);
+        *self.in_sent.lock().unwrap_or_else(|e| e.into_inner()) += input.admitted;
+        self.adopting.store(false, Ordering::SeqCst);
+        self.tell_panes(&pane_line(RESTART_NOTICE));
+        // Settled only once a pane took the line (final review of M9a,
+        // finding 2); otherwise the ids stay saved for the next process.
+        let named = self.adopt_unconfirmed.is_empty()
+            || self.tell_panes(&pane_line(&unconfirmed_notice(&self.adopt_unconfirmed)));
+        let told = named
+            .then(|| {
+                self.unconfirmed_told
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+            })
+            .flatten();
+        if let Some(told) = told {
+            told();
+        }
+        let running: Vec<u32> = self
+            .lock_gens()
+            .iter()
+            .filter(|(_, g)| g.exit.is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        for generation in running {
+            let _ = self.end.push(Sequenced::Signal {
+                generation,
+                signo: libc::SIGWINCH,
+            });
+        }
+        tracing::info!(host = %self.transport.describe(), in_applied = hello.in_applied, ?input, "agent link: adopted a running agent host");
+    }
+
+    /// PRD #2662 M9a: whether an adopted host is asleep, as its sleeper
+    /// reads its state, before the session dials it: a dial would wake it
+    /// with nobody asking. A state that cannot be read is taken for awake,
+    /// and the dial decides.
+    async fn adopted_asleep(&self) -> bool {
+        let Some(sleeper) = self.sleeper.clone() else {
+            return false;
+        };
+        if !self.adopting.load(Ordering::SeqCst) {
+            return false;
+        }
+        let asked = sleeper.asleep_after_failed_suspend();
+        matches!(
+            tokio::time::timeout(WAKE_QUESTION_LIMIT * 4, asked).await,
+            Ok(AfterFailedSuspend::Asleep)
+        )
+    }
+
+    /// PRD #2662 M9a: the host could not start a generation's agent: its
+    /// clone failed, say. When that was the first this session started,
+    /// rather than one it adopted, the agent never ran, and its start failed
+    /// for good as one whose host could not be made does
+    /// ([`LinkState::StartFailed`]). Told before the generation ends, so its
+    /// pane's end finds it.
+    fn did_not_start(&self, why: &str) {
+        if self.adopting.load(Ordering::SeqCst) || self.starts.load(Ordering::SeqCst) != 1 {
+            return;
+        }
+        *self.start_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(safe_reason(why));
+        self.set_link(LinkState::StartFailed);
+    }
+
     fn fail_for_good(&self, why: &str) {
         *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
-        self.set_link(LinkState::Failed);
+        // PRD #2662 M9a: a host never greeted, for an agent this session
+        // started rather than adopted, never ran it: its start failed.
+        if !self.greeted.load(Ordering::SeqCst) && !self.adopting.load(Ordering::SeqCst) {
+            *self.start_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(safe_reason(why));
+            self.set_link(LinkState::StartFailed);
+        } else {
+            self.set_link(LinkState::Failed);
+        }
         self.fail_all(why);
     }
 
@@ -2040,6 +2767,14 @@ impl Core {
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
+        // PRD #2662 M9a (final review, finding 2): an adoption greets its
+        // host only once its generation is registered ([`Self::registered`]).
+        while !self.registered.load(Ordering::SeqCst) {
+            tokio::select! {
+                () = self.registered_now.notified() => {}
+                () = self.stop.notified() => return,
+            }
+        }
         let prepared = tokio::select! {
             prepared = self.transport.prepare() => prepared,
             () = self.stop.notified() => return,
@@ -2056,11 +2791,23 @@ impl Core {
             self.net.start_writer();
         }
         let mut backoff = BACKOFF_FIRST;
-        let first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
+        let mut first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
         let mut attached_once = false;
         let mut last_error = String::new();
         // A connection [`Self::sleep_and_wake`] already attached.
         let mut handed: Option<Attached> = None;
+        // PRD #2662 M9a: an adopted host that is asleep stays asleep until
+        // something wakes it, as it would have under the daemon before.
+        if self.adopted_asleep().await {
+            self.lock_sleep().phase = SleepPhase::Asleep;
+            let sleeper = self.sleeper.clone().expect("asleep has a sleeper");
+            match self.rest_and_wake(sleeper).await {
+                Slept::Stop => return,
+                Slept::Awake => {}
+                Slept::Attached(conn) => handed = Some(*conn),
+            }
+            first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
+        }
         loop {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
@@ -2244,6 +2991,7 @@ impl Core {
                 daemon_version: env!("DAD_VERSION").to_string(),
                 session_key: self.session_key.clone(),
                 out_acked: self.end.applied(),
+                adopt: self.adopting.load(Ordering::SeqCst),
             }),
         )
         .await
@@ -2255,15 +3003,62 @@ impl Core {
                 }
                 self.greeted.store(true, Ordering::SeqCst);
                 self.end.wake_input_waiters();
-                let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
-                match boot.as_deref() {
-                    Some(first) if first != hello.boot_id => {
-                        return Err(ConnectError::Fatal(
-                            "the agent host restarted, and the agent with it".to_string(),
-                        ));
+                let adopting = self.adopting.load(Ordering::SeqCst);
+                {
+                    let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
+                    match boot.as_deref() {
+                        Some(_) if adopting && hello.generation == 0 => {
+                            return Err(ConnectError::Fatal(
+                                "the agent host restarted while DOT Deck was down, and the agent with it"
+                                    .to_string(),
+                            ));
+                        }
+                        // Security audit of M9a part 2, finding 4: the map's
+                        // agent id and capability are those of the generation
+                        // it saved. A host running another one (a pane restart
+                        // the daemon did not live to finish saving, or saved
+                        // before the host started it) runs an agent this
+                        // daemon cannot name, so it is not taken back.
+                        Some(_)
+                            if adopting
+                                && self
+                                    .adopt_generation
+                                    .is_some_and(|saved| saved != hello.generation) =>
+                        {
+                            return Err(ConnectError::Fatal(
+                                ADOPTED_ANOTHER_GENERATION.to_string(),
+                            ));
+                        }
+                        // Review of M9a part 2, finding 5: a host from before
+                        // adoption sends no keystroke counts, and neither ends
+                        // the commands the daemon before this one left open
+                        // nor drops their frames, so one could run twice. Its
+                        // counts are not taken for zero: it is not adopted.
+                        Some(_) if adopting && hello.input.is_none() => {
+                            return Err(ConnectError::Fatal(HOST_BEFORE_ADOPTION.to_string()));
+                        }
+                        Some(first) if first != hello.boot_id => {
+                            return Err(ConnectError::Fatal(if adopting {
+                                "the agent host restarted while DOT Deck was down, and the agent with it"
+                                    .to_string()
+                            } else {
+                                "the agent host restarted, and the agent with it".to_string()
+                            }));
+                        }
+                        Some(_) => {}
+                        None => *boot = Some(hello.boot_id.clone()),
                     }
-                    Some(_) => {}
-                    None => *boot = Some(hello.boot_id.clone()),
+                }
+                if adopting {
+                    self.continue_from(&hello);
+                }
+                let told = self
+                    .on_attached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                if let Some(told) = told {
+                    told(&hello.boot_id);
                 }
                 Ok((ws, hello.in_applied))
             }
@@ -2429,6 +3224,9 @@ impl Core {
                         (Some(code), None) => ExitStatus::with_exit_code(code),
                         (None, None) => ExitStatus::with_exit_code(1),
                     };
+                    if let Some(e) = &error {
+                        self.did_not_start(e);
+                    }
                     if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
                         let line = format!(
                             "\r\n[dot-agent-deck] the agent did not start on its host: {e}\r\n"

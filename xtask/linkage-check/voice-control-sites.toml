@@ -625,7 +625,7 @@ reason = "New agent: Use this directory; voice does the same with `use_this_dire
 file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onSubmit"
 code = "(event) => { event.preventDefault(); void submit(); }"
-reason = "New agent form submit (Start); voice starts the agent with `start_new_agent`."
+reason = "New agent form submit (Start); voice starts the agent with `start_new_agent`. On a deck in a cluster the press also approves the repository's own settings and hooks, so voice is refused there (PRD #2662 M9a, until M9f)."
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
@@ -663,6 +663,12 @@ handler = "onClick"
 code = "requestDiscard"
 reason = "New agent Discard; voice does the same with `discard_new_agent`."
 
+[[site]]
+file = "desktop/src/components/NewAgentDialog.tsx"
+handler = "onChange"
+code = "setRepository"
+reason = "Hands what is typed into the repository fields of New agent on a cluster deck to the form; the fields themselves are listed under RepositoryStartFields.tsx, kept off voice on purpose (PRD #2662)."
+
 # --- desktop/src/components/NotificationsPanel.tsx ---
 
 [[site]]
@@ -698,6 +704,14 @@ file = "desktop/src/components/PullRequestBrowser.tsx"
 handler = "onClick"
 code = "onClose"
 reason = "PR browser close X: forwards `onClose`, which App.tsx wires to VOICE_ACTIONS.closePullRequest (`close`)."
+
+# --- desktop/src/components/RepositoryStartFields.tsx ---
+
+[[site]]
+file = "desktop/src/components/RepositoryStartFields.tsx"
+handler = "onChange"
+code = "(event) => onChange({ ...value, [id]: event.target.value })"
+reason = "New agent on a deck in a cluster: typing the repository, branch, subdirectory, CPU or memory. Kept off voice on purpose: transcription mangles a URL or a branch, and a near miss clones the wrong code (PRD #2662)."
 
 # --- desktop/src/components/SelfUpgradeDialog.tsx ---
 

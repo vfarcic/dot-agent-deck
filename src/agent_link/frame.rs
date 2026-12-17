@@ -68,10 +68,6 @@ pub enum ConnKind {
     Hook = 1,
     /// The host's agent attach endpoint: the attach protocol's frames.
     Attach = 2,
-    /// PRD #2662 M5b: the host asks for the bundle of the checkout its
-    /// `START` named ([`Checkout::bundle`]): the daemon sends its bytes and
-    /// half-closes. Opened only for a `START` that says there is one.
-    BundleIn = 3,
 }
 
 impl ConnKind {
@@ -79,7 +75,6 @@ impl ConnKind {
         match value {
             1 => Some(ConnKind::Hook),
             2 => Some(ConnKind::Attach),
-            3 => Some(ConnKind::BundleIn),
             _ => None,
         }
     }
@@ -437,6 +432,21 @@ pub struct Hello {
     /// The newest daemon→host `seq` the host applied: the daemon replays
     /// from the one after it.
     pub in_applied: u64,
+    /// PRD #2662 M9a: the host's counts of the daemons' keystrokes, since it
+    /// started: what a new daemon process adopting it continues from. Absent
+    /// from a host older than adoption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<HostInput>,
+}
+
+/// PRD #2662 M9a: keystroke bytes the host admitted, the ones it is done
+/// with (written to the agent's terminal, or discarded with a generation),
+/// and how many of those it discarded, each since the host started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInput {
+    pub admitted: u64,
+    pub done: u64,
+    pub discarded: u64,
 }
 
 /// The daemon's greeting.
@@ -450,6 +460,12 @@ pub struct Attach {
     /// The newest host→daemon `seq` the daemon applied: the host replays
     /// from the one after it.
     pub out_acked: u64,
+    /// PRD #2662 M9a: this is a new daemon process adopting the host after
+    /// the one that started it went: the host ends the command connections
+    /// the old one served and drops their frames, since nobody is left to
+    /// answer them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopt: bool,
 }
 
 /// What generation of the agent to start, and how.
@@ -488,31 +504,23 @@ pub struct StartSpec {
     /// The revision of `allow` ([`Self::allow_stamp`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub allow_revision: u64,
-    /// PRD #2662 M5b: the project to give the agent before it starts.
+    /// PRD #2662 M5b: the repository to clone for the agent before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
 }
 
-/// PRD #2662 M5b: a project for the agent's host to check out before it
-/// starts the agent ([`StartSpec::checkout`]).
+/// PRD #2662 M5b: a repository for the agent's host to clone before it starts
+/// the agent ([`StartSpec::checkout`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkout {
     /// The folder under the host's work directory.
     pub name: String,
-    /// The remote to clone, over HTTPS and with no credential in it; `None`
-    /// when everything is in the bundle.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// The commit to check out.
-    pub commit: String,
-    /// The branch to check it out on; `None` for a detached HEAD.
+    /// The HTTPS URL to clone, with no credential in it.
+    pub url: String,
+    /// The branch to clone it on; `None` for the repository's default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// How many bytes of git bundle the daemon holds for this checkout (the
-    /// commits the remote does not have); `None` when there are none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle: Option<u64>,
-    /// The folder inside the project to start the agent in.
+    /// The folder inside the repository to start the agent in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdir: Option<String>,
 }
@@ -969,12 +977,18 @@ mod tests {
                 out_head: 5,
                 out_tail: 9,
                 in_applied: 4,
+                input: Some(HostInput {
+                    admitted: 10,
+                    done: 8,
+                    discarded: 1,
+                }),
             }),
             Frame::Attach(Attach {
                 link: 1,
                 daemon_version: "1.2.3".into(),
                 session_key: "ab".repeat(32),
                 out_acked: 7,
+                adopt: true,
             }),
             Frame::Seq(
                 1,

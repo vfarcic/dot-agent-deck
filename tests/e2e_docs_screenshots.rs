@@ -373,7 +373,6 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-allow-deck-missed",
     "substrate-network-not-updated",
     "substrate-network-note",
-    "substrate-project-note",
     "substrate-close",
 ];
 
@@ -3946,6 +3945,9 @@ const DOWN: &[u8] = b"\x1b[B";
 
 /// The daemon is a cluster deck without a cluster, its agents on direct hosts.
 const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
+/// Such a deck also starts agents and teams by directory, as these scenes do,
+/// until a team starts from a repository (PRD #2662 M9f).
+const DIRECTORIES_ENV: &str = dot_agent_deck::substrate::repository::E2E_DIRECTORIES_ENV;
 
 /// Open the Substrate connection form on a fresh deck.
 fn open_substrate_form() -> TuiDeck {
@@ -4307,20 +4309,15 @@ const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
 /// direct test host, with the stand-in typed as its command; nothing started
 /// yet.
 fn substrate_form() -> TuiDeck {
-    substrate_form_with(|_| {})
-}
-
-/// [`substrate_form`], in a project `prepare` was given first.
-fn substrate_form_with(prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     let deck = launch_fixture_with("docs-screenshots", |builder| {
         builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
             .with_env(DIRECT_ENV, "1")
+            .with_env(DIRECTORIES_ENV, "1")
     });
     deck.wait_for_string("No active agents");
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
     std::fs::write(project.join("agent.sh"), SUBSTRATE_STAND_IN).expect("write the stand-in");
-    prepare(&project);
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
@@ -4331,36 +4328,21 @@ fn substrate_form_with(prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     deck
 }
 
-/// Commit everything in the docs project, so its agent gets a checkout.
-fn substrate_commit_project(project: &std::path::Path) {
-    let run = |args: &[&str]| {
-        let out = common::fixture_git(project, project.parent().expect("the work directory"))
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    };
-    run(&["init", "-q", "-b", "main"]);
-    run(&["add", "-A"]);
-    run(&["commit", "-q", "-m", "The checkout service"]);
-}
-
-/// Scenario: Open the New agent form on a committed project in which two
-/// files changed since. Capture the form saying that the uncommitted changes
-/// stay on this machine.
+/// Scenario: Press Ctrl+N on a deck in a cluster, type a repository, a memory
+/// of 16Gi and a command. Capture New agent with the repository, where each
+/// size comes from and what Start approves.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_project_note() {
+fn docs_screenshot_substrate_new_agent() {
     html_dir();
-    let deck = substrate_form_with(|project| {
-        substrate_commit_project(project);
-        for file in ["notes.md", "retry-plan.md"] {
-            std::fs::write(project.join(file), "draft\n").expect("change the project");
-        }
-    });
-    capture(&deck, "substrate-project-note", |grid| {
-        grid.contains("sh agent.sh")
-            && grid.contains("Uncommitted changes stay on this machine (2 files)")
+    let deck = launch_with(|builder| builder.with_env(DIRECT_ENV, "1"));
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository:");
+    // Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
+    deck.send_keys(b"https://github.com/acme/widgets\t\t\t\t16Gi\t\tclaude");
+    capture(&deck, "substrate-new-agent", |grid| {
+        grid.contains("16Gi, set here") && grid.contains("Command:      claude")
     });
 }
 
@@ -4595,7 +4577,8 @@ fn substrate_team_on(
             builder
                 .with_launch_subdir(DOCS_PROJECT_DIR)
                 .impersonating_pane_signals()
-                .with_env(dot_agent_deck::agent_link::direct::DIRECT_ENV, "1"),
+                .with_env(DIRECT_ENV, "1")
+                .with_env(DIRECTORIES_ENV, "1"),
         )
     });
     let project = deck.workdir().join(DOCS_PROJECT_DIR);

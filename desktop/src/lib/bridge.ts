@@ -162,6 +162,8 @@ export interface DesktopSnapshotDto {
     agentPermissions?: AgentPermissions;
     /** PRD #1666 part 2 (G-fix7c) — the daemon process whose listing a connected snapshot carries; omitted when it named none. */
     incarnation?: string;
+    /** PRD #2662 M9a — on a deck whose agent ids outlive its process, the daemon process that answered; omitted where it is the incarnation. */
+    process?: string;
   };
   agents: DesktopAgentDto[];
   /*
@@ -490,6 +492,8 @@ export interface DesktopAgentDto {
   blockedLine?: string | null;
   /** PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force for the agent's network. */
   networkNote?: string | null;
+  /** PRD #2662 M9a — the card's line for a start that failed for good, in the crate's words. */
+  startFailedLine?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2057,7 +2061,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; repository?: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -2803,8 +2807,6 @@ export interface DeckBridge {
    * allowed, else the sentence saying why not.
    */
   allowSubstrateHost?(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined>;
-  /** PRD #2662 M5b — what an agent in Substrate does not get of directory `path` (`substrate_project_note`). */
-  projectNote?(deckId: string, path: string): Promise<string | undefined>;
   dispose(): Promise<void>;
 }
 
@@ -3485,6 +3487,10 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
+    // PRD #2662 M9a — a start that failed for good, the TUI card's line.
+    ...(typeof agent.startFailedLine === "string" && agent.startFailedLine.trim() !== ""
+      ? { startFailedLine: displayText(agent.startFailedLine, DISPLAY_LIMITS.prompt) }
+      : {}),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -3751,6 +3757,8 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       // PRD #1666 part 2 (G-fix7c): which process this listing is, so a
       // restart that leaves no agent behind is still seen as one.
       ...(dto.connection.status === "connected" && dto.connection.incarnation ? { incarnation: dto.connection.incarnation } : {}),
+      // PRD #2662 M9a: the process a cluster deck's card lists are named by.
+      ...(dto.connection.status === "connected" && dto.connection.process ? { process: dto.connection.process } : {}),
     },
     // Issue #714: a blocked agent needs a person, so it is `attention` — below
     // `failed`, since nothing has crashed.
@@ -4022,10 +4030,6 @@ class FixtureDeckBridge implements DeckBridge {
   }
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     return this.interrupted.startOver(target, id, agent, dryRun);
-  }
-  /** PRD #2662 M5b — `project-note=<text>` in the preview's URL is what the deck says of every directory. */
-  async projectNote(): Promise<string | undefined> {
-    return (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("project-note")) ?? undefined;
   }
   /**
    * PRD #2662 M5a — the preview's allow: the host leaves the agent's blocked
@@ -5279,6 +5283,13 @@ export class TauriDeckBridge implements DeckBridge {
    * beside the key rather than being reassembled from it.
    */
   private attached = new Set<string>();
+  /**
+   * PRD #2662 M9a — the terminals whose stream the deck ended because their
+   * agent's start failed for good. The deck ends every attach to such an
+   * agent once it has sent the pane, so re-declaring the shown set must not
+   * attach one again; closing or evicting it forgets it.
+   */
+  private startFailedEnded = new Set<string>();
   private sessions = new Map<string, InstalledTerminalSession>();
   /**
    * PRD #2662 M4 (Qodo findings 11 and 12) — per desktop terminal session,
@@ -5813,6 +5824,7 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private async evictTerminal(key: string): Promise<void> {
     const session = this.sessions.get(key);
+    this.startFailedEnded.delete(key);
     this.shown.delete(key);
     this.warm.delete(key);
     this.sessions.delete(key);
@@ -5898,6 +5910,7 @@ export class TauriDeckBridge implements DeckBridge {
     await Promise.allSettled(targets.filter((target) => {
       const key = boundAgentKey(target);
       if (this.attached.has(key) || !(this.shown.has(key) || this.warm.has(key))) return false;
+      if (this.startFailedEnded.has(key)) return false;
       // One outstanding invocation per agent, whatever the frontend has since
       // forgotten about it. Queue the declaration instead of starting a second
       // command — the settling invocation replays it.
@@ -6124,6 +6137,12 @@ export class TauriDeckBridge implements DeckBridge {
     this.pendingTerminal.set(key, pending);
   }
 
+  /** PRD #2662 M9a — whether `target`'s agent, as last listed, never started. */
+  private startFailed(target: AgentTarget): boolean {
+    const agent = this.fleet.get(target.deckId)?.agents.find((one) => one.id === target.agentId && one.incarnation === target.incarnation);
+    return Boolean(agent?.startFailedLine);
+  }
+
   /**
    * Resolved through the SESSION ID, not the bare agent id the event also
    * carries: the id is minted per attach by the desktop crate, so it names one
@@ -6146,6 +6165,7 @@ export class TauriDeckBridge implements DeckBridge {
     this.stopShownUpdates(event.sessionId);
     this.attached.delete(key);
     this.terminalChannels.delete(key);
+    if (event.state === "end" && this.startFailed(session.target)) this.startFailedEnded.add(key);
     this.deliverTerminal(session.target, {
       agentId: session.target.agentId,
       data: new Uint8Array(),
@@ -7286,12 +7306,6 @@ export class TauriDeckBridge implements DeckBridge {
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
-  }
-
-  async projectNote(deckId: string, path: string): Promise<string | undefined> {
-    const invoke = await this.getInvoke();
-    const note = await invoke<unknown>("substrate_project_note", { deckId, path });
-    return typeof note === "string" && note.trim() !== "" ? displayText(note, DISPLAY_LIMITS.prompt) : undefined;
   }
 
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {

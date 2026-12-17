@@ -109,6 +109,9 @@ pub struct LinkEnd {
     applied: AtomicU64,
     control_tx: mpsc::Sender<Frame>,
     control_rx: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
+    /// The peer's keystroke bytes this end admitted (the host's count),
+    /// since it started (PRD #2662 M9a).
+    input_admitted: AtomicU64,
     /// The peer's keystrokes this end is done with (the host's count).
     input_done: AtomicU64,
     /// How many of [`Self::input_done`] were discarded, not written.
@@ -133,6 +136,7 @@ impl LinkEnd {
             applied: AtomicU64::new(0),
             control_tx,
             control_rx: tokio::sync::Mutex::new(control_rx),
+            input_admitted: AtomicU64::new(0),
             input_done: AtomicU64::new(0),
             input_discarded: AtomicU64::new(0),
             input_done_grew: Notify::new(),
@@ -194,6 +198,40 @@ impl LinkEnd {
         self.peer_input_discarded.load(Ordering::SeqCst)
     }
 
+    /// PRD #2662 M9a: this end's counts of the peer's keystrokes, for a
+    /// new daemon process adopting the host ([`super::frame::Hello::input`]).
+    pub fn input_counts(&self) -> super::frame::HostInput {
+        // Discards before done, and done before admitted: each read covers
+        // the one after it.
+        let discarded = self.input_discarded();
+        let done = self.input_done();
+        let admitted = self.input_admitted.load(Ordering::SeqCst).max(done);
+        super::frame::HostInput {
+            admitted,
+            done,
+            discarded,
+        }
+    }
+
+    /// PRD #2662 M9a: a new daemon process adopting the host continues from
+    /// where the one before it left the link: this end's log is numbered on
+    /// from `in_applied`, and the host's keystroke counts are taken as the
+    /// peer's. What it admitted is this end's to count as sent.
+    pub fn adopt_peer(&self, in_applied: u64, input: super::frame::HostInput) {
+        self.lock_out().continue_after(in_applied);
+        self.peer_input_discarded
+            .fetch_max(input.discarded, Ordering::SeqCst);
+        self.note_peer_input_done(input.done);
+    }
+
+    /// PRD #2662 M9a: drop the logical connections' frames waiting for a
+    /// daemon that is gone ([`super::log::OutLog::drop_conn_entries`]).
+    pub fn drop_conn_frames(&self) -> usize {
+        let dropped = self.lock_out().drop_conn_entries();
+        self.acked.notify_waiters();
+        dropped
+    }
+
     /// How many of the peer's keystroke bytes this end is done with.
     pub fn input_done(&self) -> u64 {
         self.input_done.load(Ordering::SeqCst)
@@ -237,6 +275,12 @@ impl LinkEnd {
     /// Wake every writer waiting in [`Self::wait_peer_input_done`] at once,
     /// to look again at why it waits (its generation exited, the session
     /// ended, the host's link version changed).
+    /// PRD #2662 M9a: whether frames this end sent wait for the peer's
+    /// acknowledgement.
+    pub fn out_pending(&self) -> bool {
+        self.lock_out().pending()
+    }
+
     pub fn wake_input_waiters(&self) {
         let mut seen = self
             .peer_input_done
@@ -547,6 +591,10 @@ where
                     };
                     let mut applied = Applied(end.applied());
                     if applied.admit(seq) {
+                        if let Sequenced::In(bytes) = &body {
+                            end.input_admitted
+                                .fetch_add(bytes.len() as u64, Ordering::SeqCst);
+                        }
                         room.send(Inbound::Seq(body));
                         end.applied.store(applied.0, Ordering::SeqCst);
                         unacked_bytes += weight;
@@ -734,6 +782,7 @@ mod tests {
                 daemon_version: "test".into(),
                 session_key: "00".repeat(32),
                 out_acked: daemon.applied(),
+                adopt: false,
             }),
         )
         .await
@@ -753,6 +802,7 @@ mod tests {
                 out_head: head,
                 out_tail: tail,
                 in_applied: host.applied(),
+                input: None,
             }),
         )
         .await

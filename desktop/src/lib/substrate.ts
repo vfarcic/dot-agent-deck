@@ -208,17 +208,16 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["network.defaults", false, "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."],
   ["size.cpu", false, "2", "The CPU of each agent, in cores (2) or millicores (500m)."],
   ["size.memory", false, "4Gi", "The memory of each agent (4Gi)."],
-  ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["size.cpu", "size.memory", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "claude_sign_in"]);
+const DEFAULTED = new Set(["size.cpu", "size.memory", "sleep_after", "git_hosts", "network.defaults", "claude_sign_in"]);
 
 /** The keys that name a Secret as namespace/secret/key. */
 const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
 
 /** The keys that take a size in bytes. */
-const SIZES = new Set(["size.memory", "checkout.max_bundle"]);
+const SIZES = new Set(["size.memory"]);
 
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;

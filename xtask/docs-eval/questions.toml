@@ -948,6 +948,15 @@ none = []
 regex = ['(^|[^a-z]),([^a-z]|$)|\bcomma\b']
 
 [[question]]
+id = "substrate-03"
+page = "substrate"
+question = "What happens to commits an agent in Agent Substrate has not pushed when I close that agent in DOT Deck?"
+all = ["delet"]
+any = []
+none = []
+regex = []
+
+[[question]]
 id = "substrate-credentials-01"
 page = "substrate-credentials"
 question = "Which dot-agent-deck setting names the Kubernetes Secret that holds the OpenAI API key for Codex agents running in Agent Substrate?"
@@ -965,20 +974,3 @@ any = []
 none = []
 regex = []
 
-[[question]]
-id = "substrate-work-01"
-page = "substrate-work"
-question = "What happens to commits an agent in Agent Substrate has not pushed when I close that agent in DOT Deck?"
-all = ["delet"]
-any = []
-none = []
-regex = []
-
-[[question]]
-id = "substrate-work-02"
-page = "substrate-work"
-question = "Which dot-agent-deck setting raises the size limit for the commits sent to an agent running in Agent Substrate?"
-all = ["checkout.max_bundle"]
-any = []
-none = []
-regex = []

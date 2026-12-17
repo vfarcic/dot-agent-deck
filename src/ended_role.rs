@@ -76,11 +76,16 @@ pub fn placement_at_end(
 ) -> Option<crate::agent_pty::PlacementView> {
     use crate::agent_pty::LinkView;
     view.map(|view| crate::agent_pty::PlacementView {
-        link: if view.link == LinkView::Failed {
-            LinkView::Failed
-        } else {
-            LinkView::Connected
+        link: match view.link {
+            LinkView::Failed => LinkView::Failed,
+            // PRD #2662 M9a: and `start failed`, with its reason, when the
+            // agent never started.
+            LinkView::StartFailed => LinkView::StartFailed,
+            _ => LinkView::Connected,
         },
+        start_error: view
+            .start_error
+            .filter(|_| view.link == LinkView::StartFailed),
         wake_error: None,
         blocked: None,
         network_note: None,
@@ -283,6 +288,7 @@ mod tests {
         let substrate = |link| PlacementView {
             link,
             wake_error: None,
+            start_error: None,
             blocked: None,
             network_note: None,
         };

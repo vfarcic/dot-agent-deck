@@ -1158,13 +1158,14 @@ mod tests {
         let memory = Memory::default();
         let resource = vec![("service.name".to_string(), "s".to_string())];
         let spans = RunTrace::start(Began::now(), info()).finish();
-        report(
+        let status = report(
             ExitCode::SUCCESS,
             Some(Box::new(memory.clone())),
             resource.clone(),
             spans.clone(),
             Duration::from_secs(5),
         );
+        assert_eq!(status, ExitCode::SUCCESS);
         assert_eq!(*memory.0.lock().unwrap(), [Batch { resource, spans }]);
     }
 

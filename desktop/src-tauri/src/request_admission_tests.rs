@@ -704,6 +704,8 @@ async fn an_authoring_start_after_a_swap_sends_the_replacement_nothing() {
             &state,
             &wire,
             crate::StartAgentRequest {
+                repository: None,
+                size: None,
                 command: Some("claude".into()),
                 cwd: Some("/project".into()),
                 display_name: Some("author".into()),

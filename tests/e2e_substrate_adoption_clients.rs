@@ -1,0 +1,656 @@
+#![cfg(all(feature = "e2e", target_os = "linux"))]
+
+//! PRD #2662 M9a: what a client is told across a restart of a cluster deck
+//! whose agents the next daemon process adopts.
+dot_agent_deck_test_harness::link!();
+
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+#[path = "support/substrate_tui.rs"]
+mod substrate_tui;
+
+use dot_agent_deck::daemon_client::{DaemonClient, Incarnation};
+use repository::*;
+use serde_json::json;
+use spec::spec;
+use substrate_tui::{tui_with_agent, tui_with_agent_as};
+
+const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
+
+/// The process a `Hello` names, the id its agent ids belong to, and the
+/// incarnation a client binds the ids it learns to.
+fn identity_of(
+    rt: &tokio::runtime::Runtime,
+    client: &DaemonClient,
+) -> (String, String, Incarnation) {
+    let hello = rt
+        .block_on(client.hello_response())
+        .expect("the deck answers Hello");
+    (
+        hello
+            .instance_id
+            .clone()
+            .expect("the deck names its process"),
+        hello
+            .agent_ids
+            .clone()
+            .expect("the deck names the id its agent ids belong to"),
+        Incarnation::of_hello(&hello),
+    )
+}
+
+fn listed(socket: &std::path::Path) -> Vec<String> {
+    request(socket, json!({"op":"list-agents"}))["agent_records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Scenario: Start an agent on a deck whose agents run on agent hosts, read what its Hello names, and replace only the test's daemon with SIGTERM. The new daemon names another process but the same id its agent ids belong to, which a client binds the ids it holds to; it lists the agent under the same id and gives the next agent another id, so a client reconnecting finds the same agents under the same ids and keeps their panes instead of showing them gone.
+#[spec("substrate/restart/013")]
+#[test]
+fn restart_013_a_client_finds_the_same_agents_under_the_same_ids_after_a_restart() {
+    let mut deck = DeckProcess::new();
+    deck.fixture_repository();
+    std::fs::write(deck.root.join("agent.sh"), AGENT).unwrap();
+    deck.with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1");
+    deck.spawn(false);
+    deck.wait_ready();
+    let rt = runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    let id = started(&deck.socket, "pi", "adopted-agent", URL);
+    let (process, agent_ids, incarnation) = identity_of(&rt, &client);
+
+    deck.replace(libc::SIGTERM, false);
+
+    let (process_after, agent_ids_after, incarnation_after) = identity_of(&rt, &client);
+    assert_ne!(process_after, process, "another process answers");
+    assert_eq!(
+        agent_ids_after, agent_ids,
+        "the agent ids still belong to the id a client knew"
+    );
+    assert!(
+        incarnation_after.same_process(&incarnation),
+        "a client keeps the ids it holds bound to the deck"
+    );
+    assert!(
+        listed(&deck.socket).contains(&id),
+        "the agent is listed under its id"
+    );
+    let next = started(&deck.socket, "pi", "next-agent", URL);
+    assert_ne!(next, id, "an id an earlier process gave is not given again");
+    let listed = listed(&deck.socket);
+    assert!(listed.contains(&id) && listed.contains(&next), "{listed:?}");
+    for agent in [id, next] {
+        rt.block_on(client.stop_agent(&agent)).unwrap();
+    }
+}
+
+/// The pid of the process listening at `socket`.
+fn listener_pid(socket: &std::path::Path) -> u32 {
+    use std::os::fd::AsRawFd;
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    cred.pid as u32
+}
+
+/// Replace the daemon the TUI of `deck` started, as a cluster deck's pod is
+/// replaced: stop it with SIGTERM, which leaves its agents running, and
+/// start the same program with the same environment on the same socket.
+/// Answers the new daemon's pid, which the fixture's teardown stops as it
+/// stops the first.
+fn replace_tui_daemon(deck: &common::TuiDeck) -> u32 {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+    let socket = deck.attach_socket_path();
+    let pid = listener_pid(socket);
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let exe = std::fs::read_link(proc.join("exe")).unwrap();
+    let cwd = std::fs::read_link(proc.join("cwd")).unwrap();
+    let split = |bytes: Vec<u8>| -> Vec<std::ffi::OsString> {
+        bytes
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| std::ffi::OsStr::from_bytes(part).to_os_string())
+            .collect()
+    };
+    let args = split(std::fs::read(proc.join("cmdline")).unwrap());
+    let env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+        split(std::fs::read(proc.join("environ")).unwrap())
+            .into_iter()
+            .filter_map(|entry| {
+                let bytes = entry.as_bytes();
+                let at = bytes.iter().position(|b| *b == b'=')?;
+                Some((
+                    std::ffi::OsStr::from_bytes(&bytes[..at]).to_os_string(),
+                    std::ffi::OsStr::from_bytes(&bytes[at + 1..]).to_os_string(),
+                ))
+            })
+            .collect();
+    assert_eq!(
+        common::stop_fixture_daemon(deck.workdir(), socket),
+        common::FixtureDaemonStop::Stopped { pid },
+        "the TUI's own daemon is stopped by its pid"
+    );
+    let child = std::process::Command::new(exe)
+        .args(&args[1..])
+        .env_clear()
+        .envs(env)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let new = child.id();
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    assert!(
+        wait(|| std::os::unix::net::UnixStream::connect(socket).is_ok()),
+        "the new daemon must accept a client"
+    );
+    new
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
+#[spec("substrate/restart/027")]
+#[test]
+fn restart_027_a_tui_pane_stays_open_while_the_deck_is_replaced() {
+    let (_fixture, deck) = tui_with_agent(
+        &[],
+        "#!/bin/sh\nstty -echo\necho TUI-ADOPT-READY\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done\n",
+    );
+    deck.wait_for_string("TUI-ADOPT-READY");
+    deck.send_keys(b"before-restart\r");
+    deck.wait_for_string("ANSWER:before-restart");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert_eq!(records.len(), 1);
+    let agent = records[0].id.clone();
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.send_keys(b"after-restart\r");
+    deck.wait_for_string("ANSWER:after-restart");
+    let grid = deck.snapshot_grid();
+    assert!(!grid.contains("the deck restarted"), "{grid}");
+    assert!(!grid.contains("disconnected"), "{grid}");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert_eq!(
+        records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        [agent.as_str()],
+        "the same agent, under the same id"
+    );
+    deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI that reports it needs input, so its card reads Needs Input. Replace the deck's daemon while the TUI stays open. After the restart notice, the new daemon lists the agent as needing input and its card reads Needs Input, the status it last reported, though the agent reported nothing since.
+#[spec("substrate/restart/024")]
+#[test]
+fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
+    let (_fixture, deck) = tui_with_agent(
+        &[],
+        "#!/bin/sh\nstty -echo\n\"$DOT_AGENT_DECK_EXE\" agent-event --type waiting\necho TUI-STATUS-READY\nexec cat >/dev/null\n",
+    );
+    deck.wait_for_string("TUI-STATUS-READY");
+    deck.send_keys(b"\x04"); // to the dashboard, where the card is
+    deck.wait_for_string("Needs Input");
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    // The new daemon's own view, which a client's earlier one cannot stand
+    // in for.
+    let status = || {
+        common::agent_records_on(deck.attach_socket_path())
+            .first()
+            .and_then(|record| record.live.as_ref().map(|live| live.status.clone()))
+    };
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || status()
+            == Some(dot_agent_deck::state::SessionStatus::WaitingForInput)),
+        "the new daemon shows the status the agent last reported: {:?}",
+        status()
+    );
+    assert!(
+        deck.wait_for_grid_string_within("Needs Input", std::time::Duration::from_secs(10)),
+        "the card shows the status the agent last reported:\n{}",
+        deck.snapshot_grid()
+    );
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, and post a deck message to it that it never fetches. Replace the deck's daemon while the TUI stays open. After the restart notice the pane says that messages sent before the restart may not have reached the agent and are not sent again, naming that message's id.
+#[spec("substrate/restart/025")]
+#[test]
+fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
+    let (_fixture, deck) = tui_with_agent(
+        &[],
+        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
+    );
+    deck.wait_for_string("TUI-INBOX-READY");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records[0].pane_id_env.clone().expect("pane id");
+    let posted = request(
+        deck.attach_socket_path(),
+        json!({"op":"post-message", "pane_id":pane,
+            "expected_agent_id":records[0].id, "subject":"task",
+            "body":"UNCONFIRMED-2662", "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    let id = posted["id"].as_str().expect("the message id").to_string();
+    let map = deck.workdir().join("state/actor-map.json");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id))
+        }),
+        "the actor map keeps the unconfirmed message"
+    );
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string("may not have reached it");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// An OpenCode stand-in that reports, through `hook --agent opencode` in its
+/// sandbox, the events of `then` after a session and a prompt, prints
+/// `ready` and waits.
+fn opencode_reporting(then: &[&str], ready: &str) -> String {
+    let mut script = String::from(
+        "#!/bin/sh\nstty -echo\nh() { printf '%s' \"$1\" | \"$DOT_AGENT_DECK_EXE\" hook --agent opencode; }\n",
+    );
+    for event in [
+        r#"{"session_id":"ses_e2e2662","event":"session.created"}"#,
+        r#"{"session_id":"ses_e2e2662","event":"session.prompt","prompt":"go"}"#,
+    ]
+    .iter()
+    .chain(then)
+    {
+        script.push_str(&format!("h '{event}'\n"));
+    }
+    script.push_str(&format!("echo {ready}\nexec cat >/dev/null\n"));
+    script
+}
+
+/// The new daemon's status for the deck's one agent, once it reads `want`.
+fn status_becomes(deck: &common::TuiDeck, want: dot_agent_deck::state::SessionStatus) {
+    let status = || {
+        common::agent_records_on(deck.attach_socket_path())
+            .first()
+            .and_then(|record| record.live.as_ref().map(|live| live.status.clone()))
+    };
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || status()
+            == Some(want.clone())),
+        "the deck shows {want:?}: {:?}",
+        status()
+    );
+}
+
+/// Scenario: On a deck whose agents run in Substrate, an OpenCode agent's run fails: it reports an error and then the idle that ends the run, and its card reads Error, as the deck keeps it for OpenCode. Replace the deck's daemon while the TUI stays open. After the restart notice the card still reads Error, the status it showed, not the Idle the agent reported last.
+#[spec("substrate/restart/033")]
+#[test]
+fn restart_033_a_failed_opencode_run_still_reads_error_after_the_deck_is_replaced() {
+    let (_fixture, deck) = tui_with_agent_as(
+        &[],
+        &opencode_reporting(
+            &[
+                r#"{"session_id":"ses_e2e2662","event":"session.error"}"#,
+                r#"{"session_id":"ses_e2e2662","event":"session.idle"}"#,
+            ],
+            "OPENCODE-FAILED",
+        ),
+        "",
+        "opencode",
+    );
+    deck.wait_for_string("OPENCODE-FAILED");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Error);
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Error);
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: On a deck whose agents run in Substrate, an OpenCode agent ends its turn, so its card reads Idle, and then a subagent's tool call arrives, which the card does not follow. Replace the deck's daemon while the TUI stays open. After the restart notice the card still reads Idle, not Thinking: the deck kept what the card showed, not the subagent's report.
+#[spec("substrate/restart/034")]
+#[test]
+fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after_a_restart() {
+    let (_fixture, deck) = tui_with_agent_as(
+        &[],
+        &opencode_reporting(
+            &[
+                r#"{"session_id":"ses_e2e2662","event":"session.idle"}"#,
+                r#"{"session_id":"ses_e2e2662","event":"tool.execute.before","subagent_id":"child-1","tool_name":"bash","tool_input":{"command":"ls"}}"#,
+            ],
+            "OPENCODE-IDLE",
+        ),
+        "",
+        "opencode",
+    );
+    deck.wait_for_string("OPENCODE-IDLE");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Idle);
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    status_becomes(&deck, dot_agent_deck::state::SessionStatus::Idle);
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// The deck's agent hosts: its `agent-host` processes, whose state is under
+/// the deck's own work directory.
+fn agent_host_pids(deck: &common::TuiDeck) -> Vec<i32> {
+    let root = deck.workdir().to_string_lossy().into_owned();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+                return false;
+            };
+            let args: Vec<String> = cmdline
+                .split(|b| *b == 0)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            args.iter().any(|a| a == "agent-host") && args.iter().any(|a| a.starts_with(&root))
+        })
+        .collect()
+}
+
+/// Hosts stopped with `SIGSTOP`, let go with `SIGCONT` when dropped,
+/// however the test ends.
+struct Frozen(Vec<i32>);
+
+impl Frozen {
+    fn new(pids: Vec<i32>) -> Self {
+        for pid in &pids {
+            // SAFETY: a signal to a process this test's deck started.
+            assert_eq!(unsafe { libc::kill(*pid, libc::SIGSTOP) }, 0);
+        }
+        Self(pids)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            // SAFETY: as in `Frozen::new`.
+            unsafe { libc::kill(*pid, libc::SIGCONT) };
+        }
+    }
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its pane names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the pane says the restart and names the message; only then does the saved state let it go.
+#[spec("substrate/restart/035")]
+#[test]
+fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
+    let (_fixture, deck) = tui_with_agent(
+        &[],
+        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
+    );
+    deck.wait_for_string("TUI-INBOX-READY");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records[0].pane_id_env.clone().expect("pane id");
+    let posted = request(
+        deck.attach_socket_path(),
+        json!({"op":"post-message", "pane_id":pane,
+            "expected_agent_id":records[0].id, "subject":"task",
+            "body":"UNCONFIRMED-2662-TWICE", "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    let id = posted["id"].as_str().expect("the message id").to_string();
+    let map = deck.workdir().join("state/actor-map.json");
+    let kept = || std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id));
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), kept),
+        "the actor map keeps the unconfirmed message"
+    );
+    let hosts = agent_host_pids(&deck);
+    assert_eq!(hosts.len(), 1, "the agent's one host");
+    let frozen = Frozen::new(hosts);
+
+    replace_tui_daemon(&deck);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            listed(deck.attach_socket_path()).len() == 1
+        }),
+        "the new daemon took the agent back"
+    );
+    // The adoption without the host leaves the message saved; the pane
+    // naming it after the second replacement below is what shows it was not
+    // let go here.
+    assert!(
+        kept(),
+        "the message stays saved while the pane has not named it"
+    );
+    assert!(!deck.snapshot_grid().contains(&id));
+
+    replace_tui_daemon(&deck);
+    drop(frozen);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string("may not have reached it");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || !kept()),
+        "once named, the saved state lets it go"
+    );
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Puts the deck's state directory back to writable when the test ends,
+/// passed or not, so the fixture's teardown can remove it.
+struct Writable(std::path::PathBuf);
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, then make the deck's state directory read-only and close the agent. The deck cannot record that the agent is closing, so the close is refused: the TUI says the agent was not closed and why, the agent is still listed and its saved entry is not marked closing. Once the directory is writable again, closing it again removes it.
+#[spec("substrate/restart/037")]
+#[test]
+fn restart_037_a_close_the_deck_cannot_record_is_refused_and_the_agent_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = common::harness_tempdir().unwrap();
+    let state_dir = state.path().join("state");
+    std::fs::create_dir(&state_dir).unwrap();
+    let (_fixture, deck) = tui_with_agent(
+        &[("DOT_AGENT_DECK_STATE_DIR", state_dir.to_str().unwrap())],
+        AGENT,
+    );
+    deck.wait_for_string("ADOPTION-READY");
+    let socket = deck.attach_socket_path();
+    let agents = listed(socket);
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    let saved = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(state_dir.join("actor-map.json")).unwrap()).unwrap()
+    };
+    assert_eq!(saved()["agents"].as_array().unwrap().len(), 1);
+
+    let writable = Writable(state_dir.clone());
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("The agent was not closed: the deck could not record");
+    assert_eq!(listed(socket), agents, "the agent is kept");
+    drop(writable);
+    let entry = &saved()["agents"][0];
+    assert!(
+        !entry["closing"].as_bool().unwrap_or(false),
+        "a refused close leaves the agent unmarked: {entry}"
+    );
+
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+    assert!(listed(socket).is_empty());
+}
+
+/// The screen as one line of words, so a check is not split by where a
+/// long line wrapped.
+fn screen_words(deck: &common::TuiDeck) -> String {
+    deck.snapshot_grid()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The direct hosts' own directories under the deck's state directory: where
+/// each keeps its claim, and reads its test switches.
+fn host_dirs(state_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(state_dir.join("sd"))
+        .map(|dir| {
+            dir.filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.join("claim").is_file())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, so its session ends while the deck cannot record that it is closing. The deck keeps the sandbox and the agent listed, and the TUI's Substrate connection form shows a problem saying the sandbox was kept and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
+#[spec("substrate/restart/043")]
+#[test]
+fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_deleted_by_a_close() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_fixture, deck) = tui_with_agent(&[], AGENT);
+    deck.wait_for_string("ADOPTION-READY");
+    let state_dir = deck.workdir().join("state");
+    assert!(
+        state_dir.join("actor-map.json").is_file(),
+        "the deck's state directory"
+    );
+    let hosts = agent_host_pids(&deck);
+    assert_eq!(hosts.len(), 1, "the agent's one host");
+    let frozen = Frozen::new(hosts.clone());
+
+    replace_tui_daemon(&deck);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            listed(deck.attach_socket_path()).len() == 1
+        }),
+        "the new daemon took the agent back"
+    );
+    for dir in host_dirs(&state_dir) {
+        std::fs::write(
+            dir.join(dot_agent_deck::agent_host::E2E_BEFORE_ADOPTION_FILE),
+            "",
+        )
+        .unwrap();
+    }
+    let writable = Writable(state_dir.clone());
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    drop(frozen);
+
+    // The deck's problems, as the form reads them when it opens.
+    let problems = || {
+        request(
+            deck.attach_socket_path(),
+            json!({"op":"get-substrate-settings"}),
+        )
+        .to_string()
+    };
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(60), || problems()
+            .contains("was kept")),
+        "the deck lists the kept sandbox as a problem: {}",
+        problems()
+    );
+    assert_eq!(
+        listed(deck.attach_socket_path()).len(),
+        1,
+        "the ended agent stays listed, for a client to close"
+    );
+    deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_until_grid("the kept sandbox's problem line", |grid| {
+        let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        words.contains("was kept")
+            && words.contains("could not record that it is closing")
+            && words.contains("Close the agent to delete it")
+    });
+    assert!(
+        hosts
+            .iter()
+            .all(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists()),
+        "the sandbox's host is kept"
+    );
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("Substrate connection");
+
+    drop(writable);
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(20), || {
+            agent_host_pids(&deck).is_empty()
+        }),
+        "closing the agent ended its host"
+    );
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("sleep_after");
+    assert!(
+        !screen_words(&deck).contains("was kept"),
+        "the problem went away"
+    );
+}

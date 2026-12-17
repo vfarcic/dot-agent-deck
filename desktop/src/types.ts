@@ -265,6 +265,13 @@ export interface ConnectionView {
    */
   incarnation?: string;
   /**
+   * PRD #2662 M9a — on a deck whose agent ids outlive its process (a cluster
+   * deck), `incarnation` names the deck and this names the daemon process that
+   * answered, which is what that process's card lists are named by. Absent
+   * where the two are the same.
+   */
+  process?: string;
+  /**
    * The technical half of an incompatible daemon's `message`: the declared
    * compatibility breaks by name, the protocol number on each side and the two
    * builds. A user cannot act on any of it, so it is shown only behind a
@@ -1672,6 +1679,14 @@ export interface AgentSession {
    */
   networkNote?: string;
   /**
+   * HONEST. PRD #2662 M9a — the card's line for an agent whose start failed
+   * for good, `Did not start: <why>`, in the crate's words, the same the
+   * TUI's card shows. Present only while the agent reads that way; its
+   * terminal then takes no input ({@link terminalInputState}) and the person
+   * closes it to start over.
+   */
+  startFailedLine?: string;
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as
@@ -1903,6 +1918,21 @@ export interface HandoffEdge {
   at: string;
 }
 
+/** PRD #2662 M9a — the git repository an agent in a cluster starts from. */
+export interface AgentRepository {
+  url: string;
+  /** The repository's default branch when absent. */
+  branch?: string;
+  /** The folder in it the agent starts in; its top when absent. */
+  subdirectory?: string;
+}
+
+/** PRD #2662 M9a — one agent's own size; what is absent is the deck's. */
+export interface AgentSize {
+  cpu?: string;
+  memory?: string;
+}
+
 export type DeckAction =
   /**
    * Start the daemon of deck `deckId` (issue #1490), on this machine or on a
@@ -1938,8 +1968,11 @@ export type DeckAction =
    * `cwd` and a resolved `command` — a blank one would start the deck's
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
+   *
+   * `repository` and `size` (PRD #2662 M9a) are a start on a deck in a
+   * cluster, which clones the repository instead of using a `cwd`.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: AgentRepository; size?: AgentSize }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)
@@ -2294,8 +2327,6 @@ export interface DeckRuntimeState {
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
   /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
   allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
-  /** PRD #2662 M5b — what an agent started in Substrate for directory `path` of the deck does not get of it; `undefined` when that is nothing, or the deck cannot say. */
-  projectNote?: (deckId: string, path: string) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**

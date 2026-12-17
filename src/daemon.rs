@@ -561,6 +561,18 @@ impl Daemon {
 
     /// PRD #2662: the daemon of a deck of this kind. Called before anything
     /// holds the registry, which this replaces.
+    /// PRD #2662 M9a: a cluster deck's actor map, whose agents this daemon
+    /// adopts before it serves clients. After [`Self::with_deck_kind`].
+    pub fn with_cluster_state(
+        self,
+        state: Option<Arc<crate::substrate::cluster_state::ClusterState>>,
+    ) -> Self {
+        if let Some(state) = state {
+            self.pty_registry.set_cluster_state(state);
+        }
+        self
+    }
+
     pub fn with_deck_kind(mut self, kind: crate::substrate::cluster_deck::DeckKind) -> Self {
         self.pty_registry = Arc::new(AgentPtyRegistry::for_deck(kind));
         self
@@ -1086,6 +1098,27 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                 shutdown_signal.notify_one();
             })
         });
+
+    // PRD #2662 M9a: a cluster deck's agents that the daemon process before
+    // this one left running are registered again before any client can
+    // connect, so the first answer lists them.
+    #[cfg(unix)]
+    if pty_registry.cluster_state().is_some() {
+        let registry = Arc::clone(&pty_registry);
+        match tokio::task::spawn_blocking(move || registry.adopt_saved_agents()).await {
+            // Each adopted agent's last status, before the hook socket serves
+            // the reports its host kept, which come after it.
+            Ok(statuses) => {
+                for status in statuses {
+                    ingest_event(&state, &event_tx, &pty_registry, status).await;
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "the agents a previous daemon left running could not be adopted");
+            }
+        }
+        pty_registry.spawn_unconfirmed_keeper(event_tx.subscribe());
+    }
 
     // Optionally start the M1.2 streaming attach server with the shared
     // client counter. We hold its JoinHandle and abort it on exit so it
@@ -2832,7 +2865,34 @@ where
             })
         })
         .and_then(|generation| state.orchestrator_rearm_due(&event, generation));
+    // PRD #2662 M9a (re-review of M9a part 2, finding 1): what the actor map
+    // keeps of the card is the card as this apply leaves it, so a report the
+    // card does not follow (a subagent's tool, the Idle that ends a failed
+    // OpenCode run) is not saved as if it did. Read under this lock, saved
+    // after it, for the agent the pane ran then and in the order of the
+    // reports (final review of M9a, finding 3).
+    #[cfg(unix)]
+    let card_report = registry
+        .cluster_state()
+        .and(event.pane_id.clone())
+        .map(|pane| (pane, event.agent_type.clone(), event.timestamp));
     state.apply_hook_event_watching_waiting(event, registry, attested_agent);
+    #[cfg(unix)]
+    let card_status = card_report.and_then(|(pane, agent_type, timestamp)| {
+        let status = state.pane_status_of(&pane)?;
+        let session = state.pane_hook_session_id(&pane)?;
+        let agent = registry.pane_current_agent_id(&pane)?;
+        crate::substrate::cluster_state::SavedStatus::of_card(
+            &session,
+            &agent_type,
+            &status,
+            timestamp,
+        )
+        .map(|saved| {
+            let revision = crate::substrate::cluster_state::next_status_revision();
+            (agent, revision, saved)
+        })
+    });
     // The session is the attempt's once the apply made it the pane's current
     // hook session: a report the state refused, or one about a conversation
     // the pane has moved past, records nothing. The tracker writes it only
@@ -2908,6 +2968,10 @@ where
         );
     }
     drop(state);
+    #[cfg(unix)]
+    if let Some((agent, revision, status)) = card_status {
+        registry.save_card_status(&agent, revision, &status);
+    }
     if let Some((pane_id, agent_id, epoch)) = reported_block {
         notify_orchestrator_of_quota_block(registry, &pane_id, &agent_id, epoch);
     }
