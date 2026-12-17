@@ -257,6 +257,7 @@ pub mod schedule_outcome;
 // Issue #1635: upgrading this machine's CLI and desktop app in place.
 pub mod scheduler;
 pub mod self_upgrade;
+pub mod service_wait;
 pub mod spawn;
 pub mod state;
 // PRD #211: agent status read from OSC 7501 sequences in a pane's output.

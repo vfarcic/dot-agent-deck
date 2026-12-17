@@ -181,6 +181,22 @@ pub(crate) async fn send_saved_task(
     }
 }
 
+/// Issue #2862: tell daemon process `instance` that the person closed its
+/// restart notice, so neither client shows it again while that process runs.
+/// Nothing is sent to a daemon that predates it or to another process.
+pub(crate) async fn dismiss_restart_notice(
+    client: &DaemonClient,
+    instance: &str,
+) -> Result<(), String> {
+    crate::daemon_bridge::bounded_reply_within(
+        "DismissRestartNotice",
+        DISMISS_TIMEOUT,
+        client.dismiss_restart_notice(instance),
+    )
+    .await
+    .map(|_| ())
+}
+
 /// Dismiss exactly the items `ids` name — never "all", so an item listed
 /// after the person was asked is not dismissed unseen. No pane claim.
 ///

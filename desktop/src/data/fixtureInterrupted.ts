@@ -183,6 +183,8 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
   const decks = new Map<string, InterruptedItem[]>();
   /* PRD #1790 — the agents whose saved task was sent, by deck. */
   const sentTasks = new Set<string>();
+  /* Issue #2862 — the daemon processes whose restart notice was closed. */
+  const closedNotices = new Set<string>();
   const items = (target: InterruptedTarget) => {
     let held = decks.get(target.deckId);
     if (!held) {
@@ -196,7 +198,7 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
   return {
     list(target: InterruptedTarget): InterruptedReply<InterruptedList> {
       if (!enabled) return { outcome: "unsupported" };
-      const auto = automatic ? { auto_restore: fixtureAutoRestore(automatic, target.instance, sentTasks.has(`${target.deckId}\u0000${savedTaskAgent(automatic)}`)) } : {};
+      const auto = automatic ? { auto_restore: { ...fixtureAutoRestore(automatic, target.instance, sentTasks.has(`${target.deckId}\u0000${savedTaskAgent(automatic)}`)), ...(closedNotices.has(target.instance) ? { dismissed: true } : {}) } } : {};
       return answered(target, { items: items(target).map((item) => structuredClone(item)), ...(unread ? { incomplete: true } : {}), ...auto });
     },
     /** PRD #1790 decision D4 — Send saved task, once, for the agent the scene holds a task for. */
@@ -205,6 +207,9 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
       if (agentId !== savedTaskAgent(automatic) || sentTasks.has(key)) return SAVED_TASK_NONE;
       sentTasks.add(key);
       return undefined;
+    },
+    dismissRestartNotice(target: InterruptedTarget): void {
+      closedNotices.add(target.instance);
     },
     show(target: InterruptedTarget, id: string, reportsFrom: number): InterruptedReply<InterruptedShow> {
       if (!enabled) return { outcome: "unsupported" };

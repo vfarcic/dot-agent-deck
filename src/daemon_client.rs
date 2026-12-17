@@ -4672,6 +4672,43 @@ impl DaemonClient {
         Ok(PinnedQuery::Answered { value, instance })
     }
 
+    /// Issue #2862: tell daemon process `instance` that the person closed its
+    /// after-restart notice ([`AttachRequest::DismissRestartNotice`]), so no
+    /// client shows it again while that process runs. Withheld, answering
+    /// [`PinnedQuery::Unsupported`], from a daemon that does not advertise
+    /// [`crate::daemon_protocol::CAP_DISMISS_RESTART_NOTICE`], and
+    /// [`PinnedQuery::OtherInstance`] from another process.
+    pub async fn dismiss_restart_notice(
+        &self,
+        instance: &str,
+    ) -> Result<PinnedQuery<()>, ClientError> {
+        let request = AttachRequest::DismissRestartNotice {
+            instance: instance.to_string(),
+        };
+        match self
+            .interrupted_work_needing(
+                &request,
+                Some(instance),
+                Some(crate::daemon_protocol::CAP_DISMISS_RESTART_NOTICE),
+            )
+            .await?
+        {
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } if response.ok => Ok(PinnedQuery::Answered {
+                value: (),
+                instance,
+            }),
+            InterruptedAnswer::Answered { response, .. } => {
+                Err(ClientError::Server(response.error.unwrap_or_else(|| {
+                    "the daemon refused DismissRestartNotice with no reason".into()
+                })))
+            }
+            InterruptedAnswer::Unsupported => Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => Ok(PinnedQuery::OtherInstance),
+        }
+    }
+
     /// PRD #1589 — send [`AttachRequest::CloseAgents`] and return the daemon's
     /// report. Refusals are in the report, not an error.
     ///

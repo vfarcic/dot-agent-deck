@@ -1954,9 +1954,32 @@ pub struct AutoRestoreStatus {
     /// shown. Additive: no `PROTOCOL_VERSION` change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_runs: Option<Vec<String>>,
+    /// Issue #2862: the person closed this restart's notice
+    /// ([`crate::daemon_protocol::AttachRequest::DismissRestartNotice`]), so
+    /// neither client shows it again for this daemon process, a client
+    /// started later included. A later restart is another process, which
+    /// raises its own. Additive: an older daemon sends nothing, and each
+    /// client then remembers only what was closed in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 
 impl AutoRestoreStatus {
+    /// Issue #2862: the attempts this start left in Interrupted work, which a
+    /// person may have dealt with since ([`handled_by_person`]). Not one that
+    /// had left the list before the restore came to it: its notice says what
+    /// the person may not know.
+    pub(crate) fn left_attempts(&self) -> Vec<String> {
+        self.outcomes
+            .iter()
+            .filter(|outcome| {
+                outcome.outcome == AutoRestoreOutcomeKind::NotRestored
+                    && outcome.reason.as_deref() != Some(AUTO_RESTORE_REASON_NO_LONGER_LISTED)
+            })
+            .map(|outcome| outcome.attempt.clone())
+            .collect()
+    }
+
     /// The outcome whose successor is agent `agent_id`, when it is a
     /// started-over unit whose saved task is still held.
     pub fn saved_task_held(&self, agent_id: &str) -> bool {
@@ -2535,6 +2558,36 @@ pub fn derive_with_home(
         omitted: 0,
         auto_restore: None,
     }
+}
+
+/// Issue #2862: of `attempts`, interrupted agents an automatic restore did not
+/// bring back, the ones a person has dealt with by what `read` holds: brought
+/// back by hand (restored or started over), or in an item dismissed or
+/// reclaimed since. The after-restart notice then no longer says they were not
+/// brought back.
+pub(crate) fn handled_by_person(
+    read: &JournalRead,
+    attempts: &[String],
+    is_live: impl Fn(&str) -> bool,
+) -> HashSet<String> {
+    let no_records = LaunchRead::default();
+    let index = Index::build(read, &no_records, is_live);
+    let roots = index.roots();
+    attempts
+        .iter()
+        .filter(|attempt| {
+            let Some(attempt) = AttemptId::parse(attempt) else {
+                return false;
+            };
+            index.brought_back(&attempt)
+                || index
+                    .first_work
+                    .get(&attempt)
+                    .and_then(|work| roots.root.get(*work))
+                    .is_some_and(|root| index.dismissed(root))
+        })
+        .cloned()
+        .collect()
 }
 
 /// For every root of one read, the works a dismissal or reclaim of its item
@@ -3203,6 +3256,12 @@ impl<'a> Index<'a> {
             .is_some_and(|to| self.let_go(to))
     }
 
+    /// Whether a restore or start over brought `attempt` back, and it is not
+    /// offered again since ([`Self::successor_exited`]).
+    fn brought_back(&self, attempt: &AttemptId) -> bool {
+        self.restored.contains(attempt) && !self.successor_exited(attempt)
+    }
+
     /// Audit A5: the started-over agent `to` exited by itself, was
     /// interrupted by a restart, or belonged to a run that went away with it
     /// open: no agent in a live run holds the saved task it was started for.
@@ -3463,7 +3522,7 @@ impl<'a> Index<'a> {
                     AttemptState::Ended { interrupted: true } | AttemptState::Open { live: false }
                 )
             );
-            let back = self.restored.contains(attempt) && !self.successor_exited(attempt);
+            let back = self.brought_back(attempt);
             let started = self
                 .first_started
                 .get(attempt)
@@ -3512,7 +3571,7 @@ impl<'a> Index<'a> {
             none(RestoreReason::RoleSeatUnknown)
         } else if !interrupted {
             none(RestoreReason::NotInterrupted)
-        } else if self.restored.contains(attempt) && !self.successor_exited(attempt) {
+        } else if self.brought_back(attempt) {
             // Review (Qodo #5): brought back by a request that left another
             // agent of the item interrupted; not offered again.
             none(RestoreReason::Restored)

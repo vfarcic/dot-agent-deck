@@ -193,7 +193,7 @@ A failed remote does not stop the others: fix what its line names and press its 
 
 ### Restarted, but the new daemon did not answer
 
-`restarted, but the new daemon did not answer within 20s` means the replacement did not come up in time. If a systemd user service runs the daemon there, check the unit keeps `Restart=on-failure` and run `systemctl --user restart dot-agent-deck.service` ([Keep the daemon running](../remote-requirements.md#keep-the-daemon-running)). Otherwise press **Start daemon** on its section, or run `dot-agent-deck connect <name>`, then press **Reconnect**.
+`restarted, but the new daemon did not answer within 20s` means the replacement did not come up in time. If a systemd user service runs the daemon there, wait up to 90 seconds and press **Reconnect**: systemd may still be ending what the agents left running ([When it goes wrong](../daemon-service.md#when-it-goes-wrong)). If it still does not answer, check the unit keeps `Restart=on-failure` and run `systemctl --user restart dot-agent-deck.service` ([Keep the daemon running](../remote-requirements.md#keep-the-daemon-running)). Otherwise press **Start daemon** on its section, or run `dot-agent-deck connect <name>`, then press **Reconnect**.
 
 When the reason ends with `and it is still the daemon that was asked to restart`, the old daemon never stopped. Press **Upgrade** again, or run `dot-agent-deck daemon restart` on that machine and press **Reconnect**.
 

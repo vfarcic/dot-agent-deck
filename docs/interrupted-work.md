@@ -20,9 +20,9 @@ A brought-back agent appears under the same name, as a row on the desktop dashbo
 
 An orchestration comes back as a team, each role in its seat (the orchestration's group on the desktop dashboard, its tab in the TUI), and a dispatched unit's agents come back the same way. Each member waits for you, and the deck re-sends no task or report.
 
-- **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. A task keeps its id, and a unit keeps its id and name, so `dot-agent-deck close` still finds it, and no agent but its dispatcher can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
+- **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. A task keeps its id, and a unit keeps its id and name, whether or not it had reported, so its dispatcher can still follow it up with `inbox send --unit` and `dot-agent-deck close` still finds it, and no agent but its dispatcher can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
 - **Each member restored with its conversation is told who it is now**: its pane, role and orchestration, who it reports to, and which task or unit is still open. A restored orchestrator is told which tasks it is still waiting for.
-- **A `clear = true` worker** comes back with its conversation when it was mid-task, and starts over when it was between tasks.
+- **A `clear = true` worker** comes back with its conversation when it was mid-task, and starts over when it was between tasks, also while the team's branch has an open pull request.
 - **Reports nobody read are counted, not delivered.** The restored agent is told how many were kept; each stays listed with the work that sent it ([Reports nobody received](#reports-nobody-received)).
 - A member whose agent cannot be restored with its conversation starts over in its seat.
 
@@ -32,7 +32,9 @@ Both clients show a notice with the same words, in the corner of the desktop app
 
 > The deck restarted. Back with their conversations, waiting for you: coder, api-fix. Started over without their conversations: reviewer. reviewer: The agent cannot be restored with its conversation yet. Not brought back: docs-writer — see Interrupted work. docs-writer: The deck tried to restore the agent's conversation and could not.
 
-While agents are still coming back it reads `Bringing agents back after the restart…`. It says how many interrupted items are left, and for a started-over unit whose task was not sent, `Its saved task was not sent.` Close it with `×` in the desktop app; in the TUI `a` shows all of it and `c` dismisses it. From a shell, `interrupted list` prints the same words above the list for the running daemon's last restart, with the `dot-agent-deck send-saved-task <agent-id>` command for any unsent task.
+While agents are still coming back it reads `Bringing agents back after the restart…`. It says how many interrupted items are left, and for a started-over unit whose task was not sent, `Its saved task was not sent.` In the TUI, `a` shows all of it. From a shell, `interrupted list` prints the same words above the list for the running daemon's last restart, with the `dot-agent-deck send-saved-task <agent-id>` command for any unsent task.
+
+**Close the notice** with `×` in the desktop app or `c` in the TUI. It then stays closed for that restart, in both clients and when you start either again; the next restart shows a notice of its own. Left open, it comes back when you start the client again. An agent you restore, start over, dismiss or reclaim is no longer named under `Not brought back`, and the notice goes by itself when it has nobody left to name. With an older daemon, closing it lasts until you start that client again.
 
 Starting the same command in the same folder while the deck is bringing it back is refused with `The deck is bringing this agent back after its restart.`
 

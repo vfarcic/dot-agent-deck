@@ -628,7 +628,13 @@ async fn hand_back_to_service(
         match client.restart_daemon(request).await {
             // An unread reply may still have been acted on; the wait says.
             Ok(GatedQuery::Answered(RestartDaemonReply::Accepted { .. }))
-            | Err(ClientError::Unanswered(_)) => return wait_for_service(&client, old).await,
+            | Err(ClientError::Unanswered(_)) => {
+                let at = endpoint.path().to_path_buf();
+                return wait_for_service(&client, old, HAND_BACK_TIMEOUT, move || {
+                    crate::service_wait::phase_at(&at)
+                })
+                .await;
+            }
             Ok(GatedQuery::Answered(RestartDaemonReply::NeedsConfirmation {
                 at_stake, ..
             })) if consented && confirm.is_none() => confirm = Some(at_stake),
@@ -645,9 +651,19 @@ async fn hand_back_to_service(
     HandBack::Declined
 }
 
-/// Wait for a daemon other than `old` to answer, up to [`HAND_BACK_TIMEOUT`].
-async fn wait_for_service(client: &DaemonClient, old: &AttachResponse) -> HandBack {
-    let deadline = Instant::now() + HAND_BACK_TIMEOUT;
+/// Wait for a daemon other than `old` to answer, up to `timeout`, and for as
+/// long after it as nothing answers and systemd is still stopping or starting
+/// the service (issue #2861), within [`crate::service_wait::BOUNDS`].
+async fn wait_for_service(
+    client: &DaemonClient,
+    old: &AttachResponse,
+    timeout: Duration,
+    phase: impl Fn() -> crate::service_wait::Phase + Clone + Send + 'static,
+) -> HandBack {
+    use crate::service_wait::{BOUNDS, Phase, ServiceWait};
+    let began = Instant::now();
+    let mut deadline = began + timeout;
+    let mut service = ServiceWait::new(BOUNDS);
     let mut old_answering = true;
     loop {
         match tokio::time::timeout(Duration::from_secs(1), client.probe_running()).await {
@@ -670,7 +686,17 @@ async fn wait_for_service(client: &DaemonClient, old: &AttachResponse) -> HandBa
             _ => {}
         }
         if Instant::now() >= deadline {
-            break;
+            let phase = match old_answering {
+                true => Phase::Settled,
+                // It runs `systemctl`, so off the executor.
+                false => tokio::task::spawn_blocking(phase.clone())
+                    .await
+                    .unwrap_or(Phase::Settled),
+            };
+            if !service.goes_on(phase) {
+                break;
+            }
+            deadline = Instant::now() + timeout;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -678,7 +704,7 @@ async fn wait_for_service(client: &DaemonClient, old: &AttachResponse) -> HandBa
         target: "build_version_handshake",
         old_answering,
         "the service did not start its daemon again within {}s",
-        HAND_BACK_TIMEOUT.as_secs()
+        began.elapsed().as_secs()
     );
     if old_answering {
         HandBack::Declined
@@ -1445,6 +1471,56 @@ mod tests {
             }
         });
         (dir, LocalEndpoint::at(path), server)
+    }
+
+    /// Issue #2861: the TUI's hand-back waits for a service whose stop
+    /// outlasts its wait, so it attaches to the service's daemon rather than
+    /// starting one beside it. Control: a service that has settled with no
+    /// daemon ends the wait, and the caller starts this build.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_hand_back_waits_out_a_service_that_is_still_stopping() {
+        use crate::daemon_protocol::{bind_attach_listener, read_frame, write_resp};
+        use crate::service_wait::Phase;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for (phase, came_back) in [(Phase::Stopping, true), (Phase::Settled, false)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("attach.sock");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (asked_for_service, at) = (asked.clone(), path.clone());
+            // The service: its daemon listens once the wait has run out twice.
+            let service = tokio::spawn(async move {
+                while asked_for_service.load(Ordering::SeqCst) < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let listener = bind_attach_listener(&at).expect("the service's daemon binds");
+                while let Ok(mut stream) = listener.accept().await {
+                    let _ = read_frame(&mut stream).await;
+                    let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+                    hello.instance_id = Some("the-services".into());
+                    hello.build_version = Some(local_build_id());
+                    let _ = write_resp(&mut stream, &hello).await;
+                }
+            });
+            let mut old = AttachResponse::hello(PROTOCOL_VERSION);
+            old.instance_id = Some("old".into());
+            let client = DaemonClient::new(path.clone());
+            let asking = asked.clone();
+            let outcome = wait_for_service(&client, &old, Duration::from_millis(50), move || {
+                asking.fetch_add(1, Ordering::SeqCst);
+                phase
+            })
+            .await;
+            assert_eq!(outcome, HandBack::Recovered, "{phase:?}");
+            assert_eq!(
+                matches!(client.probe_running().await, Ok(Some(_))),
+                came_back,
+                "{phase:?}: whether the service's daemon answers when the wait ends"
+            );
+            service.abort();
+        }
     }
 
     /// Issue #405 — under `--nocapture` on a terminal, the agents-present arm

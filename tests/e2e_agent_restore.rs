@@ -207,13 +207,7 @@ impl Decks {
     /// Two genuine role registrations with resumable, credential-free agents.
     fn start_team(&self, clear: bool) -> (Value, Value) {
         let command = self.command();
-        let config = format!(
-            "[[orchestrations]]\nname = 'restore-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'coder'\nclear = {clear}\ncommand = {}\n",
-            serde_json::to_string(&command).unwrap(),
-            serde_json::to_string(&command).unwrap(),
-        );
-        std::fs::write(self.repo.join(".dot-agent-deck.toml"), config).unwrap();
-        self.live.approve_project_trust(&self.repo);
+        self.team_config(clear);
         let start = |role: &str, index, is_start| {
             let pane = format!("restore-team-{role}");
             let reply = inbox::attach(
@@ -233,6 +227,78 @@ impl Decks {
             started
         };
         (start("orchestrator", 0, true), start("coder", 1, false))
+    }
+
+    /// Write the `restore-team` orchestration, an orchestrator and a `coder`
+    /// worker (`clear` as given), to the project and trust it.
+    fn team_config(&self, clear: bool) {
+        let command = self.command();
+        let config = format!(
+            "[[orchestrations]]\nname = 'restore-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'coder'\nclear = {clear}\ncommand = {}\n",
+            serde_json::to_string(&command).unwrap(),
+            serde_json::to_string(&command).unwrap(),
+        );
+        std::fs::write(self.repo.join(".dot-agent-deck.toml"), config).unwrap();
+        self.live.approve_project_trust(&self.repo);
+    }
+
+    /// Dispatch the `restore-team` orchestration as the unit `name` from
+    /// `dispatcher`, with the team's configuration committed, so the unit's
+    /// worktree reads it as the project does. Answers the team's orchestrator
+    /// and the unit's id.
+    fn dispatch_team(&self, dispatcher: &Value, name: &str, clear: bool) -> (Value, String) {
+        self.team_config(clear);
+        for args in [
+            &["add", ".dot-agent-deck.toml"][..],
+            &["commit", "-qm", "restore team"][..],
+        ] {
+            let out = common::fixture_git(&self.repo, self.repo.parent().unwrap())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", text(&out));
+        }
+        exit(
+            &self.actor(
+                dispatcher,
+                &[
+                    "dispatch",
+                    name,
+                    "--orchestration",
+                    "restore-team",
+                    "--task",
+                    "TEAM-UNIT-TASK",
+                ],
+            ),
+            0,
+        );
+        let opened = journal::wait_for(&self.state, "the team unit id", |lines| {
+            journal::find(lines, "opened", |o| o["refs"]["unit_id"].is_string()).cloned()
+        });
+        let start_role = |r: &dot_agent_deck::agent_pty::AgentRecord| {
+            matches!(
+                r.tab_membership,
+                Some(dot_agent_deck::agent_pty::TabMembership::Orchestration {
+                    is_start_role: true,
+                    ..
+                })
+            )
+        };
+        let pane = RefCell::new(None);
+        assert!(
+            common::wait_until(common::child_boot_budget(), || {
+                *pane.borrow_mut() = common::agent_records_on(&self.live.attach_socket)
+                    .into_iter()
+                    .find(|r| start_role(r))
+                    .and_then(|r| r.pane_id_env);
+                pane.borrow().is_some()
+            }),
+            "the dispatched team's orchestrator must start"
+        );
+        let terminal = self.wait_start(&pane.into_inner().unwrap());
+        self.wait_journaled(&string(&terminal, "agent"), &terminal);
+        exit(&self.actor(&terminal, &["inbox", "fetch"]), 0);
+        (terminal, string(&opened["refs"], "unit_id"))
     }
 
     /// Exercise the CLI with the capability exported by this synthetic agent.
@@ -1251,6 +1317,199 @@ fn journal_restore_198_idle_clear_devin_loses_nothing_at_forecast_and_outcome() 
             && notice.contains("This worker starts fresh for each task and was between tasks"),
         "idle clear Devin must not block Stop and must say clear-worker in forecast and outcome; forecast: {comes_back}; outcome: {outcome}; notice: {notice}"
     );
+}
+
+/// The automatic restore's outcome for `attempt`, once it settled.
+fn auto_outcome(decks: &Decks, attempt: &str) -> Value {
+    let status = decks.auto_status("settled");
+    status["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["attempt"] == attempt)
+        .unwrap_or_else(|| panic!("no outcome for {attempt}: {status}"))
+        .clone()
+}
+
+/// Scenario: A dispatched team opens its pull request, reports back to its dispatcher, and waits with its clear-on-delegate worker idle between tasks. After the daemon restarts the worker comes back fresh in its seat and is sent nothing, and the dispatcher still reaches the team by its unit name.
+#[spec("journal/restore/292")]
+#[test]
+fn journal_restore_292_an_idle_clear_worker_returns_beside_an_open_pull_request() {
+    let mut decks = Decks::start();
+    decks.open_pull_request_on_every_branch();
+    let dispatcher = decks.start_pane("dispatcher-292");
+    let (orchestrator, unit_id) = decks.dispatch_team(&dispatcher, "team-pr-292", true);
+    let (task, worker) = decks.delegate_task(&orchestrator, "CLEAR-PR-TASK-292");
+    exit(
+        &decks.actor(
+            &worker,
+            &[
+                "work-done",
+                "--task-id",
+                &task,
+                "--task",
+                "CLEAR-PR-DONE-292",
+            ],
+        ),
+        0,
+    );
+    exit(
+        &decks.actor(
+            &orchestrator,
+            &["work-done", "--done", "--task", "TEAM-PR-REPORT-292"],
+        ),
+        0,
+    );
+    exit(&decks.actor(&dispatcher, &["inbox", "fetch"]), 0);
+    let attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.restart_auto(&[]);
+    let outcome = auto_outcome(&decks, &attempt);
+    assert!(
+        outcome["outcome"] == "started_over" && outcome["reason"] == "clear-worker",
+        "an idle clear worker must come back fresh beside an open pull request: {outcome}; interrupted: {}",
+        decks.list()
+    );
+    let starts = decks.starts();
+    let fresh = starts
+        .iter()
+        .find(|s| {
+            s["pane"] != worker["pane"]
+                && s["cwd"] == worker["cwd"]
+                && s["session"] != worker["session"]
+                && s["session"] != orchestrator["session"]
+        })
+        .unwrap_or_else(|| panic!("no fresh worker start: {starts:?}"));
+    assert!(
+        !decks
+            .inbox(Some(&string(fresh, "pane")))
+            .iter()
+            .any(|m| m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("CLEAR-PR-TASK-292"))),
+        "a finished task must never replay"
+    );
+    let dispatcher = decks.relationship_successor(&dispatcher);
+    decks.relationship_successor(&orchestrator);
+    let closed = decks.actor(
+        &dispatcher,
+        &["close", "team-pr-292", "--dry-run", "--json"],
+    );
+    assert!(
+        closed.status.success() && text(&closed).contains(&unit_id),
+        "the dispatcher must reach the team by its unit name (unit {unit_id}): {}",
+        text(&closed)
+    );
+    exit(
+        &decks.actor(
+            &dispatcher,
+            &[
+                "inbox",
+                "send",
+                "--unit",
+                "team-pr-292",
+                "--text",
+                "FOLLOW-UP-292",
+            ],
+        ),
+        0,
+    );
+}
+
+/// Scenario: A dispatched team's worker that cannot be restored with its conversation is mid-task while the team's branch has an open pull request. After the daemon restarts it is not started over, since a fresh agent would do its task again beside the pull request; the outcome says pr-open and the item stays listed.
+#[spec("journal/restore/292")]
+#[test]
+fn journal_restore_292_a_mid_task_worker_start_over_beside_an_open_pull_request_is_refused() {
+    let mut decks = Decks::start();
+    decks.open_pull_request_on_every_branch();
+    let dispatcher = decks.start_pane("dispatcher-292-mid");
+    let (orchestrator, _) = decks.dispatch_team(&dispatcher, "team-mid-292", true);
+    let (_, worker) = decks.delegate_task(&orchestrator, "MID-TASK-PR-292");
+    let attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    cannot_resume(&decks, &attempt);
+    decks.restart_auto(&[]);
+    let outcome = auto_outcome(&decks, &attempt);
+    assert!(
+        outcome["outcome"] == "not_restored" && outcome["reason"] == "pr-open",
+        "a mid-task worker must not start over beside an open pull request: {outcome}"
+    );
+    let item = decks.item_for(&attempt);
+    assert!(
+        item.is_object(),
+        "the worker stays listed: {}",
+        decks.list()
+    );
+}
+
+/// Scenario: A dispatched team's clear-on-delegate worker is idle between tasks beside an open pull request, and the daemon restarts with bringing agents back turned off. A person's Start over of that worker is still refused pr-open, since a command can hide a task the deck only checks for in its own automatic start; nothing is started.
+#[spec("journal/restore/292")]
+#[test]
+fn journal_restore_292_a_persons_start_over_of_an_idle_worker_beside_an_open_pull_request_is_refused()
+ {
+    let mut decks = Decks::start();
+    decks.open_pull_request_on_every_branch();
+    let dispatcher = decks.start_pane("dispatcher-292-manual");
+    let (orchestrator, _) = decks.dispatch_team(&dispatcher, "team-manual-292", true);
+    let (task, worker) = decks.delegate_task(&orchestrator, "MANUAL-PR-TASK-292");
+    exit(
+        &decks.actor(
+            &worker,
+            &[
+                "work-done",
+                "--task-id",
+                &task,
+                "--task",
+                "MANUAL-PR-DONE-292",
+            ],
+        ),
+        0,
+    );
+    let attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    let before = decks.starts().len();
+    decks.restart();
+    let id = string(&decks.item_for(&attempt), "id");
+    let reply = inbox::attach(&decks.live, start_over_request(&id, &attempt));
+    assert_eq!(start_over_refusal(&reply), "pr-open", "{reply}");
+    assert_eq!(decks.starts().len(), before, "nothing more started");
+}
+
+/// Scenario: A dispatched unit reports back with work-done and is left open for its dispatcher, then the daemon restarts. The unit and its dispatcher come back, and the dispatcher still reaches the unit by its name: a follow-up by name is delivered and close finds it by name.
+#[spec("journal/restore/293")]
+#[test]
+fn journal_restore_293_a_reported_unit_keeps_its_name_after_a_restart() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-293");
+    let (unit, unit_id) = decks.dispatch_from(&dispatcher, "reported-293");
+    exit(
+        &decks.actor(&unit, &["work-done", "--done", "--task", "UNIT-DONE-293"]),
+        0,
+    );
+    exit(&decks.actor(&dispatcher, &["inbox", "fetch"]), 0);
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let dispatcher = decks.relationship_successor(&dispatcher);
+    decks.relationship_successor(&unit);
+    // A reported unit closes without --force, as before the restart.
+    let closed = decks.actor(
+        &dispatcher,
+        &["close", "reported-293", "--dry-run", "--json"],
+    );
+    assert!(
+        closed.status.success() && text(&closed).contains(&unit_id),
+        "a reported unit must keep its name after a restart (unit {unit_id}): {}",
+        text(&closed)
+    );
+    let sent = decks.actor(
+        &dispatcher,
+        &[
+            "inbox",
+            "send",
+            "--unit",
+            "reported-293",
+            "--text",
+            "FOLLOW-UP-293",
+        ],
+    );
+    exit(&sent, 0);
 }
 
 /// Scenario: Keep an unread worker report for its orchestrator across two daemon restarts. On the second return the waiting note still counts that report, and its body stays readable on demand without being replayed.
@@ -5392,6 +5651,116 @@ fn journal_restore_110_another_boot_leaves_the_agent_interrupted() {
     );
 }
 
+/// The sandbox deck restarted after a reboot, with agent `name` left in
+/// Interrupted work and named by the restart notice as not brought back.
+/// Answers the interrupted attempt.
+fn rebooted_with_one_left(decks: &mut Decks, name: &str) -> (Value, String) {
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-before-2862")]);
+    let original = decks.start_pane(name);
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-after-2862")]);
+    let status = decks.auto_status("settled");
+    assert!(
+        notice_of(&status)
+            .is_some_and(|notice| notice.contains(&format!("Not brought back: {name}"))),
+        "premise: the notice names the agent the reboot left: {status}"
+    );
+    (original, attempt)
+}
+
+fn notice_of(status: &Value) -> Option<String> {
+    dot_agent_deck::interrupted_work::auto_restore_notice(
+        &serde_json::from_value(status.clone()).unwrap(),
+    )
+}
+
+fn notice_tui(decks: &Decks) -> common::TuiDeck {
+    let snapshot = decks.root.join("notice-session.toml");
+    let tui = saved_team_tui(decks, &snapshot);
+    // The row of the same list the notice is built from: once it is drawn,
+    // the TUI has read the list.
+    tui.wait_for_in_grid("interrupted item");
+    tui
+}
+
+/// Scenario: Reboot under a sandbox deck so one agent is left in Interrupted work, start the TUI and close the restart notice with `c`, then quit the TUI and start it again against the same daemon: the notice stays closed while the interrupted row is still there. Restart the daemon after another reboot, and the new restart raises its own notice.
+#[spec("journal/restore/290")]
+#[test]
+fn journal_restore_290_a_closed_restart_notice_stays_closed_when_the_tui_starts_again() {
+    const NOTICE: &str = "The deck restarted.";
+    let mut decks = Decks::start();
+    rebooted_with_one_left(&mut decks, "left-290");
+
+    let mut first = notice_tui(&decks);
+    first.wait_for_in_grid(NOTICE);
+    detach_saved_team(&mut first);
+    // Control: a notice nobody closed comes back with the next TUI.
+    let mut second = notice_tui(&decks);
+    second.wait_for_in_grid(NOTICE);
+    second.send_keys(b"c");
+    second.wait_for_absence(NOTICE);
+    detach_saved_team(&mut second);
+
+    let mut third = notice_tui(&decks);
+    assert!(
+        !third
+            .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(3)), |grid| {
+                grid.contains(NOTICE)
+            }),
+        "a closed notice must stay closed for that restart:\n{}",
+        third.snapshot_grid()
+    );
+    detach_saved_team(&mut third);
+
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-later-2862")]);
+    decks.start_pane("later-290");
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-latest-2862")]);
+    decks.auto_status("settled");
+    let fourth = notice_tui(&decks);
+    fourth.wait_for_in_grid(NOTICE);
+}
+
+/// Scenario: Reboot under a sandbox deck so two agents are left in Interrupted work and named as not brought back, then restore one by hand. The daemon's next listing and `interrupted list` no longer say that agent was not brought back, and still say it of the other; dismissing the other's item leaves no such sentence.
+#[spec("journal/restore/291")]
+#[test]
+fn journal_restore_291_an_agent_restored_by_hand_is_no_longer_listed_as_not_brought_back() {
+    let mut decks = Decks::start();
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-before-2862")]);
+    let back = decks.start_pane("back-291");
+    let back_attempt = string(&decks.attempt(&string(&back, "agent")), "attempt");
+    let left = decks.start_pane("left-291");
+    let left_attempt = string(&decks.attempt(&string(&left, "agent")), "attempt");
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-after-2862")]);
+    let said = notice_of(&decks.auto_status("settled")).expect("a notice");
+    assert!(
+        said.contains("Not brought back") && said.contains("back-291") && said.contains("left-291"),
+        "premise: both are named: {said}"
+    );
+
+    decks.restore_member(&back, &back_attempt);
+    let said = notice_of(&decks.list()["auto_restore"]).expect("the other is still left");
+    assert!(
+        !said.contains("back-291"),
+        "an agent restored by hand is running, so nothing may call it not brought back: {said}"
+    );
+    assert!(said.contains("Not brought back: left-291"), "{said}");
+    let listed = decks.person(&["interrupted", "list", "--no-git"]);
+    exit(&listed, 0);
+    assert!(
+        text(&listed).contains(&said),
+        "the CLI prints the same words: {}",
+        text(&listed)
+    );
+
+    let item = string(&decks.item_for(&left_attempt), "id");
+    exit(&decks.person(&["interrupted", "dismiss", &item]), 0);
+    assert_eq!(
+        notice_of(&decks.list()["auto_restore"]),
+        None,
+        "with nothing left to say, there is no notice"
+    );
+}
+
 /// Scenario: Restart the TUI with a saved workspace containing a known Claude conversation and a shell, after its sandbox daemon has stopped. Without pressing a key, the TUI starts its daemon, shows both named panes exactly once, and says the agent is back with its conversation.
 #[spec("journal/restore/112")]
 #[test]
@@ -6661,6 +7030,28 @@ impl Decks {
 
     fn command(&self) -> String {
         common::capability_export_command("exec claude --model restore-synthetic")
+    }
+
+    /// Give the fixture repository a GitHub remote and a `gh` on `PATH` that
+    /// answers an open pull request for whichever branch it is asked about.
+    fn open_pull_request_on_every_branch(&self) {
+        let gh = self.bin.join("gh");
+        std::fs::write(
+            &gh,
+            "#!/usr/bin/env python3\nimport json, sys\nargs = sys.argv[1:]\nbranch = args[args.index('--head') + 1] if '--head' in args else ''\nprint(json.dumps([{'state':'OPEN','headRefName':branch,'isCrossRepository':False}]))\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let out = common::fixture_git(&self.repo, self.repo.parent().unwrap())
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/restore-pr-open.git",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git remote add: {}", text(&out));
     }
 
     fn start_pane(&self, name: &str) -> Value {
