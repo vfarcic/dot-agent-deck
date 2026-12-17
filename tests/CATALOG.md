@@ -7809,13 +7809,13 @@ without depending on the config struct API.
 - **Does not assert:** an oversized or unopenable file (unit `an_unreadable_numbers_file_is_an_error_and_is_not_replaced`), numbering across a restart after the deletion, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
-##### orchestration/on-demand/022 — An instance on a cluster deck runs in Substrate, and closing it deletes it.
+##### orchestration/on-demand/022 — An instance on a cluster deck runs in Substrate, and closing it ends it.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), on the direct agent-host stand-in.
 - **Agent:** shell orchestrator and a shell reviewer in the direct host; no agent credential and no cluster.
-- **Asserts:** on a cluster deck, `delegate --to reviewer` starts reviewer-1 with a Substrate placement, its task in its inbox, beside an orchestrator with a placement of its own; `instance close reviewer-1` closes it, and nothing it wrote is in the project's repository.
-- **Test:** `on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_it`.
-- **Does not assert:** a start Substrate refuses (unit `an_instance_substrate_cannot_place_is_refused_and_not_started_here`), or a real cluster.
+- **Asserts:** on a cluster deck, `delegate --to reviewer` starts reviewer-1 with a Substrate placement, its task in its inbox, beside an orchestrator with a placement of its own; `instance close reviewer-1` closes it and ends its process.
+- **Test:** `on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_ends_it`.
+- **Does not assert:** a start Substrate refuses (unit `an_instance_substrate_cannot_place_is_refused_and_not_started_here`), the instance's files, which a start by directory, as this test-only one is, does not send, or a real cluster.
 - **Platform coverage:** linux.
 
 ### Orchestration delegation

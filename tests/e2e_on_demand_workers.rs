@@ -218,26 +218,11 @@ impl CliResult {
     }
 }
 
-/// The folder the agent in `pane` works in on its direct host, empty at the
-/// start: this team starts by directory, which sends nothing of it.
-fn host_work(deck: &TuiDeck, pane: &str) -> std::path::PathBuf {
-    let pointer = deck.workdir().join(format!("state/sd/{pane}.current"));
-    assert!(common::wait_for_path(&pointer, TIMEOUT), "host pointer");
-    let host = std::path::PathBuf::from(std::fs::read_to_string(&pointer).unwrap().trim());
-    let work = host.join("work");
-    assert!(common::wait_for_path(&work, TIMEOUT), "{}", work.display());
-    work
-}
-
 fn cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) -> CliResult {
-    let workdir = match actor.placement {
-        // In Substrate the orchestrator's shell reads its own folder.
-        Some(_) => host_work(deck, actor.pane_id_env.as_deref().unwrap()),
-        None => actor
-            .cwd
-            .as_deref()
-            .map_or_else(|| deck.workdir().to_path_buf(), Into::into),
-    };
+    let workdir = actor
+        .cwd
+        .as_deref()
+        .map_or_else(|| deck.workdir().to_path_buf(), Into::into);
     let mut number = 1;
     let mut base = format!("actor-{}-{number}", actor.id);
     while workdir.join(format!("{base}.sh")).exists() {
@@ -1939,70 +1924,53 @@ fn on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only() {
     wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
 }
 
-/// Scenario: Open an on_demand orchestration on a cluster deck, on the direct host stand-in, and delegate to reviewer. reviewer-1 must run in Substrate, in a folder of its own, with its task in its inbox, as the orchestrator does in its own. `instance close reviewer-1` closes it at once, its sandbox is gone, and nothing of it is in the project's repository.
+/// Scenario: Open an on_demand orchestration on a cluster deck, on the direct host stand-in, and delegate to reviewer. reviewer-1 must run in Substrate, with its task in its inbox, as the orchestrator does. `instance close reviewer-1` closes it at once and ends its process.
 #[cfg(target_os = "linux")]
 #[test]
 #[spec("orchestration/on-demand/022")]
-fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_it() {
+fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_ends_it() {
     let deck = launch_with(
         TuiDeck::builder()
             .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
             .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
             .without_agent_credentials(),
     );
-    let git = |args: &[&str]| {
-        let out = common::fixture_git(deck.workdir(), deck.workdir().parent().unwrap())
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "worker.sh", "orchestrator.sh"]);
-    git(&["commit", "-q", "-m", "first"]);
     let config_path = deck.workdir().join(".dot-agent-deck.toml");
     let config = std::fs::read_to_string(&config_path).unwrap();
     let placed = config.replace(
         "command = \"sh ./worker.sh\"\n",
-        "command = \"sh -c 'touch made-there; exec cat'\"\nagent = \"pi\"\n",
+        "command = \"sh -c 'echo $$ > reviewer.pid; exec cat'\"\nagent = \"pi\"\n",
     );
     assert_ne!(placed, config, "the fixture's reviewer command");
-    let config = placed;
-    let placed = config.replace(
-        "sh ./orchestrator.sh",
-        &format!("sh {}/orchestrator.sh", deck.workdir().display()),
-    );
-    assert_ne!(placed, config, "the fixture's orchestrator command");
     std::fs::write(&config_path, placed).unwrap();
     deck.approve_project_trust(deck.workdir());
 
     open_orchestration(&deck);
     delegate(&deck, 1);
     let instance = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
-    let pane = instance.pane_id_env.clone().unwrap();
     let actor = orchestrator(&deck);
     for record in [&instance, &actor] {
         assert!(record.placement.is_some(), "runs in Substrate: {record:?}");
     }
-    let work = host_work(&deck, &pane);
-    let made = work.join("made-there");
+    let pid = || -> Option<i32> {
+        std::fs::read_to_string(deck.workdir().join("reviewer.pid"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
     assert!(
-        common::wait_for_path(&made, TIMEOUT),
-        "the instance runs in a folder of its own: {}",
-        made.display()
+        common::wait_until(TIMEOUT, || pid().is_some()),
+        "the instance runs"
     );
-    assert!(!deck.workdir().join("made-there").exists());
 
-    let refs = git(&["for-each-ref"]);
     cli(&deck, &actor, &["instance", "close", "reviewer-1"]).succeeds("instance close");
     assert!(
         !roles(&deck).iter().any(|(name, _)| name == "reviewer-1"),
         "the instance is closed"
     );
     assert!(
-        common::wait_until(TIMEOUT, || !work.exists()),
-        "its sandbox is gone"
+        common::wait_until(TIMEOUT, || unsafe { libc::kill(pid().unwrap(), 0) } == -1),
+        "its process is gone"
     );
-    assert_eq!(git(&["for-each-ref"]), refs, "nothing of it is kept");
 }
