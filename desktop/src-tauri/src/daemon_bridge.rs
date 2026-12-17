@@ -6010,6 +6010,7 @@ mod tests {
     /// card list is named by; after the restart the incarnation stays and the
     /// process is the successor's. A machine deck's connection names its
     /// process once, as the incarnation, with no `process` key.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_cluster_decks_connection_names_the_process_beside_the_decks_ids() {
         use crate::restart_binding_tests::RestartingDeck;
