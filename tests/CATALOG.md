@@ -22071,7 +22071,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/002 — A team on KinD exchanges mail, and a worker retains its actor and Substrate badge after clear.
 - **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
 - **Agent:** shell stand-ins, an orchestrator and a worker, each in an actor.
-- **Asserts:** each role's own card and focused pane say Substrate, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal, including a fetch after substantial terminal history. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the actor.
+- **Asserts:** each role's own card and focused pane say Substrate, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal, including a fetch after substantial terminal history. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the worker's actor. Fixture teardown closes the remaining orchestrator and deletes its actor too.
 - **Does not assert:** real-agent execution or credentials in the cluster.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
