@@ -142,8 +142,10 @@ pub struct HostOptions {
     /// The deck binary the agent's hooks run (`DOT_AGENT_DECK_EXE`).
     pub exe: PathBuf,
     /// Exit (ending the agent's process group) once the process that
-    /// started the host is gone: the e2e direct provisioner's host, a child
-    /// of the daemon, never outlives it.
+    /// started the host is gone and no daemon has been attached for
+    /// [`ORPHAN_GRACE`]: the e2e direct provisioner's host, a child of the
+    /// daemon, outlives a daemon another one replaces, as an actor does
+    /// (PRD #2662 M9a), and not one nobody replaces.
     pub exit_with_parent: bool,
     /// A file whose text ends in the [`crate::agent_link::claim_commitment`]
     /// of the session key the provisioning daemon attaches with: for an
@@ -329,6 +331,15 @@ impl Host {
         // Past its `ATTACH`: no longer one of the connections the admission
         // bound counts.
         drop(pre_auth);
+        // PRD #2662 M9a: a new daemon process adopts this host. The commands
+        // the one before it was serving end here, unanswered, and their
+        // frames go: nobody is left to answer them, and the new daemon must
+        // not run them again.
+        if attach.adopt {
+            let closed = self.conns.close_all();
+            let dropped = self.link.drop_conn_frames();
+            tracing::info!(closed, dropped, "agent host: a new daemon process adopts this host");
+        }
         // A valid attach replaces the live connection: how a half-open one
         // is recovered. The displaced connection leaves `current` alone, so
         // this one clears it however it ends, its `HELLO` failing included.
@@ -358,6 +369,7 @@ impl Host {
             out_head,
             out_tail,
             in_applied: self.link.applied(),
+            input: Some(self.link.input_counts()),
         };
         if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
             return;
@@ -786,9 +798,14 @@ async fn flush_mail(host: Arc<Host>) {
     }
 }
 
+/// How long a host whose parent is gone waits, detached, for a daemon to
+/// adopt it ([`HostOptions::exit_with_parent`]).
+pub const ORPHAN_GRACE: Duration = Duration::from_secs(60);
+
 /// End the agent's process group and exit on `SIGTERM`, `SIGINT`, or — with
-/// `with_parent` — once the host's parent is gone. Its agent runs in a
-/// session of its own, so it would otherwise outlive the host.
+/// `with_parent` — once the host's parent is gone and no daemon has been
+/// attached for [`ORPHAN_GRACE`]. Its agent runs in a session of its own, so
+/// it would otherwise outlive the host.
 async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
     use tokio::signal::unix::{SignalKind, signal};
     let (Ok(mut term), Ok(mut int)) = (
@@ -801,10 +818,16 @@ async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
     // SAFETY: `getppid(2)` has no preconditions.
     let parent = unsafe { libc::getppid() };
     let orphaned = async {
+        let mut detached_since: Option<tokio::time::Instant> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             // SAFETY: as above.
-            if with_parent && unsafe { libc::getppid() } != parent {
+            if !with_parent || unsafe { libc::getppid() } == parent || host.attached() {
+                detached_since = None;
+                continue;
+            }
+            let since = *detached_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() >= ORPHAN_GRACE {
                 return;
             }
         }
@@ -812,7 +835,7 @@ async fn exit_on_terminate(host: Arc<Host>, with_parent: bool) {
     tokio::select! {
         _ = term.recv() => tracing::info!("agent host: SIGTERM"),
         _ = int.recv() => tracing::info!("agent host: SIGINT"),
-        () = orphaned => tracing::info!("agent host: its parent is gone"),
+        () = orphaned => tracing::info!("agent host: its parent is gone, and no daemon adopted it"),
     }
     host.agent.kill_all();
     std::process::exit(0);
@@ -1066,6 +1089,7 @@ mod tests {
 
     fn attach(key: &str, link: u32) -> Attach {
         Attach {
+            adopt: false,
             link,
             daemon_version: "t".into(),
             session_key: key.into(),

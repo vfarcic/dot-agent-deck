@@ -432,6 +432,21 @@ pub struct Hello {
     /// The newest daemon→host `seq` the host applied: the daemon replays
     /// from the one after it.
     pub in_applied: u64,
+    /// PRD #2662 M9a: the host's counts of the daemons' keystrokes, since it
+    /// started: what a new daemon process adopting it continues from. Absent
+    /// from a host older than adoption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<HostInput>,
+}
+
+/// PRD #2662 M9a: keystroke bytes the host admitted, the ones it is done
+/// with (written to the agent's terminal, or discarded with a generation),
+/// and how many of those it discarded, each since the host started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInput {
+    pub admitted: u64,
+    pub done: u64,
+    pub discarded: u64,
 }
 
 /// The daemon's greeting.
@@ -445,6 +460,12 @@ pub struct Attach {
     /// The newest host→daemon `seq` the daemon applied: the host replays
     /// from the one after it.
     pub out_acked: u64,
+    /// PRD #2662 M9a: this is a new daemon process adopting the host after
+    /// the one that started it went: the host ends the command connections
+    /// the old one served and drops their frames, since nobody is left to
+    /// answer them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopt: bool,
 }
 
 /// What generation of the agent to start, and how.
@@ -956,12 +977,18 @@ mod tests {
                 out_head: 5,
                 out_tail: 9,
                 in_applied: 4,
+                input: Some(HostInput {
+                    admitted: 10,
+                    done: 8,
+                    discarded: 1,
+                }),
             }),
             Frame::Attach(Attach {
                 link: 1,
                 daemon_version: "1.2.3".into(),
                 session_key: "ab".repeat(32),
                 out_acked: 7,
+                adopt: true,
             }),
             Frame::Seq(
                 1,

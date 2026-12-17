@@ -3748,6 +3748,22 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         }
                     };
+                // PRD #2662 M9a: a cluster deck's saved agents, checked before
+                // anything is written to its state directory: a format from a
+                // newer build, or a map that cannot be read, stops it here.
+                let cluster_state = if deck_kind.is_cluster() {
+                    match dot_agent_deck::substrate::cluster_state::ClusterState::open(
+                        &dot_agent_deck::config::state_dir(),
+                    ) {
+                        Ok(state) => Some(state),
+                        Err(why) => {
+                            eprintln!("Daemon error: {why}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    None
+                };
                 // PRD #170 M1.2: capture the login-shell PATH and apply it to
                 // the daemon's OWN environment HERE — in the synchronous `main`
                 // dispatch, BEFORE `run_daemon_serve_cli` builds its tokio
@@ -3827,7 +3843,7 @@ fn main() -> ExitCode {
                     elapsed_ms = pre_bind_started.elapsed().as_millis() as u64,
                     "daemon serve: pre-bind work done, starting the server"
                 );
-                run_daemon_serve_cli(hook_binaries, deck_kind)
+                run_daemon_serve_cli(hook_binaries, deck_kind, cluster_state)
             }
             DaemonCmd::Hello => run_daemon_hello_cli(),
             DaemonCmd::Stop { force } => run_daemon_stop_cli(force),
@@ -6116,6 +6132,7 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
 async fn run_daemon_serve_cli(
     hook_binaries: dot_agent_deck::hook_binary::HookBinaryState,
     deck_kind: dot_agent_deck::substrate::cluster_deck::DeckKind,
+    cluster_state: Option<std::sync::Arc<dot_agent_deck::substrate::cluster_state::ClusterState>>,
 ) -> ExitCode {
     // NOTE: logging is initialized by the `DaemonCmd::Serve` dispatch arm in
     // `main`, before the login-shell PATH capture and before this runtime is
@@ -6183,6 +6200,7 @@ async fn run_daemon_serve_cli(
     let refresh_state = state.clone();
     let daemon = Daemon::with_attach(state, attach_path.clone())
         .with_deck_kind(deck_kind)
+        .with_cluster_state(cluster_state)
         .with_restart_control(restart_control.clone());
     // Issue #1637: re-read the agents' hook configs periodically, so a notice
     // about an older copy the hooks are still set up to call stays, and one

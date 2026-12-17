@@ -561,6 +561,18 @@ impl Daemon {
 
     /// PRD #2662: the daemon of a deck of this kind. Called before anything
     /// holds the registry, which this replaces.
+    /// PRD #2662 M9a: a cluster deck's actor map, whose agents this daemon
+    /// adopts before it serves clients. After [`Self::with_deck_kind`].
+    pub fn with_cluster_state(
+        self,
+        state: Option<Arc<crate::substrate::cluster_state::ClusterState>>,
+    ) -> Self {
+        if let Some(state) = state {
+            self.pty_registry.set_cluster_state(state);
+        }
+        self
+    }
+
     pub fn with_deck_kind(mut self, kind: crate::substrate::cluster_deck::DeckKind) -> Self {
         self.pty_registry = Arc::new(AgentPtyRegistry::for_deck(kind));
         self

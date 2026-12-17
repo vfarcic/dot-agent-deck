@@ -22474,6 +22474,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** bytes physically held before being written to the PTY, or low-level connection-frame replay suppression.
 - **Platform coverage:** Linux.
 
+##### substrate/restart/006 — The actor map is read back as it was written, owner-only.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** entries saved, updated and forgotten by one process are read back as written by the next; the map's mode leaves group and others nothing; the format file holds this build's number.
+- **Does not assert:** that a daemon writes the map at the right moments of a start (`substrate/restart/003` covers that end to end).
+- **Platform coverage:** every platform the unit tier runs on; the mode check is Unix only.
+
+##### substrate/restart/007 — A newer format or a cut actor map is refused before anything is written.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a format number above this build's, as a JSON object or a bare number, is refused with the upgrade instruction, and a cut map with a reason naming the actor map; no lock file is made in either case.
+- **Does not assert:** the daemon's exit on either (`substrate/restart/001` and `/002`).
+- **Platform coverage:** every platform the unit tier runs on.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

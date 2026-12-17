@@ -85,6 +85,7 @@ async fn attach(
             daemon_version: "test".into(),
             session_key: key.into(),
             out_acked,
+            adopt: false,
         }),
     )
     .await

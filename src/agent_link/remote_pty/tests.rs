@@ -1566,6 +1566,7 @@ fn serve_incompatible_host() -> (
                         out_head: 0,
                         out_tail: 0,
                         in_applied: 0,
+                        input: None,
                     });
                     if session::send(&mut ws, &hello).await.is_err() {
                         return;
@@ -1758,7 +1759,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
     };
 
     let _first = session
-        .start_generation(identity_spec(1, "p-10", "agent-1", "token-1"), None)
+        .start_generation(identity_spec(1, "p-10", "agent-1", "token-1"), None, true)
         .expect("generation 1 starts");
     assert_eq!(
         bound_to(hook(Some(1))),
@@ -1767,7 +1768,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
     );
     // Generation 2 starts before generation 1's exit arrives.
     let _second = session
-        .start_generation(identity_spec(2, "p-10", "agent-2", "token-2"), None)
+        .start_generation(identity_spec(2, "p-10", "agent-2", "token-2"), None, true)
         .expect("generation 2 starts");
     assert_eq!(
         bound_to(hook(Some(1))),
@@ -1883,7 +1884,7 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         .unwrap();
     let _entered = runtime.enter();
     let _first = session
-        .start_generation(identity_spec(1, "p-11", "agent-1", "token-1"), None)
+        .start_generation(identity_spec(1, "p-11", "agent-1", "token-1"), None, true)
         .expect("generation 1 starts");
     session.core.open_conn(1, ConnKind::Attach, 1);
     assert_eq!(
@@ -1899,7 +1900,7 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
 
     // Generation 2 starts; generation 1's exit has not arrived.
     let _second = session
-        .start_generation(identity_spec(2, "p-11", "agent-2", "token-2"), None)
+        .start_generation(identity_spec(2, "p-11", "agent-2", "token-2"), None, true)
         .expect("generation 2 starts");
     session.core.open_conn(2, ConnKind::Attach, 1);
     assert!(
@@ -3055,7 +3056,7 @@ fn a_mailbox_adopted_as_the_link_comes_up_is_told_it_is_up() {
         *racer.lock().unwrap() = Some(thread);
     }));
     let _first = session
-        .start_generation(identity_spec(1, "p-r83", "agent-r83", "token-r83"), None)
+        .start_generation(identity_spec(1, "p-r83", "agent-r83", "token-r83"), None, true)
         .expect("generation 1 starts");
     raced
         .lock()
@@ -3607,7 +3608,7 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
     )
     .expect("the session opens");
     let mut spec = identity_spec(1, "pane", "agent", "token");
-    let _plain = session.start_generation(spec.clone(), None).unwrap();
+    let _plain = session.start_generation(spec.clone(), None, true).unwrap();
     assert!(!session.core.checking_out());
     spec.generation = 2;
     spec.checkout = Some(crate::agent_link::frame::Checkout {
@@ -3616,7 +3617,7 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
         branch: None,
         subdir: None,
     });
-    let _checkout = session.start_generation(spec, None).unwrap();
+    let _checkout = session.start_generation(spec, None, true).unwrap();
     assert!(session.core.checking_out());
     assert!(!session.core.link_quiet());
     session

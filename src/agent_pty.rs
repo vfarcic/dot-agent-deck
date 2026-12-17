@@ -9975,6 +9975,9 @@ pub struct AgentPtyRegistry {
     deck_network: crate::substrate::deck_network::DeckNetwork,
     /// PRD #2662: where this deck is installed, and so where its agents run.
     deck_kind: crate::substrate::cluster_deck::DeckKind,
+    /// PRD #2662 M9a: a cluster deck's actor map, once its daemon opened it
+    /// ([`crate::substrate::cluster_state`]).
+    cluster_state: Mutex<Option<Arc<crate::substrate::cluster_state::ClusterState>>>,
     /// PRD #1790 stage 3: the panes a restore is waiting on, each with the
     /// first attested session its agent reported: `(agent id, session)`.
     /// Keyed by the pane id the restore mints before it spawns, so a hook
@@ -12827,6 +12830,7 @@ impl AgentPtyRegistry {
             respawn_written: Mutex::new(None),
             #[cfg(all(test, unix))]
             next_launch: Mutex::new(None),
+            cluster_state: Mutex::new(None),
             #[cfg(test)]
             respawn_settle: Mutex::new(None),
             #[cfg(test)]
@@ -16605,6 +16609,17 @@ impl AgentPtyRegistry {
     /// PRD #2662: where this deck is installed. Fixed when its daemon started.
     pub fn deck_kind(&self) -> &crate::substrate::cluster_deck::DeckKind {
         &self.deck_kind
+    }
+
+    /// PRD #2662 M9a: keep this cluster deck's agents in `state`, and adopt
+    /// the ones it holds ([`Self::adopt_saved_agents`]).
+    pub fn set_cluster_state(&self, state: Arc<crate::substrate::cluster_state::ClusterState>) {
+        *self.cluster_state.lock().unwrap() = Some(state);
+    }
+
+    /// PRD #2662 M9a: the actor map, on a cluster deck whose daemon opened it.
+    pub fn cluster_state(&self) -> Option<Arc<crate::substrate::cluster_state::ClusterState>> {
+        self.cluster_state.lock().unwrap().clone()
     }
 
     /// TEST: the next fresh spawn runs its agent on `launch`'s host.
