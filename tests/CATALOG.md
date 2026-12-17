@@ -22523,6 +22523,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a client keeping a pane across a restart (`substrate/restart/003` reattaches to the same pane).
 - **Platform coverage:** every platform the unit tier runs on.
 
+##### substrate/restart/013 — A client finds the same agents under the same ids after a restart.
+- **Layer:** L2 e2e, headless daemon (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** `cat` on a direct agent host (`DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT`).
+- **Asserts:** after the test's daemon is replaced with `SIGTERM`, `Hello` names the same process the agent ids belong to, the agent is listed under its id, and the next agent gets another id.
+- **Does not assert:** a client's rendering across the restart; the TUI and the desktop app keep the panes of a process they reconnect to (their own tests of a reconnect to the same process).
+- **Platform coverage:** Linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
