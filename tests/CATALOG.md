@@ -22727,6 +22727,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** how each client shows the answer, which is the allow's error path both already show.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/restart/037 — A close the deck cannot record is refused, and the agent kept.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), with the direct provisioner standing in for the cluster.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** with the deck's state directory read-only, a TUI close of the agent shows that it was not closed because the deck could not record that it is closing; the agent stays listed and its saved entry is not marked closing. With the directory writable again, a second close removes it.
+- **Does not assert:** the desktop's display of the refusal (the daemon's sentence, which the desktop shows as a failed stop), or a state volume that fails in another way than refusing writes.
+- **Platform coverage:** Linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

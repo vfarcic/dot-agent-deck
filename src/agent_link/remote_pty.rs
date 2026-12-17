@@ -291,6 +291,8 @@ pub struct RemoteLaunch {
     /// for good before its first attach ([`LinkState::StartFailed`]). Kept
     /// here, past the session, so an ended pane still says it.
     start_failure: StartFailure,
+    /// PRD #2662 M9a: asked before the agent is closed ([`Self::may_close`]).
+    close_gate: Mutex<Option<CloseGate>>,
 }
 
 /// PRD #2662 M9a: where a session records why its agent never started
@@ -394,6 +396,7 @@ impl RemoteLaunch {
             unconfirmed: Vec::new(),
             unconfirmed_told: Mutex::default(),
             start_failure: StartFailure::default(),
+            close_gate: Mutex::new(None),
         }
     }
 
@@ -491,6 +494,22 @@ impl RemoteLaunch {
                 then(&done);
                 done
             }));
+        }
+    }
+
+    /// PRD #2662 M9a: ask `gate` before the agent is closed, and refuse the
+    /// close with its reason when it says no ([`Self::may_close`]).
+    pub fn gate_close(&self, gate: CloseGate) {
+        *self.close_gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    }
+
+    /// PRD #2662 M9a: whether the agent may be closed now: `Err` says why
+    /// not, and the close is then refused with the agent left as it was.
+    /// `Ok` for a launch with no gate.
+    pub fn may_close(&self) -> Result<(), String> {
+        match &*self.close_gate.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(gate) => gate(),
+            None => Ok(()),
         }
     }
 
@@ -1213,6 +1232,10 @@ pub type Cleanup = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 /// PRD #2662 M9a: told after a [`Cleanup`] whether it ended the host.
 pub type AfterCleanup = Box<dyn FnOnce(&Result<(), String>) + Send>;
+
+/// PRD #2662 M9a: asked before an agent is closed ([`RemoteLaunch::gate_close`]);
+/// `Err` says why it may not be.
+pub type CloseGate = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// PRD #2662 M9a: why a host running another generation of the agent than
 /// the deck saved is not adopted.

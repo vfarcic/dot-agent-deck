@@ -915,6 +915,11 @@ pub enum AgentPtyError {
     /// path as given.
     #[error("working directory {0:?} is being removed")]
     DirBeingRemoved(String),
+    /// PRD #2662 M9a: the agent may not be closed now, and was left as it
+    /// was ([`crate::agent_link::remote_pty::RemoteLaunch::may_close`]). The
+    /// payload is the sentence a person reads.
+    #[error("{0}")]
+    CloseRefused(String),
 }
 
 /// Issue #1602: how a running pane was configured to start, as
@@ -2329,8 +2334,11 @@ fn keep_in_map(
 }
 
 /// PRD #2662 M9a: how the actor map follows the end of `launch`'s agent of
-/// `key`: marked closing before its host is ended (re-audit of M9a part 2,
-/// R2), then forgotten, or kept with why its actor could not be deleted.
+/// `key`: marked closing before the agent is closed (re-audit of M9a part 2,
+/// R2), its close refused when that mark cannot be written, then forgotten,
+/// or kept with why its actor could not be deleted. A session that ends some
+/// other way is marked before its host is ended too, and a mark that cannot be
+/// written there is logged.
 #[cfg(unix)]
 fn settle_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
@@ -2340,9 +2348,19 @@ fn settle_in_map(
     let ended = Arc::clone(state);
     let ended_key = key.to_string();
     launch.then_after_cleanup(Box::new(move |done| ended.ended(&ended_key, done)));
+    let gate = Arc::clone(state);
+    let gate_key = key.to_string();
+    launch.gate_close(Box::new(move || {
+        gate.closing(&gate_key)
+            .map_err(|e| crate::substrate::cluster_state::close_not_recorded(&e))
+    }));
     let closing = Arc::clone(state);
     let closing_key = key.to_string();
-    launch.before_cleanup(Box::new(move || closing.closing(&closing_key)));
+    launch.before_cleanup(Box::new(move || {
+        if let Err(e) = closing.closing(&closing_key) {
+            tracing::warn!(error = %e, "cluster state: the actor map could not mark the agent closing before its host is ended");
+        }
+    }));
 }
 
 /// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
@@ -19253,6 +19271,22 @@ impl AgentPtyRegistry {
         }
         if let Some(result) = self.close_unconfirmed_agent(id) {
             return result;
+        }
+        // PRD #2662 M9a: an agent in Substrate is recorded as closing before
+        // anything of it is ended; when that cannot be recorded, it is not
+        // closed, and stays as it was for a later close to try again.
+        #[cfg(unix)]
+        {
+            let launch = self
+                .inner
+                .lock()
+                .agents
+                .get(id)
+                .and_then(|agent| agent.placement.clone())
+                .and_then(|placement| placement.remote_launch());
+            if let Some(launch) = launch {
+                launch.may_close().map_err(AgentPtyError::CloseRefused)?;
+            }
         }
         let mut closed_pane = None;
         let mut agent = {

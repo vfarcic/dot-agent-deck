@@ -401,6 +401,15 @@ pub struct ClusterState {
     _lock: std::fs::File,
 }
 
+/// PRD #2662 M9a: what a person is told when a close is refused because the
+/// actor map could not record that the agent is closing
+/// ([`ClusterState::closing`]).
+pub fn close_not_recorded(error: &std::io::Error) -> String {
+    format!(
+        "The agent was not closed: the deck could not record that it is closing ({error}). It is kept as it was; close it again to retry."
+    )
+}
+
 impl ClusterState {
     /// Check the state in `dir` ([`check`]), take its lock, write the format
     /// number when there is none yet, and read the map. A deck with no
@@ -556,25 +565,29 @@ impl ClusterState {
         written
     }
 
-    /// The session of `session_key`'s agent ended, and its host is about to
-    /// be ended (re-audit of M9a part 2, R2): mark it
-    /// [`SavedAgent::closing`] first, so a later daemon start deletes it
-    /// rather than adopting it even when what [`Self::ended`] writes is lost.
-    /// A write that fails keeps the mark in memory, for the next write of
-    /// the map to carry.
-    pub fn closing(&self, session_key: &str) {
+    /// `session_key`'s agent is about to be closed and its host ended
+    /// (re-audit of M9a part 2, R2): mark it [`SavedAgent::closing`] first,
+    /// so a later daemon start deletes it rather than adopting it even when
+    /// what [`Self::ended`] writes is lost. A write that fails leaves the
+    /// agent as it was, unmarked, and says why: the close is then refused
+    /// (the orchestrator's 2026-12-17 decision), and a later one tries again.
+    /// `Ok` for an agent the map does not hold, or already marked.
+    pub fn closing(&self, session_key: &str) -> std::io::Result<()> {
         let mut agents = self.lock_agents();
         let Some(agent) = agents.get_mut(session_key) else {
-            return;
+            return Ok(());
         };
+        if !agent.closing {
+            agent.closing = true;
+            if let Err(e) = self.write(&agents) {
+                if let Some(agent) = agents.get_mut(session_key) {
+                    agent.closing = false;
+                }
+                return Err(e);
+            }
+        }
         self.lock_deleting().insert(session_key.to_string());
-        if agent.closing {
-            return;
-        }
-        agent.closing = true;
-        if let Err(e) = self.write(&agents) {
-            tracing::warn!(error = %e, "cluster state: the actor map could not be written; the agent being closed is marked in memory only");
-        }
+        Ok(())
     }
 
     /// The session of `session_key`'s agent ended and `done` says whether
@@ -1010,7 +1023,7 @@ mod tests {
         running.started = true;
         state.save(running.clone()).unwrap();
 
-        state.closing(&running.session_key);
+        state.closing(&running.session_key).unwrap();
         assert!(
             state.not_deleted().is_empty(),
             "not a problem while it is being deleted"

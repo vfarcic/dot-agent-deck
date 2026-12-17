@@ -488,3 +488,57 @@ fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
     deck.send_keys(b"\x1b[B\r");
     deck.wait_for_string("No active agents");
 }
+
+/// Puts the deck's state directory back to writable when the test ends,
+/// passed or not, so the fixture's teardown can remove it.
+struct Writable(std::path::PathBuf);
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, then make the deck's state directory read-only and close the agent. The deck cannot record that the agent is closing, so the close is refused: the TUI says the agent was not closed and why, the agent is still listed and its saved entry is not marked closing. Once the directory is writable again, closing it again removes it.
+#[spec("substrate/restart/037")]
+#[test]
+fn restart_037_a_close_the_deck_cannot_record_is_refused_and_the_agent_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = common::harness_tempdir().unwrap();
+    let state_dir = state.path().join("state");
+    std::fs::create_dir(&state_dir).unwrap();
+    let (_fixture, deck) = tui_with_agent(
+        &[("DOT_AGENT_DECK_STATE_DIR", state_dir.to_str().unwrap())],
+        AGENT,
+    );
+    deck.wait_for_string("ADOPTION-READY");
+    let socket = deck.attach_socket_path();
+    let agents = listed(socket);
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    let saved = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(state_dir.join("actor-map.json")).unwrap()).unwrap()
+    };
+    assert_eq!(saved()["agents"].as_array().unwrap().len(), 1);
+
+    let writable = Writable(state_dir.clone());
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("The agent was not closed: the deck could not record");
+    assert_eq!(listed(socket), agents, "the agent is kept");
+    drop(writable);
+    let entry = &saved()["agents"][0];
+    assert!(
+        !entry["closing"].as_bool().unwrap_or(false),
+        "a refused close leaves the agent unmarked: {entry}"
+    );
+
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+    assert!(listed(socket).is_empty());
+}

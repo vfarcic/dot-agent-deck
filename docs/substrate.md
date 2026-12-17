@@ -128,6 +128,8 @@ Restarting or upgrading the deck does not delete them: the agents keep running (
 
 The deletion can fail, for example while the cluster cannot be reached. The deck then lists it as a problem in its Substrate settings, naming the agent, its sandbox and the cluster's reason: on a `Problem:` line in the desktop app (**Settings**, **Substrate**) and in the TUI's **Substrate connection** form, and on a `problem:` line of `dot-agent-deck substrate show`. The deck tries again each time it starts, and the line goes once the sandbox is deleted. If a sandbox must be gone now, [check for it with `kubectl`](#sleeping-agents).
 
+A close can also be refused before anything is deleted: when the deck cannot save, in its own state, that the agent is closing, for example because that storage is full or read-only. Either client then says `The agent was not closed: the deck could not record that it is closing`, with the reason, and the agent keeps running as it was. Fix what the reason names and close it again.
+
 ## What an agent's badge says
 
 The agent's card, its row in the desktop app's Table view and its pane carry a badge that says where it runs, in both clients.
@@ -176,7 +178,7 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
-- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Keep the agent's work](#keep-the-agents-work)). The deck does not tell you when the cluster refused the deletion or could not be reached, and the sandbox then stays.
+- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Keep the agent's work](#keep-the-agents-work)). When the cluster refuses the deletion or cannot be reached, the sandbox stays and the deck lists it as a problem in its Substrate settings ([Keep the agent's work](#keep-the-agents-work)).
 - Stopping, restarting or upgrading the deck's daemon, even killing it, leaves its Substrate agents running in their sandboxes, and the deck takes them back when it starts again ([When the deck restarts](#when-the-deck-restarts)). While the deck is stopped they keep running, and the ones that are awake keep their CPU and memory: close the agents you no longer need before you stop the deck for good.
 
 To find sandboxes that stayed, list them with `kubectl ate get actors -a <atespace>`, and delete one with `kubectl ate delete actor <name> -a <atespace>`.
