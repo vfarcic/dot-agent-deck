@@ -344,7 +344,11 @@ impl Host {
         if attach.adopt {
             let closed = self.conns.close_all();
             let dropped = self.link.drop_conn_frames();
-            tracing::info!(closed, dropped, "agent host: a new daemon process adopts this host");
+            tracing::info!(
+                closed,
+                dropped,
+                "agent host: a new daemon process adopts this host"
+            );
         }
         // A valid attach replaces the live connection: how a half-open one
         // is recovered. The displaced connection leaves `current` alone, so

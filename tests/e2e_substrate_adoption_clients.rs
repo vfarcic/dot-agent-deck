@@ -53,7 +53,10 @@ fn restart_013_a_client_finds_the_same_agents_under_the_same_ids_after_a_restart
         before,
         "the agent ids still belong to the process a client knew"
     );
-    assert!(listed(&deck.socket).contains(&id), "the agent is listed under its id");
+    assert!(
+        listed(&deck.socket).contains(&id),
+        "the agent is listed under its id"
+    );
     let next = started(&deck.socket, "pi", "next-agent", URL);
     assert_ne!(next, id, "an id an earlier process gave is not given again");
     let listed = listed(&deck.socket);

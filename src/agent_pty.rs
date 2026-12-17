@@ -16882,10 +16882,7 @@ impl AgentPtyRegistry {
         self.spawn_agent_tracking_fork(
             opts,
             None,
-            Admission::Adopt {
-                saved,
-                host: &host,
-            },
+            Admission::Adopt { saved, host: &host },
             &std::cell::Cell::new(false),
         )
         .map_err(|e| e.to_string())

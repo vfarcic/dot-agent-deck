@@ -587,8 +587,10 @@ mod tests {
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_a_host_network_allow_reaches_needs_no_git_hosts() {
-        let mut settings = SubstrateSettings::default();
-        settings.git_hosts = Some("github.com".into());
+        let mut settings = SubstrateSettings {
+            git_hosts: Some("github.com".into()),
+            ..SubstrateSettings::default()
+        };
         settings.network.allow = Some("git.example.com".into());
         let allow = crate::substrate::egress::allow_list(crate::substrate::egress::Inputs {
             settings: &settings,

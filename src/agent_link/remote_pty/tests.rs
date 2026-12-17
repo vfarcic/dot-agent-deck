@@ -3056,7 +3056,11 @@ fn a_mailbox_adopted_as_the_link_comes_up_is_told_it_is_up() {
         *racer.lock().unwrap() = Some(thread);
     }));
     let _first = session
-        .start_generation(identity_spec(1, "p-r83", "agent-r83", "token-r83"), None, true)
+        .start_generation(
+            identity_spec(1, "p-r83", "agent-r83", "token-r83"),
+            None,
+            true,
+        )
         .expect("generation 1 starts");
     raced
         .lock()
@@ -3712,9 +3716,18 @@ fn restart_011_a_daemon_killed_while_substrate_makes_the_actor_leaves_no_stray_a
     // The next daemon process, on what the killed one left.
     let next = ClusterState::open(&killed).unwrap();
     let saved = next.agents();
-    assert_eq!(saved.len(), 1, "the start was written before Substrate was asked");
+    assert_eq!(
+        saved.len(),
+        1,
+        "the start was written before Substrate was asked"
+    );
     assert!(!saved[0].started);
-    assert_eq!(saved[0].host, SavedHost::Actor { name: actor.clone() });
+    assert_eq!(
+        saved[0].host,
+        SavedHost::Actor {
+            name: actor.clone()
+        }
+    );
     let mut removed = Vec::new();
     let mut adopted = 0;
     crate::agent_pty::adopt_or_remove(

@@ -56,7 +56,11 @@ pub enum SavedHost {
     /// In an `e2e` build: a direct agent host on this machine
     /// ([`crate::agent_link::direct`]), by its directory, the address it
     /// listens on and its process.
-    Direct { dir: PathBuf, addr: String, pid: u32 },
+    Direct {
+        dir: PathBuf,
+        addr: String,
+        pid: u32,
+    },
 }
 
 /// One agent of the deck, as the actor map keeps it, by its session key: a
@@ -212,7 +216,9 @@ impl ClusterState {
         if !dir.join(FORMAT_FILE).exists() {
             write_owner_only(
                 &dir.join(FORMAT_FILE),
-                serde_json::json!({ "format": FORMAT }).to_string().as_bytes(),
+                serde_json::json!({ "format": FORMAT })
+                    .to_string()
+                    .as_bytes(),
             )
             .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
         }
@@ -481,7 +487,11 @@ mod tests {
         drop(first);
 
         let next = ClusterState::open_as(dir.path(), || Ok("next-process".into())).unwrap();
-        assert_eq!(next.agent_ids(), "first-process", "the first process's id is kept");
+        assert_eq!(
+            next.agent_ids(),
+            "first-process",
+            "the first process's id is kept"
+        );
         assert_eq!(next.next_agent_id(), 4);
         let registry = crate::agent_pty::AgentPtyRegistry::new();
         registry.set_cluster_state(Arc::clone(&next));

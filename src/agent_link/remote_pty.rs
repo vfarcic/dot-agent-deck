@@ -269,7 +269,7 @@ pub struct RemoteLaunch {
     checkout: Option<super::frame::Checkout>,
     /// PRD #2662 M9a: told the host's boot id at the session's first attach
     /// ([`Self::on_first_attach`]).
-    on_attached: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
+    on_attached: Mutex<Option<OnAttached>>,
     /// PRD #2662 M9a: where the host is, as the deck's actor map keeps it
     /// ([`Self::with_saved_host`]).
     saved_host: Option<crate::substrate::cluster_state::SavedHost>,
@@ -374,7 +374,7 @@ impl RemoteLaunch {
 
     /// PRD #2662 M9a: tell `told` the host's boot id when the session
     /// [`Self::start`] opens first attaches to it. Set before the start.
-    pub fn on_first_attach(&self, told: Box<dyn FnOnce(&str) + Send>) {
+    pub fn on_first_attach(&self, told: OnAttached) {
         *self.on_attached.lock().unwrap_or_else(|e| e.into_inner()) = Some(told);
     }
 
@@ -1047,8 +1047,11 @@ struct Core {
     leaving: AtomicBool,
     /// PRD #2662 M9a: told the host's boot id at the first attach, so the
     /// deck's actor map records the agent as started.
-    on_attached: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
+    on_attached: Mutex<Option<OnAttached>>,
 }
+
+/// PRD #2662 M9a: told the host's boot id at a session's first attach.
+type OnAttached = Box<dyn FnOnce(&str) + Send>;
 
 /// PRD #2662 M9a: what a session opened to adopt a running host, or to tell
 /// the deck its first attach, starts with ([`LinkSession::open_with`]).
@@ -1056,7 +1059,7 @@ struct Core {
 struct OpenExtras {
     /// The host's boot id, as the daemon that started it read it.
     adopt_boot_id: Option<String>,
-    on_attached: Option<Box<dyn FnOnce(&str) + Send>>,
+    on_attached: Option<OnAttached>,
 }
 
 /// PRD #2662 M9a: what the pane shows once a new daemon process adopted its

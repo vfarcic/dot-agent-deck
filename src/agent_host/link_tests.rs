@@ -1210,7 +1210,12 @@ async fn restart_008_a_command_the_old_daemon_ran_is_not_run_again_and_its_calle
     let mut read = Vec::new();
     // Until the agent is ready.
     loop {
-        read.extend(read_raw_until(&mut old, |f| matches!(f, Frame::Seq(_, Sequenced::Out { .. }))).await);
+        read.extend(
+            read_raw_until(&mut old, |f| {
+                matches!(f, Frame::Seq(_, Sequenced::Out { .. }))
+            })
+            .await,
+        );
         if output_of(&read).contains("ready") {
             break;
         }
@@ -1279,7 +1284,10 @@ async fn restart_008_a_command_the_old_daemon_ran_is_not_run_again_and_its_calle
             _ => {}
         }
     }
-    assert_eq!(effects, 1, "the command took effect once, by the old daemon");
+    assert_eq!(
+        effects, 1,
+        "the command took effect once, by the old daemon"
+    );
     pump.abort();
 }
 
@@ -1298,7 +1306,12 @@ async fn restart_009_keystrokes_held_before_the_terminal_arrive_once_after_adopt
     .unwrap();
     let mut read = Vec::new();
     while !output_of(&read).contains("ready") {
-        read.extend(read_raw_until(&mut old, |f| matches!(f, Frame::Seq(_, Sequenced::Out { .. }))).await);
+        read.extend(
+            read_raw_until(&mut old, |f| {
+                matches!(f, Frame::Seq(_, Sequenced::Out { .. }))
+            })
+            .await,
+        );
     }
     let hold = served.state.join(super::E2E_HOLD_INPUT_WRITE_FILE);
     std::fs::write(&hold, "hold").unwrap();
@@ -1362,7 +1375,12 @@ async fn restart_010_status_reported_while_the_deck_was_down_reaches_the_next_da
         .unwrap();
     let mut read = Vec::new();
     while !output_of(&read).contains("ready") {
-        read.extend(read_raw_until(&mut old, |f| matches!(f, Frame::Seq(_, Sequenced::Out { .. }))).await);
+        read.extend(
+            read_raw_until(&mut old, |f| {
+                matches!(f, Frame::Seq(_, Sequenced::Out { .. }))
+            })
+            .await,
+        );
     }
     drop(old);
     // Until the host has seen the daemon go.
@@ -1392,7 +1410,10 @@ async fn restart_010_status_reported_while_the_deck_was_down_reaches_the_next_da
             .filter(|b| b.contains("status-"))
             .collect()
     };
-    output_until(&mut rx, &mut seen, &mut events, |_, e| reports(e).len() >= 3).await;
+    output_until(&mut rx, &mut seen, &mut events, |_, e| {
+        reports(e).len() >= 3
+    })
+    .await;
     let reports = reports(&events);
     for (n, report) in reports.iter().enumerate() {
         assert!(report.contains(&format!("status-{n}")), "{reports:?}");
@@ -1429,7 +1450,11 @@ fn restart_010_past_the_hosts_limit_the_oldest_reports_give_way_to_a_gap() {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .collect();
     assert_eq!(reports.len(), HOST_LOG_HOOKS);
-    assert!(reports[0].contains(&format!("status-{over}\"")), "{}", reports[0]);
+    assert!(
+        reports[0].contains(&format!("status-{over}\"")),
+        "{}",
+        reports[0]
+    );
     assert!(
         reports[HOST_LOG_HOOKS - 1].contains(&format!("status-{}\"", HOST_LOG_HOOKS + over - 1)),
         "the newest is kept"
