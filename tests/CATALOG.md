@@ -22463,7 +22463,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/003 — SIGTERM replacement keeps the agent and applies input at most once.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
 - **Agent:** interactive Pi stand-in on the direct provisioner.
-- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the pane explains lost output and uncertain input; a concurrent deck command ends.
+- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the pane explains lost output and uncertain input; a concurrent deck command ends and its own terminal report distinguishes success, a fetch known not to have been sent (no message taken and no delivery-uncertainty claim), and a sent fetch whose delivery is uncertain (may already, check, again). Any other failure text is rejected.
 - **Does not assert:** that a terminal redraw proves execution, or a request held at the precise side-effect/acknowledgement boundary.
 - **Platform coverage:** Linux.
 
