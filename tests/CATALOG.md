@@ -4964,6 +4964,27 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** boot or login start (systemd's own behaviour, not run here); restart after a crash or an upgrade (the PRD's recorded real-systemd verification); launchd.
 - **Platform coverage:** linux.
 
+##### daemon/service/006 — A client's `daemon serve` leaves the sockets to the deck's service while systemd is still stopping or starting it (issue #2861).
+- **Layer:** L2 headless, lane 1 (deterministic): the REAL `daemon serve` as a subprocess, with a stand-in `systemctl` that reports the unit state the test writes, so the slow stop lasts as long as the test wants and nothing waits in real time; no PTY, no LLM.
+- **Agent:** none.
+- **Asserts:** while the unit is `deactivating`, `activating` and then `active` with nothing listening, the client's start asks for the state again and nothing takes the hook socket; once the service's daemon starts, it is the one serving and the client's process exits 0. Control: with the unit `inactive`, or `deactivating` but serving other sockets, the client's daemon serves at once and asks at most once.
+- **Does not assert:** the two bounds that end the wait for a stuck or failing service (unit-tested in `service_wait::tests` with injected times); how long a local client keeps waiting for that start (008 for the TUI's launch; also unit-tested in `daemon_attach`, `build_version_handshake` and `daemon_upgrade`); a real systemd (measured by hand with a uniquely named transient unit, recorded in the PR).
+- **Platform coverage:** linux.
+
+##### daemon/service/007 — A service whose sockets another daemon holds stops instead of being restarted forever (issue #2861).
+- **Layer:** L2 headless, lane 1 (deterministic): two REAL `daemon serve` subprocesses at one endpoint, the second with the `INVOCATION_ID` and `SYSTEMD_EXEC_PID` systemd gives a unit's main process; no PTY, no LLM.
+- **Agent:** none.
+- **Asserts:** the supervised one says `daemon already running` and exits 0, which `Restart=on-failure` does not restart; the first daemon keeps serving; a conflict at the attach endpoint alone exits 0 too. Controls: the same conflict with no service manager exits non-zero, and so does a supervised daemon whose own endpoints collide, which names no other daemon.
+- **Does not assert:** launchd's `KeepAlive` (the same exit status, through the same supervisor check, not run on a Mac).
+- **Platform coverage:** linux.
+
+##### daemon/service/008 — The TUI opens on the deck's service although the service's stop outlasts the TUI's own start wait (issue #2861).
+- **Layer:** L2, PTY-attached, lane 1 (deterministic): the REAL TUI in a vt100 terminal, with the stand-in `systemctl` of 006 and the TUI's start wait at its 15 s floor, so this one holds the stop for about 16 s of real time; no LLM.
+- **Agent:** none.
+- **Asserts:** while the unit is `deactivating` for longer than the start wait, nothing takes the sockets; once the service's daemon starts, the dashboard appears and that daemon is the one serving.
+- **Does not assert:** any sign of the wait on the screen (there is none); a real systemd (see 006).
+- **Platform coverage:** linux.
+
 #### daemon/endpoint
 
 ##### daemon/endpoint/001 — `dot-agent-deck daemon endpoint` refuses a stale inode no daemon is listening on, and leaves it alone.
