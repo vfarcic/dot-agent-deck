@@ -3985,7 +3985,7 @@ fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
         })
         .expect("the agent starts");
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !state.agents().iter().all(|a| a.started) {
+    while !state.agents().iter().all(|a| a.started) || !started.exists() {
         assert!(Instant::now() < deadline, "the agent never started");
         std::thread::sleep(Duration::from_millis(20));
     }

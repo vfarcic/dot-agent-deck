@@ -191,6 +191,12 @@ pub struct Host {
     /// The live connection's cancel switch. `attached` changes only under
     /// this lock, so the two never disagree.
     current: Mutex<Option<Arc<Notify>>>,
+    /// PRD #2662 M9a: held by a connection from its greeting until its pump
+    /// is dropped. A new attach takes it before it purges the old daemon's
+    /// commands and reads the counts its `HELLO` sends, so the displaced
+    /// connection's reader can no longer admit a frame that would move them
+    /// (security audit of M9a part 2, finding 7).
+    reading: tokio::sync::Mutex<()>,
     attached: AtomicBool,
     /// Attaches accepted since the host started.
     attaches: AtomicU32,
@@ -237,6 +243,7 @@ impl Host {
             session_key: Mutex::new(None),
             boot_id: Mutex::new(None),
             current: Mutex::new(None),
+            reading: tokio::sync::Mutex::new(()),
             attached: AtomicBool::new(false),
             attaches: AtomicU32::new(0),
             agent: agent::AgentSlot::default(),
@@ -342,20 +349,6 @@ impl Host {
         // Past its `ATTACH`: no longer one of the connections the admission
         // bound counts.
         drop(pre_auth);
-        // PRD #2662 M9a: a new daemon process adopts this host. The commands
-        // the one before it was serving end here, unanswered, and their
-        // frames go: nobody is left to answer them, and the new daemon must
-        // not run them again.
-        let before_adoption = before_adoption(&self.options.state);
-        if attach.adopt && !before_adoption {
-            let closed = self.conns.close_all();
-            let dropped = self.link.drop_conn_frames();
-            tracing::info!(
-                closed,
-                dropped,
-                "agent host: a new daemon process adopts this host"
-            );
-        }
         // A valid attach replaces the live connection: how a half-open one
         // is recovered. The displaced connection leaves `current` alone, so
         // this one clears it however it ends, its `HELLO` failing included.
@@ -374,6 +367,33 @@ impl Host {
             host: self.as_ref(),
             cancel: Arc::clone(&cancel),
         };
+        // The displaced connection's pump is gone before anything below
+        // reads or purges what it could still change.
+        let _reading = tokio::select! {
+            biased;
+            () = cancel.notified() => return,
+            reading = tokio::time::timeout(ATTACH_WAIT, self.reading.lock()) => match reading {
+                Ok(reading) => reading,
+                Err(_) => {
+                    tracing::warn!("agent host: the connection this attach replaces did not end; refusing it");
+                    return;
+                }
+            },
+        };
+        // PRD #2662 M9a: a new daemon process adopts this host. The commands
+        // the one before it was serving end here, unanswered, and their
+        // frames go: nobody is left to answer them, and the new daemon must
+        // not run them again.
+        let before_adoption = before_adoption(&self.options.state);
+        if attach.adopt && !before_adoption {
+            let closed = self.conns.close_all();
+            let dropped = self.link.drop_conn_frames();
+            tracing::info!(
+                closed,
+                dropped,
+                "agent host: a new daemon process adopts this host"
+            );
+        }
         let (state, generation) = self.agent.state();
         let (out_head, out_tail) = self.link.out_range();
         let hello = Hello {
@@ -387,7 +407,13 @@ impl Host {
             in_applied: self.link.applied(),
             input: (!before_adoption).then(|| self.link.input_counts()),
         };
-        if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
+        let hello = Frame::Hello(hello);
+        let greeted = tokio::select! {
+            biased;
+            () = cancel.notified() => false,
+            sent = session::send(&mut ws, &hello) => sent.is_ok(),
+        };
+        if !greeted {
             return;
         }
         {
@@ -408,8 +434,9 @@ impl Host {
         }
         tracing::info!("agent host: a daemon attached");
         let ended = tokio::select! {
-            ended = session::pump(ws, &self.link, attach.out_acked, &self.inbound, PumpOptions { ping_every: None }) => Some(ended),
+            biased;
             () = cancel.notified() => None,
+            ended = session::pump(ws, &self.link, attach.out_acked, &self.inbound, PumpOptions { ping_every: None }) => Some(ended),
         };
         tracing::info!(?ended, "agent host: the link connection ended");
     }

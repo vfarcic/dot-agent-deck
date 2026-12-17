@@ -1475,3 +1475,59 @@ fn restart_010_past_the_hosts_limit_the_oldest_reports_give_way_to_a_gap() {
         seqs[over - 1]
     );
 }
+
+/// Scenario: The old daemon types far more than the host can take while the host holds keystrokes before the terminal, so the host's reader of that connection waits with one more frame in hand; the old daemon stays connected. A new daemon process adopts the host, and once the hold is lifted it types a line. The old connection's frame in hand never takes effect after the new greeting, so the new daemon's line reaches the agent instead of being taken for one the host already applied.
+#[spec("substrate/restart/021")]
+#[tokio::test]
+async fn restart_021_a_frame_the_old_connection_holds_does_not_take_effect_after_adoption() {
+    let served = serve_host().await;
+    let key = "d".repeat(64);
+    let (mut old, _hello) = attach(&served.socket, &key, 0).await;
+    session::send(
+        &mut old,
+        &Frame::Seq(
+            1,
+            start(1, "stty -echo; echo ready; exec grep --line-buffered after"),
+        ),
+    )
+    .await
+    .unwrap();
+    let mut read = Vec::new();
+    while !output_of(&read).contains("ready") {
+        read.extend(
+            read_raw_until(&mut old, |f| {
+                matches!(f, Frame::Seq(_, Sequenced::Out { .. }))
+            })
+            .await,
+        );
+    }
+    let hold = served.state.join(super::E2E_HOLD_INPUT_WRITE_FILE);
+    std::fs::write(&hold, "hold").unwrap();
+    // Past the host's room for keystrokes and its queue of applied frames:
+    // the reader ends up waiting with a frame in hand. The old daemon stays
+    // connected, sending, for the whole test.
+    let mut line = vec![b'x'; 32 * 1024];
+    line.push(b'\n');
+    let flood = tokio::spawn(async move {
+        let mut seq = 2;
+        loop {
+            if session::send(&mut old, &Frame::Seq(seq, Sequenced::In(line.clone())))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            seq += 1;
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let (end, mut rx, hello, pump) = adopt(&served, &key).await;
+    std::fs::remove_file(&hold).unwrap();
+    end.push(Sequenced::In(b"after\n".to_vec())).unwrap();
+    let (mut seen, mut events) = (String::new(), Vec::new());
+    output_until(&mut rx, &mut seen, &mut events, |s, _| s.contains("after")).await;
+    assert!(hello.in_applied > 2, "the host applied the old daemon's frames");
+    flood.abort();
+    pump.abort();
+}
