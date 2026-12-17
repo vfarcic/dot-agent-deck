@@ -293,6 +293,20 @@ pub(crate) fn stage_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<
     // nothing behind. The temp sits in `dest`'s own directory, so judging
     // `dest` judges it too.
     crate::config_write_guard::ensure_config_write_allowed(dest)?;
+    stage(dir, dest, bytes, None)
+}
+
+/// PRD #2662 M9a: [`write_atomic`] for a file the deck keeps for itself in a
+/// directory of its own, such as a cluster deck's actor map: published
+/// owner-only whatever mode the file it replaces had, and not judged by test
+/// containment, which guards agent configs.
+pub(crate) fn write_atomic_owner_only(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage(dir, dest, bytes, Some(0o600))?.publish()
+}
+
+/// [`stage_atomic`] without its containment check: the temp file published
+/// with `mode`, or the destination's own when `None`.
+fn stage(dir: &Path, dest: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<Staged> {
     let name = dest
         .file_name()
         .and_then(|n| n.to_str())
@@ -307,6 +321,8 @@ pub(crate) fn stage_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<
     // so it runs in one closure and shares a single cleanup path. The previous
     // shape leaked the temp file whenever `write_all` or `sync_all` failed — it
     // only removed it when the `rename` did.
+    #[cfg(not(unix))]
+    let _ = mode;
     let written = (|| {
         #[cfg(unix)]
         {
@@ -314,9 +330,11 @@ pub(crate) fn stage_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<
             // Set explicitly rather than leaning on `create_temp_excl`'s
             // `mode(0o600)`, which an unusual umask can narrow further; `fchmod`
             // is filtered by no umask.
-            let landed = std::fs::metadata(dest)
-                .map(|meta| meta.permissions().mode() & 0o777)
-                .unwrap_or(0o600);
+            let landed = mode.unwrap_or_else(|| {
+                std::fs::metadata(dest)
+                    .map(|meta| meta.permissions().mode() & 0o777)
+                    .unwrap_or(0o600)
+            });
             file.set_permissions(std::fs::Permissions::from_mode(landed))?;
         }
         file.write_all(bytes)?;

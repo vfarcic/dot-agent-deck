@@ -24,7 +24,6 @@
 //! anew, its agent never started again.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -209,12 +208,15 @@ impl ClusterState {
         dir: &Path,
         own_id: impl FnOnce() -> Result<String, &'static str>,
     ) -> Result<Arc<Self>, String> {
-        check(dir)?;
-        std::fs::create_dir_all(dir)
+        // Owner-only, and not a symlink, before anything in it is read or
+        // written: the map holds link session keys and pane capabilities.
+        crate::platform::fsperm::ensure_owner_only_dir(dir)
             .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
+        check(dir)?;
         let lock = lock(&dir.join(LOCK_FILE))?;
         if !dir.join(FORMAT_FILE).exists() {
             write_owner_only(
+                dir,
                 &dir.join(FORMAT_FILE),
                 serde_json::json!({ "format": FORMAT })
                     .to_string()
@@ -334,36 +336,34 @@ impl ClusterState {
             agents: agents.values().cloned().collect(),
         };
         let bytes = serde_json::to_vec_pretty(&map).map_err(std::io::Error::other)?;
-        write_owner_only(&self.dir.join(MAP_FILE), &bytes)
+        write_owner_only(&self.dir, &self.dir.join(MAP_FILE), &bytes)
     }
 }
 
-/// Write `bytes` to `path` whole or not at all, readable by its owner only.
-fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+/// Write `bytes` to `path` in `dir` whole or not at all, readable by its owner
+/// only, through a temporary file freshly made under a name nobody can
+/// guess ([`crate::agent_hook_config::write_atomic_owner_only`]).
+fn write_owner_only(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::agent_hook_config::write_atomic_owner_only(dir, path, bytes)
 }
 
 /// Take the lock at `path`, waiting a little for a daemon that is exiting.
+/// The lock file is opened without following a symlink, must be a regular
+/// file, and is made owner-only.
 fn lock(path: &Path) -> Result<std::fs::File, String> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|e| format!("{}: {e}. It was not started.", path.display()))?;
+    let refused = |e: std::io::Error| format!("{}: {e}. It was not started.", path.display());
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(refused)?;
+    if !file.metadata().map_err(refused)?.is_file() {
+        return Err(refused(std::io::Error::other("not a regular file")));
+    }
+    crate::platform::fsperm::set_file_owner_only(&file).map_err(refused)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         match file.try_lock() {
@@ -496,5 +496,46 @@ mod tests {
         let registry = crate::agent_pty::AgentPtyRegistry::new();
         registry.set_cluster_state(Arc::clone(&next));
         assert_eq!(registry.reserve_spawn_for_test(None).0, "4");
+    }
+
+    /// Scenario: The deck's state directory is a symlink, so opening its saved state is refused and nothing is written where it points; a directory others may enter is made owner-only; a map left readable by others becomes owner-only on the next write; a symlink planted at the old fixed temporary name, or at the lock's name, is never written through.
+    #[cfg(unix)]
+    #[spec("substrate/restart/014")]
+    #[test]
+    fn restart_014_the_saved_state_is_kept_private() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let own = || Ok::<_, &'static str>("p".to_string());
+
+        let root = crate::test_temp::tempdir().unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let linked = root.path().join("linked");
+        symlink(&elsewhere, &linked).unwrap();
+        assert!(ClusterState::open_as(&linked, own).is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+        let dir = root.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::write(dir.join(MAP_FILE), r#"{"format":1,"agents":[]}"#).unwrap();
+        std::fs::set_permissions(dir.join(MAP_FILE), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let target = root.path().join("target");
+        std::fs::write(&target, "untouched").unwrap();
+        symlink(&target, dir.join("actor-map.tmp")).unwrap();
+        let state = ClusterState::open_as(&dir, own).unwrap();
+        state.save(agent("1")).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(MAP_FILE)), 0o600);
+        assert_eq!(mode(&dir.join(FORMAT_FILE)), 0o600);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        drop(state);
+
+        let locked = root.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        symlink(&target, locked.join(LOCK_FILE)).unwrap();
+        assert!(ClusterState::open_as(&locked, own).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
     }
 }
