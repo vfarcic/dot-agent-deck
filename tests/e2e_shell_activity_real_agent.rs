@@ -110,6 +110,9 @@ fn background_live_fixture_allowing(
 ) -> (TuiDeck, common::EventSub, String) {
     let deck = TuiDeck::builder()
         .with_imported_claude_credentials()
+        // The longest of these cases has an 8-minute nextest window
+        // (`.config/nextest.toml`); the daemon has to outlive it.
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600")
         .launch_with_fixture("minimal");
     assert!(deck.wait_for_grid_string_within("No active agents", Duration::from_secs(30)));
     let cwd = deck.workdir().to_path_buf();

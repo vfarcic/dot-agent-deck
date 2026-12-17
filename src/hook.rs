@@ -2695,25 +2695,32 @@ fn build_event_typed_with_version(
         }
     }
 
-    // Issue #2846: the prompts the agent has scheduled for itself, recorded as
-    // a submitted prompt is so the two compare equal. Claude Code lists them on
-    // every `Stop` as `session_crons`.
-    if hook_event_name == "Stop"
-        && agent_type == AgentType::ClaudeCode
-        && let Some(crons) = extra.get("session_crons").and_then(Value::as_array)
-    {
-        let keys: Vec<String> = crons
-            .iter()
-            .filter_map(|cron| cron.get("prompt")?.as_str())
-            .take(MAX_SCHEDULED_PROMPTS)
-            .map(|prompt| {
-                crate::injected_prompt::scheduled_prompt_key(&record_submitted_prompt(prompt))
-            })
-            .collect();
-        if !keys.is_empty() {
+    // Issue #2846: the prompts the agent has scheduled for itself, which Claude
+    // Code lists on every `Stop` as `session_crons`, and the prompt a turn opens
+    // with, so the daemon can tell that one of those opened it.
+    if agent_type == AgentType::ClaudeCode {
+        if hook_event_name == "Stop"
+            && let Some(crons) = extra.get("session_crons").and_then(Value::as_array)
+        {
+            let keys: Vec<String> = crons
+                .iter()
+                .filter_map(|cron| cron.get("prompt")?.as_str())
+                .take(MAX_SCHEDULED_PROMPTS)
+                .map(crate::injected_prompt::scheduled_prompt_key)
+                .collect();
+            if !keys.is_empty() {
+                metadata.insert(
+                    crate::event::SCHEDULED_PROMPTS_METADATA_KEY.to_string(),
+                    keys.join(","),
+                );
+            }
+        }
+        if hook_event_name == "UserPromptSubmit"
+            && let Some(prompt) = prompt.as_deref()
+        {
             metadata.insert(
-                crate::event::SCHEDULED_PROMPTS_METADATA_KEY.to_string(),
-                keys.join(","),
+                crate::event::PROMPT_KEY_METADATA_KEY.to_string(),
+                crate::injected_prompt::submitted_prompt_key(prompt),
             );
         }
     }
@@ -9480,8 +9487,6 @@ mod question_tests {
     }
 }
 
-/// Issue #1678: an OpenCode subagent's (child session's) permission prompt,
-/// decoded by the real hook builder and applied by the daemon's reducer.
 #[cfg(test)]
 mod scheduled_prompt_tests {
     use super::*;
@@ -9519,6 +9524,8 @@ mod scheduled_prompt_tests {
     }
 }
 
+/// Issue #1678: an OpenCode subagent's (child session's) permission prompt,
+/// decoded by the real hook builder and applied by the daemon's reducer.
 #[cfg(test)]
 mod opencode_child_permission_tests {
     use std::sync::Arc;

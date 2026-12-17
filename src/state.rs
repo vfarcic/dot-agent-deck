@@ -389,6 +389,7 @@ impl BackgroundTrack {
         if new_conversation {
             self.subagents.clear();
             self.subagent_turns.clear();
+            self.scheduled_prompts.clear();
             self.start_conversation_clock(now_ms);
         }
         let subagent = event.metadata.get(crate::event::SUBAGENT_ID_METADATA_KEY);
@@ -24455,7 +24456,9 @@ mod tests {
         let waiting = waiting_status_1757();
         let hook = |state: &mut AppState, name: &str, mut payload: serde_json::Value| {
             payload["hook_event_name"] = name.into();
-            payload["session_id"] = "conversation".into();
+            if payload.get("session_id").is_none() {
+                payload["session_id"] = "conversation".into();
+            }
             let mut event = crate::hook::claude_event_from_payload(payload).expect("a known hook");
             event.pane_id = Some(CLI_PANE.into());
             event.agent_id = Some(CLI_AGENT_ID.into());
@@ -24516,17 +24519,18 @@ mod tests {
             (state, ownership)
         };
 
-        let long = format!(
-            "Fallback: read the café log tail. {}",
-            "é padding ".repeat(60)
-        );
+        // Longer than the hook reports, and sharing its first 200 bytes with
+        // another prompt; and longer than Claude Code lists.
+        let long = format!("Fallback: read the café log. {}", "é pad ".repeat(60));
+        let longer = format!("{}{}", "é".repeat(1000), " check".repeat(500));
+        let longer_listed = format!("{}… [+3000 chars]", "é".repeat(1000));
         for (scheduled, fired) in [
             (
                 "Fallback: check the CI run.",
                 "Fallback: check the CI run.".to_string(),
             ),
-            // Longer than the hook reports, cut inside a multi-byte character.
             (&long, long.clone()),
+            (&longer_listed, longer.clone()),
             ("/loop watch the deploy", "/loop watch the deploy".into()),
             // Claude Code replaces its own loop prompts' text as it fires them.
             (
@@ -24598,6 +24602,21 @@ mod tests {
             ),
             ("typed with nothing scheduled", &[], "tick"),
             (
+                "typed with the start of a scheduled prompt",
+                &[&long],
+                &format!("{long}and one more thing"),
+            ),
+            (
+                "typed with the start of a prompt too long to be listed whole",
+                &[&longer_listed],
+                &format!("{longer} now"),
+            ),
+            (
+                "typed with a heading like Claude Code's loop text",
+                &["<<autonomous-loop>>"],
+                "# Autonomous loop checks in our docs",
+            ),
+            (
                 "typed like Claude Code's loop text with no loop scheduled",
                 &["tick"],
                 "# Autonomous loop check",
@@ -24613,6 +24632,22 @@ mod tests {
             );
             assert_eq!(counts(&state), Some((1, 1, 0)), "{what}");
         }
+        // A new conversation drops what the one before it had scheduled, also
+        // when no `SessionEnd` came between them: a command sampled before its
+        // first prompt is not that prompt's work.
+        let (mut state, _ownership) = started_chain(&["tick"]);
+        hook(
+            &mut state,
+            "SessionStart",
+            serde_json::json!({"source": "clear", "session_id": "next"}),
+        );
+        assert!(
+            state
+                .background_tracks
+                .values()
+                .all(|track| track.scheduled_prompts.is_empty()),
+            "the new conversation has nothing scheduled"
+        );
         // And so does a one-shot's text after the turn it opened: the last
         // `Stop` no longer lists it.
         let (mut state, _ownership) = started_chain(&["tick"]);

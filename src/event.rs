@@ -1135,6 +1135,12 @@ pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
 /// the turn as a new one, the behaviour before this key.
 pub const SCHEDULED_PROMPTS_METADATA_KEY: &str = "scheduled_prompts";
 
+/// Issue #2846: `AgentEvent.metadata` key on a Claude Code `UserPromptSubmit`:
+/// the [`crate::injected_prompt::submitted_prompt_key`] of the whole prompt, to
+/// compare with [`SCHEDULED_PROMPTS_METADATA_KEY`]'s. `user_prompt` cannot
+/// serve, because it holds only the prompt's start. Additive in the same way.
+pub const PROMPT_KEY_METADATA_KEY: &str = "prompt_key";
+
 /// PRD #1631: the question an event raises, as a JSON-encoded
 /// [`crate::question::PendingQuestion`] riding the free-form `metadata` map.
 ///
