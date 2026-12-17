@@ -313,9 +313,12 @@ impl AgentProcessGroup {
 
 /// A short-lived probe's process tree, in a Job Object that is terminated when
 /// this is dropped, unless [`Self::release`] was called first. So each way a
-/// probe gives up, an early return included, stops what its launcher started:
+/// probe gives up, an early return included, stops the processes in the job:
 /// an npm `.cmd` can exit while the Node it ran still holds the output pipe,
 /// and a kill of the direct child reaches neither (PRD #164).
+///
+/// Best effort: [`AgentProcessGroup::adopt`] documents when there is no job and
+/// which descendants are never in it, and a termination that fails is logged.
 pub(crate) struct ProbeJob {
     group: AgentProcessGroup,
     phase: &'static str,

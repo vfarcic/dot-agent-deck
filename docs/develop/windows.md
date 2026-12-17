@@ -1,6 +1,8 @@
 # Native Windows
 
-The command-line deck (the TUI, the daemon and the CLI) builds, runs and is tested on Windows, and **nothing is published for it**: no release has a Windows `.exe` or a Scoop manifest, and the user docs say that native Windows is not supported and WSL is the way. That is the maintainer's decision of 2026-12-16 for PRD [#164](https://github.com/vfarcic/dot-agent-deck/issues/164): keep the code, and turn publishing on in a pull request of its own once the gaps below are closed.
+The command-line deck (the TUI, the daemon and the CLI) builds, runs and is tested on Windows, and **nothing is published for it**: releases build no Windows `.exe`, and the user docs say that native Windows is not supported and WSL is the way. That is the maintainer's decision of 2026-12-16 for PRD [#164](https://github.com/vfarcic/dot-agent-deck/issues/164): keep the code, and turn publishing on in a pull request of its own once the gaps below are closed.
+
+**The Scoop manifests are still in the bucket.** Releases up to v0.52.3 updated them in `vfarcic/scoop-bucket`, each time naming a Windows file that release did not have, so `scoop install dot-agent-deck` fails. Since PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857) releases no longer update them, and they stay as the last release that did left them.
 
 `WINDOWS_BUILDS_PUBLISHED` in `src/self_upgrade/detect.rs` is the program's switch. While it is `false`, a copy running on Windows is one somebody built, so the upgrade dialog and `dot-agent-deck upgrade` say that no Windows builds are published instead of naming a file or a Scoop package. `windows_builds_are_published_everywhere_or_nowhere` in `xtask/linkage-check/src/release_workflow_wiring.rs` fails when the switch, the release's Windows legs, its Scoop steps and the CI job that goes with them do not agree.
 

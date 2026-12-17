@@ -10341,6 +10341,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the checker loop reacting to a real focus-in (`upgrade/tui-upgrade/005`), the desktop app's focus re-check (`desktop/src/hooks/useSelfUpgradeCheck.test.ts`, `self_upgrade_check_006`–`007`).
 - **Platform coverage:** mac+linux+windows.
 
+##### upgrade/upgrade-dialog/017 — A copy on Windows, while no Windows builds are published, is told so and offered only Close.
+- **Layer:** L1 (dialog state machine + `TestBackend` at 120×40 and `MIN_COLUMNS`×12, insta snapshot).
+- **Agent:** none.
+- **Asserts:** every line of the core's plan is on screen at 120×40, and reached by scrolling at `MIN_COLUMNS`×12, the notice and what to do instead included; it names no release file and no Scoop command; `> Close` and no Cancel, Upgrade or question; `y` and choosing Upgrade do nothing, and Enter and Escape close (PRD #164).
+- **Does not assert:** that a copy on Windows gets this plan (`self_upgrade::detect` unit test `inspect_006`), or the plan's wording when it is up to date (`plan_037`).
+- **Platform coverage:** mac+linux+windows.
+
 #### upgrade/upgrade-all-dialog
 
 ##### upgrade/upgrade-all-dialog/001 — Upgrade all daemons shows the plan for every remote deck and starts on Cancel.

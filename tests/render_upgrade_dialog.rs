@@ -1183,3 +1183,52 @@ fn upgrade_dialog_016_focus_in_rechecks_only_after_the_floor() {
         "a clock that moved backwards counts as due"
     );
 }
+
+/// Scenario: Open the upgrade dialog on a copy running on Windows while no release has a Windows build, then press `y`. The dialog says that no Windows builds are published and what to do instead, offers only Close, and never starts an upgrade. In the narrowest terminal that shows a plan, 12 rows tall, the whole text is reached by scrolling.
+#[spec("upgrade/upgrade-dialog/017")]
+#[test]
+fn upgrade_dialog_017_without_windows_builds_the_notice_offers_only_close() {
+    use dot_agent_deck::upgrade_dialog::MIN_COLUMNS;
+    let mut installed = installation(
+        CopyKind::Cli,
+        r"C:\src\dot-agent-deck\target\release\dot-agent-deck.exe",
+        CURRENT,
+        InstallMethod::NoWindowsBuilds,
+    );
+    installed.platform = Some(Platform::WindowsAmd64);
+    let notice = plan_for(&installed);
+    assert!(!notice.is_actionable());
+    let mut dialog = UpgradeDialog::new(vec![notice.clone()]);
+    assert_eq!(dialog.phase(), Phase::Done);
+
+    let mut small = dialog.clone();
+    let (body, _, scrolled) = page_through(&mut small, MIN_COLUMNS, 12, "> Close");
+    assert!(scrolled, "12 rows are too few for the whole notice");
+
+    let text = render(&mut dialog);
+    for shown in [flat(&text), flat(&body.join("\n"))] {
+        for line in notice.lines() {
+            assert!(
+                shown.contains(line.trim()),
+                "missing plan line {line:?}\n{shown}"
+            );
+        }
+        assert!(
+            shown.contains("No Windows builds of DOT Deck are published"),
+            "{shown}"
+        );
+        for absent in ["windows-amd64", "scoop", "Scoop"] {
+            assert!(!shown.contains(absent), "{absent}: {shown}");
+        }
+    }
+    assert!(text.contains("> Close"), "{text}");
+    assert!(!text.contains("Cancel"), "{text}");
+    assert!(!text.contains("  Upgrade"), "{text}");
+    assert!(!text.contains("Upgrade dot-agent-deck CLI to"), "{text}");
+
+    assert_eq!(dialog.handle_key(key(KeyCode::Char('y'))), Effect::None);
+    assert_eq!(dialog.choose(UpgradeChoice::Upgrade), Effect::None);
+    assert_eq!(dialog.handle_key(key(KeyCode::Enter)), Effect::Close);
+    assert_eq!(dialog.handle_key(key(KeyCode::Esc)), Effect::Close);
+    insta::assert_snapshot!(text);
+}

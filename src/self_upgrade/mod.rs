@@ -399,8 +399,10 @@ const READ_POLL_MS: i32 = 50;
 ///
 /// On Windows the command gets a console of its own that is never shown
 /// (`CREATE_NO_WINDOW`), so the terminal's Ctrl+C does not reach it there
-/// either. It runs in a Job Object, which is terminated when the runner gives
-/// up on it, so what it started stops with it there too.
+/// either. When the runner gives up on it, the processes in its Job Object are
+/// stopped, best effort: a job that could not be set up, a descendant started
+/// before the command was in it, or a termination that fails leaves processes
+/// running (the limits on `AgentProcessGroup::adopt`, `platform/proc/windows.rs`).
 ///
 /// Signalling the command's pid and group is safe only while this runner has
 /// not reaped it, because until then the pid cannot be reissued. That rests
