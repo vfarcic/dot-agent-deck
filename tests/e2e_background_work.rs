@@ -688,6 +688,88 @@ fn status_waiting_007_card_waits_on_this_turns_command() {
     );
 }
 
+/// Scenario: A Claude-shaped stand-in reports, through the real hook CLI, a turn that starts a real detached command, schedules a prompt for itself and ends while the command runs: the attached card reads Waiting with `Background: 1 command`. The scheduled prompt then opens a turn that ends while the command still runs, and the card still reads Waiting; when the command exits it reads Idle with no background line. A prompt the user types in the same place leaves the card Idle with its background line (issue #2846).
+#[spec("status/waiting/030")]
+#[test]
+fn status_waiting_030_card_keeps_waiting_through_a_turn_the_agent_scheduled() {
+    const WAKE: &str = "Fallback: check the CI run.";
+    let f = Fixture::new(AgentType::ClaudeCode);
+    let grid_within = |what: &str, predicate: &dyn Fn(&str) -> bool| {
+        assert!(
+            f.deck.wait_for_grid_predicate_within(
+                common::load_scaled(Duration::from_secs(10)),
+                |grid| predicate(grid)
+            ),
+            "{what}:\n{}",
+            f.deck.snapshot_grid()
+        );
+    };
+    let waiting = |grid: &str| grid.contains("● Waiting") && grid.contains("Background: 1 command");
+    let prompt = |text: &str| f.hook("claude-code", "UserPromptSubmit", json!({"prompt": text}));
+    let scheduled = json!({"session_crons": [{"id": "4136fac5", "schedule": "24 14 * * *",
+        "recurring": false, "prompt": WAKE, "loop": true}]});
+    f.hook("claude-code", "SessionStart", json!({"source": "startup"}));
+    // Turn 1 ends with nothing running, so the turns below each start after
+    // an ended one.
+    prompt("turn 1");
+    f.hook("claude-code", "Stop", json!({"session_crons": []}));
+
+    // Turn 2 starts a command and schedules a wake-up, as Claude Code's
+    // `Stop` lists it, and ends while the command runs.
+    prompt("turn 2");
+    let before = f.events.snapshot().len();
+    f.command("one", true);
+    f.wait_sampled_in_turn(before);
+    f.hook("claude-code", "Stop", scheduled.clone());
+    f.wait_commands(1);
+    assert_eq!(f.live()["status"], json!("Waiting"), "{}", f.live());
+    grid_within("the card reads Waiting with its Background line", &waiting);
+
+    // The wake-up fires and its turn ends while the command still runs.
+    prompt(WAKE);
+    let ended = f.hook("claude-code", "Stop", json!({"session_crons": []}));
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Waiting"),
+        "the agent's own scheduled turn keeps the chain's command awaited: {live} (Stop \
+         broadcast {ended})"
+    );
+    assert_eq!(live["background"]["awaited"], json!(1), "{live}");
+    grid_within(
+        "the card still reads Waiting after the scheduled turn",
+        &waiting,
+    );
+
+    // The command exits: Idle, and the Background line goes.
+    f.command("one", false);
+    f.wait_commands(0);
+    assert_eq!(f.live()["status"], json!("Idle"));
+    grid_within("the card returns to Idle", &|grid| {
+        grid.contains("Idle") && !grid.contains("Waiting") && !grid.contains("Background:")
+    });
+
+    // Control: a typed prompt while a wake-up is scheduled starts a new chain.
+    prompt("turn 3");
+    let before = f.events.snapshot().len();
+    f.command("two", true);
+    f.wait_sampled_in_turn(before);
+    f.hook("claude-code", "Stop", scheduled.clone());
+    f.wait_commands(1);
+    assert_eq!(f.live()["status"], json!("Waiting"), "turn 3's own command");
+    prompt("what is left?");
+    f.hook("claude-code", "Stop", scheduled);
+    assert_eq!(f.live()["status"], json!("Idle"), "{}", f.live());
+    grid_within(
+        "Idle with the carried-over command's Background line",
+        &|grid| {
+            grid.contains("Idle")
+                && !grid.contains("Waiting")
+                && grid.contains("Background: 1 command")
+        },
+    );
+}
+
 /// Scenario: An OpenCode-shaped stand-in starts a real detached long-lived helper (the shape of an MCP server OpenCode starts in a session of its own) before it reports any conversation, and the daemon samples it while the pane has no card. The stand-in then reports a conversation and one turn that starts nothing and ends: the card reads Idle with `Background: 1 command`, never Waiting, because the helper was running before the turn started (issue #2779).
 #[spec("status/waiting/029")]
 #[test]
