@@ -1105,8 +1105,17 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     #[cfg(unix)]
     if pty_registry.cluster_state().is_some() {
         let registry = Arc::clone(&pty_registry);
-        if let Err(e) = tokio::task::spawn_blocking(move || registry.adopt_saved_agents()).await {
-            warn!(error = %e, "the agents a previous daemon left running could not be adopted");
+        match tokio::task::spawn_blocking(move || registry.adopt_saved_agents()).await {
+            // Each adopted agent's last status, before the hook socket serves
+            // the reports its host kept, which come after it.
+            Ok(statuses) => {
+                for status in statuses {
+                    ingest_event(&state, &event_tx, &pty_registry, status).await;
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "the agents a previous daemon left running could not be adopted");
+            }
         }
     }
 

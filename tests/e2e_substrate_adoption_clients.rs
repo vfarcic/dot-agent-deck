@@ -164,10 +164,9 @@ fn replace_tui_daemon(deck: &common::TuiDeck) -> u32 {
     new
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
-#[spec("substrate/restart/013")]
-#[test]
-fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
+/// A TUI on a deck whose agents run on the direct stand-in for Substrate,
+/// with an agent started in it from a repository, running `script`.
+fn tui_with_agent(script: &str) -> (tempfile::TempDir, common::TuiDeck) {
     let fixture = common::harness_tempdir().unwrap();
     let widgets = fixture.path().join("widgets");
     std::fs::create_dir(&widgets).unwrap();
@@ -183,10 +182,7 @@ fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
     let bin = fixture.path().join("bin");
     transport_shim(&bin, &widgets, URL);
     let stand_in = fixture.path().join("pi");
-    executable(
-        &stand_in,
-        "#!/bin/sh\nstty -echo\necho TUI-ADOPT-READY\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done\n",
-    );
+    executable(&stand_in, script);
     let deck = common::TuiDeck::builder()
         .with_pty_size(160, 45)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
@@ -202,6 +198,16 @@ fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
     deck.send_keys(format!("{URL}\t\t\t\t\t\t").as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
+    (fixture, deck)
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
+#[spec("substrate/restart/013")]
+#[test]
+fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
+    let (_fixture, deck) = tui_with_agent(
+        "#!/bin/sh\nstty -echo\necho TUI-ADOPT-READY\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done\n",
+    );
     deck.wait_for_string("TUI-ADOPT-READY");
     deck.send_keys(b"before-restart\r");
     deck.wait_for_string("ANSWER:before-restart");
@@ -224,6 +230,44 @@ fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
         "the same agent, under the same id"
     );
     deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI that reports it needs input, so its card reads Needs Input. Replace the deck's daemon while the TUI stays open. After the restart notice, the new daemon lists the agent as needing input and its card reads Needs Input, the status it last reported, though the agent reported nothing since.
+#[spec("substrate/restart/024")]
+#[test]
+fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
+    let (_fixture, deck) = tui_with_agent(
+        "#!/bin/sh\nstty -echo\n\"$DOT_AGENT_DECK_EXE\" agent-event --type waiting\necho TUI-STATUS-READY\nexec cat >/dev/null\n",
+    );
+    deck.wait_for_string("TUI-STATUS-READY");
+    deck.send_keys(b"\x04"); // to the dashboard, where the card is
+    deck.wait_for_string("Needs Input");
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    // The new daemon's own view, which a client's earlier one cannot stand
+    // in for.
+    let status = || {
+        common::agent_records_on(deck.attach_socket_path())
+            .first()
+            .and_then(|record| record.live.as_ref().map(|live| live.status.clone()))
+    };
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || status()
+            == Some(dot_agent_deck::state::SessionStatus::WaitingForInput)),
+        "the new daemon shows the status the agent last reported: {:?}",
+        status()
+    );
+    assert!(
+        deck.wait_for_grid_string_within("Needs Input", std::time::Duration::from_secs(10)),
+        "the card shows the status the agent last reported:\n{}",
+        deck.snapshot_grid()
+    );
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
     deck.send_keys(b"\x1b[B\r");

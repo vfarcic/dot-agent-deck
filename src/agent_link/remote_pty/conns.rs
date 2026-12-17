@@ -546,7 +546,7 @@ async fn relay_until_done(
                 if !refused {
                     let out = match filter.as_mut() {
                         Some(filter) => filter.feed(&bytes, last),
-                        None => Filtered { forward: bytes, refusal: None },
+                        None => Filtered { forward: bytes, ..Filtered::default() },
                     };
                     if !out.forward.is_empty() {
                         if halves.is_none() {
@@ -565,6 +565,7 @@ async fn relay_until_done(
                         }
                         let (_, write) = halves.as_mut().expect("connected");
                         write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
+                        core.tell_statuses(&out.statuses);
                         // A waiter the host's word does not tie to the
                         // agent stays a command: when unsure, stay awake.
                         // One it does is the deck's only once the daemon's
@@ -663,9 +664,21 @@ async fn push(core: &Core, body: Sequenced, deadline: tokio::time::Instant) -> R
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Filtered {
     pub forward: Vec<u8>,
+    /// The status events among [`Self::forward`], for the actor map
+    /// ([`super::Core::tell_statuses`]).
+    pub statuses: Vec<u8>,
     /// Some once a line was refused: the answer for it (empty when there is
     /// none to give).
     pub refusal: Option<Vec<u8>>,
+}
+
+/// Whether `line`, one that goes to the daemon, is a status event: no
+/// `message_type`.
+fn is_status(line: &[u8]) -> bool {
+    matches!(
+        serde_json::from_slice::<serde_json::Value>(line),
+        Ok(serde_json::Value::Object(map)) if !map.contains_key("message_type")
+    )
 }
 
 /// Reads a hook connection line by line ([`classify_line`]).
@@ -768,6 +781,9 @@ impl LineFilter {
                     }
                     if self.opened_with_mail.is_none() {
                         self.opened_with_mail = Some(opens_with_mail(&bytes));
+                    }
+                    if !self.controls && is_status(&bytes) {
+                        out.statuses.extend_from_slice(&bytes);
                     }
                     out.forward.extend_from_slice(&bytes)
                 }

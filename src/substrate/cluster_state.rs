@@ -126,6 +126,70 @@ pub struct SavedAgent {
     /// names and patterns, never a credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
+    /// How the agent last said it stands, shown again once it is adopted
+    /// (review of M9a part 2, finding 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<SavedStatus>,
+}
+
+/// PRD #2662 M9a: how an agent last said it stands, as the actor map keeps
+/// it: its session, its kind and its status, never what it was doing (no
+/// tool, prompt or detail).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStatus {
+    pub session_id: String,
+    pub agent_type: crate::event::AgentType,
+    pub event_type: crate::event::EventType,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
+impl SavedStatus {
+    /// What the map keeps of `event`: working of any kind is kept as
+    /// `Thinking`, so the map is written when the agent's standing changes,
+    /// not at each tool it runs. `None` for an event that says nothing of
+    /// how the agent stands, or that the deck cannot show again without its
+    /// detail.
+    pub fn of(event: &crate::event::AgentEvent) -> Option<Self> {
+        use crate::event::EventType as E;
+        let event_type = match &event.event_type {
+            E::ToolStart
+            | E::ToolEnd
+            | E::Thinking
+            | E::Compacting
+            | E::SubagentStart
+            | E::SubagentStop => E::Thinking,
+            kept @ (E::WaitingForInput | E::PermissionRequest | E::Idle | E::Error) => kept.clone(),
+            _ => return None,
+        };
+        Some(Self {
+            session_id: event.session_id.clone(),
+            agent_type: event.agent_type.clone(),
+            event_type,
+            timestamp: event.timestamp,
+        })
+    }
+
+    /// Whether `other` says the same of the agent: then the map is not
+    /// written again.
+    pub fn same_standing(&self, other: &Self) -> bool {
+        self.session_id == other.session_id
+            && self.agent_type == other.agent_type
+            && self.event_type == other.event_type
+    }
+
+    /// The event that shows it again for the agent `agent_id` in `pane_id`,
+    /// as its own report would: the event's other fields are their defaults.
+    pub fn event(&self, pane_id: &str, agent_id: &str) -> Option<crate::event::AgentEvent> {
+        serde_json::from_value(serde_json::json!({
+            "session_id": self.session_id,
+            "agent_type": self.agent_type,
+            "event_type": self.event_type,
+            "timestamp": self.timestamp,
+            "pane_id": pane_id,
+            "agent_id": agent_id,
+        }))
+        .ok()
+    }
 }
 
 /// What [`MAP_FILE`] holds.
@@ -483,6 +547,7 @@ mod tests {
             not_deleted: None,
             checkout: None,
             allowed: Vec::new(),
+            status: None,
         }
     }
 

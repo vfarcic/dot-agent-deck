@@ -186,7 +186,7 @@ pub(crate) fn remove_left_host(
 }
 
 /// The pane `saved` ran in, as its start named it.
-fn saved_pane(saved: &super::cluster_state::SavedAgent) -> String {
+pub(crate) fn saved_pane(saved: &super::cluster_state::SavedAgent) -> String {
     saved
         .env
         .iter()

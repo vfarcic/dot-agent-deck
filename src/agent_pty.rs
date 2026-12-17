@@ -2285,23 +2285,42 @@ impl SavedStart<'_> {
             not_deleted: None,
             checkout,
             allowed: Vec::new(),
+            status: None,
         }
     }
 }
 
 /// PRD #2662 M9a: what the actor map keeps up to date for the agent of
 /// `launch`, saved under `key`, while it runs (review of M9a part 2, finding
-/// 7): the sites allowed for it alone. A write that fails is logged; the map
-/// then holds what was in force before.
+/// 7): the sites allowed for it alone, and how it last said it stands. A
+/// write that fails is logged; the map then holds what it held before.
 #[cfg(unix)]
 fn keep_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
     state: &Arc<crate::substrate::cluster_state::ClusterState>,
     key: &str,
 ) {
-    let (state, key) = (Arc::clone(state), key.to_string());
+    let (own, own_key) = (Arc::clone(state), key.to_string());
     launch.on_own_hosts(Arc::new(move |hosts| {
-        if let Err(e) = state.update(&key, |kept| kept.allowed = hosts.to_vec()) {
+        if let Err(e) = own.update(&own_key, |kept| kept.allowed = hosts.to_vec()) {
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+        }
+    }));
+    let (state, key) = (Arc::clone(state), key.to_string());
+    launch.on_status(Arc::new(move |event| {
+        let Some(status) = crate::substrate::cluster_state::SavedStatus::of(event) else {
+            return;
+        };
+        let saved = state.update(&key, |kept| {
+            if kept
+                .status
+                .as_ref()
+                .is_none_or(|was| !was.same_standing(&status))
+            {
+                kept.status = Some(status);
+            }
+        });
+        if let Err(e) = saved {
             tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
     }));
@@ -16893,18 +16912,28 @@ impl AgentPtyRegistry {
     /// after that daemon went, is deleted. Every other one is registered
     /// again under its own id, pane and capability, and its link attaches
     /// to the running agent; nothing is started. Run before the daemon
-    /// serves clients, so the first answer already lists them. Blocking.
+    /// serves clients, so the first answer already lists them. Answers the
+    /// status each adopted agent last reported, for the daemon to show
+    /// again before the reports its host kept (review of M9a part 2, finding
+    /// 7). Blocking.
     #[cfg(unix)]
-    pub fn adopt_saved_agents(self: &Arc<Self>) {
+    pub fn adopt_saved_agents(self: &Arc<Self>) -> Vec<crate::event::AgentEvent> {
         let Some(state) = self.cluster_state() else {
-            return;
+            return Vec::new();
         };
         let registry = Arc::clone(self);
+        let mut statuses = Vec::new();
         adopt_or_remove(
             &state,
             |saved| crate::substrate::launch::remove_left_host(&registry, saved),
-            |saved| self.adopt_one(saved),
+            |saved| {
+                let id = self.adopt_one(saved)?;
+                let pane = crate::substrate::launch::saved_pane(saved);
+                statuses.extend(saved.status.as_ref().and_then(|s| s.event(&pane, &id)));
+                Ok(id)
+            },
         );
+        statuses
     }
 
     #[cfg(unix)]
