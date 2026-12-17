@@ -207,6 +207,41 @@ describe("terminal state keyed by the daemon process", () => {
   });
 
   /**
+   * Scenario: PRD #2662 M9a — a cluster deck's daemon is replaced and the next
+   * process adopts its agents under the same ids. The deck names the id its
+   * agent ids belong to, which the backend reports as the incarnation of every
+   * process of the deck, so the Planner's output before the restart, the
+   * restart notice and the agent's answer afterwards all reach the same pane,
+   * whose xterm and backlog are kept, with no "agent is gone" line.
+   */
+  it("keeps a pane across a restart of a deck whose agent ids outlive its process", async () => {
+    let feedTerminal: ((event: TerminalChunk) => void) | undefined;
+    bridge.subscribe.mockImplementation(async (_onFleet, onTerminal) => {
+      feedTerminal = onTerminal;
+      return () => {};
+    });
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    const chunk = (text: string, operation: "replace" | "append") => ({ agentId: "planner", deckId: FIXTURE_DAEMON_ID, incarnation: "deck-agent-ids", data: new TextEncoder().encode(text), stream: "output" as const, operation, generation: 1 });
+    act(() => feedTerminal?.(chunk("output-before-the-restart\r\n", "replace")));
+    const pane = <TerminalViewport agentId="planner" deckId={FIXTURE_DAEMON_ID} incarnation="deck-agent-ids" label="Planner" transcript="" terminalFeed={result.current.terminalFeed} onInput={() => {}} onResize={() => {}} />;
+    const view = render(pane);
+
+    act(() => feedTerminal?.(chunk("[dot-agent-deck] DOT Deck restarted.\r\n", "append")));
+    act(() => feedTerminal?.(chunk("answer-after-the-restart\r\n", "append")));
+    view.rerender(pane);
+
+    expect(terminalInstances, "the pane keeps its xterm").toHaveLength(1);
+    const shown = terminalInstances[0].writes.join("");
+    expect(shown).toContain("output-before-the-restart");
+    expect(shown).toContain("DOT Deck restarted.");
+    expect(shown).toContain("answer-after-the-restart");
+    expect(shown).not.toContain(GONE);
+    expect(getTerminal(FIXTURE_DAEMON_ID, "planner", "deck-agent-ids")).toBe(terminalInstances[0]);
+    view.unmount();
+  });
+
+  /**
    * Scenario: the daemon applies a grid to the old process's Planner. The
    * successor under the same deck and id has no grid of its own yet and does
    * not inherit that one; the old process's entry (control) holds it.
