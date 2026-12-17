@@ -4343,6 +4343,79 @@ mod tests {
         }
     }
 
+    /// Scenario (PRD #2662 M9a, re-review of part 2, finding 4): a cluster deck, whose processes name one id their agent ids belong to, lists agent `1` and the app opens its terminal, typing into it. The deck's daemon is replaced: the open stream ends, and the next process answers Hello with the same agent ids and a process id of its own. Its listing gives agent `1` the incarnation the card already had, and the terminal reopens from the card the app kept, so what is typed reaches the new process and its output comes back. With the agent ids bound to the process instead, the reopen is refused as an agent gone after a restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pane_on_a_deck_whose_agent_ids_outlive_its_process_reopens_on_the_successor() {
+        use crate::restart_binding_tests::RestartingDeck;
+        use dot_agent_deck::daemon_protocol::{KIND_STREAM_OUT, read_frame};
+        use std::time::Duration;
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let deck = RestartingDeck::start("m9a-ids", "a");
+        deck.enable_terminal_probe();
+        deck.name_agent_ids("deck-agent-ids");
+        let _local = crate::local_deck::test_override::point_local_deck_at(&deck.socket);
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        let state = DesktopState::default();
+        async fn card(deck: &RestartingDeck, state: &DesktopState) -> crate::dto::DesktopAgent {
+            crate::daemon_bridge::snapshot_of(&deck.endpoint(), &state.daemon)
+                .await
+                .agents
+                .into_iter()
+                .find(|card| card.id == "1")
+                .expect("the deck lists agent 1")
+        }
+        let before = card(&deck, &state).await;
+        assert!(before.incarnation.as_deref().is_some(), "a named card");
+        let open = |typed: &'static [u8], process: &'static str| {
+            let (state, deck, card) = (&state, &deck, before.clone());
+            async move {
+                let mut opened = establish(
+                    state,
+                    Some(crate::dto::deck_wire_id(&deck.endpoint())),
+                    card.id,
+                    card.incarnation,
+                    &fixture_channel(),
+                    Some((24, 80)),
+                )
+                .await
+                .expect("the card's terminal opens");
+                write(state, &opened.result.session_id, typed)
+                    .await
+                    .expect("its keyboard is admitted");
+                let wanted = format!("pty-input:{}", String::from_utf8_lossy(typed));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !deck.received_by(process).contains(&wanted) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{process} gets what is typed"));
+                let reader = opened.stream.as_mut().expect("an attach stream");
+                let shown = tokio::time::timeout(Duration::from_secs(5), read_frame(reader))
+                    .await
+                    .expect("output arrives");
+                assert!(
+                    matches!(shown, Ok(Some((KIND_STREAM_OUT, ref bytes))) if bytes == b"SUCCESSOR-PTY-1666"),
+                    "{shown:?}"
+                );
+                opened.result.session_id
+            }
+        };
+        let first = open(b"BEFORE-RESTART", "a").await;
+        // The daemon is replaced: the open stream ends with it.
+        detach(&state, &first).await.unwrap();
+        deck.restart_as("b");
+
+        // The pane reopens from the card it kept, then the successor's
+        // listing names that same card.
+        let second = open(b"AFTER-RESTART", "b").await;
+        detach(&state, &second).await.unwrap();
+        let after = card(&deck, &state).await;
+        assert_eq!(after.incarnation, before.incarnation, "the same pane key");
+        assert!(deck.received_by("b").iter().any(|op| op == "attach-stream"));
+    }
+
     /// Scenario (PRD #1666 part 2, G-fix5): a terminal is open on agent `1` of a deck, the deck restarts as the same build, and the tile opens agent `1` again from the restarted deck's own row, on the same channel. The open session from before the restart is not reused for it: the restarted deck gets an attach of its own. Reopening the same row without a restart reuses the session (control).
     #[cfg(unix)]
     #[tokio::test]
