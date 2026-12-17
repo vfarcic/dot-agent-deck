@@ -754,9 +754,52 @@ mod error_text_tests {
     }
 
     /// `text` in the frame the deck puts Substrate's words in.
-    #[cfg(unix)]
     fn framed(text: &str) -> String {
         format!("[UNTRUSTED-SUBSTRATE-TEXT: {text} :END-UNTRUSTED-SUBSTRATE-TEXT]")
+    }
+
+    /// The same text without a connection, so that Windows checks it too: the
+    /// test below needs a server that is Unix only here.
+    #[test]
+    fn substrate_s_words_are_marked_and_never_hold_the_token() {
+        use tonic::Code;
+        let signature = TOKEN.rsplit('.').next().unwrap();
+        let split = TOKEN.replace("eyJzdWIi", "eyJz\u{200b}dWIi");
+        for (said, shown) in [
+            (
+                "the quota is 10 actors".to_string(),
+                "the quota is 10 actors".to_string(),
+            ),
+            (
+                format!("got Bearer {TOKEN}, no"),
+                format!("got Bearer {TOKEN_PLACEHOLDER}, no"),
+            ),
+            (format!("got {split}"), format!("got {TOKEN_PLACEHOLDER}")),
+            (
+                format!("signature {signature}"),
+                format!("signature {TOKEN_PLACEHOLDER}"),
+            ),
+        ] {
+            let status = tonic::Status::new(Code::FailedPrecondition, said);
+            assert_eq!(
+                bearer().error(&status),
+                ControlError::Other(format!("FailedPrecondition: {}", framed(&shown)))
+            );
+        }
+        for code in [
+            Code::PermissionDenied,
+            Code::Unauthenticated,
+            Code::Internal,
+        ] {
+            let status = tonic::Status::new(code, format!("SENTINEL {TOKEN}"));
+            let error = bearer().error(&status);
+            assert_eq!(error, classify_status(code, ""));
+            let text = error.to_string();
+            assert!(
+                !text.contains("SENTINEL") && !text.contains(TOKEN),
+                "{text}"
+            );
+        }
     }
 
     /// Scenario: a control API refuses the agent template, the actor, its egress policy and its resume, explaining why. The deck's error carries that explanation, marked as text from outside the deck, and one that repeats the request's authorization header carries a placeholder where the token was. A permission refusal that repeats the header shows none of its text.
