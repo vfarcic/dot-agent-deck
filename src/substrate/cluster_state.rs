@@ -276,18 +276,21 @@ impl ClusterState {
     }
 
     /// Note that agent id `id` was handed out, on disk before this returns
-    /// when it moves [`Self::next_agent_id`].
-    pub fn note_agent_id(&self, id: &str) {
+    /// when it moves [`Self::next_agent_id`]. An error leaves
+    /// [`Self::next_agent_id`] where it was, and the id must not be used: the
+    /// next daemon process could hand it out again.
+    pub fn note_agent_id(&self, id: &str) -> std::io::Result<()> {
         let Some(next) = id.parse::<u64>().ok().map(|n| n.saturating_add(1)) else {
-            return;
+            return Ok(());
         };
         let agents = self.lock_agents();
-        if self.next_agent_id.fetch_max(next, Ordering::SeqCst) >= next {
-            return;
+        let before = self.next_agent_id();
+        if before >= next {
+            return Ok(());
         }
-        if let Err(e) = self.write(&agents) {
-            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-        }
+        self.next_agent_id.store(next, Ordering::SeqCst);
+        self.write(&agents)
+            .inspect_err(|_| self.next_agent_id.store(before, Ordering::SeqCst))
     }
 
     fn lock_agents(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, SavedAgent>> {
@@ -308,19 +311,26 @@ impl ClusterState {
     }
 
     /// Change the entry of `session_key`, if there is one.
-    pub fn update(&self, session_key: &str, change: impl FnOnce(&mut SavedAgent)) {
+    /// An error leaves the entry as it was.
+    pub fn update(
+        &self,
+        session_key: &str,
+        change: impl FnOnce(&mut SavedAgent),
+    ) -> std::io::Result<()> {
         let mut agents = self.lock_agents();
         let Some(agent) = agents.get_mut(session_key) else {
-            return;
+            return Ok(());
         };
         let before = agent.clone();
         change(agent);
         if *agent == before {
-            return;
+            return Ok(());
         }
-        if let Err(e) = self.write(&agents) {
-            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+        let written = self.write(&agents);
+        if written.is_err() {
+            agents.insert(session_key.to_string(), before);
         }
+        written
     }
 
     /// Forget the agent of `session_key`: it was closed and its actor
@@ -428,7 +438,9 @@ mod tests {
             let state = ClusterState::open(dir.path()).unwrap();
             state.save(agent("1")).unwrap();
             state.save(agent("2")).unwrap();
-            state.update(&"1".repeat(64), |a| a.started = true);
+            state
+                .update(&"1".repeat(64), |a| a.started = true)
+                .unwrap();
             state.forget(&"2".repeat(64));
         }
         let state = ClusterState::open(dir.path()).unwrap();
@@ -563,5 +575,33 @@ mod tests {
         .unwrap();
         drop(first);
         assert_eq!(waiting.join().unwrap(), Err(NEWER.to_string()));
+    }
+
+    /// Scenario: A cluster deck's state directory stops taking writes. Handing out an agent id fails and leaves the saved high-water mark where it was, and changing a saved agent fails and leaves its entry as it was; once the directory takes writes again, the same id is handed out, not one past it.
+    #[cfg(unix)]
+    #[spec("substrate/restart/019")]
+    #[test]
+    fn restart_019_an_agent_id_the_map_cannot_keep_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let state = ClusterState::open_as(dir.path(), || Ok("p".into())).unwrap();
+        state.save(agent("1")).unwrap();
+        let registry = crate::agent_pty::AgentPtyRegistry::new();
+        registry.set_cluster_state(Arc::clone(&state));
+        let next = state.next_agent_id();
+        let cwd = crate::test_temp::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = registry.reserve_spawn_in_for_test(cwd.path());
+        let changed = state.update(&agent("1").session_key, |kept| kept.generation = 9);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = refused.expect_err("the id is not handed out").to_string();
+        assert!(error.contains("actor map could not be written"), "{error}");
+        assert_eq!(state.next_agent_id(), next);
+        assert!(changed.is_err());
+        assert_eq!(state.agents(), vec![agent("1")]);
+        assert_eq!(
+            registry.reserve_spawn_in_for_test(cwd.path()).unwrap(),
+            next.to_string()
+        );
     }
 }

@@ -16739,7 +16739,7 @@ impl AgentPtyRegistry {
     /// map. A first start is written there before anything is asked of its
     /// host or of Substrate, marked started once the host is reached, and
     /// forgotten once its host is stopped or its actor deleted; a restart of
-    /// the pane on the same host updates its entry once started.
+    /// the pane on the same host updates its entry before it is started.
     #[cfg(unix)]
     fn start_saved(
         &self,
@@ -16756,19 +16756,34 @@ impl AgentPtyRegistry {
             return launch.start(start);
         };
         let key = entry.session_key.clone();
-        if launch.last_generation().is_some() {
-            // A restart of the pane on the session the launch already has.
-            let pty = launch.start(start)?;
-            let generation = launch.last_generation().unwrap_or(entry.generation);
-            state.update(&key, |kept| {
-                kept.agent_id = entry.agent_id;
-                kept.capability = entry.capability;
-                kept.command = entry.command;
-                kept.env = entry.env;
-                kept.work_id = entry.work_id;
-                kept.generation = generation;
+        if let Some(last) = launch.last_generation() {
+            // A restart of the pane on the session the launch already has: on
+            // disk before the host is asked, so the map never names an agent
+            // older than one the host runs, and a restart that cannot be kept
+            // there starts nothing (security audit of M9a part 2, finding 5).
+            let mut before = None;
+            state
+                .update(&key, |kept| {
+                    before = Some(kept.clone());
+                    kept.agent_id = entry.agent_id;
+                    kept.capability = entry.capability;
+                    kept.command = entry.command;
+                    kept.env = entry.env;
+                    kept.work_id = entry.work_id;
+                    kept.generation = last + 1;
+                })
+                .map_err(|e| {
+                    AgentPtyError::Spawn(format!(
+                        "the deck's actor map could not be written: {e}. The agent was not restarted."
+                    ))
+                })?;
+            return launch.start(start).inspect_err(|_| {
+                if let Some(before) = before
+                    && let Err(e) = state.update(&key, |kept| *kept = before)
+                {
+                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                }
             });
-            return Ok(pty);
         }
         entry.generation = 1;
         state.save(entry).map_err(|e| {
@@ -16779,10 +16794,14 @@ impl AgentPtyRegistry {
         let told = Arc::clone(&state);
         let told_key = key.clone();
         launch.on_first_attach(Box::new(move |boot_id| {
-            told.update(&told_key, |kept| {
+            // Unsaved, the next daemon process finds the agent unstarted and
+            // removes its actor rather than adopting it: safe, if a loss.
+            if let Err(e) = told.update(&told_key, |kept| {
                 kept.started = true;
                 kept.boot_id = Some(boot_id.to_string());
-            });
+            }) {
+                tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+            }
         }));
         let forget = Arc::clone(&state);
         let forget_key = key.clone();
@@ -23944,6 +23963,7 @@ impl AgentPtyRegistry {
         }
         // PRD #2662 M9a: an adopted agent keeps its id, and later ones are
         // numbered past it.
+        let next_before = inner.next_id;
         let id = match adopted_id {
             Some(id) => {
                 if inner.agents.contains_key(id) || inner.pending_spawns.contains_key(id) {
@@ -23962,9 +23982,16 @@ impl AgentPtyRegistry {
                 id
             }
         };
-        // PRD #2662 M9a: on a cluster deck, on disk before the id is used.
-        if let Some(state) = self.cluster_state() {
-            state.note_agent_id(&id);
+        // PRD #2662 M9a: on a cluster deck, on disk before the id is used; an
+        // id that could not be kept there is not used (security audit of M9a
+        // part 2, finding 5): the next daemon process could hand it out again.
+        if let Some(state) = self.cluster_state()
+            && let Err(e) = state.note_agent_id(&id)
+        {
+            inner.next_id = next_before;
+            return Err(AgentPtyError::Spawn(format!(
+                "the deck's actor map could not be written: {e}. Nothing was started."
+            )));
         }
         inner.pending_spawns.insert(id.clone(), pane_id_env.clone());
         inner

@@ -3949,3 +3949,60 @@ fn restart_018_a_host_older_than_adoption_is_not_adopted() {
     let got = std::fs::read_to_string(&received).unwrap_or_default();
     assert!(!got.contains("typed-after-refusal"), "{got}");
 }
+
+/// Scenario: A cluster deck starts an agent on a host, then its state directory stops taking writes. Restarting the agent's pane fails with a message saying the actor map could not be written, the saved entry still names the agent that was running, and nothing new starts on the host.
+#[spec("substrate/restart/019")]
+#[test]
+fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, SavedHost};
+    use std::os::unix::fs::PermissionsExt;
+
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let state = ClusterState::open(&state_dir).unwrap();
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.set_cluster_state(Arc::clone(&state));
+    registry.run_next_agent_on(
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key("12".repeat(32))
+        .with_saved_host(SavedHost::Actor {
+            name: "deck-1-p-restart-019".into(),
+        }),
+    );
+    let started = served.dir.path().join("starts");
+    let command = format!("echo x >> {}; exec cat", started.display());
+    registry
+        .spawn_agent(SpawnOptions {
+            command: Some(&command),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r019".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !state.agents().iter().all(|a| a.started) {
+        assert!(Instant::now() < deadline, "the agent never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Past the id the restart is given, so only its entry needs writing.
+    state.note_agent_id("50").unwrap();
+    let saved = state.agents();
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let restarted = runtime.block_on(registry.respawn_agent_for_pane("r019", &command));
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = restarted.expect_err("the restart fails").to_string();
+    assert!(error.contains("actor map could not be written"), "{error}");
+    assert_eq!(state.agents(), saved);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::read_to_string(&started).unwrap().lines().count(), 1);
+    registry.shutdown_all();
+}
