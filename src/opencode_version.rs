@@ -275,7 +275,8 @@ pub fn recorded_version(exe: &Path) -> Option<Version> {
 /// of its own.
 /// Its output is read on a separate thread joined against the deadline, so a
 /// descendant that keeps the pipe open cannot hold the spawn past the
-/// timeout, and on a timeout the whole group is killed.
+/// timeout, and on a timeout the whole group is killed. On Windows it runs in a
+/// Job Object instead, which is terminated whenever the probe gives up.
 fn run_version(path: &Path, path_env: Option<&std::ffi::OsStr>) -> Option<String> {
     run_version_within(path, path_env, PROBE_TIMEOUT)
 }
@@ -300,12 +301,36 @@ fn run_version_within(
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }
+    // What `cmd.exe` and Node need to start at all on Windows, and where they
+    // find the user's folders there instead of `HOME`.
+    #[cfg(windows)]
+    for var in [
+        "SystemRoot",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(value) = std::env::var_os(var) {
+            command.env(var, value);
+        }
+    }
+    crate::platform::shell::skip_working_directory(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         command.current_dir("/").process_group(0);
     }
     let mut child = command.spawn().ok()?;
+    // An npm `opencode.cmd` runs Node under `cmd.exe`, which a kill of the
+    // direct child alone would leave running. Every return below but the
+    // completed probe's drops this, which stops the whole tree.
+    #[cfg(windows)]
+    let tree = crate::platform::proc::ProbeJob::adopt(&child, "opencode version probe");
     let deadline = std::time::Instant::now() + timeout;
     let Some(stdout) = child.stdout.take() else {
         kill_probe(&mut child);
@@ -330,7 +355,8 @@ fn run_version_within(
             }
             Ok(false) => break false,
             // The leader's state cannot be read: it is not signalled, since
-            // its pid may no longer be its own.
+            // its pid may no longer be its own. (Windows stops the job, which
+            // names its processes by membership and not by pid.)
             Err(_) => return None,
         }
     };
@@ -347,6 +373,8 @@ fn run_version_within(
             // so nothing is signalled, only the leader reaped.
             let status = child.wait().ok()?;
             let out = read.ok()?;
+            #[cfg(windows)]
+            tree.release();
             status
                 .success()
                 .then(|| String::from_utf8_lossy(&out).into_owned())
@@ -519,10 +547,25 @@ fn resolve_program(
         };
         return (path.is_absolute() && is_file(&path)).then_some(path);
     }
-    std::env::split_paths(path_env?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+    path_candidates(program, path_env?)
+        .into_iter()
         .find(|candidate| is_file(candidate) && is_executable(candidate))
+}
+
+/// The files that could be `program` on `path_env`, in the order a lookup
+/// tries them. On Windows those are its `.exe`, `.cmd` and so on, and never the
+/// `sh` script of that very name npm puts beside them (PRD #164).
+fn path_candidates(program: &str, path_env: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let names = crate::platform::exe_lookup::LookupStyle::host().startable_names(program);
+    std::env::split_paths(path_env)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| dir.join(name))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Issue #2495: the binary `program` runs, for asking its version: what
@@ -542,9 +585,8 @@ fn resolve_probed(
     if program.contains('/') || !crate::telemetry::shim::is_shim_file(&found) {
         return Some(found);
     }
-    std::env::split_paths(path_env?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+    path_candidates(program, path_env?)
+        .into_iter()
         .find(|candidate| {
             std::fs::metadata(candidate).is_ok_and(|m| m.is_file())
                 && is_executable(candidate)
@@ -781,10 +823,20 @@ pub fn with_standalone(command: &str) -> Option<String> {
 /// change `PATH`, so naming the file keeps the binary that runs the one the
 /// deck probed.
 pub fn with_standalone_at(command: &str, program: &Path) -> Option<String> {
-    standalone_rewrite(command, program.to_str())
+    standalone_rewrite(command, Some(&shell_quote(program.to_str()?)))
 }
 
-fn standalone_rewrite(command: &str, program_path: Option<&str>) -> Option<String> {
+/// [`with_standalone_at`] for a command `cmd.exe` runs on Windows, which would
+/// look the program's name up again, and not in the same folders: `PATH` may
+/// name a relative one, which the deck's own lookup skips.
+pub fn with_standalone_for_cmd_exe(command: &str, program: &Path) -> Option<String> {
+    let word = crate::platform::shell::cmd_exe_path(program.to_str()?);
+    standalone_rewrite(command, Some(&word))
+}
+
+/// `program_word`, when given, replaces the command's program, already quoted
+/// for the shell that runs it.
+fn standalone_rewrite(command: &str, program_word: Option<&str>) -> Option<String> {
     opencode_program(command)?;
     let words = shell_words(command);
     let (program, rest) = words.split_first()?;
@@ -807,8 +859,8 @@ fn standalone_rewrite(command: &str, program_path: Option<&str>) -> Option<Strin
         // deck cannot tell from one), left alone rather than guessed at.
         Some(_) => return None,
     };
-    let head = match program_path {
-        Some(path) => format!("{}{}", shell_quote(path), &command[program.end..insert_at]),
+    let head = match program_word {
+        Some(word) => format!("{word}{}", &command[program.end..insert_at]),
         None => command[program.start..insert_at].to_string(),
     };
     Some(format!(
@@ -1469,6 +1521,22 @@ exit 3
     }
 
     #[test]
+    fn the_rewrite_for_cmd_exe_quotes_the_binary_the_deck_probed() {
+        assert_eq!(
+            with_standalone_for_cmd_exe(
+                "opencode run \"fix it\"",
+                Path::new(r"C:\my tools\opencode.cmd")
+            )
+            .as_deref(),
+            Some(r#""C:\my tools\opencode.cmd" run --standalone "fix it""#)
+        );
+        assert_eq!(
+            with_standalone_for_cmd_exe("opencode serve", Path::new(r"C:\opencode.exe")),
+            None
+        );
+    }
+
+    #[test]
     fn adds_standalone_to_direct_2x_sessions_only() {
         assert_eq!(
             with_standalone("opencode").as_deref(),
@@ -1503,5 +1571,17 @@ exit 3
         assert_eq!(with_standalone("devbox run oc-big"), None);
         assert_eq!(with_standalone("FOO=1 opencode"), None);
         assert_eq!(with_standalone(""), None);
+    }
+
+    /// Scenario: an npm-style `opencode.cmd` exits at once and leaves a child
+    /// holding its output. The probe gives up at its bound, and that child is
+    /// stopped with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_probe_stops_the_child_its_launcher_left_behind() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("opencode", false);
+        assert_eq!(run_version_within(&launcher.program, None, BOUND), None);
+        launcher.assert_child_stopped();
     }
 }

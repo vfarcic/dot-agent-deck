@@ -71,8 +71,8 @@ pub(crate) fn say_items(out: &mut dyn Write, items: &[plan::PlanLine]) {
 /// What the CLI prints when the user interrupted an upgrade.
 pub const CANCELLED: &str = "Cancelled.";
 
-/// The user's interruption of [`run`]: a Ctrl+C (`SIGINT`) or `SIGTERM` the
-/// CLI receives while it upgrades a copy.
+/// The user's interruption of [`run`]: a Ctrl+C (`SIGINT`) or `SIGTERM`, or on
+/// Windows a Ctrl+C or Ctrl+Break, the CLI receives while it upgrades a copy.
 ///
 /// Sticky: once set it stays set for the rest of the run, so no command is
 /// started after it ([`CliHost`]) and no further copy is attempted ([`run`]).
@@ -96,14 +96,14 @@ impl Interrupt {
 
     /// Whether the user interrupted the run, now or earlier.
     pub fn is_set(&self) -> bool {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if self.signals && forward::received() {
             self.set.store(true, Ordering::SeqCst);
         }
         self.set.load(Ordering::SeqCst)
     }
 
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(all(test, unix))]
     fn set(&self) {
         self.set.store(true, Ordering::SeqCst);
@@ -114,13 +114,13 @@ impl Interrupt {
     /// Read [`Self::is_set`] after dropping it: a signal that arrives while
     /// the dispositions are put back is caught and only seen then.
     fn listen(&self) -> Listening {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             Listening {
                 _forwarding: self.signals.then(forward::Forwarding::install),
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = self.signals;
             Listening {}
@@ -137,7 +137,7 @@ impl Interrupt {
 
 /// [`Interrupt::listen`]'s guard.
 struct Listening {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _forwarding: Option<forward::Forwarding>,
 }
 
@@ -212,6 +212,12 @@ impl Host for CliHost {
     }
     fn home(&self) -> Option<PathBuf> {
         self.inner.home()
+    }
+    fn env(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.inner.env(name)
+    }
+    fn read_text(&self, path: &Path) -> Option<String> {
+        self.inner.read_text(path)
     }
     fn is_wsl(&self) -> bool {
         self.inner.is_wsl()
@@ -306,6 +312,57 @@ mod forward {
                 }
             }
             INSTALLED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The CLI's Ctrl+C and Ctrl+Break handler on Windows, installed while it
+/// upgrades a copy. Without it Ctrl+C would end the process wherever it is,
+/// between the two renames that replace a running `.exe` included
+/// ([`super::replace_running`]).
+#[cfg(windows)]
+mod forward {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+    use windows_sys::core::BOOL;
+
+    /// Set by the handler, which Windows runs on a thread of its own. Never
+    /// cleared: an interruption ends the run.
+    static RECEIVED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn on_event(event: u32) -> BOOL {
+        // Any other event (the window closing, a logoff) keeps its default.
+        let handled = matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT);
+        if handled {
+            RECEIVED.store(true, Ordering::SeqCst);
+        }
+        BOOL::from(handled)
+    }
+
+    /// Whether the user interrupted while a [`Forwarding`] was installed.
+    pub(super) fn received() -> bool {
+        RECEIVED.load(Ordering::SeqCst)
+    }
+
+    /// The handler, installed for as long as this lives.
+    pub(super) struct Forwarding;
+
+    impl Forwarding {
+        pub(super) fn install() -> Self {
+            // SAFETY: `on_event` is a handler of the documented signature that
+            // lives as long as the program; failing leaves the default, which
+            // ends the CLI.
+            unsafe { SetConsoleCtrlHandler(Some(on_event), 1) };
+            Self
+        }
+    }
+
+    impl Drop for Forwarding {
+        fn drop(&mut self) {
+            // SAFETY: as in `install`; removes the handler it added.
+            unsafe { SetConsoleCtrlHandler(Some(on_event), 0) };
         }
     }
 }
@@ -696,7 +753,7 @@ mod tests {
         assert!(out.contains("dot-agent-deck upgrade --yes"), "{out}");
     }
 
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn cli_004_the_upgrade_runs_off_the_runtime_thread() {

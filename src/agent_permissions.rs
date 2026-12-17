@@ -242,6 +242,11 @@ impl PermissionStore {
     /// canonical path, or the path as given where it cannot be resolved (a
     /// Windows pipe name).
     pub fn deck_key(client_endpoint: &Path) -> String {
+        // A pipe name has no links to resolve, and resolving it would open the
+        // pipe: the daemon's first client would be the daemon itself.
+        if cfg!(windows) {
+            return client_endpoint.to_string_lossy().into_owned();
+        }
         std::fs::canonicalize(client_endpoint)
             .unwrap_or_else(|_| client_endpoint.to_path_buf())
             .to_string_lossy()

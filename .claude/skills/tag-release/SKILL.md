@@ -6,7 +6,7 @@ user-invocable: true
 
 # Cut a release
 
-Propose a version from the changelog fragments, get the user to confirm it, then dispatch `.github/workflows/tag-release.yml`, which bumps the `flake.nix` pin, commits it to `main` and creates the tag. `release.yml` fires on that tag push and does everything after it — changelog, builds, GitHub Release, Homebrew, Scoop, docs.
+Propose a version from the changelog fragments, get the user to confirm it, then dispatch `.github/workflows/tag-release.yml`, which bumps the `flake.nix` pin, commits it to `main` and creates the tag. `release.yml` fires on that tag push and does everything after it — changelog, builds, GitHub Release, Homebrew, docs.
 
 **You do not push to `main` and you do not create the tag by hand.** Both used to be steps in this skill, and both were a human pushing straight at a ruleset-protected branch: for an admin that succeeds, printing `remote: Bypassed rule violations for refs/heads/main`, which CLAUDE.md rule 8 names as worse than a rejection. Issue #1089 moved them into a workflow that pushes under the `RELEASE_TOKEN` admin PAT — the same sanctioned path `release.yml` and `docs-publish.yml` already use for their own direct pushes.
 
@@ -116,7 +116,7 @@ Run IDs increase, so "the lowest id greater than the one that existed before I d
 
 ### Then watch `release.yml` to the end
 
-**A tag is not a release.** The tag push starts `release.yml`, which builds, publishes the GitHub Release and the Homebrew and Scoop manifests, and publishes the docs. The release is done when that run has finished and its outcome has been read, not when the tag exists. Until then, report it to the user as in progress and name the run. Stopping at the tag leaves the "tag landed but `release.yml` failed" case below for whoever next notices a missing download.
+**A tag is not a release.** The tag push starts `release.yml`, which builds, publishes the GitHub Release and the Homebrew formula, and publishes the docs. The release is done when that run has finished and its outcome has been read, not when the tag exists. Until then, report it to the user as in progress and name the run. Stopping at the tag leaves the "tag landed but `release.yml` failed" case below for whoever next notices a missing download.
 
 Find the run by its tag, not as the newest run: `release.yml` serialises on a `release` concurrency group, and it also runs from `workflow_dispatch`.
 
@@ -140,7 +140,7 @@ It runs long: the macOS builds queue for runners and `desktop-sign` (notarisatio
 Then read the outcome:
 
 - **Every job `success`, and the Release published (`draft=false`) with a CLI archive for every target the `build` matrix lists:** the release is done. Report the Release URL and the run.
-- **`prepare`, `build` or `finalize` failed:** the CLI did not ship, or shipped incomplete (`finalize` publishes the GitHub Release, then the Homebrew formula and the Scoop manifest). Go to "If it fails halfway" below, choosing its branch by whether `prepare` finished.
+- **`prepare`, `build` or `finalize` failed:** the CLI did not ship, or shipped incomplete (`finalize` publishes the GitHub Release, then the Homebrew formula). Go to "If it fails halfway" below, choosing its branch by whether `prepare` finished.
 - **Only desktop jobs (`desktop-bundle`, `desktop-sign`, `desktop-publish`) failed:** the CLI shipped (CLAUDE.md rule 18: the CLI ships even when the bundle does not), and some desktop assets may have too. `desktop-publish` uploads whichever platform's bundle exists, so a failed macOS leg or signing step can still leave the Linux `.deb` published, and the job can fail after an upload. Read the Release's asset list to see which desktop assets are there, and report what shipped, what is missing, and the failed job's reason. Rebuilding the missing ones is the user's call.
 - **`docs` or `attest` failed:** the binaries shipped. Report the failed job, because the published docs or the CLI's provenance attestations are missing until it is re-run.
 

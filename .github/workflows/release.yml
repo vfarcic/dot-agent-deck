@@ -71,8 +71,8 @@ jobs:
         # the line, so a crafted `workflow_dispatch` input — or a tag name,
         # which may legally contain quotes, `;` and `$(…)` — would otherwise
         # execute as shell code in a pipeline that holds `contents` write
-        # and, downstream, the Homebrew/Scoop publishing tokens. Bound
-        # through `env:` the value is only ever data.
+        # and, downstream, the Homebrew publishing token. Bound through
+        # `env:` the value is only ever data.
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
@@ -400,6 +400,15 @@ jobs:
     permissions:
       contents: read
     strategy:
+      # No Windows legs: no Windows build is published yet (PRD #164), and one
+      # that failed here would stop the Linux and macOS release too, since
+      # `finalize` needs this whole matrix. docs/develop/windows.md says what
+      # turns publishing on.
+      #
+      # `artifact_suffix` + `binary_ext` name the published asset, and
+      # `dot-agent-deck upgrade` asks for exactly those names
+      # (`Platform::cli_asset` in src/self_upgrade/detect.rs);
+      # `release_workflow_wiring.rs` compares the two.
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -606,11 +615,10 @@ jobs:
       # after the release step that consumed it -- nothing between `task
       # checksums` above and here writes to `dist/`.
       #
-      # AFTER the release step and BEFORE the four `task` steps below, both
-      # deliberately: those write `dist/<name>.rb` and `dist/<name>.json` into
-      # the same directory, so `path:` names the single file rather than the
-      # directory, and the position keeps that true even if the glob is ever
-      # widened.
+      # AFTER the release step and BEFORE the two `task` steps below, both
+      # deliberately: those write `dist/<name>.rb` into the same directory, so
+      # `path:` names the single file rather than the directory, and the
+      # position keeps that true even if the glob is ever widened.
       #
       # The artifact NAME stays outside `dot-agent-deck-*` for the same reason
       # `desktop-bundle`'s does: that is the pattern this job's own download
@@ -622,9 +630,9 @@ jobs:
       # step sits in front of the part of it most likely to need one: artifacts
       # are scoped to the run rather than the attempt and upload-artifact v4+
       # refuses to replace an existing name, so without this a second attempt
-      # would die here -- before `task homebrew-publish` and
-      # `task scoop-publish`, the two steps that hold cross-repo tokens and that
-      # a retry usually exists to get past (v0.35.6's `GH006`).
+      # would die here -- before `task homebrew-publish`, the step that holds a
+      # cross-repo token and that a retry usually exists to get past (v0.35.6's
+      # `GH006`).
       #
       # This is DELIBERATELY not `ci.yml`'s `-attempt-${{ github.run_attempt }}`
       # convention, and the difference is what the artifact is for. Those are
@@ -642,10 +650,14 @@ jobs:
           path: dist/checksums.txt
           if-no-files-found: error
           overwrite: true
-      # These four steps are the ones that hold the publishing tokens, so they
-      # are the highest-value sink for an injected value: bind both the version
-      # and the channel name through `env:` and pass each `task` variable as a
-      # single quoted argv element.
+      # These two steps lead to the publishing token, so they are the
+      # highest-value sink for an injected value: bind both the version and the
+      # channel name through `env:` and pass each `task` variable as a single
+      # quoted argv element.
+      #
+      # No Scoop manifest: it would point at a Windows download no release has
+      # (PRD #164), as every one published up to v0.52.3 did. `Taskfile.yml`
+      # keeps the two tasks for when there is one (docs/develop/windows.md).
       - name: Generate Homebrew formula
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -657,17 +669,6 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task homebrew-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
-      - name: Generate Scoop manifest
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
-        run: task scoop-manifest "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
-      - name: Publish Scoop manifest
-        env:
-          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
-        run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 
   # PRD #740: bundle the desktop GUI (`desktop/`) as a release asset. The
   # Linux leg's `.deb` is the release asset; since PRD #757 M4 the macOS leg
@@ -2232,7 +2233,7 @@ jobs:
     # A reusable workflow invoked via `uses:` receives NO secrets unless the
     # caller forwards them. Exactly the two the callee declares, never
     # `secrets: inherit`, which would also hand it RELEASE_TOKEN and the
-    # cross-repo HOMEBREW_TAP_TOKEN / SCOOP_BUCKET_TOKEN it never reads (#514).
+    # cross-repo HOMEBREW_TAP_TOKEN it never reads (#514).
     secrets:
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}

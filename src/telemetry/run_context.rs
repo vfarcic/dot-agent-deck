@@ -82,7 +82,7 @@ const REAP_WAIT: Duration = Duration::from_secs(1);
 
 /// `-c` overrides that keep a read-only git command from running anything
 /// configuration names, on top of the
-/// [`crate::git_env::NO_HOOKS_OR_FSMONITOR`] every deck git command carries.
+/// [`crate::git_env::no_hooks_or_fsmonitor`] every deck git command carries.
 pub const HARDENING_CONFIG: [&str; 12] = [
     "log.showSignature=false",
     "credential.helper=",
@@ -915,13 +915,15 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         let subcommand = args.iter().position(|a| a == "log").unwrap();
+        let no_hooks = crate::git_env::no_hooks_or_fsmonitor()
+            .map(|config| config.to_string_lossy().into_owned());
         for config in HARDENING_CONFIG
-            .iter()
-            .chain(crate::git_env::NO_HOOKS_OR_FSMONITOR.iter())
+            .into_iter()
+            .chain(no_hooks.iter().map(String::as_str))
         {
             let at = args
                 .windows(2)
-                .position(|w| w[0] == "-c" && w[1] == *config)
+                .position(|w| w[0] == "-c" && w[1] == config)
                 .unwrap_or_else(|| panic!("-c {config} missing: {args:?}"));
             assert!(at < subcommand, "-c {config} must precede the subcommand");
         }

@@ -13,6 +13,7 @@ use dot_agent_deck::keybindings::{Action as KbAction, KeybindingConfig};
 use dot_agent_deck::self_upgrade::detect::Tools;
 use dot_agent_deck::self_upgrade::discover;
 use dot_agent_deck::self_upgrade::plan::MAX_SHOWN_PATH_CHARS;
+use dot_agent_deck::self_upgrade::scoop::ScoopManifest;
 use dot_agent_deck::self_upgrade::{
     CopyKind, HomebrewFormula, InstallMethod, Installation, Outcome, PlanOptions, Platform,
     Provenance, ProvenanceCheck, UPDATE_RECHECK_INTERVAL, UpgradeError, UpgradePlan, plan,
@@ -314,7 +315,7 @@ fn upgrade_dialog_002_notify_only_nix_offers_only_close() {
     insta::assert_snapshot!(text);
 }
 
-/// Scenario: Open the upgrade dialog on a Homebrew CLI whose `brew` could not be found, and draw it. The dialog must show the exact `brew upgrade` command to run, offer only Close, and close on Escape without starting anything.
+/// Scenario: Open the upgrade dialog on a Homebrew CLI whose `brew` could not be found, then on per-user and machine-wide Scoop copies. The dialog shows the Homebrew command and, for Scoop, readable instructions in order to quit the TUI, stop the daemon with a warning that this stops its agents, and run the complete Scoop command (as administrator with `--global` for a machine-wide copy). Each offers only Close, and pressing `y` or Enter never starts an upgrade.
 #[spec("upgrade/upgrade-dialog/003")]
 #[test]
 fn upgrade_dialog_003_show_command_plan_offers_only_close() {
@@ -324,18 +325,83 @@ fn upgrade_dialog_003_show_command_plan_offers_only_close() {
     assert_eq!(dialog.phase(), Phase::Done);
 
     let text = render(&mut dialog);
-    let flat = flat(&text);
+    let flat_text = flat(&text);
     for line in brew.lines() {
         assert!(
-            flat.contains(line.trim()),
+            flat_text.contains(line.trim()),
             "missing plan line {line:?}\n{text}"
         );
     }
     assert!(text.contains("brew upgrade dot-agent-deck"), "{text}");
     assert!(text.contains("> Close"), "{text}");
-    assert!(!flat.contains("Cancel"), "{text}");
+    assert!(!flat_text.contains("Cancel"), "{text}");
+    assert!(!text.contains("  Upgrade"), "{text}");
+    assert_eq!(dialog.handle_key(key(KeyCode::Char('y'))), Effect::None);
+    assert_eq!(dialog.handle_key(key(KeyCode::Enter)), Effect::Close);
     assert_eq!(dialog.handle_key(key(KeyCode::Esc)), Effect::Close);
     insta::assert_snapshot!(text);
+
+    for (global, exe, command) in [
+        (
+            false,
+            r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe",
+            "scoop update dot-agent-deck",
+        ),
+        (
+            true,
+            r"C:\ProgramData\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe",
+            "scoop update --global dot-agent-deck",
+        ),
+    ] {
+        let mut installed = installation(
+            CopyKind::Cli,
+            exe,
+            CURRENT,
+            InstallMethod::Scoop {
+                manifest: ScoopManifest::Stable,
+                global,
+            },
+        );
+        installed.platform = Some(Platform::WindowsAmd64);
+        let scoop = plan_for(&installed);
+        let mut dialog = UpgradeDialog::new(vec![scoop.clone()]);
+        let text = render(&mut dialog);
+        let flat_text = flat(&text);
+
+        let mut remaining = flat_text.as_str();
+        for step in [
+            "Installed with Scoop",
+            "Quit the TUI, then stop the daemon, which also stops its agents:",
+            "dot-agent-deck daemon stop",
+            if global {
+                "Then upgrade it in a terminal opened with Run as administrator:"
+            } else {
+                "Then upgrade it:"
+            },
+            command,
+            "If Scoop says the latest version is already installed, run `scoop update` to refresh its buckets, then try again.",
+        ] {
+            let position = remaining
+                .find(step)
+                .unwrap_or_else(|| panic!("missing or out-of-order Scoop step {step:?}\n{text}"));
+            remaining = &remaining[position + step.len()..];
+        }
+        for line in scoop.lines() {
+            assert!(
+                flat_text.contains(line.trim()),
+                "missing plan line {line:?}\n{text}"
+            );
+        }
+        assert!(text.contains(command), "the command is shown whole\n{text}");
+        assert!(text.contains("> Close"), "{text}");
+        assert!(!flat_text.contains("Cancel"), "{text}");
+        assert!(!text.contains("  Upgrade"), "{text}");
+        assert!(!flat_text.contains("agents keep running"), "{text}");
+        assert_eq!(dialog.handle_key(key(KeyCode::Char('y'))), Effect::None);
+        assert_eq!(dialog.handle_key(key(KeyCode::Enter)), Effect::Close);
+        assert_eq!(dialog.handle_key(key(KeyCode::Esc)), Effect::Close);
+        insta::assert_snapshot!(if global { "scoop_global" } else { "scoop_user" }, text);
+    }
 }
 
 /// Scenario: Open the upgrade dialog on a CLI in a folder the user cannot write, choose Upgrade, and finish the run with the core's "staged" outcome. While it runs the dialog says Upgrading… and Escape does not close it; afterwards it shows the core's install command, which checks the checksum again before `sudo`, and offers Close.
@@ -1116,4 +1182,53 @@ fn upgrade_dialog_016_focus_in_rechecks_only_after_the_floor() {
         focus_check_due(Some(last), last - Duration::from_secs(1), floor),
         "a clock that moved backwards counts as due"
     );
+}
+
+/// Scenario: Open the upgrade dialog on a copy running on Windows while no release has a Windows build, then press `y`. The dialog says that no Windows builds are published and what to do instead, offers only Close, and never starts an upgrade. In the narrowest terminal that shows a plan, 12 rows tall, the whole text is reached by scrolling.
+#[spec("upgrade/upgrade-dialog/017")]
+#[test]
+fn upgrade_dialog_017_without_windows_builds_the_notice_offers_only_close() {
+    use dot_agent_deck::upgrade_dialog::MIN_COLUMNS;
+    let mut installed = installation(
+        CopyKind::Cli,
+        r"C:\src\dot-agent-deck\target\release\dot-agent-deck.exe",
+        CURRENT,
+        InstallMethod::NoWindowsBuilds,
+    );
+    installed.platform = Some(Platform::WindowsAmd64);
+    let notice = plan_for(&installed);
+    assert!(!notice.is_actionable());
+    let mut dialog = UpgradeDialog::new(vec![notice.clone()]);
+    assert_eq!(dialog.phase(), Phase::Done);
+
+    let mut small = dialog.clone();
+    let (body, _, scrolled) = page_through(&mut small, MIN_COLUMNS, 12, "> Close");
+    assert!(scrolled, "12 rows are too few for the whole notice");
+
+    let text = render(&mut dialog);
+    for shown in [flat(&text), flat(&body.join("\n"))] {
+        for line in notice.lines() {
+            assert!(
+                shown.contains(line.trim()),
+                "missing plan line {line:?}\n{shown}"
+            );
+        }
+        assert!(
+            shown.contains("No Windows builds of DOT Deck are published"),
+            "{shown}"
+        );
+        for absent in ["windows-amd64", "scoop", "Scoop"] {
+            assert!(!shown.contains(absent), "{absent}: {shown}");
+        }
+    }
+    assert!(text.contains("> Close"), "{text}");
+    assert!(!text.contains("Cancel"), "{text}");
+    assert!(!text.contains("  Upgrade"), "{text}");
+    assert!(!text.contains("Upgrade dot-agent-deck CLI to"), "{text}");
+
+    assert_eq!(dialog.handle_key(key(KeyCode::Char('y'))), Effect::None);
+    assert_eq!(dialog.choose(UpgradeChoice::Upgrade), Effect::None);
+    assert_eq!(dialog.handle_key(key(KeyCode::Enter)), Effect::Close);
+    assert_eq!(dialog.handle_key(key(KeyCode::Esc)), Effect::Close);
+    insta::assert_snapshot!(text);
 }

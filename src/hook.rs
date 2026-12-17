@@ -796,23 +796,7 @@ fn question_version_line(program: &str) -> Option<String> {
     let timeout = std::time::Duration::from_secs(2);
     let probe = |path: &std::ffi::OsStr| crate::hooks_manage::probe_version_line(path, timeout);
     let executable = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| {
-                #[cfg(windows)]
-                let program = format!("{program}.exe");
-                dir.join(program)
-            })
-            .find(|path| {
-                std::fs::metadata(path).is_ok_and(|metadata| {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt as _;
-                        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-                    }
-                    #[cfg(not(unix))]
-                    metadata.is_file()
-                })
-            })
+        crate::platform::exe_lookup::find_program(&path, program)
             .and_then(|path| std::path::absolute(path).ok())
     });
     let Some(key) = executable.as_deref().and_then(QuestionVersionKey::of) else {

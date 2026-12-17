@@ -21,13 +21,20 @@
 //! named-pipe build compiles.
 
 pub mod detach;
+pub mod exe_lookup;
 pub mod fsperm;
 pub mod ipc;
 pub mod lock;
 pub mod paths;
 pub mod peercred;
 pub mod proc;
+/// PRD #164: a second local account, for Windows tests on the CI runner.
+#[cfg(all(test, windows))]
+pub(crate) mod second_account;
 pub mod shell;
+/// PRD #164: reading a Task Scheduler task's owner and permissions.
+#[cfg(windows)]
+pub(crate) mod task_scheduler;
 /// PRD #741 M3 — the attach transport seam: boxed, splittable halves whose
 /// write half carries the half-close-on-drop contract the protocol depends on.
 pub mod transport;

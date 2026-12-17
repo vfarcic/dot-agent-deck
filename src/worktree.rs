@@ -3223,81 +3223,121 @@ mod tests {
         assert!(worktree_is_dirty(&tmp.path().join("gone")).await.is_err());
     }
 
+    /// Where a repository names the hook a test plants in it.
+    #[derive(Debug, Clone, Copy)]
+    enum HooksIn {
+        /// `.git/hooks/`.
+        GitDir,
+        /// A folder `core.hooksPath` in `.git/config` names.
+        Config,
+    }
+
     /// Issue #1888: a repository whose shared `.git` carries a `post-checkout`
-    /// hook and a `core.fsmonitor` command, as a dispatched agent can plant
-    /// them. Plain git runs both (the control proves the traps are armed); the
+    /// hook, in `.git/hooks/` or in the folder its own `core.hooksPath` names,
+    /// and a `core.fsmonitor` command, as a dispatched agent can plant them.
+    /// Plain git runs both (the control proves the traps are armed); the
     /// deck's own `worktree add` and `status --porcelain` run neither, and
     /// still answer.
-    #[cfg(unix)]
     #[tokio::test]
     async fn planted_hooks_and_fsmonitor_never_run_from_the_decks_git() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let sandbox = tmp.path().to_path_buf();
-        let repo = sandbox.join("repo");
-        let marker = sandbox.join("MARKER");
-        // The fixture is synchronous git and file work, so it runs off the
-        // runtime's thread.
-        tokio::task::spawn_blocking({
-            let (repo, marker) = (repo.clone(), marker.clone());
-            move || plant_hook_and_fsmonitor_traps(&sandbox, &repo, &marker)
-        })
-        .await
-        .unwrap();
-
-        let created = tmp.path().join("repo-dispatch-y");
-        let outcome =
-            create_worktree_from(&repo, &created, "agent/y", Creator::dispatch("unit"), None).await;
-        assert_eq!(outcome, Ok(WorktreeCreation::Created));
-        assert_eq!(worktree_is_dirty(&created).await, Ok(false));
-        tokio::fs::write(created.join("scratch.txt"), "work")
+        for hooks_in in [HooksIn::GitDir, HooksIn::Config] {
+            let tmp = crate::test_temp::tempdir().unwrap();
+            let sandbox = tmp.path().to_path_buf();
+            let repo = sandbox.join("repo");
+            let marker = sandbox.join("MARKER");
+            // The fixture is synchronous git and file work, so it runs off the
+            // runtime's thread.
+            tokio::task::spawn_blocking({
+                let (repo, marker) = (repo.clone(), marker.clone());
+                move || plant_hook_and_fsmonitor_traps(&sandbox, &repo, &marker, hooks_in)
+            })
             .await
             .unwrap();
-        assert_eq!(worktree_is_dirty(&created).await, Ok(true));
-        assert!(
-            !tokio::fs::try_exists(&marker).await.unwrap(),
-            "the deck's git ran a planted program: {}",
-            tokio::fs::read_to_string(&marker).await.unwrap_or_default()
-        );
+
+            let created = tmp.path().join("repo-dispatch-y");
+            let outcome =
+                create_worktree_from(&repo, &created, "agent/y", Creator::dispatch("unit"), None)
+                    .await;
+            assert_eq!(outcome, Ok(WorktreeCreation::Created), "{hooks_in:?}");
+            assert_eq!(worktree_is_dirty(&created).await, Ok(false));
+            tokio::fs::write(created.join("scratch.txt"), "work")
+                .await
+                .unwrap();
+            assert_eq!(worktree_is_dirty(&created).await, Ok(true));
+            assert!(
+                !tokio::fs::try_exists(&marker).await.unwrap(),
+                "{hooks_in:?}: the deck's git ran a planted program: {}",
+                tokio::fs::read_to_string(&marker).await.unwrap_or_default()
+            );
+        }
+    }
+
+    /// Write `path`, a script git runs that appends its own name to `marker`
+    /// and fails. Git for Windows runs it with the `sh` it ships, which reads
+    /// `/` in a path and has no exec bit to ask for.
+    fn write_git_trap(path: &Path, marker: &Path) {
+        crate::test_isolation::write_script(
+            path,
+            format!("#!/bin/sh\necho \"$0\" >> '{}'\nexit 1\n", for_git(marker)),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// `path` with the separator git's configuration and its `sh` both read.
+    fn for_git(path: &Path) -> String {
+        let path = path.to_string_lossy();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.into_owned()
+        }
     }
 
     /// The fixture for [`planted_hooks_and_fsmonitor_never_run_from_the_decks_git`]:
-    /// a repository with a linked worktree, a `post-checkout` hook and a
-    /// `core.fsmonitor` command that each append their name to `marker`, and a
-    /// control showing that plain git runs both. Leaves `marker` absent.
-    #[cfg(unix)]
-    fn plant_hook_and_fsmonitor_traps(sandbox: &Path, repo: &Path, marker: &Path) {
-        use std::os::unix::fs::PermissionsExt;
+    /// a repository with a linked worktree, a `post-checkout` hook where
+    /// `hooks_in` says and a `core.fsmonitor` command that each append their
+    /// name to `marker`, and a control showing that plain git runs both.
+    /// Leaves `marker` absent.
+    fn plant_hook_and_fsmonitor_traps(
+        sandbox: &Path,
+        repo: &Path,
+        marker: &Path,
+        hooks_in: HooksIn,
+    ) {
         let wt = sandbox.join("repo-dispatch-x");
         init_repo_with_worktree(sandbox, repo, &wt);
-        let trap = |path: &Path| {
-            crate::test_isolation::write_script(
-                path,
-                format!("#!/bin/sh\necho \"$0\" >> '{}'\nexit 1\n", marker.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let hooks = repo.join(".git").join("hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        trap(&hooks.join("post-checkout"));
-        let fsmonitor = sandbox.join("fsmonitor.sh");
-        trap(&fsmonitor);
         let git = |dir: &Path, args: &[&str]| {
             crate::git_env::fixture_git_with_hooks(dir, sandbox)
                 .args(args)
                 .output()
                 .expect("git available")
         };
-        let config = git(
-            repo,
-            &["config", "core.fsmonitor", &fsmonitor.to_string_lossy()],
-        );
-        assert!(config.status.success(), "{config:?}");
+        let config = |key: &str, value: &Path| {
+            let out = git(repo, &["config", key, &for_git(value)]);
+            assert!(out.status.success(), "{out:?}");
+        };
+        let hooks = match hooks_in {
+            HooksIn::GitDir => repo.join(".git").join("hooks"),
+            HooksIn::Config => sandbox.join("configured-hooks"),
+        };
+        std::fs::create_dir_all(&hooks).unwrap();
+        write_git_trap(&hooks.join("post-checkout"), marker);
+        if let HooksIn::Config = hooks_in {
+            config("core.hooksPath", &hooks);
+        }
+        let fsmonitor = sandbox.join("fsmonitor.sh");
+        write_git_trap(&fsmonitor, marker);
+        config("core.fsmonitor", &fsmonitor);
 
         // The control: plain git with this repository runs both traps. The
         // add's own status is the hook's, which fails on purpose.
         let control = sandbox.join("repo-control");
-        git(
+        let added = git(
             repo,
             &[
                 "worktree",
@@ -3311,16 +3351,113 @@ mod tests {
         let fired = std::fs::read_to_string(marker).unwrap_or_default();
         assert!(
             fired.contains("post-checkout"),
-            "hook trap armed: {fired:?}"
+            "{hooks_in:?} trap armed: {fired:?}, {added:?}"
         );
         std::fs::remove_file(marker).unwrap();
-        git(&wt, &["status", "--porcelain"]);
+        let status = git(&wt, &["status", "--porcelain"]);
         let fired = std::fs::read_to_string(marker).unwrap_or_default();
         assert!(
             fired.contains("fsmonitor.sh"),
-            "fsmonitor trap armed: {fired:?}"
+            "fsmonitor trap armed: {fired:?}, {status:?}"
         );
         std::fs::remove_file(marker).unwrap();
+    }
+
+    /// PRD #164: Git for Windows reads `/dev/null/<hook>` as a path on the
+    /// current drive, and an ordinary account may create folders at the root
+    /// of the system drive. So another user plants a `post-checkout` there, as
+    /// a script and as a program. A git told `core.hooksPath=/dev/null` starts
+    /// either (the control): the program runs, and the script fails, because
+    /// the `sh` that git ships reads `/dev/null` as the null device, and fails
+    /// the `worktree add` with it. The deck's own `worktree add` must succeed
+    /// and run neither.
+    ///
+    /// It creates `\dev` at the root of a drive, so it runs only where
+    /// [`crate::platform::second_account::SecondAccount`] does.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_hook_another_user_planted_at_dev_null_never_runs_second_account() {
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                if self.0.exists()
+                    && let Err(e) = std::fs::remove_dir_all(&self.0)
+                {
+                    eprintln!("could not remove {}: {e}", self.0.display());
+                }
+            }
+        }
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let sandbox = tmp.path();
+        let repo = sandbox.join("repo");
+        let marker = sandbox.join("MARKER");
+        init_repo_with_worktree(sandbox, &repo, &sandbox.join("repo-dispatch-x"));
+
+        // A program that leaves the same trace as the script.
+        let (source, program) = (sandbox.join("trap.rs"), sandbox.join("trap.exe"));
+        std::fs::write(
+            &source,
+            format!("fn main() {{ std::fs::write({marker:?}, \"post-checkout.exe\").unwrap() }}"),
+        )
+        .unwrap();
+        let built = std::process::Command::new("rustc")
+            .arg("-o")
+            .args([&program, &source])
+            .output()
+            .expect("run rustc");
+        assert!(built.status.success(), "{built:?}");
+        let program = std::fs::read(&program).unwrap();
+
+        // The drive git is on once `-C <repo>` has moved it there.
+        let drive: PathBuf = sandbox.components().take(2).collect();
+        let dev = drive.join("dev");
+        assert!(!dev.exists(), "{} is not this test's", dev.display());
+        let _remove = Remove(dev.clone());
+        let mut failures = Vec::new();
+        for hook in ["post-checkout", "post-checkout.exe"] {
+            let null = dev.join("null");
+            other.run(|| {
+                std::fs::create_dir_all(&null)
+                    .expect("an ordinary account creates a folder at the root of the drive");
+                if hook.ends_with(".exe") {
+                    std::fs::write(null.join(hook), &program).unwrap();
+                } else {
+                    write_git_trap(&null.join(hook), &marker);
+                }
+            });
+
+            let control = crate::git_env::fixture_git_with_hooks(&repo, sandbox)
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(["worktree", "add", "-q", "-b", &format!("control-{hook}")])
+                .arg(sandbox.join(format!("control-{hook}")))
+                .output()
+                .unwrap();
+            let ran = std::fs::remove_file(&marker).is_ok();
+            if hook.ends_with(".exe") {
+                assert!(ran, "git runs the program: {control:?}");
+            } else {
+                assert!(
+                    !ran && !control.status.success(),
+                    "git starts the script, and its sh cannot read it: {control:?}"
+                );
+            }
+
+            let created = sandbox.join(format!("dispatch-{hook}"));
+            let branch = format!("agent/{hook}");
+            let outcome =
+                create_worktree_from(&repo, &created, &branch, Creator::dispatch("unit"), None)
+                    .await;
+            let ran = marker.exists();
+            if ran || outcome != Ok(WorktreeCreation::Created) {
+                failures.push(format!("{hook}: {outcome:?}, hook ran: {ran}"));
+            }
+            let _ = std::fs::remove_file(&marker);
+            std::fs::remove_dir_all(&dev).unwrap();
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

@@ -9,7 +9,9 @@
 #
 # Run by `.github/actions/cross-build`, which both `release.yml`'s aarch64 leg
 # and `aarch64-crossbuild-check.yml` use, so the presubmit check runs the same
-# assertion the release does rather than a copy that could drift from it.
+# assertion the release does rather than a copy that could drift from it. Since
+# PRD #164 also run by `.github/actions/windows-release-build`, which
+# `ci.yml`'s `build-windows-release` uses.
 #
 # It runs on the HOST, against the finished artifact, so it cannot be defeated
 # by the failure it looks for: if the container stops receiving DAD_VERSION,
@@ -92,8 +94,8 @@ if grep -a -q -F -- "$build_id" "$bin"; then
   exit 0
 fi
 if grep -a -q -F -- "$version" "$bin"; then
-  echo "::error::${bin} contains ${version}, but not the build id ${build_id}… it would carry if it had been built as ${version} from this commit. It was built as another version that contains this one, such as a prerelease of it that \`git describe\` returned, so DAD_VERSION did not reach the build script inside the cross container (issues #250 and #2826); or its build id is \`${version}-unknown\` because the container had no git metadata."
+  echo "::error::${bin} contains ${version}, but not the build id ${build_id}… it would carry if it had been built as ${version} from this commit. It was built as another version that contains this one, such as a prerelease of it that \`git describe\` returned, so DAD_VERSION did not reach the build script (issues #250 and #2826); or its build id is \`${version}-unknown\` because the build environment had no git metadata."
 else
-  echo "::error::${bin} does not contain the injected version (${version}). DAD_VERSION did not reach the build script inside the cross container, so this binary reports a different version than the one it was built as (issue #250)."
+  echo "::error::${bin} does not contain the injected version (${version}). DAD_VERSION did not reach the build script, so this binary reports a different version than the one it was built as (issue #250)."
 fi
 exit 1

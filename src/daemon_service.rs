@@ -2,8 +2,10 @@
 //! daemon as a user service, so it starts at login (or boot, with systemd
 //! lingering) and comes back after a crash or an upgrade restart.
 //!
-//! The service is a systemd user unit on Linux and a launchd LaunchAgent on
-//! macOS. Both files are generated here rather than copied from the docs,
+//! The service is a systemd user unit on Linux, a launchd LaunchAgent on
+//! macOS, and a per-user Task Scheduler logon task on Windows (PRD #164
+//! D5-a). The unit and the plist are generated here rather than copied from
+//! the docs,
 //! because the recipes they replace failed on the one host-specific value they
 //! hardcoded: the binary's path. [`crate::platform::paths::durable_binary_path`]
 //! already answers "which path goes into another program's persistent
@@ -27,6 +29,16 @@
 //!   at this shell's endpoint before it reports success.
 //!
 //! The launchd half has not been run on a Mac; see the PRD's Decisions.
+//!
+//! **Windows.** Task Scheduler cannot set a task's environment or restart a
+//! process that exited with an error, so the task runs `daemon supervise`
+//! ([`crate::daemon_supervise`]), which does both, rather than `daemon serve`
+//! itself. The task definition is rendered as Task Scheduler XML
+//! ([`render_task_xml`]), the only `schtasks` input that can lift the
+//! three-day execution time limit and the battery stops, and registered with
+//! `schtasks /Create /XML` ([`task_install_steps`]). It runs as the user, at
+//! the user's logon, with a limited token and no stored password, so it needs
+//! no administrator rights.
 
 use std::path::{Path, PathBuf};
 
@@ -81,16 +93,20 @@ pub const CARRIED_SCALAR_ENV: &[&str] = &[
 pub enum ServiceManager {
     Systemd,
     Launchd,
+    /// A per-user Task Scheduler task triggered at the user's logon.
+    TaskScheduler,
 }
 
 impl ServiceManager {
     /// This platform's manager, or `None` where `daemon install` is not
-    /// supported (Windows). WSL is Linux here.
+    /// supported. WSL is Linux here.
     pub fn for_this_platform() -> Option<Self> {
         if cfg!(target_os = "macos") {
             Some(Self::Launchd)
         } else if cfg!(target_os = "linux") {
             Some(Self::Systemd)
+        } else if cfg!(windows) {
+            Some(Self::TaskScheduler)
         } else {
             None
         }
@@ -98,9 +114,16 @@ impl ServiceManager {
 
     /// Where the unit or plist lives: `$XDG_CONFIG_HOME/systemd/user/`
     /// (default `~/.config`) for systemd, `~/Library/LaunchAgents/` for
-    /// launchd.
+    /// launchd. Task Scheduler keeps its task definitions itself; the XML
+    /// `install` registers is written beside the daemon's other files, under
+    /// `home`'s `AppData\Local\dot-agent-deck`, for a person to read.
     pub fn service_file(self, home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
         match self {
+            Self::TaskScheduler => home
+                .join("AppData")
+                .join("Local")
+                .join("dot-agent-deck")
+                .join(TASK_XML_FILE),
             Self::Systemd => xdg_config_home
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| home.join(".config"))
@@ -120,7 +143,7 @@ impl ServiceManager {
     /// neither that nor, reliably, `TMPDIR`, which the sockets fall back to.
     fn extra_carried_env(self) -> &'static [&'static str] {
         match self {
-            Self::Systemd => &[],
+            Self::Systemd | Self::TaskScheduler => &[],
             Self::Launchd => &["XDG_RUNTIME_DIR", "TMPDIR"],
         }
     }
@@ -335,6 +358,232 @@ pub fn render_launchd_plist(spec: &ServiceSpec, home: &Path) -> Result<String, S
 /// Where the LaunchAgent's output goes.
 pub fn launchd_log_path(home: &Path) -> PathBuf {
     home.join("Library").join("Logs").join("dot-agent-deck.log")
+}
+
+/// The Task Scheduler task's name, before the user it belongs to: the task
+/// library's root folder is shared by every account on the machine, so
+/// [`task_name`] appends the user's SID.
+pub const TASK_NAME_PREFIX: &str = "dot-agent-deck-daemon";
+
+/// The file the rendered task XML is kept in ([`ServiceManager::service_file`]).
+pub const TASK_XML_FILE: &str = "daemon-task.xml";
+
+/// The task's name for the account with this `sid`: [`TASK_NAME_PREFIX`], a
+/// dash and the SID. The account's name is no substitute: a local and a domain
+/// account may share one, and a rename changes it, which would leave the
+/// installed task behind under the old name. A SID holds only letters, digits
+/// and dashes, so the name needs no quoting where a person types it.
+pub fn task_name(sid: &str) -> String {
+    format!("{TASK_NAME_PREFIX}-{sid}")
+}
+
+/// Refuse a value Task Scheduler would rewrite: it expands `%NAME%` in an
+/// action's command, arguments and working directory, and has no escape for
+/// a literal `%`.
+fn reject_percent(what: &str, value: &str) -> Result<(), String> {
+    if value.contains('%') {
+        return Err(format!(
+            "{what} contains `%`, which Task Scheduler would read as an environment \
+             variable: {value}"
+        ));
+    }
+    Ok(())
+}
+
+/// One argument quoted for a Windows command line as `CommandLineToArgvW`
+/// and the C runtime split it: left alone when it has no space, tab or `"`,
+/// otherwise wrapped in `"`, with each `"` escaped as `\"` and the
+/// backslashes before a `"` (or the closing one) doubled.
+pub fn windows_quoted_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// The task action's argument string: `daemon supervise`, then
+/// `--env NAME=VALUE` for each variable in `env`, in order.
+pub fn task_arguments(env: &[(String, String)]) -> Result<String, String> {
+    let mut args = String::from("daemon supervise");
+    for (name, value) in env {
+        reject_control_chars(name, value)?;
+        let assignment = format!("{name}={value}");
+        reject_percent(name, &assignment)?;
+        args.push_str(" --env ");
+        args.push_str(&windows_quoted_arg(&assignment));
+    }
+    Ok(args)
+}
+
+/// The Task Scheduler task for `spec`, as the XML `schtasks /Create /XML`
+/// reads: started at `user_id`'s logon (a SID, or `DOMAIN\user`), running as
+/// that user with a limited token (`LeastPrivilege`) and only while they are
+/// logged on (`InteractiveToken`, so no password is stored and no
+/// administrator rights are needed), from `home` (see
+/// [`render_systemd_unit`] for why).
+///
+/// The settings are the ones a daemon needs that Task Scheduler's defaults
+/// get wrong: no execution time limit (`PT0S`; the default stops a task
+/// after three days), not kept from starting or stopped on battery, not
+/// stopped when the machine leaves idle, normal priority (the default, 7, is
+/// below normal, and every agent would inherit it), and `IgnoreNew`, so
+/// running the task while it runs starts nothing.
+pub fn render_task_xml(spec: &ServiceSpec, user_id: &str, home: &Path) -> Result<String, String> {
+    reject_control_chars("the binary path", &spec.binary)?;
+    reject_percent("the binary path", &spec.binary)?;
+    if spec.binary.contains('"') {
+        return Err(format!(
+            "the binary path contains a double quote: {}",
+            spec.binary
+        ));
+    }
+    reject_control_chars("the user", user_id)?;
+    let home = home.to_string_lossy();
+    reject_control_chars("the home directory", &home)?;
+    reject_percent("the home directory", &home)?;
+    let command = if spec.binary.contains([' ', '\t']) {
+        format!("\"{}\"", spec.binary)
+    } else {
+        spec.binary.clone()
+    };
+    let arguments = task_arguments(&spec.env)?;
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<!-- Written by `dot-agent-deck daemon install`; `daemon uninstall` removes the task. A reinstall rewrites it. -->
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>DOT Deck (dot-agent-deck) daemon: starts the daemon for AI coding agents when you log in. {docs}</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{command}</Command>
+      <Arguments>{arguments}</Arguments>
+      <WorkingDirectory>{home}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        docs = DOCS_URL,
+        user = xml_escaped(user_id),
+        command = xml_escaped(&command),
+        arguments = xml_escaped(&arguments),
+        home = xml_escaped(&home),
+    ))
+}
+
+/// `xml` as `schtasks /Create /XML` reads it most reliably: UTF-16
+/// little-endian with a byte-order mark, matching the declaration
+/// [`render_task_xml`] writes.
+pub fn utf16le_with_bom(xml: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// `schtasks` arguments registering (or replacing) task `name` from `xml`.
+pub fn schtasks_create(xml: &Path, name: &str) -> Vec<String> {
+    vec![
+        "/Create".into(),
+        "/XML".into(),
+        xml.to_string_lossy().into_owned(),
+        "/TN".into(),
+        name.into(),
+        "/F".into(),
+    ]
+}
+
+/// `schtasks` arguments starting task `name` now.
+pub fn schtasks_run(name: &str) -> Vec<String> {
+    vec!["/Run".into(), "/TN".into(), name.into()]
+}
+
+/// `schtasks` arguments that succeed exactly when task `name` is registered.
+pub fn schtasks_query(name: &str) -> Vec<String> {
+    vec!["/Query".into(), "/TN".into(), name.into()]
+}
+
+/// `schtasks` arguments deleting task `name` without asking.
+pub fn schtasks_delete(name: &str) -> Vec<String> {
+    vec!["/Delete".into(), "/TN".into(), name.into(), "/F".into()]
+}
+
+/// The `schtasks` invocations `install` makes for `plan`, in order.
+/// Registering is the "enable" of the Unix managers; `/Run` is the start,
+/// made only when nothing is running. `/Create /F` replaces the definition
+/// and leaves a running instance running.
+pub fn task_install_steps(plan: InstallPlan, xml: &Path, name: &str) -> Vec<Vec<String>> {
+    let mut steps = vec![schtasks_create(xml, name)];
+    if plan == InstallPlan::EnableAndStart {
+        steps.push(schtasks_run(name));
+    }
+    steps
+}
+
+/// The `schtasks` invocations `uninstall` makes: delete the task when it is
+/// registered, nothing otherwise. Never `/End`, which terminates the running
+/// `daemon supervise` and, with it, the guarantee that the daemon it started
+/// is restarted until `daemon stop`: like the Unix paths, uninstall leaves a
+/// running daemon running.
+pub fn task_uninstall_steps(registered: bool, name: &str) -> Vec<Vec<String>> {
+    if registered {
+        vec![schtasks_delete(name)]
+    } else {
+        Vec::new()
+    }
 }
 
 /// What `install` found before deciding what to start.
@@ -557,11 +806,13 @@ async fn wait_for_daemon() -> bool {
 }
 
 fn unsupported() -> String {
-    "`daemon install` supports systemd (Linux) and launchd (macOS) only".to_string()
+    "`daemon install` supports systemd (Linux), launchd (macOS) and Task Scheduler \
+     (Windows) only"
+        .to_string()
 }
 
-/// This user's uid, as the service-manager commands spell it. Never reached on
-/// Windows, where [`ServiceManager::for_this_platform`] refuses first.
+/// This user's uid, as the service-manager commands spell it. Unix only: the
+/// Task Scheduler path names the user by SID ([`windows_user`]).
 fn uid() -> String {
     #[cfg(unix)]
     {
@@ -635,6 +886,12 @@ pub async fn run_install() -> Result<(), String> {
     let content = match manager {
         ServiceManager::Systemd => render_systemd_unit(&spec)?,
         ServiceManager::Launchd => render_launchd_plist(&spec, &home)?,
+        ServiceManager::TaskScheduler => {
+            let sid = windows_user()?;
+            let xml = render_task_xml(&spec, &sid, &home)?;
+            refuse_replaceable_binary(&spec.binary, untrusted_binary_writer)?;
+            return install_task_scheduler(&file, &xml, &task_name(&sid), &spec.binary).await;
+        }
     };
     let changed = write_service_file(&file, &content)
         .map_err(|e| format!("could not write {}: {e}", file.display()))?;
@@ -648,6 +905,240 @@ pub async fn run_install() -> Result<(), String> {
     match manager {
         ServiceManager::Systemd => install_systemd(&file, changed).await?,
         ServiceManager::Launchd => install_launchd(&file, changed).await?,
+        ServiceManager::TaskScheduler => unreachable!("returned above"),
+    }
+    Ok(())
+}
+
+/// The SID of the user the task runs as, which also names it ([`task_name`]).
+fn windows_user() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::paths::current_user_sid()
+            .map_err(|e| format!("could not read this user's SID: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(unsupported())
+    }
+}
+
+/// [`run_tool`] for Windows' own `schtasks.exe`, with an argv from the pure
+/// step builders.
+fn schtasks(args: &[String]) -> Result<std::process::Output, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_tool(&schtasks_program()?, &args)
+}
+
+fn schtasks_ok(args: &[String]) -> Result<std::process::Output, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_tool_ok(&schtasks_program()?, &args)
+}
+
+/// `schtasks.exe` by its full path. Started by name, it would be looked for in
+/// the deck's own folder first, where any file of that name would run instead.
+fn schtasks_program() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::exe_lookup::system_program("schtasks.exe")
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(|e| format!("could not find the Windows system folder: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(unsupported())
+    }
+}
+
+/// Why the registered task `name` is not only this user's to change, or `None`
+/// when it is, or when there is no such task.
+fn foreign_task(name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::task_scheduler::security_descriptor(name)
+            .and_then(|sddl| match sddl {
+                Some(sddl) => crate::platform::fsperm::task_descriptor_untrusted_writer(&sddl),
+                None => Ok(None),
+            })
+            .map_err(|e| {
+                format!(
+                    "could not read who owns task {name}: {e}. It may belong to another \
+                     account. {}",
+                    task_removal_advice(name)
+                )
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        Ok(None)
+    }
+}
+
+/// What to do about a task this command will not touch.
+fn task_removal_advice(name: &str) -> String {
+    format!(
+        "Ask that account's user or an administrator to delete it with \
+         `schtasks /Delete /TN {name} /F`, then run this command again"
+    )
+}
+
+/// Refuse to update or delete the task `name` when someone else could edit it.
+///
+/// Replacing a task's definition leaves its owner and permissions as they
+/// were (`service_012` measures it), so the account that registered it first
+/// would keep full rights over the task that starts this user's daemon. In that
+/// test it could not register a definition that runs as this user again; the
+/// check does not rest on that holding for every route.
+fn refuse_foreign_task(name: &str) -> Result<(), String> {
+    match foreign_task(name)? {
+        None => Ok(()),
+        Some(reason) => Err(format!(
+            "task {name} is already registered, and {reason}, so it was left alone. {}",
+            task_removal_advice(name)
+        )),
+    }
+}
+
+/// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
+fn shim_target(shim: &str) -> Option<PathBuf> {
+    shim.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("path")
+                .then(|| PathBuf::from(value.trim().trim_matches('"')))
+        })
+}
+
+/// Refuse to have Windows run `binary` at every logon when another account
+/// could replace it: its file, a folder on the way to it, or, for a Scoop
+/// shim, the file naming the program it starts and that program.
+fn refuse_replaceable_binary(
+    binary: &str,
+    untrusted: impl Fn(&Path) -> Option<String>,
+) -> Result<(), String> {
+    let binary = Path::new(binary);
+    let refuse = |reason: String| {
+        Err(format!(
+            "the logon task would run {}, which someone besides you and this computer's \
+             administrators could replace: {reason}. Nothing was installed. Install \
+             dot-agent-deck on a local disk, where only you and administrators can change \
+             files, such as a folder in your user profile, and run `daemon install` from \
+             that copy",
+            binary.display()
+        ))
+    };
+    if let Some(reason) = untrusted(binary) {
+        return refuse(reason);
+    }
+    let shim = binary.with_extension("shim");
+    let text = match std::fs::read_to_string(&shim) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return refuse(format!("`{}` cannot be read ({e})", shim.display())),
+    };
+    if let Some(reason) = untrusted(&shim) {
+        return refuse(reason);
+    }
+    match shim_target(&text) {
+        Some(target) => untrusted(&target).map_or(Ok(()), refuse),
+        None => refuse(format!("`{}` names no program", shim.display())),
+    }
+}
+
+/// [`refuse_replaceable_binary`]'s judge on this machine. Only the Windows task
+/// asks it here: on Unix `durable_binary_path` has already refused such a path.
+fn untrusted_binary_writer(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::platform::fsperm::untrusted_path_writer(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether the daemon answering at this shell's endpoint says a supervisor
+/// started it. On Windows that is the task's `daemon supervise`: read from
+/// the daemon rather than from `schtasks /Query`, whose status column is
+/// translated into the system's language.
+async fn supervised_daemon_live() -> bool {
+    matches!(probe_endpoint().await, Ok(Ok(Some(hello))) if hello.supervised)
+}
+
+async fn install_task_scheduler(
+    file: &Path,
+    xml: &str,
+    name: &str,
+    binary: &str,
+) -> Result<(), String> {
+    refuse_foreign_task(name)?;
+    let bytes = utf16le_with_bom(xml);
+    let changed = std::fs::read(file).map_or(true, |existing| existing != bytes);
+    if changed {
+        let dir = file
+            .parent()
+            .ok_or_else(|| format!("{} has no parent directory", file.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+        std::fs::write(file, &bytes)
+            .map_err(|e| format!("could not write {}: {e}", file.display()))?;
+    }
+    let service_running = supervised_daemon_live().await;
+    let daemon_live = service_running || endpoint_occupied().await;
+    let plan = plan_install(InstallObservation {
+        service_running,
+        daemon_live,
+    });
+    let steps = task_install_steps(plan, file, name);
+    schtasks_ok(&steps[0])?;
+    // Again, now that it is registered: someone could have registered one of
+    // this name since the check above.
+    if let Err(refusal) = refuse_foreign_task(name) {
+        let _ = schtasks(&schtasks_delete(name));
+        return Err(refusal);
+    }
+    println!(
+        "registered task {name} from {} (runs {binary} daemon supervise at logon)",
+        file.display()
+    );
+    match plan {
+        InstallPlan::EnableAndStart => {
+            for step in &steps[1..] {
+                schtasks_ok(step)?;
+            }
+            if !wait_for_daemon().await {
+                return Err(format!(
+                    "task {name} was started, but no daemon answered at {} in time. Check \
+                     `schtasks /Query /TN {name} /V /FO LIST` and daemon.log in the state \
+                     directory (%LOCALAPPDATA%\\dot-agent-deck unless \
+                     DOT_AGENT_DECK_STATE_DIR is set)",
+                    crate::endpoint_resolve::client_attach_socket_path().display()
+                ));
+            }
+            println!("the daemon is running as task {name}");
+        }
+        InstallPlan::EnableKeepRunning => {
+            if changed {
+                println!(
+                    "task {name} is already running and was left running; the new definition \
+                     applies from its next start"
+                );
+            } else {
+                println!("task {name} is already running");
+            }
+        }
+        InstallPlan::EnableOnly => {
+            println!(
+                "a daemon not started by the task is running, so task {name} was registered \
+                 but not started; it starts at your next logon. To switch now: \
+                 `dot-agent-deck daemon stop`, then `schtasks /Run /TN {name}`"
+            );
+        }
     }
     Ok(())
 }
@@ -799,6 +1290,27 @@ pub async fn run_uninstall() -> Result<(), String> {
     let home = crate::platform::paths::home_dir();
     let file = manager.service_file(&home, crate::platform::paths::xdg_config_home().as_deref());
     let still_running = match manager {
+        ServiceManager::TaskScheduler => {
+            let name = task_name(&windows_user()?);
+            refuse_foreign_task(&name)?;
+            let registered = schtasks(&schtasks_query(&name))?.status.success();
+            let steps = task_uninstall_steps(registered, &name);
+            for step in &steps {
+                schtasks_ok(step)?;
+            }
+            if registered {
+                println!("removed task {name}");
+            } else {
+                println!("not installed: no task {name}");
+            }
+            // The XML kept for reading goes with the task.
+            match std::fs::remove_file(&file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("could not remove {}: {e}", file.display())),
+            }
+            supervised_daemon_live().await
+        }
         ServiceManager::Systemd => {
             let fragment = systemd_fragment_path()?;
             if !fragment.is_empty() && !systemd_loads(&fragment, &file) {
@@ -857,6 +1369,8 @@ fn remove_service_file(file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use spec::spec;
 
     fn spec() -> ServiceSpec {
         ServiceSpec {
@@ -1010,6 +1524,517 @@ mod tests {
             ServiceManager::Launchd.service_file(Path::new("/Users/u"), None),
             Path::new("/Users/u/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist")
         );
+        assert_eq!(
+            ServiceManager::TaskScheduler
+                .service_file(Path::new("/Users/u"), Some(Path::new("/x"))),
+            Path::new("/Users/u")
+                .join("AppData")
+                .join("Local")
+                .join("dot-agent-deck")
+                .join("daemon-task.xml")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_installs_a_task_scheduler_task() {
+        assert_eq!(
+            ServiceManager::for_this_platform(),
+            Some(ServiceManager::TaskScheduler)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_installs_a_systemd_unit() {
+        assert_eq!(
+            ServiceManager::for_this_platform(),
+            Some(ServiceManager::Systemd)
+        );
+    }
+
+    fn windows_spec() -> ServiceSpec {
+        ServiceSpec {
+            binary: r"C:\Users\u\.local\bin\dot-agent-deck.exe".into(),
+            env: vec![
+                ("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS".into(), "0".into()),
+                (
+                    "DOT_AGENT_DECK_STATE_DIR".into(),
+                    r"C:\Users\u\My State".into(),
+                ),
+                ("DOT_AGENT_DECK_DOORBELL_CLAUDE".into(), "0".into()),
+            ],
+        }
+    }
+
+    const SID: &str = "S-1-5-21-1-2-3-1001";
+
+    fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let from = text
+            .find(start)
+            .unwrap_or_else(|| panic!("no {start}:\n{text}"));
+        let to = text
+            .find(end)
+            .unwrap_or_else(|| panic!("no {end}:\n{text}"));
+        &text[from..to]
+    }
+
+    /// PRD #164 D5-a: the logon task is the user's own, needs no
+    /// administrator rights, and has none of Task Scheduler's defaults that
+    /// would stop a daemon (the three-day limit, the battery stops, the idle
+    /// stop, below-normal priority).
+    #[test]
+    fn task_xml_runs_supervise_at_the_users_logon_without_limits_or_admin() {
+        let xml = render_task_xml(&windows_spec(), SID, Path::new(r"C:\Users\u")).unwrap();
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"));
+        let trigger = between(&xml, "<LogonTrigger>", "</LogonTrigger>");
+        assert!(
+            trigger.contains(&format!("<UserId>{SID}</UserId>")),
+            "{xml}"
+        );
+        assert!(trigger.contains("<Enabled>true</Enabled>"), "{xml}");
+        assert_eq!(xml.matches("<LogonTrigger>").count(), 1, "{xml}");
+        assert!(!xml.contains("<BootTrigger>"), "{xml}");
+        let principal = between(&xml, "<Principal ", "</Principal>");
+        assert!(
+            principal.contains(&format!("<UserId>{SID}</UserId>")),
+            "{xml}"
+        );
+        assert!(
+            principal.contains("<LogonType>InteractiveToken</LogonType>"),
+            "{xml}"
+        );
+        assert!(
+            principal.contains("<RunLevel>LeastPrivilege</RunLevel>"),
+            "{xml}"
+        );
+        assert!(!xml.contains("HighestAvailable"), "{xml}");
+        assert!(!xml.contains("Password"), "{xml}");
+        let settings = between(&xml, "<Settings>", "</Settings>");
+        for setting in [
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<StopOnIdleEnd>false</StopOnIdleEnd>",
+            "<RunOnlyIfIdle>false</RunOnlyIfIdle>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<Priority>5</Priority>",
+            "<Enabled>true</Enabled>",
+        ] {
+            assert!(settings.contains(setting), "missing {setting}:\n{xml}");
+        }
+        let exec = between(&xml, "<Exec>", "</Exec>");
+        assert!(
+            exec.contains(r"<Command>C:\Users\u\.local\bin\dot-agent-deck.exe</Command>"),
+            "{xml}"
+        );
+        assert!(
+            exec.contains(concat!(
+                "<Arguments>daemon supervise --env DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 ",
+                r"--env &quot;DOT_AGENT_DECK_STATE_DIR=C:\Users\u\My State&quot; ",
+                "--env DOT_AGENT_DECK_DOORBELL_CLAUDE=0</Arguments>"
+            )),
+            "{xml}"
+        );
+        assert!(
+            exec.contains(r"<WorkingDirectory>C:\Users\u</WorkingDirectory>"),
+            "{xml}"
+        );
+        assert!(xml.contains("DOT Deck (dot-agent-deck)"), "{xml}");
+    }
+
+    #[test]
+    fn task_xml_escapes_paths_with_spaces_and_ampersands() {
+        let spec = ServiceSpec {
+            binary: r"C:\Program Files\R&D <deck>\dot-agent-deck.exe".into(),
+            env: vec![("DOT_AGENT_DECK_CONFIG".into(), r"C:\A&B\c'd.toml".into())],
+        };
+        let xml = render_task_xml(&spec, r"CORP\R&D", Path::new(r"C:\Users\R&D")).unwrap();
+        assert!(
+            xml.contains(
+                r"<Command>&quot;C:\Program Files\R&amp;D &lt;deck&gt;\dot-agent-deck.exe&quot;</Command>"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r"--env DOT_AGENT_DECK_CONFIG=C:\A&amp;B\c&apos;d.toml</Arguments>"),
+            "{xml}"
+        );
+        assert!(xml.contains(r"<UserId>CORP\R&amp;D</UserId>"), "{xml}");
+        assert!(
+            xml.contains(r"<WorkingDirectory>C:\Users\R&amp;D</WorkingDirectory>"),
+            "{xml}"
+        );
+        // Only the escapes: no raw `&` survives outside an entity.
+        let raw_amp = xml.match_indices('&').any(|(i, _)| {
+            !["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"]
+                .iter()
+                .any(|entity| xml[i..].starts_with(entity))
+        });
+        assert!(!raw_amp, "{xml}");
+    }
+
+    #[test]
+    fn task_xml_refuses_what_task_scheduler_would_rewrite_or_split() {
+        let home = Path::new(r"C:\Users\u");
+        let mut bad = windows_spec();
+        bad.binary = r"C:\%USERPROFILE%\dot-agent-deck.exe".into();
+        assert!(render_task_xml(&bad, SID, home).is_err());
+        let mut bad = windows_spec();
+        bad.binary = r#"C:\x"y.exe"#.into();
+        assert!(render_task_xml(&bad, SID, home).is_err());
+        let mut bad = windows_spec();
+        bad.env
+            .push(("DOT_AGENT_DECK_SOCKET".into(), r"\\.\pipe\%x%".into()));
+        assert!(render_task_xml(&bad, SID, home).is_err());
+        assert!(render_task_xml(&windows_spec(), SID, Path::new(r"C:\%HOME%")).is_err());
+        let mut bad = windows_spec();
+        bad.env
+            .push(("DOT_AGENT_DECK_SOCKET".into(), "a\r\n--env X=y".into()));
+        assert!(render_task_xml(&bad, SID, home).is_err());
+        assert!(render_task_xml(&windows_spec(), "S-1\n", home).is_err());
+    }
+
+    /// The task's arguments are split by the C runtime's rules before clap
+    /// hands them to `daemon supervise`.
+    #[test]
+    fn windows_arguments_are_quoted_as_command_line_to_argv_reads_them() {
+        assert_eq!(windows_quoted_arg("plain"), "plain");
+        assert_eq!(windows_quoted_arg(r"C:\a\b"), r"C:\a\b");
+        assert_eq!(windows_quoted_arg(""), r#""""#);
+        assert_eq!(windows_quoted_arg("a b"), r#""a b""#);
+        // Trailing backslashes before the closing quote are doubled.
+        assert_eq!(windows_quoted_arg(r"C:\a b\"), r#""C:\a b\\""#);
+        assert_eq!(windows_quoted_arg(r#"say "hi""#), r#""say \"hi\"""#);
+        // Backslashes before an escaped quote are doubled, others are not.
+        assert_eq!(windows_quoted_arg(r#"a\"b c"#), r#""a\\\"b c""#);
+        assert_eq!(windows_quoted_arg(r"a\b c"), r#""a\b c""#);
+        assert_eq!(task_arguments(&[]).unwrap(), "daemon supervise");
+    }
+
+    /// Two accounts called `alice`, one local and one of a domain, have
+    /// different SIDs, and a renamed account keeps its own.
+    #[test]
+    fn the_task_name_is_per_account_and_needs_no_quoting() {
+        let (local, domain) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-7-8-9-1001");
+        assert_eq!(
+            task_name(local),
+            "dot-agent-deck-daemon-S-1-5-21-1-2-3-1001"
+        );
+        assert_ne!(task_name(local), task_name(domain));
+        assert!(
+            task_name(local)
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        );
+    }
+
+    #[test]
+    fn a_shim_names_the_program_it_starts() {
+        let target = r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe";
+        for text in [
+            format!("path = \"{target}\""),
+            format!("\u{feff}path = {target}\r\nargs = daemon\r\n"),
+        ] {
+            assert_eq!(shim_target(&text), Some(PathBuf::from(target)));
+        }
+        assert_eq!(shim_target("args = x"), None);
+    }
+
+    #[test]
+    fn a_binary_another_account_could_replace_is_refused_through_its_shim_too() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let exe = dir.path().join("dot-agent-deck.exe");
+        let shim = dir.path().join("dot-agent-deck.shim");
+        let target = dir.path().join("app").join("dot-agent-deck.exe");
+        let refusal = |foreign: Option<&Path>| {
+            refuse_replaceable_binary(&exe.to_string_lossy(), |path| {
+                (Some(path) == foreign).then(|| "because".to_string())
+            })
+        };
+        assert_eq!(refusal(None), Ok(()));
+        let message = refusal(Some(&exe)).unwrap_err();
+        assert!(
+            message.contains("because") && message.contains("in your user profile"),
+            "{message}"
+        );
+        assert_eq!(refusal(Some(&target)), Ok(()), "no shim, no target");
+
+        std::fs::write(&shim, format!("path = \"{}\"", target.display())).unwrap();
+        assert_eq!(refusal(None), Ok(()));
+        assert!(refusal(Some(&shim)).is_err());
+        assert!(refusal(Some(&target)).is_err());
+        std::fs::write(&shim, "nothing").unwrap();
+        assert!(refusal(None).is_err(), "what it starts is unknown");
+    }
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn task_install_registers_and_starts_only_when_nothing_runs() {
+        let xml = r"C:\Users\u\AppData\Local\dot-agent-deck\daemon-task.xml";
+        let name = "dot-agent-deck-daemon-u";
+        let create = argv(&["/Create", "/XML", xml, "/TN", name, "/F"]);
+        let run = argv(&["/Run", "/TN", name]);
+        assert_eq!(
+            task_install_steps(InstallPlan::EnableAndStart, Path::new(xml), name),
+            vec![create.clone(), run]
+        );
+        for plan in [InstallPlan::EnableKeepRunning, InstallPlan::EnableOnly] {
+            assert_eq!(
+                task_install_steps(plan, Path::new(xml), name),
+                vec![create.clone()],
+                "{plan:?} must not start anything"
+            );
+        }
+    }
+
+    /// Uninstall deletes the task and never `/End`s it: ending it would stop
+    /// the running supervisor, which the Unix paths never do to a running
+    /// service.
+    #[test]
+    fn task_uninstall_deletes_a_registered_task_and_never_ends_it() {
+        let name = "dot-agent-deck-daemon-u";
+        assert_eq!(
+            task_uninstall_steps(true, name),
+            vec![argv(&["/Delete", "/TN", name, "/F"])]
+        );
+        assert!(task_uninstall_steps(false, name).is_empty());
+        assert_eq!(schtasks_query(name), argv(&["/Query", "/TN", name]));
+        for steps in [
+            task_uninstall_steps(true, name),
+            task_install_steps(InstallPlan::EnableAndStart, Path::new("x"), name),
+        ] {
+            assert!(!steps.iter().flatten().any(|a| a == "/End"), "{steps:?}");
+        }
+    }
+
+    /// Scenario: On Windows, render the logon task for a binary and a state
+    /// directory whose paths hold spaces and an ampersand, register it under a
+    /// test-unique name with the same `schtasks /Create /XML` invocation
+    /// `daemon install` makes, read the registered definition back with
+    /// `schtasks /Query /XML`, then delete it the way `daemon uninstall` does
+    /// and confirm Task Scheduler no longer knows it.
+    #[cfg(windows)]
+    #[spec("daemon/service/009")]
+    #[test]
+    fn service_009_windows_task_scheduler_accepts_the_task_and_deletes_it() {
+        struct Delete(String);
+        impl Drop for Delete {
+            fn drop(&mut self) {
+                let _ = schtasks(&schtasks_delete(&self.0));
+            }
+        }
+        let dir = crate::test_temp::tempdir().unwrap();
+        let name = format!(
+            "dot-agent-deck-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let sid = crate::platform::paths::current_user_sid().unwrap();
+        let spec = ServiceSpec {
+            binary: r"C:\Program Files\R&D deck\dot-agent-deck.exe".into(),
+            env: vec![
+                (IDLE_SHUTDOWN_ENV.0.into(), IDLE_SHUTDOWN_ENV.1.into()),
+                (
+                    "DOT_AGENT_DECK_STATE_DIR".into(),
+                    dir.path().join("R&D state").to_string_lossy().into_owned(),
+                ),
+            ],
+        };
+        let xml = render_task_xml(&spec, &sid, dir.path()).unwrap();
+        let file = dir.path().join(TASK_XML_FILE);
+        std::fs::write(&file, utf16le_with_bom(&xml)).unwrap();
+        let steps = task_install_steps(InstallPlan::EnableOnly, &file, &name);
+        assert_eq!(
+            steps.len(),
+            1,
+            "registering only, never starting: {steps:?}"
+        );
+        let _cleanup = Delete(name.clone());
+        let created = schtasks(&steps[0]).unwrap();
+        assert!(
+            created.status.success(),
+            "schtasks /Create refused the task: {}\n{}\n{xml}",
+            String::from_utf8_lossy(&created.stdout),
+            String::from_utf8_lossy(&created.stderr)
+        );
+        assert!(schtasks(&schtasks_query(&name)).unwrap().status.success());
+        assert_eq!(
+            foreign_task(&name),
+            Ok(None),
+            "the user's own task must stay theirs to update: {:?}",
+            crate::platform::task_scheduler::security_descriptor(&name)
+        );
+
+        let mut query = schtasks_query(&name);
+        query.push("/XML".into());
+        let out = schtasks(&query).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        // `/Query /XML` writes UTF-16 to a pipe on some builds, the console
+        // code page on others.
+        let stdout = out
+            .stdout
+            .strip_prefix(&[0xFF, 0xFE])
+            .unwrap_or(&out.stdout);
+        let registered = if stdout.iter().filter(|b| **b == 0).count() * 4 > stdout.len() {
+            let units: Vec<u16> = stdout
+                .chunks_exact(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        } else {
+            String::from_utf8_lossy(stdout).into_owned()
+        };
+        for expected in [
+            "<LogonType>InteractiveToken</LogonType>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<LogonTrigger>",
+            "R&amp;D deck",
+            "daemon supervise --env DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0",
+        ] {
+            assert!(
+                registered.contains(expected),
+                "the registered task lacks {expected}:\n{registered}"
+            );
+        }
+
+        // `LeastPrivilege` is Task Scheduler's default run level, which it
+        // leaves out when it writes the definition back (measured on the
+        // `build-windows` runner); what must never appear is elevation.
+        assert!(
+            !registered.contains("HighestAvailable"),
+            "the registered task runs elevated:\n{registered}"
+        );
+        assert!(
+            !registered.contains("<RunLevel>")
+                || registered.contains("<RunLevel>LeastPrivilege</RunLevel>"),
+            "{registered}"
+        );
+
+        for step in task_uninstall_steps(true, &name) {
+            let out = schtasks(&step).unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        assert!(
+            !schtasks(&schtasks_query(&name)).unwrap().status.success(),
+            "the task is still registered after the uninstall step"
+        );
+        assert_eq!(foreign_task(&name), Ok(None), "no task, so nobody's");
+    }
+
+    /// A program called `schtasks.exe` in the deck's own folder is what
+    /// starting `schtasks` by name runs, and must not be what the deck runs.
+    #[cfg(windows)]
+    #[test]
+    fn schtasks_is_windows_own_even_with_one_beside_the_deck() {
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let planted = std::env::current_exe()
+            .unwrap()
+            .with_file_name("schtasks.exe");
+        let other = crate::platform::exe_lookup::system_program("hostname.exe").unwrap();
+        std::fs::copy(other, &planted).expect("plant the program");
+        let _remove = Remove(planted);
+
+        let is_schtasks = |out: std::process::Output| {
+            String::from_utf8_lossy(&out.stdout)
+                .to_uppercase()
+                .contains("SCHTASKS")
+        };
+        assert!(
+            !is_schtasks(run_tool("schtasks", &["/?"]).unwrap()),
+            "started by name it is the planted one, or this test shows nothing"
+        );
+        assert!(is_schtasks(schtasks(&["/?".to_string()]).unwrap()));
+    }
+
+    /// Scenario: On the Windows CI runner, create two ordinary accounts and have one register a task under a name, with permissions that let everyone change it. The check `daemon install` and `daemon uninstall` make before touching a task must refuse it and name that account. Then have the other account replace the task as `schtasks /Create /F` does, and print whether the first one can still change what it runs.
+    #[cfg(windows)]
+    #[spec("daemon/service/012")]
+    #[test]
+    fn service_012_a_task_another_account_registered_is_refused_second_account() {
+        use crate::platform::second_account::SecondAccount;
+        use crate::platform::task_scheduler::{
+            disable_then_delete_here, register_here, security_descriptor, security_descriptor_here,
+        };
+
+        struct Delete(String);
+        impl Drop for Delete {
+            fn drop(&mut self) {
+                let _ = schtasks(&schtasks_delete(&self.0));
+            }
+        }
+        let Some(other) = SecondAccount::create() else {
+            return;
+        };
+        let user = SecondAccount::create().expect("a second one");
+        let spec = ServiceSpec {
+            binary: r"C:\Windows\System32\hostname.exe".into(),
+            env: Vec::new(),
+        };
+        let task_for = |account: &SecondAccount| {
+            let computer = std::env::var("COMPUTERNAME").unwrap();
+            let account = format!(r"{computer}\{}", account.name());
+            render_task_xml(&spec, &account, Path::new(r"C:\")).unwrap()
+        };
+        for (case, sddl) in [("default", None), ("open", Some("D:(A;;FA;;;WD)"))] {
+            let name = format!("dot-agent-deck-test-{case}-{}", std::process::id());
+            let _cleanup = Delete(name.clone());
+            other
+                .run(|| register_here(&name, &task_for(&other), sddl))
+                .expect("an ordinary account can register a task of any name");
+            eprintln!("{case}: registered as {:?}", security_descriptor(&name));
+            let refusal = refuse_foreign_task(&name).unwrap_err();
+            assert!(
+                refusal.contains(other.name()) && refusal.contains("schtasks /Delete"),
+                "{refusal}"
+            );
+
+            eprintln!(
+                "{case}: the user reads {:?}",
+                user.run(|| security_descriptor_here(&name))
+            );
+            let replaced = user.run(|| register_here(&name, &task_for(&user), None));
+            eprintln!("{case}: the user replaces it: {replaced:?}");
+            let after = security_descriptor(&name);
+            eprintln!("{case}: it is then {after:?}");
+            if replaced.is_ok() {
+                let refusal = refuse_foreign_task(&name).unwrap_err();
+                assert!(
+                    refusal.contains(other.name()),
+                    "it is the other account's even after the user replaced it: {refusal}"
+                );
+            }
+            eprintln!(
+                "{case}: the other account registers it to run as the user: {:?}",
+                other.run(|| register_here(&name, &task_for(&user), None))
+            );
+            eprintln!(
+                "{case}: the other account disables, then deletes it: {:?}",
+                other.run(|| disable_then_delete_here(&name))
+            );
+        }
+    }
+
+    #[test]
+    fn the_task_xml_is_written_as_utf16_with_a_byte_order_mark() {
+        assert_eq!(
+            utf16le_with_bom("<a/>"),
+            vec![0xFF, 0xFE, b'<', 0, b'a', 0, b'/', 0, b'>', 0]
+        );
+        assert_eq!(utf16le_with_bom("ë"), vec![0xFF, 0xFE, 0xEB, 0x00]);
     }
 
     // Unix only: the service is a systemd unit or a launchd agent, which exist

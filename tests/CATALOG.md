@@ -5001,6 +5001,34 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** any sign of the wait on the screen (there is none); a real systemd (see 006).
 - **Platform coverage:** linux.
 
+##### daemon/service/009 — Windows Task Scheduler accepts the logon task `daemon install` renders, and `daemon uninstall`'s step deletes it.
+- **Layer:** L1 unit (src/daemon_service.rs) against the REAL `schtasks`: the task XML `render_task_xml` produces, written as UTF-16 and registered under a test-unique name with the `schtasks /Create /XML … /F` argv `task_install_steps` builds; no daemon, no PTY, no LLM.
+- **Agent:** none.
+- **Asserts:** `schtasks /Create` accepts the definition for a binary and a state directory whose paths hold spaces and an ampersand; `schtasks /Query /XML` reads back a logon trigger, an `InteractiveToken` principal that is not elevated (no `HighestAvailable`; Task Scheduler leaves out the default `LeastPrivilege` when it writes the definition back), no execution time limit, no battery stops, the escaped paths and the `daemon supervise --env …` arguments; after the `task_uninstall_steps` argv runs, `schtasks /Query` no longer finds the task. A drop guard deletes the task if an assertion fails first.
+- **Does not assert:** that the task starts at a real logon or that `schtasks /Run` starts `daemon supervise` (the CI runner has no interactive logon; the PRD's VM checklist covers it); the `daemon install` CLI end to end; the render and plan details pinned by `daemon_service::tests` on every host.
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### daemon/service/010 — `daemon supervise` starts the daemon again after a kill and after an upgrade restart, and ends for good on `daemon stop`.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/daemon_supervise.rs`: the REAL `daemon supervise`, which starts the REAL `daemon serve`, on endpoints and a state directory passed the way the Windows task passes them; no PTY, no LLM, no `e2e` feature gate).
+- **Agent:** none.
+- **Asserts:** the daemon answers at the endpoint given with `--env` and reports itself supervised; after a kill from outside (`SIGKILL`, or `taskkill /F` on Windows) and after an accepted `restart-daemon` onto the installed build, a daemon with a new pid answers there; after the real `daemon stop` the supervisor exits 0 and no daemon answers for longer than `RESTART_DELAY`.
+- **Does not assert:** a stop that has to terminate the daemon (`daemon/service/011`); that Task Scheduler starts the command at logon.
+- **Platform coverage:** mac+linux+windows. Only Windows registers this command with a service manager.
+
+##### daemon/service/011 — A forced stop that has to terminate the daemon keeps it stopped under `daemon supervise`.
+- **Layer:** as `/010`, with every thread of the daemon suspended so that it cannot answer, and the stop made by the `terminate_daemon_graceful` call `daemon stop --force` makes, with a shorter grace window.
+- **Agent:** none.
+- **Asserts:** the stop reports that it terminated the daemon; the supervisor exits 0 and no daemon answers for longer than `RESTART_DELAY`.
+- **Does not assert:** the checks `daemon stop --force` makes before this call (a frozen daemon fails its first one, by design); a kill from outside, which `/010` shows is answered with a restart.
+- **Platform coverage:** windows only: the exit code is what carries the difference, and a Unix `SIGKILL` leaves none.
+
+##### daemon/service/012 — `daemon install` and `daemon uninstall` leave alone a Task Scheduler task another account registered under their name.
+- **Layer:** L1 unit (src/daemon_service.rs) against the REAL Task Scheduler and two REAL ordinary local accounts, which the test creates, impersonates and deletes (`src/platform/second_account.rs`).
+- **Agent:** none.
+- **Asserts:** an ordinary account can register a task of a name of its choosing in the shared root folder; `refuse_foreign_task`, which both commands call before they touch a task, refuses it, naming that account and the command that deletes it; where the second account is allowed to replace the task as `schtasks /Create /F` does, the first still owns it afterwards and it is still refused. The test also prints the task's owner and permissions at each step, and whether the first account can then register, disable and delete it.
+- **Does not assert:** the two commands end to end; which permissions are refused, which `platform::fsperm::foreign_writer`'s tests pin on every host.
+- **Platform coverage:** windows only, and only in the `build-windows` CI job: anywhere but a GitHub-hosted runner that sets `DAD_CI_SECOND_ACCOUNT_TESTS` it creates nothing and prints `SKIP`.
+
 #### daemon/endpoint
 
 ##### daemon/endpoint/001 — `dot-agent-deck daemon endpoint` refuses a stale inode no daemon is listening on, and leaves it alone.
@@ -10276,10 +10304,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the other notify-only installs (source builds, system packages), which share the same path through `UpgradePlan::is_actionable`.
 - **Platform coverage:** mac+linux+windows.
 
-##### upgrade/upgrade-dialog/003 — A show-command plan (Homebrew without `brew`) shows the command and offers only Close.
+##### upgrade/upgrade-dialog/003 — Show-command plans (Homebrew without `brew` and Scoop) show readable instructions and offer only Close.
 - **Layer:** L1 (dialog state machine + `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; `> Close` and no Cancel; Escape closes.
+- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `dot-agent-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
 - **Does not assert:** copying the command (the TUI has no copy button; the terminal's own selection copies it).
 - **Platform coverage:** mac+linux+windows.
 
@@ -10372,6 +10400,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** the floor is one hour and `focus_recheck_floor()` is it; a focus-in is due with no check started yet, not due within the hour, due at the hour and after five hours, and due when the wall clock moved backwards (issue #2450).
 - **Does not assert:** the checker loop reacting to a real focus-in (`upgrade/tui-upgrade/005`), the desktop app's focus re-check (`desktop/src/hooks/useSelfUpgradeCheck.test.ts`, `self_upgrade_check_006`–`007`).
+- **Platform coverage:** mac+linux+windows.
+
+##### upgrade/upgrade-dialog/017 — A copy on Windows, while no Windows builds are published, is told so and offered only Close.
+- **Layer:** L1 (dialog state machine + `TestBackend` at 120×40 and `MIN_COLUMNS`×12, insta snapshot).
+- **Agent:** none.
+- **Asserts:** every line of the core's plan is on screen at 120×40, and reached by scrolling at `MIN_COLUMNS`×12, the notice and what to do instead included; it names no release file and no Scoop command; `> Close` and no Cancel, Upgrade or question; `y` and choosing Upgrade do nothing, and Enter and Escape close (PRD #164).
+- **Does not assert:** that a copy on Windows gets this plan (`self_upgrade::detect` unit test `inspect_006`), or the plan's wording when it is up to date (`plan_037`).
 - **Platform coverage:** mac+linux+windows.
 
 #### upgrade/upgrade-all-dialog

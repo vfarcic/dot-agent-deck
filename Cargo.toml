@@ -258,6 +258,18 @@ windows-sys = { version = "0.101", features = [
     # PR #1735 review: `CreateToolhelp32Snapshot`/`Process32*W`, the parent
     # lookup behind the inbox's process-tree check (`platform::proc`).
     "Win32_System_Diagnostics_ToolHelp",
+    # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
+    "Win32_System_SystemInformation",
+] }
+# PRD #164: the Task Scheduler's COM interface, which is what reports a task's
+# owner and permissions (`platform::task_scheduler`); `schtasks` does not, and
+# `windows-sys` has no COM methods.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
 ] }
 # `%USERPROFILE%` / `%LOCALAPPDATA%` resolution for `src/platform/paths.rs`.
 dirs = "7"

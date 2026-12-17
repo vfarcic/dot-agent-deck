@@ -2180,6 +2180,61 @@ fn linux_fd_cwd(
     }
 }
 
+/// Point `cmd`, built for `command`, at what starts that command on Windows, or
+/// refuse the start with a sentence naming it.
+///
+/// - **One word** is looked up here
+///   ([`crate::platform::exe_lookup::windows_command_program`]).
+///   `portable-pty` 0.8.1 would take a file of exactly that name before it
+///   tries `PATHEXT`, and so picked the `sh` script npm installs beside
+///   `claude.cmd`, which Windows cannot run. It hands on an absolute path as it
+///   stands, so the choice made here is the one that runs.
+/// - **A longer command, or one with quotes,** is run by `shell`, and so is a
+///   batch file, which `cmd.exe` runs whoever starts it
+///   ([`crate::platform::shell::cmd_exe_line`]).
+///
+/// The caller has already taken the working directory out of the program search
+/// ([`crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH`]).
+#[cfg(windows)]
+fn start_windows_command(
+    cmd: &mut CommandBuilder,
+    command: &str,
+    shell: &str,
+) -> Result<(), AgentPtyError> {
+    use crate::platform::exe_lookup::{LookupStyle, is_batch_file, windows_command_program};
+    use crate::platform::shell::{cmd_exe_line, cmd_exe_path};
+
+    let line = if command_needs_shell_wrap(command) || command.contains('"') {
+        cmd_exe_line(command)
+    } else {
+        let style = LookupStyle::Windows {
+            pathext: cmd.get_env("PATHEXT").map(Into::into),
+        };
+        // Where `portable-pty` starts a child that was given no working directory.
+        let cwd = cmd
+            .get_cwd()
+            .map(|dir| dir.as_os_str())
+            .or_else(|| cmd.get_env("USERPROFILE"))
+            .map(std::path::PathBuf::from);
+        let program = windows_command_program(command, cmd.get_env("PATH"), cwd.as_deref(), &style)
+            .map_err(AgentPtyError::Spawn)?;
+        match program.to_str().filter(|_| is_batch_file(&program)) {
+            Some(path) => cmd_exe_line(&cmd_exe_path(path)),
+            None => {
+                *cmd.get_argv_mut() = vec![program.into_os_string()];
+                return Ok(());
+            }
+        }
+    };
+    let mut argv = vec![shell.into()];
+    argv.extend(line.args.into_iter().map(Into::into));
+    *cmd.get_argv_mut() = argv;
+    for (name, value) in line.env {
+        cmd.env(name, value);
+    }
+    Ok(())
+}
+
 /// `forks`, when given, records the child's session the moment the fork
 /// returns ([`PaneForks`]), before any later step here can fail and reap it.
 /// `forked`, when given, is set once `spawn_command` has returned the child:
@@ -2209,6 +2264,17 @@ fn spawn_with_dir(
             opts.rows, opts.cols
         )));
     }
+    // PRD #164: here rather than where the line is built, so that it holds for
+    // every way a command is started.
+    #[cfg(windows)]
+    let opts = SpawnOptions {
+        command: opts
+            .command
+            .map(crate::platform::shell::one_cmd_exe_line)
+            .transpose()
+            .map_err(|why| AgentPtyError::Spawn(why.to_string()))?,
+        ..opts
+    };
     // Issue #747: through the shared helper, so this stays a mirror of
     // `resize` by construction rather than by two copies staying in step.
     let (rows, cols) = clamp_pty_dims(opts.rows, opts.cols);
@@ -2294,6 +2360,12 @@ fn spawn_with_dir(
     let launch_command = opts
         .command
         .map(|c| crate::wrap::wrap_launch_command(c, &resolved_agent, &default_shell));
+
+    #[cfg(windows)]
+    let windows_command = match &launch_command {
+        Some(crate::wrap::LaunchCommand::Line(c)) => Some(c.clone()),
+        _ => None,
+    };
 
     let mut cmd = match launch_command {
         Some(crate::wrap::LaunchCommand::Argv(argv)) => {
@@ -2418,6 +2490,13 @@ fn spawn_with_dir(
     for knob in crate::inbox_watcher::TEST_KNOBS {
         cmd.env_remove(knob);
     }
+    // PRD #164: what a Windows command line is handed to `cmd.exe` with. Such a
+    // line clears them itself before its program starts, so this is for one
+    // that reached the daemon some other way.
+    #[cfg(windows)]
+    for name in crate::platform::shell::CMD_LINE_VARIABLES {
+        cmd.env_remove(name);
+    }
     // PRD #1790 stage 3 (audit S4): a one-shot resume request, on the same
     // rule. A daemon started from a launcher that still carried one (a
     // restore's wrapper, say) would otherwise hand it to every agent it
@@ -2444,6 +2523,20 @@ fn spawn_with_dir(
             continue;
         }
         cmd.env(k, v);
+    }
+
+    // PRD #164: an agent's working directory is a project somebody else may
+    // have written, and `cmd.exe` would run an `agent.exe` in it before the one
+    // on `PATH`. So every agent started with a command, whether as a line or as
+    // an argv, starts with that folder taken out of the search. Looking the
+    // first word up instead would not be enough, since the program can come
+    // later in the line (`set X=1&& agent`) and npm's `claude.cmd` itself runs a
+    // bare `node`. The agent inherits the variable, because `cmd.exe` reads it
+    // from the environment it hands on. After `opts.env`, so a caller's value
+    // does not replace it.
+    #[cfg(windows)]
+    if opts.command.is_some() {
+        cmd.env(crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH, "1");
     }
 
     // Issue #861: mint this pane's lifetime tag and export it, so a descendant
@@ -2500,6 +2593,13 @@ fn spawn_with_dir(
     // trampoline start's `cmd` no longer is once it is wrapped.
     #[allow(unused_mut)]
     let mut agent_argv: Option<Vec<std::ffi::OsString>> = None;
+    // PRD #164: once the environment is complete, since a bare name is looked
+    // up on the agent's own `PATH`. The record keeps the command as asked for.
+    #[cfg(windows)]
+    if let Some(command) = windows_command {
+        agent_argv = Some(cmd.get_argv().clone());
+        start_windows_command(&mut cmd, &command, &default_shell)?;
+    }
     // Issue #1233 item 2: as late as the parent can decide it. See `spawn_in`.
     #[cfg(unix)]
     if let Some(dir) = verified_dir {
@@ -16925,7 +17025,11 @@ impl AgentPtyRegistry {
                 // Naming the probed file, so the user's shell cannot start a
                 // different `opencode` from the one asked its version.
                 standalone_command = spawn_command.as_deref().and_then(|command| {
-                    crate::opencode_version::with_standalone_at(command, program)
+                    if cfg!(windows) {
+                        crate::opencode_version::with_standalone_for_cmd_exe(command, program)
+                    } else {
+                        crate::opencode_version::with_standalone_at(command, program)
+                    }
                 });
             }
             Some((InboxIntegration::OpenCode, refreshed))

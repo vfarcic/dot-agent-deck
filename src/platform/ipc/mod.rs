@@ -159,6 +159,22 @@ impl EndpointPresence {
     }
 }
 
+/// Whether a failed connect says the endpoint exists with nobody free to
+/// accept: `ERROR_PIPE_BUSY` on Windows, where every instance of the pipe is
+/// taken. Its daemon is alive, possibly wedged. Unix has no such answer: a
+/// connect queues there.
+pub fn is_endpoint_busy(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// The third answer [`EndpointPresence::availability`] needs, so "I cannot tell
 /// from here" stops being spelled as "absent".
 ///

@@ -1055,3 +1055,9 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 [[profile.default.overrides]]
 filter = 'binary(e2e_antigravity_live)'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #164: the Windows tests that use a second local account print what they
+# measured, or that they were skipped, into the CI log of a passing run too.
+[[profile.default.overrides]]
+filter = 'test(/second_account$/)'
+success-output = "final"

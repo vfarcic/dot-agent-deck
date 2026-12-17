@@ -119,11 +119,14 @@ pub async fn acquire_spawn_lock(path: &Path) -> std::io::Result<SpawnLock> {
     // token the named-pipe endpoints are namespaced by, which on Windows *is* the
     // current user's SID string — so the mutex name, its DACL, and the endpoint it
     // guards can never disagree about the owner. Note this shares that function's
-    // hard-fail: an unreadable SID panics here too, and unlike the endpoint names
-    // there is no `DOT_AGENT_DECK_*` override that bypasses it. Resolved here (it
-    // is cached and cheap) so the panic surfaces on the caller's side rather than
-    // inside the owner thread.
-    let user = crate::platform::paths::endpoint_user_suffix();
+    // refusal: an unreadable or unusable SID fails the acquisition (PRD #164; it
+    // used to panic), and unlike the endpoint names there is no
+    // `DOT_AGENT_DECK_*` override that bypasses it. Resolved here (it is cached
+    // and cheap) so the error surfaces on the caller's side rather than inside
+    // the owner thread.
+    let user = crate::platform::paths::endpoint_user_suffix().map_err(|err| {
+        std::io::Error::other(format!("cannot name the daemon's spawn lock: {err}"))
+    })?;
     let name = super::spawn_mutex_name(&user, path);
 
     // Acquisition outcome, awaited without blocking the runtime.

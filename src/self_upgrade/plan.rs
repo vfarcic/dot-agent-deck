@@ -11,8 +11,11 @@ use std::path::{Path, PathBuf};
 use super::detect::{
     CopyKind, HomebrewFormula, InstallMethod, Installation, Platform, SourceReason,
 };
+use super::scoop::{self, ScoopManifest};
 use super::verify::ProvenanceCheck;
-use super::{CLI_BINARY, DESKTOP_APP_BUNDLE, DESKTOP_DEB_PACKAGE, Host, shell_word};
+use super::{
+    CLI_BINARY, DESKTOP_APP_BUNDLE, DESKTOP_DEB_PACKAGE, Host, UPGRADE_COMMAND, shell_word,
+};
 
 /// What [`plan`] needs to know about the client that will show the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +151,7 @@ pub struct UpgradePlan {
     pub provenance: ProvenanceCheck,
     /// A newer stable release, without a leading `v`, that this copy's
     /// formula cannot reach: set only for a copy on the `dot-agent-deck-beta`
-    /// formula, when a stable release is newer than both the copy and the
+    /// formula or Scoop manifest ([`on_beta_package`]), when a stable release is newer than both the copy and the
     /// prerelease it is offered. The plan says how to switch formulas
     /// ([`BETA_TO_STABLE_COMMAND`]).
     pub stable_switch: Option<String>,
@@ -200,12 +203,15 @@ fn is_prerelease(version: &str) -> bool {
 }
 
 /// Whether `installation` was installed from the `dot-agent-deck-beta`
-/// Homebrew formula.
-pub fn on_beta_formula(installation: &Installation) -> bool {
+/// Homebrew formula or Scoop manifest, which carry prereleases only.
+pub fn on_beta_package(installation: &Installation) -> bool {
     matches!(
         installation.method,
         InstallMethod::Homebrew {
             formula: HomebrewFormula::Beta,
+            ..
+        } | InstallMethod::Scoop {
+            manifest: ScoopManifest::Beta,
             ..
         }
     )
@@ -216,6 +222,36 @@ pub fn on_beta_formula(installation: &Installation) -> bool {
 /// uninstalled first.
 pub const BETA_TO_STABLE_COMMAND: &str =
     "brew uninstall dot-agent-deck-beta && brew install vfarcic/tap/dot-agent-deck";
+
+/// What stops the daemon on this machine, and its agents with it.
+const STOP_DAEMON_COMMAND: &str = "dot-agent-deck daemon stop";
+
+/// Where a `scoop` command for `method` is run, when it matters.
+fn scoop_terminal(method: &InstallMethod) -> &'static str {
+    match method {
+        InstallMethod::Scoop { global: true, .. } => {
+            " in a terminal opened with Run as administrator"
+        }
+        _ => "",
+    }
+}
+
+/// How a copy on Scoop's beta manifest moves to the stable one.
+fn scoop_switch(global: bool) -> Vec<PlanLine> {
+    let terminal = scoop_terminal(&InstallMethod::Scoop {
+        manifest: ScoopManifest::Beta,
+        global,
+    });
+    let mut lines = vec![
+        PlanLine::Text(
+            "To switch to the stable manifest, quit the TUI and stop the daemon, which also stops its agents:".to_string(),
+        ),
+        PlanLine::Command(STOP_DAEMON_COMMAND.to_string()),
+        PlanLine::Text(format!("Then run{terminal}:")),
+    ];
+    lines.extend(scoop::beta_to_stable_commands(global).map(PlanLine::Command));
+    lines
+}
 
 /// The URL a release asset downloads from in a browser.
 pub fn release_asset_url(version: &str, asset: &str) -> String {
@@ -262,8 +298,8 @@ impl Releases {
 /// is offered the newest stable release, never a prerelease its install
 /// cannot deliver (the stable Homebrew formula receives none). A copy whose
 /// own version is a prerelease is offered the highest release known. A copy
-/// on the `dot-agent-deck-beta` formula is offered `brew upgrade` only for
-/// the newest prerelease newer than it; a stable release newer than both is
+/// on the `dot-agent-deck-beta` formula or Scoop manifest is offered its
+/// package manager's upgrade only for the newest prerelease newer than it; a stable release newer than both is
 /// noticed with the command that switches formulas, and when no newer
 /// prerelease exists that notice is the whole plan.
 pub fn plan(
@@ -272,7 +308,7 @@ pub fn plan(
     options: &PlanOptions,
 ) -> UpgradePlan {
     let current = installation.version.as_str();
-    let (latest, stable_switch) = if on_beta_formula(installation) {
+    let (latest, stable_switch) = if on_beta_package(installation) {
         let prerelease = releases
             .newest_prerelease()
             .filter(|prerelease| super::is_newer(current, prerelease));
@@ -327,9 +363,10 @@ fn action_for(installation: &Installation, latest: &str, options: &PlanOptions) 
     };
 
     match &installation.method {
-        InstallMethod::Nix | InstallMethod::Source { .. } | InstallMethod::SystemPackage { .. } => {
-            PlanAction::NotifyOnly
-        }
+        InstallMethod::Nix
+        | InstallMethod::Source { .. }
+        | InstallMethod::NoWindowsBuilds
+        | InstallMethod::SystemPackage { .. } => PlanAction::NotifyOnly,
         // Only a `brew` inside the formula's own prefix upgrades it, and
         // detection put that one in `tools.brew` when it exists
         // ([`super::detect::inspect`]). Any other `brew` — none, or another
@@ -343,6 +380,11 @@ fn action_for(installation: &Installation, latest: &str, options: &PlanOptions) 
                 command: format!("brew upgrade {}", formula.name()),
             },
         },
+        // Shown, never run: Scoop skips an app while any process runs from
+        // its folder, and the copy that would run the command is one.
+        InstallMethod::Scoop { manifest, global } => PlanAction::ShowCommand {
+            command: scoop::update_command(*manifest, *global),
+        },
         InstallMethod::DownloadedWritable { binary } => match cli_asset {
             Some(asset) => PlanAction::ReplaceBinary {
                 target: binary.clone(),
@@ -350,6 +392,18 @@ fn action_for(installation: &Installation, latest: &str, options: &PlanOptions) 
             },
             None => PlanAction::NotifyOnly,
         },
+        // Windows has no `sudo` to show a command for. An elevated terminal
+        // can write the folder, so the same upgrade replaces the file there.
+        InstallMethod::DownloadedNonWritable { binary }
+            if platform.is_some_and(Platform::is_windows) =>
+        {
+            PlanAction::ShowCommand {
+                command: shown_path_on(binary, true).map_or_else(
+                    || UPGRADE_COMMAND.to_string(),
+                    |path| format!("{} upgrade", crate::hook_binary::powershell_program(path)),
+                ),
+            }
+        }
         InstallMethod::DownloadedNonWritable { binary } => match cli_asset {
             Some(asset) => PlanAction::StagedInstall {
                 target: binary.clone(),
@@ -410,12 +464,18 @@ fn is_format_char(c: char) -> bool {
 /// but a shell would run. A backslash is refused too, because `sha256sum -c`
 /// reads one in a file name as an escape.
 pub(crate) fn shown_path(path: &Path) -> Option<&str> {
+    shown_path_on(path, false)
+}
+
+/// [`shown_path`] for a command without that checksum check, written for
+/// Windows when `windows`, where a backslash separates folders.
+pub(crate) fn shown_path_on(path: &Path, windows: bool) -> Option<&str> {
     let text = path.to_str()?;
     let clean = !text.is_empty()
         && text.chars().count() <= MAX_SHOWN_PATH_CHARS
         && !text
             .chars()
-            .any(|c| c.is_control() || is_format_char(c) || c == '\\');
+            .any(|c| c.is_control() || is_format_char(c) || (c == '\\' && !windows));
     clean.then_some(text)
 }
 
@@ -670,8 +730,12 @@ impl UpgradePlan {
             PlanAction::UpToDate
                 if crate::version::is_unknown_version(&self.installation.version) =>
             {
+                let advice = match self.installation.method {
+                    InstallMethod::NoWindowsBuilds => "",
+                    _ => " Install a release to get upgrade notices.",
+                };
                 format!(
-                    "{} does not know which release it is (it reports v{}), so no upgrade is offered. Install a release to get upgrade notices.",
+                    "{} does not know which release it is (it reports v{}), so no upgrade is offered.{advice}",
                     self.label(),
                     self.installation.version
                 )
@@ -717,6 +781,10 @@ impl UpgradePlan {
     /// and what upgrading does or what the user does instead.
     pub fn items(&self) -> Vec<PlanLine> {
         let mut lines = vec![PlanLine::Text(self.headline())];
+        if self.installation.method == InstallMethod::NoWindowsBuilds {
+            lines.push(PlanLine::Text(self.no_windows_builds_line()));
+            return lines;
+        }
         if self.action == PlanAction::UpToDate {
             return lines;
         }
@@ -741,6 +809,22 @@ impl UpgradePlan {
             (InstallMethod::SystemPackage { package }, _) => lines.push(text(format!(
                 "Installed by the system package `{package}` ({exe}), so it is not replaced from here. Upgrade that package with your package manager."
             ))),
+            (InstallMethod::Scoop { .. }, PlanAction::ShowCommand { command }) => {
+                lines.push(text(format!(
+                    "Installed with Scoop ({exe}). Scoop does not update an app while it is running, so it is not upgraded from here. Quit the TUI, then stop the daemon, which also stops its agents:"
+                )));
+                lines.push(PlanLine::Command(STOP_DAEMON_COMMAND.to_string()));
+                lines.push(text(format!("Then upgrade it{}:", scoop_terminal(&installation.method))));
+                lines.push(PlanLine::Command(command.clone()));
+                lines.push(text("If Scoop says the latest version is already installed, run `scoop update` to refresh its buckets, then try again.".to_string()));
+            }
+            (InstallMethod::DownloadedNonWritable { binary }, PlanAction::ShowCommand { command }) => {
+                lines.push(text(format!(
+                    "Downloaded binary at {}, which you cannot write to. Open PowerShell with Run as administrator and upgrade it there:",
+                    binary.display()
+                )));
+                lines.push(PlanLine::Command(command.clone()));
+            }
             (_, PlanAction::ShowCommand { command }) => {
                 lines.push(text(format!(
                     "Installed with Homebrew ({exe}), but `brew` was not found. Upgrade it with:"
@@ -757,6 +841,13 @@ impl UpgradePlan {
                     formula.name()
                 )));
                 lines.push(PlanLine::Command(BETA_TO_STABLE_COMMAND.to_string()));
+            }
+            (InstallMethod::Scoop { manifest, global }, PlanAction::NotifyOnly) => {
+                lines.push(text(format!(
+                    "Installed with Scoop from the `{}` manifest ({exe}), which does not carry stable releases, so `scoop update` cannot install v{latest}.",
+                    manifest.name()
+                )));
+                lines.extend(scoop_switch(*global));
             }
             (_, PlanAction::ReplaceBinary { target, asset }) => {
                 lines.push(text(format!(
@@ -840,13 +931,35 @@ impl UpgradePlan {
             .as_ref()
             .filter(|_| self.action != PlanAction::NotifyOnly)
         {
-            lines.push(text(format!(
-                "Stable release v{stable} is newer still, and the `{}` formula does not carry stable releases. To move to it, switch to the stable formula with:",
-                HomebrewFormula::Beta.name()
-            )));
-            lines.push(PlanLine::Command(BETA_TO_STABLE_COMMAND.to_string()));
+            if let InstallMethod::Scoop { manifest, global } = &installation.method {
+                lines.push(text(format!(
+                    "Stable release v{stable} is newer still, and the `{}` manifest does not carry stable releases.",
+                    manifest.name()
+                )));
+                lines.extend(scoop_switch(*global));
+            } else {
+                lines.push(text(format!(
+                    "Stable release v{stable} is newer still, and the `{}` formula does not carry stable releases. To move to it, switch to the stable formula with:",
+                    HomebrewFormula::Beta.name()
+                )));
+                lines.push(PlanLine::Command(BETA_TO_STABLE_COMMAND.to_string()));
+            }
         }
         lines
+    }
+
+    /// What a copy on Windows is told, up to date or not, while no release has a
+    /// Windows build ([`InstallMethod::NoWindowsBuilds`]).
+    fn no_windows_builds_line(&self) -> String {
+        let nothing = "No Windows builds of DOT Deck are published, so there is nothing to download or install here.";
+        if self.action == PlanAction::UpToDate {
+            nothing.to_string()
+        } else {
+            format!(
+                "{nothing} To run v{} on Windows, check out its source and build it, or use the Linux build inside WSL.",
+                self.latest
+            )
+        }
     }
 
     /// The plan as a terminal client shows it: [`Self::items`], and, for a
@@ -865,11 +978,16 @@ impl UpgradePlan {
     /// terminal client: the CLI is the daemon's binary, but replacing it does
     /// not restart the daemon that is running, and the TUI's next start does,
     /// under its usual question when agents are running. `None` for the
-    /// desktop app and for a copy that is up to date.
+    /// desktop app, for a copy that is up to date, for one Scoop installed,
+    /// whose plan already says the daemon is stopped first, and for one on
+    /// Windows while no Windows builds are published, which is not upgraded.
     pub fn daemon_line(&self) -> Option<PlanLine> {
         let moves_cli = !matches!(
             self.action,
             PlanAction::UpToDate | PlanAction::UpgradeCollector { .. }
+        ) && !matches!(
+            self.installation.method,
+            InstallMethod::Scoop { .. } | InstallMethod::NoWindowsBuilds
         );
         (self.installation.copy == CopyKind::Cli && moves_cli).then(|| {
             PlanLine::Text(
@@ -995,6 +1113,218 @@ mod tests {
             }
         );
         assert!(!plan.is_actionable());
+    }
+
+    // ── Windows ──
+
+    /// Scenario: a copy on Windows while no release has a Windows build: behind,
+    /// up to date, and one that does not know its version. Each says that no
+    /// Windows builds are published, offers nothing to confirm, and names no
+    /// file, package or download page.
+    #[test]
+    fn plan_037_without_published_windows_builds_the_plan_says_so() {
+        let exe = r"C:\src\dot-agent-deck\target\release\dot-agent-deck.exe";
+        let mut found = windows(exe, InstallMethod::NoWindowsBuilds);
+        for (version, behind) in [
+            ("0.45.0", true),
+            ("0.46.0", false),
+            ("0.1.0+unknown", false),
+        ] {
+            found.version = version.into();
+            let plan = plan(&found, &"0.46.0".into(), &options());
+            assert!(!plan.is_actionable(), "{version}");
+            assert_eq!(plan.confirm_question(), None);
+            let text = render_lines(&plan.terminal_items()).join("\n");
+            assert!(
+                text.contains("No Windows builds of DOT Deck are published"),
+                "{text}"
+            );
+            assert_eq!(text.contains("To run v0.46.0 on Windows"), behind, "{text}");
+            for absent in [
+                "scoop",
+                "Scoop",
+                "windows-amd64",
+                "/releases",
+                "Install a release",
+                "agents keep running",
+            ] {
+                assert!(!text.contains(absent), "{absent}: {text}");
+            }
+        }
+    }
+
+    fn windows(exe: &str, method: InstallMethod) -> Installation {
+        install(CopyKind::Cli, exe, Platform::WindowsAmd64, method)
+    }
+
+    const SCOOP_EXE: &str =
+        r"C:\Users\u\scoop\apps\dot-agent-deck\0.45.0\dot-agent-deck-windows-amd64.exe";
+
+    /// Scenario: a Scoop copy is behind. The plan is shown and never carried
+    /// out, since Scoop refuses an app that is running: it says to stop the
+    /// daemon, then gives Scoop's own command, with `--global` and an
+    /// administrator's terminal for a machine-wide install. Nothing says the
+    /// agents keep running, because the stop ends them.
+    #[test]
+    fn plan_032_scoop_shows_its_own_update_after_stopping_the_daemon() {
+        for (global, update) in [
+            (false, "scoop update dot-agent-deck"),
+            (true, "scoop update --global dot-agent-deck"),
+        ] {
+            let found = windows(
+                SCOOP_EXE,
+                InstallMethod::Scoop {
+                    manifest: ScoopManifest::Stable,
+                    global,
+                },
+            );
+            let plan = plan(&found, &"0.46.0".into(), &options());
+            assert_eq!(
+                plan.action,
+                PlanAction::ShowCommand {
+                    command: update.into()
+                }
+            );
+            assert!(!plan.is_actionable());
+            let commands: Vec<_> = plan
+                .terminal_items()
+                .into_iter()
+                .filter_map(|line| match line {
+                    PlanLine::Command(command) => Some(command),
+                    PlanLine::Text(_) => None,
+                })
+                .collect();
+            assert_eq!(commands, ["dot-agent-deck daemon stop", update]);
+            let text = render_lines(&plan.terminal_items()).join("\n");
+            assert!(text.contains("Installed with Scoop"), "{text}");
+            assert!(!text.contains("Homebrew"), "{text}");
+            assert!(!text.contains("agents keep running"), "{text}");
+            assert_eq!(text.contains("Run as administrator"), global, "{text}");
+        }
+    }
+
+    /// A global root only Scoop's configuration names gets the `--global`
+    /// commands: without the flag Scoop says the app is not installed.
+    #[test]
+    fn plan_036_a_global_install_known_from_scoops_configuration_is_updated_globally() {
+        let exe = r"E:\sg\apps\dot-agent-deck-beta\0.46.0-beta.1\dot-agent-deck-windows-amd64.exe";
+        let host = crate::self_upgrade::test_host::FakeHost::new()
+            .home(r"C:\Users\u")
+            .text(
+                r"C:\Users\u\.config\scoop\config.json",
+                r#"{"global_path": "E:\\sg"}"#,
+            );
+        // With a receipt, which every Scoop install has.
+        let (manifest, global) =
+            scoop::install_of(std::path::Path::new(exe), &scoop::roots(&host), true).unwrap();
+        let mut found = windows(exe, InstallMethod::Scoop { manifest, global });
+        found.version = "0.46.0-beta.1".into();
+        let releases = Releases {
+            latest: "0.47.0".into(),
+            stable: Some("0.47.0".into()),
+            prerelease: Some("0.47.0-beta.1".into()),
+        };
+        let plan = plan(&found, &releases, &options());
+        assert_eq!(
+            plan.action,
+            PlanAction::ShowCommand {
+                command: "scoop update --global dot-agent-deck-beta".into()
+            }
+        );
+        let text = plan.text();
+        assert!(
+            text.contains(
+                "scoop uninstall --global dot-agent-deck-beta\n  scoop install --global dot-agent-deck"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn plan_033_scoops_beta_manifest_follows_prereleases_and_shows_the_switch() {
+        let mut found = windows(
+            SCOOP_EXE,
+            InstallMethod::Scoop {
+                manifest: ScoopManifest::Beta,
+                global: false,
+            },
+        );
+        found.version = "0.46.0-beta.1".into();
+        assert_eq!(
+            crate::self_upgrade::release_channel(&found),
+            crate::version::ReleaseChannel::Prerelease
+        );
+        let switch = "scoop uninstall dot-agent-deck-beta\n  scoop install dot-agent-deck";
+
+        let stable = plan(&found, &"0.46.0".into(), &options());
+        assert_eq!(stable.action, PlanAction::NotifyOnly);
+        assert!(stable.text().contains(switch), "{}", stable.text());
+        assert!(!stable.text().contains("brew"), "{}", stable.text());
+
+        let releases = Releases {
+            latest: "0.47.0".into(),
+            stable: Some("0.47.0".into()),
+            prerelease: Some("0.47.0-beta.1".into()),
+        };
+        let both = plan(&found, &releases, &options());
+        assert_eq!(
+            both.action,
+            PlanAction::ShowCommand {
+                command: "scoop update dot-agent-deck-beta".into()
+            }
+        );
+        assert!(both.text().contains(switch), "{}", both.text());
+        assert!(!both.text().contains("brew"), "{}", both.text());
+    }
+
+    #[test]
+    fn plan_034_a_direct_exe_is_replaced_in_place_with_its_platforms_asset() {
+        let exe = r"C:\Users\u\bin\dot-agent-deck.exe";
+        for (platform, asset) in [
+            (Platform::WindowsAmd64, "dot-agent-deck-windows-amd64.exe"),
+            (Platform::WindowsArm64, "dot-agent-deck-windows-arm64.exe"),
+        ] {
+            let found = install(
+                CopyKind::Cli,
+                exe,
+                platform,
+                InstallMethod::DownloadedWritable { binary: exe.into() },
+            );
+            let plan = plan(&found, &"0.46.0".into(), &options());
+            assert_eq!(
+                plan.action,
+                PlanAction::ReplaceBinary {
+                    target: exe.into(),
+                    asset: asset.into()
+                }
+            );
+            assert!(plan.is_actionable());
+            let text = render_lines(&plan.terminal_items()).join("\n");
+            assert!(text.contains("agents keep running"), "{text}");
+            assert!(!text.contains("collector"), "{text}");
+        }
+    }
+
+    #[test]
+    fn plan_035_a_direct_exe_in_a_protected_folder_is_upgraded_as_administrator() {
+        let exe = r"C:\Program Files\it's\dot-agent-deck.exe";
+        let found = windows(
+            exe,
+            InstallMethod::DownloadedNonWritable { binary: exe.into() },
+        );
+        let plan = plan(&found, &"0.46.0".into(), &options());
+        assert_eq!(
+            plan.action,
+            PlanAction::ShowCommand {
+                command: r"& 'C:\Program Files\it''s\dot-agent-deck.exe' upgrade".into()
+            }
+        );
+        let text = plan.text();
+        assert!(text.contains("Run as administrator"), "{text}");
+        assert!(
+            !text.contains("sudo") && !text.contains("Homebrew"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2012,7 +2342,7 @@ mod tests {
 
     #[test]
     fn plan_027_a_platform_with_no_release_assets_is_only_told() {
-        // Native Windows (#164), or any OS/arch pair with no release assets:
+        // Any OS/arch pair with no release assets, such as 32-bit Windows:
         // `Platform::current()` is `None`, so nothing is downloaded or
         // replaced, whatever the copy's folder allows.
         let exe = r"C:\Users\u\bin\dot-agent-deck.exe";

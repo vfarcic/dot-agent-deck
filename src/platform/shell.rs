@@ -24,7 +24,8 @@ pub fn command_needs_shell_wrap(command: &str) -> bool {
 /// deterministic `/bin/sh -c` while reserving the daemon's own `$SHELL` for the
 /// omitted-command fallback). When unset:
 /// - Unix: the process `$SHELL`, then `/bin/sh`.
-/// - Windows: the process `%COMSPEC%`, then `cmd.exe`.
+/// - Windows: the process `%COMSPEC%` when it is a full path, then the
+///   `cmd.exe` in `System32`.
 pub fn default_shell(shell_override: Option<&str>) -> String {
     if let Some(s) = shell_override {
         return s.to_string();
@@ -35,7 +36,16 @@ pub fn default_shell(shell_override: Option<&str>) -> String {
     }
     #[cfg(windows)]
     {
-        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())
+        // By full path: a bare name would be looked for, and a relative one is
+        // a file in whatever folder the daemon was started from.
+        std::env::var("COMSPEC")
+            .ok()
+            .filter(|shell| std::path::Path::new(shell).is_absolute())
+            .or_else(|| {
+                let shell = super::exe_lookup::system_program("cmd.exe").ok()?;
+                Some(shell.to_str()?.to_string())
+            })
+            .unwrap_or_else(|| "cmd.exe".to_string())
     }
 }
 
@@ -74,5 +84,198 @@ pub fn shell_command_flag() -> &'static str {
     #[cfg(windows)]
     {
         "/C"
+    }
+}
+
+/// While this variable is set, whatever its value, `cmd.exe` and Windows'
+/// own process creation do not look for a program in the working directory
+/// (`NeedCurrentDirectoryForExePathW`).
+pub const NO_WORKING_DIRECTORY_SEARCH: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// On Windows, keep `command`, and what it starts, from finding programs in
+/// the working directory. Elsewhere this changes nothing.
+///
+/// For a program the deck starts by its full path too: npm's `claude.cmd` runs
+/// a bare `node`, and the deck starts version probes from folders it did not
+/// write.
+pub fn skip_working_directory(command: &mut std::process::Command) {
+    if cfg!(windows) {
+        command.env(NO_WORKING_DIRECTORY_SEARCH, "1");
+    }
+}
+
+/// The variables that stand for a character in a [`CmdExeLine`], each with the
+/// character it stands for.
+const CMD_QUOTE: (&str, &str) = ("DAD_Q", "\"");
+const CMD_PERCENT: (&str, &str) = ("DAD_PCT", "%");
+/// Written by [`cmd_exe_path`] alone, so it also says that the line holds a
+/// path with a `!` that the deck put there.
+const CMD_BANG: (&str, &str) = ("DAD_BANG", "!");
+
+/// The names of the variables a [`CmdExeLine`] may set, for a caller that
+/// clears inherited ones.
+pub const CMD_LINE_VARIABLES: [&str; 3] = [CMD_QUOTE.0, CMD_PERCENT.0, CMD_BANG.0];
+
+/// How `cmd.exe` is started so that it runs a command line as typed:
+/// [`cmd_exe_line`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CmdExeLine {
+    pub args: Vec<String>,
+    /// Set for `cmd.exe` itself, and cleared by the line before the command
+    /// runs.
+    pub env: Vec<(&'static str, &'static str)>,
+}
+
+/// The arguments and variables that make `cmd.exe` run `command` as if it was
+/// typed.
+///
+/// Rust's `Command` and `portable-pty` both write a `"` inside an argument as
+/// `\"`, and `cmd.exe` does not read that as a quote. So each `"` is written as
+/// `%DAD_Q%`: `cmd.exe` replaces variables in one pass, before it reads quotes
+/// and operators, so that pass puts the quotes back and expands the command's
+/// own `%CD%` and `%NAME:~0,3%` as well. The same pass has already happened when
+/// the line's first command clears the variable, so the program does not
+/// inherit it.
+///
+/// The one place this differs from typing is a `"` inside a variable
+/// expression, such as `%NAME:"=%`: the `%` of `%DAD_Q%` ends the expression.
+///
+/// `/S` makes `cmd.exe` always take the outer quotes off. Without it, a file
+/// whose name is the whole command (`agent --model haiku.exe`) would run.
+///
+/// `/V:OFF` is there only for a path with a `!` from [`cmd_exe_path`]. A user's
+/// registry can turn delayed expansion on, which reads `!NAME!` as a variable
+/// inside quotes too, and a command that is only what the user typed keeps
+/// whatever they chose.
+///
+/// `command` is one line ([`one_cmd_exe_line`]).
+pub fn cmd_exe_line(command: &str) -> CmdExeLine {
+    let typed = command.replace('"', &format!("%{}%", CMD_QUOTE.0));
+    let env: Vec<_> = [CMD_QUOTE, CMD_PERCENT, CMD_BANG]
+        .into_iter()
+        .filter(|(name, _)| typed.contains(&format!("%{name}%")))
+        .collect();
+    let mut line: String = env
+        .iter()
+        .map(|(name, _)| format!("set {name}=&"))
+        .collect();
+    line.push_str(&typed);
+    // A backslash before the closing quote would be doubled.
+    if line.ends_with('\\') {
+        line.push(' ');
+    }
+    let mut args = Vec::new();
+    if env.contains(&CMD_BANG) {
+        args.push("/V:OFF".into());
+    }
+    args.extend(["/S".into(), "/C".into(), line]);
+    CmdExeLine { args, env }
+}
+
+/// `path` as one word of a [`cmd_exe_line`], naming that file whatever it
+/// holds. In quotes, `cmd.exe` gives a meaning to `%` and, where delayed
+/// expansion is on, to `!` and to a `^` beside one; a Windows path cannot hold a
+/// `"`. So `%` is written as a variable, and `!` as one that makes the line turn
+/// delayed expansion off.
+pub fn cmd_exe_path(path: &str) -> String {
+    let path = path
+        .replace('%', &format!("%{}%", CMD_PERCENT.0))
+        .replace('!', &format!("%{}%", CMD_BANG.0));
+    format!("\"{path}\"")
+}
+
+/// `command` without the line breaks around it, or why `cmd.exe` cannot run it.
+///
+/// `cmd.exe /C` runs the first line and drops the others without a word, and it
+/// joins the words on either side of a lone carriage return. A command that
+/// opens with a line break runs nothing.
+pub fn one_cmd_exe_line(command: &str) -> Result<&str, &'static str> {
+    let line = command.trim_matches(['\r', '\n']);
+    if line.contains(['\r', '\n']) {
+        return Err(
+            "the command has more than one line, and Windows' `cmd.exe` runs only the first. \
+             Put it on one line, with `&&` between the commands, or in a `.cmd` file",
+        );
+    }
+    Ok(line)
+}
+
+/// `shell`, ready to run the command line `command`: `<shell> -c <command>` on
+/// Unix, and `cmd.exe` with [`cmd_exe_line`] on Windows, which refuses a command
+/// of more than one line ([`one_cmd_exe_line`]).
+pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process::Command> {
+    let mut started = std::process::Command::new(shell);
+    if cfg!(windows) {
+        let line = cmd_exe_line(one_cmd_exe_line(command).map_err(std::io::Error::other)?);
+        started.args(line.args).envs(line.env);
+    } else {
+        started.arg(shell_command_flag()).arg(command);
+    }
+    skip_working_directory(&mut started);
+    Ok(started)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `cmd.exe` is asked to run, and the variables it starts with.
+    fn line(command: &str) -> (String, Vec<&'static str>) {
+        let CmdExeLine { args, env } = cmd_exe_line(command);
+        let (line, switches) = args.split_last().unwrap();
+        let off = env.iter().any(|(name, _)| *name == "DAD_BANG");
+        let expected: &[_] = if off {
+            &["/V:OFF", "/S", "/C"]
+        } else {
+            &["/S", "/C"]
+        };
+        assert_eq!(switches, expected, "{command}");
+        (
+            line.clone(),
+            env.into_iter().map(|(name, _)| name).collect(),
+        )
+    }
+
+    #[test]
+    fn a_line_for_cmd_exe_holds_no_quote_and_clears_what_it_sets() {
+        for (command, expected, set) in [
+            ("agent --model haiku", "agent --model haiku", vec![]),
+            (
+                r#"agent "%CD%" x"#,
+                "set DAD_Q=&agent %DAD_Q%%CD%%DAD_Q% x",
+                vec!["DAD_Q"],
+            ),
+            (r"agent C:\dir\", r"agent C:\dir\ ", vec![]),
+            (
+                &format!("{} go", cmd_exe_path(r"C:\100% r&d\agent.cmd")),
+                r"set DAD_Q=&set DAD_PCT=&%DAD_Q%C:\100%DAD_PCT% r&d\agent.cmd%DAD_Q% go",
+                vec!["DAD_Q", "DAD_PCT"],
+            ),
+            (
+                &format!("{} !X!", cmd_exe_path(r"C:\a!\agent.cmd")),
+                r"set DAD_Q=&set DAD_BANG=&%DAD_Q%C:\a%DAD_BANG%\agent.cmd%DAD_Q% !X!",
+                vec!["DAD_Q", "DAD_BANG"],
+            ),
+            ("agent !X!", "agent !X!", vec![]),
+        ] {
+            assert_eq!(line(command), (expected.to_string(), set), "{command}");
+        }
+        for (name, _) in cmd_exe_line(&cmd_exe_path("%!")).env {
+            assert!(CMD_LINE_VARIABLES.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_line_break_between_words_makes_a_second_line() {
+        for (command, line) in [
+            ("agent go", "agent go"),
+            ("\nagent go\n", "agent go"),
+            ("agent\r\n", "agent"),
+        ] {
+            assert_eq!(one_cmd_exe_line(command), Ok(line), "{command:?}");
+        }
+        for command in ["agent\ngo", "agent\r\ngo", "agent\rgo", "agent \"a\nb\"\n"] {
+            assert!(one_cmd_exe_line(command).is_err(), "{command:?}");
+        }
     }
 }
