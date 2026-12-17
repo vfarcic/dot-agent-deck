@@ -260,9 +260,30 @@ impl Incarnation {
     /// A daemon that named no process.
     pub const UNNAMED: Self = Self(None);
 
-    /// The incarnation a `Hello` reply names.
+    /// The incarnation a `Hello` reply names: PRD #2662 M9a, the id the
+    /// deck's agent ids belong to when it advertises that they outlive its
+    /// process ([`crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS`]),
+    /// so an id learned from one process of a cluster deck is bound to every
+    /// process of it, and a client keeps its panes across a restart;
+    /// otherwise the process itself.
     pub fn of_hello(resp: &AttachResponse) -> Self {
-        Self(resp.instance_id.clone())
+        let outlives = resp.capabilities.as_ref().is_some_and(|caps| {
+            caps.iter()
+                .any(|c| c == crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS)
+        });
+        match &resp.agent_ids {
+            Some(ids) if outlives => Self(Some(ids.clone())),
+            _ => Self(resp.instance_id.clone()),
+        }
+    }
+
+    /// Whether a handle bound to `self` may send to the daemon whose `Hello`
+    /// is `resp`: one that names the same incarnation ([`Self::of_hello`]),
+    /// or, for a binding to a process (a card list's, say), the same process
+    /// ([`AttachResponse::instance_id`]). Never for an unnamed one.
+    pub fn admits(&self, resp: &AttachResponse) -> bool {
+        self.same_process(&Self::of_hello(resp))
+            || self.same_process(&Self(resp.instance_id.clone()))
     }
 
     /// The process identity, or `None` for a daemon that named none.
@@ -2369,7 +2390,7 @@ impl DaemonClient {
             if bound.is_unnamed() || incarnation.is_unnamed() {
                 return Err(ClientError::DaemonUnnamed);
             }
-            if !bound.same_process(&incarnation) {
+            if !bound.admits(&resp) {
                 return Err(ClientError::DaemonRestarted);
             }
         }
@@ -13930,6 +13951,34 @@ mod incarnation_binding_tests {
             "missing incarnation must fail closed:\n{}",
             failures.join("\n")
         );
+    }
+
+    /// Scenario: a cluster deck's Hello names its process and, advertised by a capability, the id its agent ids belong to. A client binds the ids it learns to the latter, so a handle bound to it is admitted by the next process of the deck as well, and a handle bound to the process (a card list's) by that process alone; a deck that does not advertise the capability is bound by its process, whatever else its Hello carries.
+    #[spec("substrate/restart/013")]
+    #[test]
+    fn restart_013_ids_are_bound_to_the_deck_whose_agent_ids_outlive_its_process() {
+        let hello = |process: &str, advertised: bool| {
+            let mut resp = AttachResponse::hello(crate::daemon_protocol::PROTOCOL_VERSION);
+            resp.instance_id = Some(process.to_string());
+            resp.agent_ids = Some("deck-ids".to_string());
+            resp.capabilities = Some(if advertised {
+                vec![crate::daemon_protocol::CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string()]
+            } else {
+                Vec::new()
+            });
+            resp
+        };
+        let named = |name: &str| Incarnation::from(Some(name.to_string()));
+        let (first, next) = (hello("process-1", true), hello("process-2", true));
+        assert_eq!(Incarnation::of_hello(&first), named("deck-ids"));
+        assert!(Incarnation::of_hello(&first).admits(&next));
+        assert!(named("process-1").admits(&first));
+        assert!(!named("process-1").admits(&next));
+        assert!(!named("another-deck").admits(&next));
+        assert!(!Incarnation::UNNAMED.admits(&next));
+        let unadvertised = hello("process-3", false);
+        assert_eq!(Incarnation::of_hello(&unadvertised), named("process-3"));
+        assert!(!named("deck-ids").admits(&unadvertised));
     }
 
     /// Scenario: two daemons that name no process are never the same process, and a handle bound to one — or answered by one — is refused as a deck that did not identify itself, not as a restart; two named alike are the same process.

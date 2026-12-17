@@ -1453,6 +1453,15 @@ pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 /// true of the build: [`AttachResponse::for_deck`] adds it.
 pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
 
+/// PRD #2662 M9a: this deck's agent ids outlive its daemon process: its
+/// `Hello` names, in [`AttachResponse::agent_ids`], the id they belong to,
+/// which a later process of the same deck names too, with the same agents
+/// under the same ids. A client that sees the same value after a reconnect
+/// keeps the panes it holds, though [`AttachResponse::instance_id`] names
+/// another process. Advertised by a cluster deck ([`AttachResponse::for_deck`]),
+/// not on [`DAEMON_CAPABILITIES`]; additive, so no [`PROTOCOL_VERSION`] bump.
+pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
+
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -5308,6 +5317,14 @@ pub struct AttachResponse {
     /// older client ignores the key and an older daemon omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// PRD #2662 M9a: on a cluster deck's live `Hello` reply, the id this
+    /// deck's agent ids belong to, which every daemon process of the deck
+    /// names alike ([`CAP_AGENT_IDS_OUTLIVE_PROCESS`]). The same value after a
+    /// reconnect means each agent id still names the agent it named. It says
+    /// nothing of the process, which [`Self::instance_id`] names. Additive and
+    /// optional, so no [`PROTOCOL_VERSION`] bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ids: Option<String>,
     /// Issue #1760: a service manager started this daemon and starts it again
     /// after a failure-status exit (`crate::daemon_restart::Supervisor`), on the
     /// live daemon's `Hello` reply only. A local restart onto a new build then
@@ -5602,32 +5619,32 @@ pub(crate) fn send_saved_task_refusal(
 /// earlier daemon process of the deck chose ([`keep_agent_ids_of`]).
 static AGENT_IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// PRD #2662 M9a: name this process's agents with `id` in place of its own
-/// id wherever a client is told which process its agent ids belong to
-/// ([`try_agent_ids_instance_id`]). For a cluster deck, whose next daemon
-/// process adopts its running agents under the same ids and never hands an
-/// id out again
+/// PRD #2662 M9a: this process's agent ids belong to `id`, which a client
+/// is told in [`AttachResponse::agent_ids`]. For a cluster deck, whose next
+/// daemon process adopts its running agents under the same ids and never
+/// hands an id out again
 /// ([`crate::substrate::cluster_state::ClusterState::agent_ids`]): a client
-/// then finds every agent id naming the agent it named, as after a
-/// reconnect to the same process, and keeps its panes. The work journal
-/// keeps this process's own id. The first call wins.
+/// then finds every agent id naming the agent it named, and keeps its panes.
+/// [`AttachResponse::instance_id`] still names this process alone. The first
+/// call wins.
 pub fn keep_agent_ids_of(id: String) {
     let _ = AGENT_IDS.set(id);
 }
 
-/// The id a client is told this process's agent ids belong to, the
-/// [`AttachResponse::instance_id`] of its `Hello` reply: the one
-/// [`keep_agent_ids_of`] kept, and otherwise [`try_daemon_instance_id`].
-pub fn try_agent_ids_instance_id() -> Result<&'static str, &'static str> {
-    agent_ids_instance_id(AGENT_IDS.get().map(String::as_str), try_daemon_instance_id)
+/// Whether `instance`, which a client names an agent's daemon with, names
+/// this one: this process ([`try_daemon_instance_id`]), or the id this
+/// process's agent ids belong to ([`keep_agent_ids_of`]).
+fn names_this_daemon(instance: Option<&str>) -> bool {
+    names_daemon(
+        instance,
+        try_daemon_instance_id().ok(),
+        AGENT_IDS.get().map(String::as_str),
+    )
 }
 
-/// [`try_agent_ids_instance_id`]'s choice: `kept` when there is one.
-fn agent_ids_instance_id(
-    kept: Option<&'static str>,
-    own: impl FnOnce() -> Result<&'static str, &'static str>,
-) -> Result<&'static str, &'static str> {
-    kept.map_or_else(own, Ok)
+/// [`names_this_daemon`]'s rule, on its values.
+fn names_daemon(instance: Option<&str>, process: Option<&str>, agent_ids: Option<&str>) -> bool {
+    instance.is_some_and(|theirs| process == Some(theirs) || agent_ids == Some(theirs))
 }
 
 /// PRD #1666 part 2 (G-fix6): [`daemon_instance_id`], or why this process
@@ -5930,19 +5947,20 @@ impl AttachResponse {
         if let Some(capabilities) = self.capabilities.as_mut().filter(|_| kind.is_cluster()) {
             capabilities.retain(|c| withheld_on_a_cluster_deck(c).is_none());
             capabilities.push(CAP_CLUSTER_DECK.to_string());
+            capabilities.push(CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string());
         }
         self
     }
 
     /// PRD #1487: name this daemon process on a handshake reply
-    /// ([`Self::instance_id`]); PRD #2662 M9a: on a cluster deck, the id its
-    /// agent ids belong to, which outlives the process
-    /// ([`keep_agent_ids_of`]). Only the live daemon's `Hello` handler calls
-    /// it. A process with no identity, which the daemon refuses to start as
-    /// ([`try_daemon_instance_id`]), names none, and a client then sends no
-    /// action aimed at an agent it listed.
+    /// ([`Self::instance_id`]); PRD #2662 M9a: and, on a cluster deck, the id
+    /// its agent ids belong to ([`Self::agent_ids`]). Only the live daemon's
+    /// `Hello` handler calls it. A process with no identity, which the daemon
+    /// refuses to start as ([`try_daemon_instance_id`]), names none, and a
+    /// client then sends no action aimed at an agent it listed.
     pub fn with_instance_id(mut self) -> Self {
-        self.instance_id = try_agent_ids_instance_id().ok().map(str::to_string);
+        self.instance_id = try_daemon_instance_id().ok().map(str::to_string);
+        self.agent_ids = AGENT_IDS.get().cloned();
         self
     }
 }
@@ -10547,10 +10565,18 @@ async fn handle_connection(
         } => {
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
+            // PRD #2662 M9a: a client names a cluster deck's agent by the
+            // id its agent ids belong to, which names this process too.
+            let ours = try_daemon_instance_id().ok();
+            let instance = if names_this_daemon(instance.as_deref()) {
+                ours
+            } else {
+                instance.as_deref()
+            };
             let resp = if let Some(refused) = send_saved_task_refusal(
                 from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await,
-                instance.as_deref(),
-                try_agent_ids_instance_id().ok(),
+                instance,
+                ours,
             ) {
                 AttachResponse::err(refused.to_string())
             } else {
@@ -19572,16 +19598,14 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_agent_id_owner_is_named_in_place_of_this_process() {
-        assert_eq!(
-            agent_ids_instance_id(Some("first-process"), || Ok("this-process")),
-            Ok("first-process")
-        );
-        assert_eq!(
-            agent_ids_instance_id(None, || Ok("this-process")),
-            Ok("this-process")
-        );
-        assert_eq!(agent_ids_instance_id(None, || Err("no id")), Err("no id"));
+    fn a_daemon_is_named_by_its_process_or_by_its_agent_ids() {
+        let named = |instance| names_daemon(instance, Some("this-process"), Some("first-process"));
+        assert!(named(Some("this-process")));
+        assert!(named(Some("first-process")));
+        assert!(!named(Some("another-process")));
+        assert!(!named(None));
+        assert!(!names_daemon(Some("first-process"), Some("this-process"), None));
+        assert!(!names_daemon(Some("x"), None, None));
     }
 
     #[test]
