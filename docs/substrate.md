@@ -126,7 +126,7 @@ After any of these, expect the agent's sandbox to be gone, with everything in it
 
 Restarting or upgrading the deck does not delete them: the agents keep running ([When the deck restarts](#when-the-deck-restarts)).
 
-The deletion can fail, for example while the cluster cannot be reached, and the deck does not tell you. If a sandbox must be gone, [check for it with `kubectl`](#sleeping-agents).
+The deletion can fail, for example while the cluster cannot be reached. The deck then lists it as a problem in its Substrate settings, naming the agent, its sandbox and the cluster's reason: on a `Problem:` line in the desktop app (**Settings**, **Substrate**) and in the TUI's **Substrate connection** form, and on a `problem:` line of `dot-agent-deck substrate show`. The deck tries again each time it starts, and the line goes once the sandbox is deleted. If a sandbox must be gone now, [check for it with `kubectl`](#sleeping-agents).
 
 ## What an agent's badge says
 
@@ -182,12 +182,15 @@ A deck in a cluster keeps its agents across a restart of the deck, an upgrade or
 
 What you see, in the TUI and in the desktop app alike:
 
-- While the deck is away, the clients lose it as they lose any deck, and reconnect once it is back. The agent is listed as before, with the same name and pane, and its badge reads `Substrate · reconnecting` until the deck reaches it, then `Substrate`. An agent that was asleep stays asleep.
+- While the deck is away, the clients lose it as they lose any deck, and reconnect once it is back. The agent is listed as before, with the same name, and a pane you had open stays open, in the TUI and in the desktop app. Its badge reads `Substrate · reconnecting` until the deck reaches it, then `Substrate`. An agent that was asleep stays asleep.
 - Its pane starts with `[dot-agent-deck] DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.` The output from before the restart is not in the pane: the deck asks the agent to redraw its screen, and some of its last output may show twice.
 - What you typed just before the restart may or may not have reached the agent; what you type after it arrives once.
+- Its card shows the status it last reported, such as Needs Input or Idle, until it reports a new one. While it was working, the card says Thinking, without the tool it was running.
+- Messages sent to the agent that it had not confirmed are not sent again. Its pane says so after the restart notice, naming them: `Messages sent to this agent before DOT Deck restarted may not have reached it, and are not sent again: …`. Ask their senders to send them again if they are still needed.
+- The sites you allowed for the agent alone stay allowed. Restarting the agent's pane starts it again in the same folder of its clone, with what it left there.
 - A `dot-agent-deck` command the agent was running against the deck can fail. Its message says that the deck may already have done it, so the agent should check before it runs it again. A command the agent starts while the deck is coming back waits a few seconds for it.
 - Statuses the agent reported while the deck was away reach the deck when it is back. After a long time away, only the latest ones do.
-- An agent whose sandbox restarted while the deck was away cannot be taken back: its pane ends at `Substrate · link lost` and the deck deletes the sandbox.
+- An agent whose sandbox restarted while the deck was away cannot be taken back: its pane ends at `Substrate · link lost` and the deck deletes the sandbox. The same goes for an agent whose pane was being restarted as the deck went, and for one whose sandbox runs an agent image too old to be taken back. Its pane says why; start it again.
 
 The deck keeps what it needs for this in its state directory, on the deck's volume. If it finds state written by a newer DOT Deck, it does not start and says `This deck's saved state was written by a newer DOT Deck. Upgrade the deck again.`; if the list of its agents cannot be read, it does not start and names the file. Moving that file away lets the deck start without those agents, whose sandboxes you then delete with `kubectl`, as above.
 
