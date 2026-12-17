@@ -14883,6 +14883,7 @@ mod tests {
 
     /// Scenario: walk every `CAP_*` constant in this file. A deck on a machine advertises what it always did; a deck in a cluster advertises each capability or withholds it, never both and never neither, and withholds exactly the table's (PRD #2662 M9a, design section 9).
     #[spec("substrate/start/004")]
+    #[cfg(unix)]
     #[test]
     fn start_004_every_capability_is_advertised_or_withheld_on_a_cluster_deck() {
         let source = include_str!("daemon_protocol.rs");

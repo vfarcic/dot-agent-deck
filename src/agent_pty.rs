@@ -2244,8 +2244,6 @@ fn linux_fd_cwd(
 pub const REMOTE_RESPAWN_REFUSED: &str = "the agent host this agent ran on in Substrate has \
      already stopped, so it cannot be restarted there; close it and start a new one";
 
-/// PRD #2662 M2: what the agent host needs of a spawn.
-#[cfg(unix)]
 /// PRD #2662 M9a: what a remote start keeps in the actor map
 /// ([`AgentPtyRegistry::start_saved`]).
 #[cfg(unix)]
@@ -2316,6 +2314,8 @@ pub(crate) fn adopt_or_remove(
     }
 }
 
+/// PRD #2662 M2: what the agent host needs of a spawn.
+#[cfg(unix)]
 fn remote_start(
     opts: &SpawnOptions<'_>,
     membership: Option<&TabMembership>,
