@@ -4698,6 +4698,14 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Verified load-bearing:** the L2 test read Waiting (`awaited` 1, `since_ms` equal to the conversation's start) before the fix.
 - **Platform coverage:** mac+linux (L2); mac+linux+windows (L1).
 
+##### status/waiting/030 — A turn the agent scheduled for itself keeps the card Waiting while the work it waits for still runs (issue #2846).
+- **Layer:** L1 unit (`src/state.rs`, fast tier), L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1) and L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2).
+- **Agent:** L1 and L2 synthetic: none; payloads shaped as Claude Code 2.1.348 sends them, through the hook builder (L1) or the real hook CLI (L2). Lane 2: real interactive Claude Haiku.
+- **Asserts:** L1: with a command and a subagent running from a typed turn whose `Stop` lists a scheduled prompt in `session_crons`, two turns opened by that prompt each end with the card on Waiting (`awaited` 2), and it turns Idle with no background once both end, for a plain prompt, one longer than the hook reports, one longer than Claude Code lists, a `/loop` command and both of Claude Code's `<<autonomous-loop…>>` prompts with the text it replaces them by; a scheduled turn with nothing left running ends Idle; a different typed prompt, the same text with nothing scheduled, a longer prompt that opens as a scheduled one does, the loop text with no loop scheduled, a heading that only resembles it, and a one-shot's text after the turn it opened each start a new chain, so the card reads Idle with its background line; a new conversation drops the schedule of the one before it. L2 synthetic: the rendered card and the daemon's snapshot stay on Waiting with `Background: 1 command` across the scheduled turn, read Idle once the command exits, and read Idle with the line after a typed prompt. Lane 2: a real `ScheduleWakeup` opens a turn while a real background command runs, and the card holds Waiting after it, then settles on Idle.
+- **Does not assert:** a real `CronCreate` or `/loop` (their payloads were recorded by hand on 2.1.348, 2026-12-16), the desktop's rendering (it shows the daemon's status, `status/waiting/002`), the card's prompt line; "Needs you" across such a turn is the unit test `a_turn_the_agent_scheduled_does_not_deal_with_its_card_report`.
+- **Verified load-bearing:** all three red (Idle where Waiting is expected, after the scheduled turn) before the fix.
+- **Platform coverage:** mac+linux+windows (L1); mac+linux (L2 synthetic); linux (lane 2).
+
 ### Agent protocol
 
 #### agent/readiness
