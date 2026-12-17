@@ -79,3 +79,153 @@ fn restart_013_a_client_finds_the_same_agents_under_the_same_ids_after_a_restart
         rt.block_on(client.stop_agent(&agent)).unwrap();
     }
 }
+
+/// The pid of the process listening at `socket`.
+fn listener_pid(socket: &std::path::Path) -> u32 {
+    use std::os::fd::AsRawFd;
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    cred.pid as u32
+}
+
+/// Replace the daemon the TUI of `deck` started, as a cluster deck's pod is
+/// replaced: stop it with SIGTERM, which leaves its agents running, and
+/// start the same program with the same environment on the same socket.
+/// Answers the new daemon's pid, which the fixture's teardown stops as it
+/// stops the first.
+fn replace_tui_daemon(deck: &common::TuiDeck) -> u32 {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+    let socket = deck.attach_socket_path();
+    let pid = listener_pid(socket);
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let exe = std::fs::read_link(proc.join("exe")).unwrap();
+    let cwd = std::fs::read_link(proc.join("cwd")).unwrap();
+    let split = |bytes: Vec<u8>| -> Vec<std::ffi::OsString> {
+        bytes
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| std::ffi::OsStr::from_bytes(part).to_os_string())
+            .collect()
+    };
+    let args = split(std::fs::read(proc.join("cmdline")).unwrap());
+    let env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+        split(std::fs::read(proc.join("environ")).unwrap())
+            .into_iter()
+            .filter_map(|entry| {
+                let bytes = entry.as_bytes();
+                let at = bytes.iter().position(|b| *b == b'=')?;
+                Some((
+                    std::ffi::OsStr::from_bytes(&bytes[..at]).to_os_string(),
+                    std::ffi::OsStr::from_bytes(&bytes[at + 1..]).to_os_string(),
+                ))
+            })
+            .collect();
+    assert_eq!(
+        common::stop_fixture_daemon(deck.workdir(), socket),
+        common::FixtureDaemonStop::Stopped { pid },
+        "the TUI's own daemon is stopped by its pid"
+    );
+    let child = std::process::Command::new(exe)
+        .args(&args[1..])
+        .env_clear()
+        .envs(env)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let new = child.id();
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    assert!(
+        wait(|| std::os::unix::net::UnixStream::connect(socket).is_ok()),
+        "the new daemon must accept a client"
+    );
+    new
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
+#[spec("substrate/restart/013")]
+#[test]
+fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
+    let fixture = common::harness_tempdir().unwrap();
+    let widgets = fixture.path().join("widgets");
+    std::fs::create_dir(&widgets).unwrap();
+    let git = |args: &[&str]| {
+        let out = common::fixture_git(&widgets, fixture.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let bin = fixture.path().join("bin");
+    transport_shim(&bin, &widgets, URL);
+    let stand_in = fixture.path().join("pi");
+    executable(
+        &stand_in,
+        "#!/bin/sh\nstty -echo\necho TUI-ADOPT-READY\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done\n",
+    );
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository:");
+    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{URL}\t\t\t\t\t\t").as_bytes());
+    deck.send_keys(stand_in.to_string_lossy().as_bytes());
+    deck.send_keys(b"\r");
+    deck.wait_for_string("TUI-ADOPT-READY");
+    deck.send_keys(b"before-restart\r");
+    deck.wait_for_string("ANSWER:before-restart");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert_eq!(records.len(), 1);
+    let agent = records[0].id.clone();
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.send_keys(b"after-restart\r");
+    deck.wait_for_string("ANSWER:after-restart");
+    let grid = deck.snapshot_grid();
+    assert!(!grid.contains("the deck restarted"), "{grid}");
+    assert!(!grid.contains("disconnected"), "{grid}");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert_eq!(
+        records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        [agent.as_str()],
+        "the same agent, under the same id"
+    );
+    deck.send_keys(b"\x04"); // out of the pane, to command mode
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
