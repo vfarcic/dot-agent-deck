@@ -120,6 +120,12 @@ pub struct SavedAgent {
     /// holds no credential ([`crate::substrate::repository`] refuses one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<crate::agent_link::frame::Checkout>,
+    /// The sites a person allowed for this agent alone, as they are in force
+    /// (review of M9a part 2, finding 7): an adopted agent's next network
+    /// change is written with them, so its actor keeps reaching them. Host
+    /// names and patterns, never a credential.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
 }
 
 /// What [`MAP_FILE`] holds.
@@ -476,6 +482,7 @@ mod tests {
             started: false,
             not_deleted: None,
             checkout: None,
+            allowed: Vec::new(),
         }
     }
 

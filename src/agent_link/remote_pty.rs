@@ -378,6 +378,20 @@ impl RemoteLaunch {
         self
     }
 
+    /// PRD #2662 M9a: the sites allowed for this agent alone, as the daemon
+    /// process before this one left them in force. Set before the session
+    /// starts.
+    pub fn with_own_hosts(self, hosts: Vec<String>) -> Self {
+        self.net.restore_own(hosts);
+        self
+    }
+
+    /// PRD #2662 M9a: told the sites allowed for this agent alone each time
+    /// they change in force, for the actor map.
+    pub fn on_own_hosts(&self, saver: net::OwnSaver) {
+        self.net.set_own_saver(saver);
+    }
+
     /// The repository the host clones for the agent, for the actor map.
     pub fn checkout(&self) -> Option<&super::frame::Checkout> {
         self.checkout.as_ref()

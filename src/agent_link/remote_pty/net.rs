@@ -158,6 +158,11 @@ pub type InFlight<'a> = &'a (dyn Fn() -> Option<NetworkSettings> + Sync);
 /// it among the others and the starts' (audit A15-1).
 pub type Notifier = Arc<dyn Fn(Option<NetAllow>) + Send + Sync>;
 
+/// PRD #2662 M9a: told the hosts allowed for the agent alone each time
+/// that list changes in force, so the deck's actor map keeps it for the
+/// next daemon process (review of M9a part 2, finding 7).
+pub type OwnSaver = Arc<dyn Fn(&[String]) + Send + Sync>;
+
 /// Why a change was not written: its pane closed first.
 pub const CLOSED: &str = "the agent's pane closed before its network was written";
 
@@ -294,6 +299,7 @@ pub struct NetState {
     inner: Mutex<Inner>,
     policy: Mutex<Option<Arc<dyn NetworkPolicy>>>,
     notifier: Mutex<Option<Notifier>>,
+    own_saver: Mutex<Option<OwnSaver>>,
     /// Something was queued, or the session ended.
     wake: Notify,
     /// The session ended: a write under way is let go.
@@ -488,6 +494,36 @@ impl NetState {
             inner.list_revision += 1;
         }
         *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    /// PRD #2662 M9a: the hosts a person allowed for this agent alone, as
+    /// the daemon process before this one left them in force: an adopted
+    /// agent's next policy is made with them, so its actor keeps reaching
+    /// them. Set before the session starts.
+    pub fn restore_own(&self, hosts: Vec<String>) {
+        self.lock().agent = hosts;
+    }
+
+    /// PRD #2662 M9a: what is told each time the hosts allowed for this
+    /// agent alone change in force ([`OwnSaver`]).
+    pub fn set_own_saver(&self, saver: OwnSaver) {
+        *self.own_saver.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
+    }
+
+    /// Tell the [`OwnSaver`] of `own`, the agent's own hosts now in force,
+    /// when they are not `before`.
+    fn save_own(&self, before: &[String], own: Vec<String>) {
+        if before == own.as_slice() {
+            return;
+        }
+        let saver = self
+            .own_saver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(saver) = saver {
+            saver(&own);
+        }
     }
 
     /// What is told of each change ([`Notifier`]).
@@ -999,9 +1035,12 @@ impl NetState {
         }
         let Some(policy) = policy else {
             let target = Self::target(&inner, None, [&op]);
+            let before = inner.agent.clone();
             Self::put_in_force(&mut inner, None, [&op], target, None);
             let list = Self::list_for_host(&inner);
+            let own = inner.agent.clone();
             drop(inner);
+            self.save_own(&before, own);
             self.notify(list);
             return Ok(Pending::settled(Ok(())));
         };
@@ -1199,12 +1238,14 @@ impl NetState {
                 () = &mut closing => return false,
             }
         };
+        let mut own = None;
         let (outcome, list) = {
             let mut inner = self.lock();
             inner.writing.clear();
             let ops = batch.iter().map(|q| &q.op);
             match written {
                 Ok(granted) => {
+                    let before = inner.agent.clone();
                     Self::put_in_force(
                         &mut inner,
                         Some(policy.as_ref()),
@@ -1212,6 +1253,7 @@ impl NetState {
                         target,
                         Some(granted),
                     );
+                    own = Some((before, inner.agent.clone()));
                     (Ok(()), Self::list_for_host(&inner))
                 }
                 Err(failed) => {
@@ -1230,6 +1272,11 @@ impl NetState {
                 }
             }
         };
+        // Kept before anyone is answered: an allow is reported done once the
+        // next daemon process would keep it too.
+        if let Some((before, now)) = own {
+            self.save_own(&before, now);
+        }
         for queued in batch {
             if let Some(reply) = queued.reply {
                 let outcome = match (&passed, &queued.op) {

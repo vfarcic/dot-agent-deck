@@ -2284,8 +2284,27 @@ impl SavedStart<'_> {
             started: false,
             not_deleted: None,
             checkout,
+            allowed: Vec::new(),
         }
     }
+}
+
+/// PRD #2662 M9a: what the actor map keeps up to date for the agent of
+/// `launch`, saved under `key`, while it runs (review of M9a part 2, finding
+/// 7): the sites allowed for it alone. A write that fails is logged; the map
+/// then holds what was in force before.
+#[cfg(unix)]
+fn keep_in_map(
+    launch: &crate::agent_link::remote_pty::RemoteLaunch,
+    state: &Arc<crate::substrate::cluster_state::ClusterState>,
+    key: &str,
+) {
+    let (state, key) = (Arc::clone(state), key.to_string());
+    launch.on_own_hosts(Arc::new(move |hosts| {
+        if let Err(e) = state.update(&key, |kept| kept.allowed = hosts.to_vec()) {
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+        }
+    }));
 }
 
 /// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
@@ -16822,6 +16841,7 @@ impl AgentPtyRegistry {
         let ended = Arc::clone(&state);
         let ended_key = key.clone();
         launch.then_after_cleanup(Box::new(move |done| ended.ended(&ended_key, done)));
+        keep_in_map(launch, &state, &key);
         launch.start(start).inspect_err(|_| {
             // A session never opened asked nothing of the host, nor of
             // Substrate; one that was opened settles the entry in its cleanup.
@@ -16907,6 +16927,9 @@ impl AgentPtyRegistry {
         });
         let forget = self.cluster_state();
         let key = saved.session_key.clone();
+        if let Some(state) = &forget {
+            keep_in_map(&launch, state, &key);
+        }
         launch.then_after_cleanup(Box::new(move |done| {
             if let Some(state) = forget {
                 state.ended(&key, done);
@@ -45116,5 +45139,67 @@ mod deck_network_tests {
         );
         assert!(agent.network_note().is_none(), "{:?}", agent.network_note());
         registry.shutdown_all();
+    }
+
+    /// Scenario: a person allows `mine.example.com` for an agent in Substrate alone, and the deck's daemon is replaced while the agent keeps running. The actor map kept the site, and when the person then allows `other.example.com` for it, the policy written for the still-running actor holds both sites, so it does not lose the first one. (Review of M9a part 2, finding 7.)
+    #[spec("substrate/restart/023")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_023_sites_allowed_for_an_agent_stay_allowed_after_a_restart() {
+        use crate::substrate::cluster_state::{ClusterState, SavedHost};
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("deck-state");
+        let pane = "restart-023";
+        let key = "78".repeat(32);
+        let saved_launch = |recorder: &Arc<Recorder>| {
+            launch(recorder)
+                .with_session_key(key.clone())
+                .with_saved_host(SavedHost::Actor {
+                    name: "deck-1-p-restart-023".into(),
+                })
+        };
+
+        let first = Arc::new(AgentPtyRegistry::new());
+        let state = ClusterState::open(&state_dir).unwrap();
+        first.set_cluster_state(Arc::clone(&state));
+        let recorder = Arc::new(Recorder::new(&["deck.example.com"], &[], None));
+        let id = spawn_remote(&first, pane, None, saved_launch(&recorder));
+        let allowed = first
+            .remote_launch_of(&id)
+            .expect("the agent runs")
+            .allow_host("mine.example.com", &|| None)
+            .unwrap();
+        assert_eq!(allowed.outcome().await, Some(Ok(())));
+        assert_eq!(state.agents()[0].allowed, ["mine.example.com"]);
+        // The host was reached, as it is before a daemon leaves an agent.
+        state
+            .update(&key, |kept| {
+                kept.started = true;
+                kept.boot_id = Some("boot-023".into());
+            })
+            .unwrap();
+        tokio::task::block_in_place(|| first.shutdown_all());
+        drop(first);
+        drop(state);
+
+        let next = Arc::new(AgentPtyRegistry::new());
+        let state = ClusterState::open(&state_dir).unwrap();
+        next.set_cluster_state(Arc::clone(&state));
+        // The still-running actor's writer, as the next daemon reaches it.
+        let actor = Arc::new(Recorder::new(&["deck.example.com"], &[], None));
+        next.adopt_next_on(saved_launch(&actor));
+        tokio::task::block_in_place(|| next.adopt_saved_agents());
+        let adopted = next.remote_launch_of(&id).expect("the agent is adopted");
+        let allowed = adopted.allow_host("other.example.com", &|| None).unwrap();
+        assert_eq!(allowed.outcome().await, Some(Ok(())));
+        assert_eq!(
+            actor.in_force().agent,
+            ["mine.example.com", "other.example.com"],
+            "the actor keeps the site allowed before the restart"
+        );
+        assert_eq!(
+            state.agents()[0].allowed,
+            ["mine.example.com", "other.example.com"]
+        );
+        tokio::task::block_in_place(|| next.shutdown_all());
     }
 }
