@@ -26,13 +26,26 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dot_agent_deck::daemon_protocol::{
-    AttachRequest, AttachResponse, KIND_REQ, KIND_RESP, PROTOCOL_VERSION,
+    AttachRequest, AttachResponse, CAP_HELLO_FOLLOW_ON, KIND_REQ, KIND_RESP, PROTOCOL_VERSION,
 };
 use spec::spec;
 
 /// How long a reply, or the proxy's exit, may take before the case fails.
 /// Generous for a loaded box; every step here is a local socket round trip.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `daemon proxy-stdio`'s status for "nothing answered at the endpoint", which
+/// a caller over ssh tells apart from clap's 2 (an older binary without the
+/// subcommand).
+const UNREACHABLE_EXIT: i32 = 3;
+
+/// `daemon proxy-stdio`'s status for "something is at the endpoint and it is
+/// not a socket this user may trust".
+const UNTRUSTED_EXIT: i32 = 1;
+
+/// A schedule name long enough that both the request carrying it and the
+/// daemon's reply echoing it are larger than one 16 KiB relay read.
+const LONG_NAME_LEN: usize = 20_000;
 
 /// How long the no-daemon case watches for a daemon the proxy must not start.
 const NO_SPAWN_WINDOW: Duration = Duration::from_secs(2);
@@ -121,12 +134,15 @@ impl Proxy {
     }
 
     fn send_hello(&mut self) {
-        let hello = AttachRequest::Hello {
+        self.send_request(&AttachRequest::Hello {
             client_version: PROTOCOL_VERSION,
             client_build_version: None,
             follow_on: false,
-        };
-        self.send_frame(KIND_REQ, &serde_json::to_vec(&hello).unwrap());
+        });
+    }
+
+    fn send_request(&mut self, request: &AttachRequest) {
+        self.send_frame(KIND_REQ, &serde_json::to_vec(request).unwrap());
     }
 
     /// Close the child's stdin: end-of-file on the proxy's input side.
@@ -153,15 +169,21 @@ impl Proxy {
 
     /// Wait for one complete frame on stdout and return `(kind, payload)`.
     fn read_frame(&self) -> (u8, Vec<u8>) {
+        self.read_frames(1).remove(0)
+    }
+
+    /// Wait until stdout holds at least `count` complete frames, and return
+    /// every complete frame it holds.
+    fn read_frames(&self, count: usize) -> Vec<(u8, Vec<u8>)> {
         let complete = common::wait_until(STEP_TIMEOUT, || {
-            first_frame(&self.stdout.lock().unwrap()).is_some()
+            complete_frames(&self.stdout.lock().unwrap()).len() >= count
         });
         assert!(
             complete,
-            "no complete attach frame arrived on the proxy's stdout within {STEP_TIMEOUT:?}\n{}",
+            "{count} complete attach frame(s) did not arrive on the proxy's stdout within {STEP_TIMEOUT:?}\n{}",
             self.describe()
         );
-        first_frame(&self.stdout_bytes()).unwrap()
+        complete_frames(&self.stdout_bytes())
     }
 
     /// Wait for the child to exit, and collect everything it wrote.
@@ -200,6 +222,17 @@ fn first_frame(bytes: &[u8]) -> Option<(u8, Vec<u8>)> {
     let len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
     let payload = bytes.get(5..5 + len)?;
     Some((bytes[0], payload.to_vec()))
+}
+
+/// Every complete frame at the start of `bytes`, in order; a trailing partial
+/// frame is left out.
+fn complete_frames(mut bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut frames = Vec::new();
+    while let Some(frame) = first_frame(bytes) {
+        bytes = &bytes[5 + frame.1.len()..];
+        frames.push(frame);
+    }
+    frames
 }
 
 /// Assert `frame` is the daemon's successful reply to this build's Hello.
@@ -315,7 +348,7 @@ fn proxy_stdio_003_half_close_still_delivers_the_pending_reply() {
     assert_daemon_still_serves(&mut daemon);
 }
 
-/// Scenario: Point `daemon proxy-stdio` at an empty sandbox where no daemon is listening and keep its stdin open. It exits non-zero promptly, writes nothing to stdout, names the endpoint it could not reach on stderr, and no daemon appears at the sandbox's endpoints.
+/// Scenario: Point `daemon proxy-stdio` at an empty sandbox where no daemon is listening and keep its stdin open. It exits 3 promptly, writes nothing to stdout, names the endpoint it could not reach on stderr, and no daemon appears at the sandbox's endpoints.
 #[spec("remote/proxy-stdio/004")]
 #[test]
 fn proxy_stdio_004_no_daemon_fails_promptly_and_starts_none() {
@@ -332,9 +365,10 @@ fn proxy_stdio_004_no_daemon_fails_promptly_and_starts_none() {
     // stdin stays open, so only the missing daemon can end the run.
     let status = proxy.wait_exit();
     let stderr = proxy.stderr_text();
-    assert!(
-        !status.success(),
-        "proxy exited 0 with no daemon at its endpoint\n{}",
+    assert_eq!(
+        status.code(),
+        Some(UNREACHABLE_EXIT),
+        "proxy did not exit {UNREACHABLE_EXIT} (unreachable) with no daemon at its endpoint\n{}",
         proxy.describe()
     );
     assert!(
@@ -358,5 +392,156 @@ fn assert_no_daemon_appears(attach: &Path, hook: &Path) {
         "daemon proxy-stdio started a daemon: an endpoint appeared at {} or {}",
         attach.display(),
         hook.display()
+    );
+}
+
+/// An empty sandbox: a HOME and two endpoint paths with nothing behind them.
+fn empty_sandbox(root: &Path) -> Sandbox {
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    Sandbox {
+        home,
+        attach_socket: root.join("attach.sock"),
+        hook_socket: root.join("hook.sock"),
+    }
+}
+
+/// Assert the run ended with `code`, nothing on stdout, and the attach
+/// endpoint named on stderr.
+fn assert_refused(proxy: &mut Proxy, sandbox: &Sandbox, code: i32, what: &str) {
+    let status = proxy.wait_exit();
+    assert_eq!(
+        status.code(),
+        Some(code),
+        "proxy did not exit {code} for {what}\n{}",
+        proxy.describe()
+    );
+    assert!(
+        proxy.stdout_bytes().is_empty(),
+        "the proxy wrote to stdout for {what}\n{}",
+        proxy.describe()
+    );
+    let attach = sandbox.attach_socket.display().to_string();
+    assert!(
+        proxy.stderr_text().contains(&attach),
+        "stderr does not name the endpoint {attach} for {what}\n{}",
+        proxy.describe()
+    );
+}
+
+/// Scenario: Start a sandbox daemon and a `daemon proxy-stdio` against it, send a Hello that asks the daemon to serve one more request, then send a schedule run request whose name is longer than one 16 KiB read, all on the same stdin. Both replies arrive complete on stdout, the second one echoing the long name back, and the proxy exits 0 when the daemon closes.
+#[spec("remote/proxy-stdio/005")]
+#[test]
+fn proxy_stdio_005_a_session_carries_more_than_one_round_trip() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let mut proxy = Proxy::spawn(&Sandbox::of(&daemon));
+
+    proxy.send_request(&AttachRequest::Hello {
+        client_version: PROTOCOL_VERSION,
+        client_build_version: None,
+        follow_on: true,
+    });
+    let hello = proxy.read_frame();
+    assert_hello_reply(&hello, &proxy);
+    let reply: AttachResponse = serde_json::from_slice(&hello.1).unwrap();
+    assert!(
+        reply
+            .capabilities
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|cap| cap == CAP_HELLO_FOLLOW_ON),
+        "the sandbox daemon does not advertise {CAP_HELLO_FOLLOW_ON}: {:?}",
+        reply.capabilities
+    );
+
+    let name = "x".repeat(LONG_NAME_LEN);
+    proxy.send_request(&AttachRequest::RunNow { name: name.clone() });
+    let frames = proxy.read_frames(2);
+    assert_eq!(
+        frames.len(),
+        2,
+        "more than two frames came back\n{}",
+        proxy.describe()
+    );
+    let (kind, payload) = &frames[1];
+    assert_eq!(*kind, KIND_RESP, "the second frame is not a response");
+    assert!(
+        payload.len() > 16 * 1024,
+        "the second reply is only {} bytes, so it does not cross a relay read",
+        payload.len()
+    );
+    let second: AttachResponse = serde_json::from_slice(payload).expect("an AttachResponse");
+    assert!(!second.ok, "an unknown schedule was run: {second:?}");
+    assert!(
+        second.error.as_deref().unwrap_or_default().contains(&name),
+        "the daemon's reply does not echo the long name, so the request did not arrive whole"
+    );
+
+    let status = proxy.wait_exit();
+    assert!(
+        status.success(),
+        "proxy did not exit 0 when the daemon closed after the follow-on: {status}\n{}",
+        proxy.describe()
+    );
+    let expected_len: usize = frames.iter().map(|(_, payload)| 5 + payload.len()).sum();
+    assert_eq!(
+        proxy.stdout_bytes().len(),
+        expected_len,
+        "stdout holds bytes beyond the two replies\n{}",
+        proxy.describe()
+    );
+}
+
+/// Scenario: Leave a stale socket file at the sandbox's attach path, the way a daemon that crashed leaves one, with nothing listening on it, and run `daemon proxy-stdio` with its stdin open. It exits 3 promptly, writes nothing to stdout, and names the endpoint on stderr.
+#[spec("remote/proxy-stdio/006")]
+#[test]
+fn proxy_stdio_006_a_stale_socket_is_unreachable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = common::harness_tempdir().expect("stale-socket sandbox");
+    let sandbox = empty_sandbox(root.path());
+    let listener = std::os::unix::net::UnixListener::bind(&sandbox.attach_socket)
+        .expect("bind the soon-stale socket");
+    std::fs::set_permissions(
+        &sandbox.attach_socket,
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    drop(listener);
+    assert!(
+        sandbox.attach_socket.exists(),
+        "the stale socket file is gone"
+    );
+
+    let mut proxy = Proxy::spawn(&sandbox);
+    assert_refused(&mut proxy, &sandbox, UNREACHABLE_EXIT, "a stale socket");
+    assert!(
+        std::os::unix::net::UnixStream::connect(&sandbox.attach_socket).is_err(),
+        "something is listening at the stale socket after the proxy ran"
+    );
+}
+
+/// Scenario: Put a regular file, not a socket, at the sandbox's attach path and run `daemon proxy-stdio` with its stdin open. It refuses the endpoint as untrusted with exit 1, writes nothing to stdout, names the endpoint on stderr, and leaves the file's bytes unchanged.
+#[spec("remote/proxy-stdio/007")]
+#[test]
+fn proxy_stdio_007_an_untrusted_endpoint_is_refused() {
+    const CONTENT: &[u8] = b"not a daemon endpoint\n";
+
+    let root = common::harness_tempdir().expect("untrusted-endpoint sandbox");
+    let sandbox = empty_sandbox(root.path());
+    std::fs::write(&sandbox.attach_socket, CONTENT).unwrap();
+
+    let mut proxy = Proxy::spawn(&sandbox);
+    assert_refused(
+        &mut proxy,
+        &sandbox,
+        UNTRUSTED_EXIT,
+        "an untrusted endpoint",
+    );
+    assert_eq!(
+        std::fs::read(&sandbox.attach_socket).unwrap(),
+        CONTENT,
+        "the proxy changed the file at the untrusted endpoint"
     );
 }

@@ -10143,6 +10143,34 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the stand-in's absolute lifetime cap, or that `remote test` itself reaps its tunnel (`001`–`003` do).
 - **Platform coverage:** mac+linux (needs Python 3).
 
+##### remote/test/006 — A Windows host is reached over proxy-stdio, not an ssh tunnel.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in plays a cmd.exe host whose `daemon proxy-stdio` execs this build's binary against a sandbox daemon.
+- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `dot-agent-deck connect sandbox` and says the desktop app cannot reach a Windows deck yet (#2829), does not promise the Dashboard, records no socket and keeps `platform`, and reaps the stand-in.
+- **Does not assert:** a real Windows sshd's hand-off to cmd.exe, the Windows named-pipe relay, or the command line's cmd.exe quoting (PRD #164 item 4).
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/007 — An older remote deck without proxy-stdio is told to upgrade.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in's deck answers `daemon proxy-stdio` as clap does for an unknown subcommand (exit 2).
+- **Asserts:** `remote test` reports TransportFailed, exits 1, prints `Run: dot-agent-deck remote upgrade sandbox`, used proxy-stdio and no `-L`, leaves the deck list byte for byte, and reaps the stand-in.
+- **Does not assert:** the detail line's wording, or the same classification on a Unix host's tunnel path, which does not run proxy-stdio.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/008 — A Windows host with no daemon running is not answering.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in's `daemon proxy-stdio` finds nothing at its endpoint and exits 3.
+- **Asserts:** `remote test` reports DeckNotAnswering, exits 1, used proxy-stdio and no `-L`, leaves the deck list byte for byte, and reaps the stand-in.
+- **Does not assert:** an untrusted endpoint (exit 1) or a failed relay (exit 4) on the host.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/009 — A legacy row on a Windows host is retried over proxy-stdio and its platform recorded.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in fails socket discovery and `uname` as cmd.exe does and answers the `%OS%` probe with `Windows_NT:AMD64:$PSEdition:`.
+- **Asserts:** for a row with no `platform` and no socket, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the connect-only success line, exits 0, writes `platform = "windows-amd64"` into the row while keeping its other keys and the comment above it, records no socket, and reaps the stand-in.
+- **Does not assert:** a PowerShell host or an ARM64 answer (PRD #164 item 4 and unit tests), or `remote upgrade` recording `platform`.
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/proxy-stdio
 
 ##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.
@@ -10169,8 +10197,29 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/proxy-stdio/004 — With no daemon at the endpoint the proxy fails promptly and starts none.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
 - **Agent:** none; an empty sandbox whose attach and hook socket paths have nothing behind them.
-- **Asserts:** with stdin held open, `daemon proxy-stdio` exits non-zero within the case's bound, writes nothing to stdout, names the attach endpoint path on stderr, and no socket appears at the sandbox's attach or hook path afterwards.
-- **Does not assert:** the exact exit code, the wording around the path, or an endpoint that exists but is untrusted.
+- **Asserts:** with stdin held open, `daemon proxy-stdio` exits 3 (unreachable, which a caller over ssh tells apart from clap's 2) within the case's bound, writes nothing to stdout, names the attach endpoint path on stderr, and no socket appears at the sandbox's attach or hook path afterwards.
+- **Does not assert:** the wording around the path, or an endpoint that exists (a stale socket is `006`, an untrusted one `007`).
+- **Platform coverage:** mac+linux.
+
+##### remote/proxy-stdio/005 — A session through the proxy carries more than one round trip.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; a sandbox daemon at a per-test attach socket.
+- **Asserts:** a `Hello` asking for a follow-on gets a reply advertising `hello-follow-on`; a second request on the same stdin, a schedule run whose 20,000-byte name makes both the request and the reply echoing it larger than one 16 KiB relay read, gets a second complete response frame carrying the whole name; stdout holds exactly the two replies, and the proxy exits 0 when the daemon closes.
+- **Does not assert:** streaming frames (attach or event subscriptions), or the relay's buffer size itself.
+- **Platform coverage:** mac+linux.
+
+##### remote/proxy-stdio/006 — A stale socket at the endpoint is unreachable.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; a mode-0600 socket file whose listener was dropped, as a daemon that crashed leaves one.
+- **Asserts:** with stdin held open, `daemon proxy-stdio` exits 3, writes nothing to stdout, names the attach endpoint path on stderr, and nothing listens at the socket afterwards.
+- **Does not assert:** the wording around the path, or how the proxy tells a stale socket from an absent one.
+- **Platform coverage:** mac+linux.
+
+##### remote/proxy-stdio/007 — An untrusted endpoint is refused with exit 1 and left untouched.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; a regular file at the attach path.
+- **Asserts:** with stdin held open, `daemon proxy-stdio` exits 1, writes nothing to stdout, names the attach endpoint path on stderr, and leaves the file's bytes unchanged.
+- **Does not assert:** the other refusals the trust check makes (a symlink, another owner, a mode other than 0600), which its unit tests cover.
 - **Platform coverage:** mac+linux.
 
 #### remote/start

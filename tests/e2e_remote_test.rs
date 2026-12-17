@@ -126,7 +126,85 @@ struct Fixture {
     remotes: PathBuf,
     ssh: PathBuf,
     pid_log: PathBuf,
+    /// Where the Windows-host stand-in records each argv it is run with.
+    command_log: PathBuf,
 }
+
+/// The registered deck every case tests, as `remote add` writes it for a
+/// Linux or macOS host before PRD #164 (no `platform`).
+const SANDBOX_ROW: &str = "[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\n";
+
+/// The same deck recorded as a Windows host (PRD #164: `remote add` writes
+/// `platform`).
+const WINDOWS_ROW: &str = "[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\nplatform = \"windows-amd64\"\n";
+
+/// A deck added before PRD #164, with a comment the deck list's editor must
+/// keep when it writes `platform` into the row.
+const LEGACY_ROW_WITH_COMMENT: &str = "# Decks this machine reaches.\n[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\n";
+
+/// Which deck the Windows-host stand-in has installed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteDeck {
+    /// This build, so `daemon proxy-stdio` relays to the sandbox daemon.
+    Current,
+    /// A release from before `daemon proxy-stdio`: clap refuses the subcommand.
+    Old,
+}
+
+/// The remote command in an ssh argv: its last argument.
+fn remote_command(argv: &[String]) -> &str {
+    argv.last().map(String::as_str).unwrap_or_default()
+}
+
+// A Windows host whose OpenSSH server runs commands in cmd.exe (PRD #164).
+//
+// - `uname -s -m` is not a command there, so it fails the way cmd.exe fails.
+// - The Windows probe `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition:` is
+//   answered as cmd.exe expands it: `%…%` replaced, `$PSEdition` left alone.
+// - `… daemon proxy-stdio` execs this build's binary with the remote host's
+//   endpoint pointed at REMOTE_SOCKET, so the relay runs for real; a Unix
+//   proxy-stdio stands in for the Windows one. With OLD_DECK, the deck is a
+//   release without the subcommand and answers as clap does.
+// - `-L` (a forwarded Unix socket) fails, as nothing on a Windows host listens
+//   at a Unix socket path.
+// - Anything else is not a command cmd.exe knows.
+//
+// Every argv is recorded to COMMAND_LOG so a case can assert which transport
+// `remote test` chose. The stand-in is the `remote test` process's child (and
+// `exec` keeps its pid), so that process reaps it.
+const WINDOWS_HOST_STANDIN: &str = r#"#!/usr/bin/python3
+import json, os, sys
+
+with open(PID_LOG, 'a') as log:
+    log.write(str(os.getpid()) + '\n')
+args = sys.argv[1:]
+with open(COMMAND_LOG, 'a') as log:
+    log.write(json.dumps(args) + '\n')
+
+def not_recognized(command):
+    words = command.strip().split()
+    word = words[0] if words else command
+    sys.stderr.write("'" + word + "' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n")
+    sys.exit(1)
+
+if '-L' in args:
+    sys.stderr.write('Could not request local forwarding.\r\n')
+    sys.exit(255)
+
+command = args[-1] if args else ''
+if 'daemon proxy-stdio' in command:
+    if OLD_DECK:
+        sys.stderr.write("error: unrecognized subcommand 'proxy-stdio'\n\nUsage: dot-agent-deck.exe daemon <COMMAND>\n\nFor more information, try '--help'.\n")
+        sys.exit(2)
+    env = dict(os.environ)
+    env['DOT_AGENT_DECK_ATTACH_SOCKET'] = REMOTE_SOCKET
+    env['DOT_AGENT_DECK_SOCKET'] = REMOTE_HOOK_SOCKET
+    os.execve(DECK_BIN, [DECK_BIN, 'daemon', 'proxy-stdio'], env)
+if '%OS%' in command:
+    sys.stdout.write('Windows_NT:AMD64:$PSEdition:\r\n')
+    sys.exit(0)
+not_recognized(command)
+"#;
 
 impl Fixture {
     fn new(remote_socket: &Path, incompatible: bool) -> Self {
@@ -139,11 +217,7 @@ impl Fixture {
         let root = common::harness_tempdir().expect("remote test fixture");
         let remotes = root.path().join(".config/dot-agent-deck/remotes.toml");
         fs::create_dir_all(remotes.parent().unwrap()).unwrap();
-        fs::write(
-            &remotes,
-            "[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\n",
-        )
-        .unwrap();
+        fs::write(&remotes, SANDBOX_ROW).unwrap();
         let ssh = root.path().join("ssh");
         let pid_log = root.path().join("ssh-pids");
         let definitions = format!(
@@ -161,12 +235,84 @@ impl Fixture {
         );
         fs::write(&ssh, script).unwrap();
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let command_log = root.path().join("ssh-commands");
         Self {
             root,
             remotes,
             ssh,
             pid_log,
+            command_log,
         }
+    }
+
+    /// A fixture whose ssh is the [`WINDOWS_HOST_STANDIN`]: a Windows host
+    /// whose shell is cmd.exe, whose deck relays to `remote_socket` through
+    /// this build's `daemon proxy-stdio` (or, with [`RemoteDeck::Old`], is a
+    /// release without that subcommand). `registry` is the deck list's text.
+    fn windows_host(registry: &str, remote_socket: &Path, deck: RemoteDeck) -> Self {
+        let root = common::harness_tempdir().expect("windows-host fixture");
+        let remotes = root.path().join(".config/dot-agent-deck/remotes.toml");
+        fs::create_dir_all(remotes.parent().unwrap()).unwrap();
+        fs::write(&remotes, registry).unwrap();
+        let ssh = root.path().join("ssh-windows-host");
+        let pid_log = root.path().join("ssh-pids");
+        let command_log = root.path().join("ssh-commands");
+        let hook_socket = remote_socket.with_file_name("hook.sock");
+        let definitions = format!(
+            "PID_LOG = {}\nCOMMAND_LOG = {}\nREMOTE_SOCKET = {}\nREMOTE_HOOK_SOCKET = {}\nDECK_BIN = {}\nOLD_DECK = {}\n",
+            serde_json::to_string(&pid_log).unwrap(),
+            serde_json::to_string(&command_log).unwrap(),
+            serde_json::to_string(remote_socket).unwrap(),
+            serde_json::to_string(&hook_socket).unwrap(),
+            serde_json::to_string(env!("CARGO_BIN_EXE_dot-agent-deck")).unwrap(),
+            if deck == RemoteDeck::Old {
+                "True"
+            } else {
+                "False"
+            },
+        );
+        let script = WINDOWS_HOST_STANDIN.replacen(
+            "import json, os, sys\n",
+            &format!("import json, os, sys\n{definitions}"),
+            1,
+        );
+        fs::write(&ssh, script).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            root,
+            remotes,
+            ssh,
+            pid_log,
+            command_log,
+        }
+    }
+
+    /// Every argv the stand-in was run with, in order.
+    fn ssh_commands(&self) -> Vec<Vec<String>> {
+        fs::read_to_string(&self.command_log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("stand-in wrote its argv as JSON"))
+            .collect()
+    }
+
+    /// Assert the deck was reached over `daemon proxy-stdio` and never through
+    /// a forwarded socket, and return the recorded argvs.
+    fn assert_proxy_stdio_transport(&self, text: &str) -> Vec<Vec<String>> {
+        let commands = self.ssh_commands();
+        assert!(
+            commands
+                .iter()
+                .any(|argv| remote_command(argv).contains("daemon proxy-stdio")),
+            "remote test never ran `daemon proxy-stdio` on the host: {commands:?}\n{text}"
+        );
+        assert!(
+            commands
+                .iter()
+                .all(|argv| !argv.iter().any(|arg| arg == "-L")),
+            "remote test opened an `ssh -L` tunnel to a Windows host: {commands:?}\n{text}"
+        );
+        commands
     }
 
     fn run(&self, name: &str) -> Output {
@@ -341,4 +487,148 @@ fn remote_test_005_a_leaked_ssh_standin_ends_itself() {
         )),
         "a stand-in with no remote test process above it kept running"
     );
+}
+
+/// The deck list's row for `sandbox`, parsed.
+fn sandbox_row(fixture: &Fixture) -> toml::Value {
+    let registry: toml::Value = toml::from_str(&fixture.registry()).unwrap();
+    registry["remotes"][0].clone()
+}
+
+/// Scenario: Register a deck recorded as a Windows host (`platform = "windows-amd64"`) and run remote test through an ssh stand-in that plays a cmd.exe host whose deck relays to a sandbox daemon. The test runs `daemon proxy-stdio` on the host instead of opening an ssh tunnel, reports Reachable, exits 0, says `dot-agent-deck connect` reaches the deck while the desktop app cannot reach a Windows deck yet, and records no socket.
+#[spec("remote/test/006")]
+#[test]
+fn remote_test_006_a_windows_host_is_reached_over_proxy_stdio() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture = Fixture::windows_host(WINDOWS_ROW, &daemon.attach_socket, RemoteDeck::Current);
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    assert!(text.contains("dot-agent-deck connect sandbox"), "{text}");
+    assert!(
+        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("is on the desktop app's Dashboard"),
+        "a Windows deck was promised on the desktop app's Dashboard\n{text}"
+    );
+    fixture.assert_proxy_stdio_transport(&text);
+    let row = sandbox_row(&fixture);
+    assert!(
+        row.get("socket").is_none(),
+        "a socket was recorded for a deck reached over proxy-stdio: {row:?}"
+    );
+    assert_eq!(row["platform"].as_str(), Some("windows-amd64"), "{row:?}");
+    fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Register a Windows-host deck whose installed release predates `daemon proxy-stdio`, so the host's deck refuses the subcommand the way clap does. remote test reports TransportFailed, exits 1, tells the user to run `dot-agent-deck remote upgrade sandbox`, and leaves the deck list unchanged.
+#[spec("remote/test/007")]
+#[test]
+fn remote_test_007_an_older_remote_deck_is_told_to_upgrade() {
+    let remote = common::harness_tempdir().unwrap();
+    let fixture = Fixture::windows_host(
+        WINDOWS_ROW,
+        &remote.path().join("unused.sock"),
+        RemoteDeck::Old,
+    );
+    let before = fixture.registry();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("remote test sandbox: TransportFailed"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Run: dot-agent-deck remote upgrade sandbox"),
+        "{text}"
+    );
+    fixture.assert_proxy_stdio_transport(&text);
+    assert_eq!(fixture.registry(), before);
+    fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Register a Windows-host deck where no daemon is running, so the host's `daemon proxy-stdio` exits 3. remote test reports DeckNotAnswering, exits 1, and leaves the deck list unchanged.
+#[spec("remote/test/008")]
+#[test]
+fn remote_test_008_a_windows_host_without_a_daemon_is_not_answering() {
+    let remote = common::harness_tempdir().unwrap();
+    let fixture = Fixture::windows_host(
+        WINDOWS_ROW,
+        &remote.path().join("absent.sock"),
+        RemoteDeck::Current,
+    );
+    let before = fixture.registry();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("remote test sandbox: DeckNotAnswering"),
+        "{text}"
+    );
+    fixture.assert_proxy_stdio_transport(&text);
+    assert_eq!(fixture.registry(), before);
+    fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Register a deck the way a build before Windows support did (no `platform`, no socket, a comment above the row) on a host that is really a cmd.exe Windows host with a running sandbox daemon. The ssh-tunnel path fails, the platform probe finds Windows, and remote test retries over `daemon proxy-stdio`: it reports Reachable, exits 0, and writes `platform = "windows-amd64"` into the row while keeping the row's other keys and the comment.
+#[spec("remote/test/009")]
+#[test]
+fn remote_test_009_a_legacy_row_on_a_windows_host_is_retried_and_recorded() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture = Fixture::windows_host(
+        LEGACY_ROW_WITH_COMMENT,
+        &daemon.attach_socket,
+        RemoteDeck::Current,
+    );
+    let before_row = sandbox_row(&fixture);
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    assert!(
+        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        "{text}"
+    );
+
+    let commands = fixture.assert_proxy_stdio_transport(&text);
+    let position = |what: &str| {
+        commands
+            .iter()
+            .position(|argv| remote_command(argv).contains(what))
+    };
+    let windows_probe = position("%OS%")
+        .unwrap_or_else(|| panic!("the Windows platform probe never ran: {commands:?}\n{text}"));
+    let proxy = position("daemon proxy-stdio").unwrap();
+    assert!(
+        windows_probe < proxy,
+        "proxy-stdio ran before the probe that found Windows: {commands:?}"
+    );
+
+    let registry = fixture.registry();
+    assert!(
+        registry.contains("# Decks this machine reaches."),
+        "the comment above the row was lost:\n{registry}"
+    );
+    let row = sandbox_row(&fixture);
+    assert_eq!(
+        row["platform"].as_str(),
+        Some("windows-amd64"),
+        "the probed platform was not recorded:\n{registry}"
+    );
+    for (key, value) in before_row.as_table().unwrap() {
+        assert_eq!(
+            row.get(key),
+            Some(value),
+            "key `{key}` changed:\n{registry}"
+        );
+    }
+    assert!(
+        row.get("socket").is_none(),
+        "a socket was recorded for a deck reached over proxy-stdio:\n{registry}"
+    );
+    fixture.assert_ssh_reaped();
 }
