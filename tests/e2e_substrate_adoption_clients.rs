@@ -273,3 +273,42 @@ fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
     deck.send_keys(b"\x1b[B\r");
     deck.wait_for_string("No active agents");
 }
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, and post a deck message to it that it never fetches. Replace the deck's daemon while the TUI stays open. After the restart notice the pane says that messages sent before the restart may not have reached the agent and are not sent again, naming that message's id.
+#[spec("substrate/restart/025")]
+#[test]
+fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
+    let (_fixture, deck) = tui_with_agent(
+        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
+    );
+    deck.wait_for_string("TUI-INBOX-READY");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records[0].pane_id_env.clone().expect("pane id");
+    let posted = request(
+        deck.attach_socket_path(),
+        json!({"op":"post-message", "pane_id":pane,
+            "expected_agent_id":records[0].id, "subject":"task",
+            "body":"UNCONFIRMED-2662", "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    let id = posted["id"].as_str().expect("the message id").to_string();
+    let map = deck.workdir().join("state/actor-map.json");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id))
+        }),
+        "the actor map keeps the unconfirmed message"
+    );
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string("may not have reached it");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}

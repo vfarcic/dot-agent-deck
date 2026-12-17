@@ -160,13 +160,15 @@ pub(crate) fn adopt(
 /// PRD #2662 M9a: what an adopted agent's launch, over whichever host, takes
 /// back from the actor map. The clone the host made stays where it was, and a
 /// pane restart starts the agent in it again, in the same folder (review of
-/// M9a part 2, finding 4); the sites allowed for the agent alone stay allowed
-/// (finding 7).
+/// M9a part 2, finding 4); the sites allowed for the agent alone stay allowed,
+/// and its pane names the messages it had not confirmed (finding 7).
 pub(crate) fn resumed(
     launch: RemoteLaunch,
     saved: &super::cluster_state::SavedAgent,
 ) -> RemoteLaunch {
-    let launch = launch.with_own_hosts(saved.allowed.clone());
+    let launch = launch
+        .with_own_hosts(saved.allowed.clone())
+        .with_unconfirmed(saved.unconfirmed.clone());
     match &saved.checkout {
         Some(checkout) => launch.with_checkout(checkout.clone()),
         None => launch,

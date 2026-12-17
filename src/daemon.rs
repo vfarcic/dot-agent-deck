@@ -1117,6 +1117,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
                 warn!(error = %e, "the agents a previous daemon left running could not be adopted");
             }
         }
+        pty_registry.spawn_unconfirmed_keeper(event_tx.subscribe());
     }
 
     // Optionally start the M1.2 streaming attach server with the shared

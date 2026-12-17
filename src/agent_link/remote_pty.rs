@@ -276,6 +276,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9a: told each status the agent reports
     /// ([`Self::on_status`]).
     statuses: StatusSavers,
+    /// PRD #2662 M9a: the messages an agent this launch adopts had not
+    /// confirmed ([`Self::with_unconfirmed`]).
+    unconfirmed: Vec<String>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -372,6 +375,7 @@ impl RemoteLaunch {
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: StatusSavers::default(),
+            unconfirmed: Vec::new(),
         }
     }
 
@@ -394,6 +398,14 @@ impl RemoteLaunch {
     /// they change in force, for the actor map.
     pub fn on_own_hosts(&self, saver: net::OwnSaver) {
         self.net.set_own_saver(saver);
+    }
+
+    /// PRD #2662 M9a: the ids of the messages the agent this launch adopts
+    /// had not confirmed when the daemon before this one went: its pane
+    /// names them after the restart notice, since they are not sent again.
+    pub fn with_unconfirmed(mut self, ids: Vec<String>) -> Self {
+        self.unconfirmed = ids;
+        self
     }
 
     /// PRD #2662 M9a: told each status the agent reports, as the deck's hook
@@ -498,6 +510,7 @@ impl RemoteLaunch {
                 adopt_generation: Some(generation),
                 on_attached: None,
                 statuses: Arc::clone(&self.statuses),
+                adopt_unconfirmed: self.unconfirmed.clone(),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -899,6 +912,7 @@ impl RemoteLaunch {
                     .unwrap_or_else(|e| e.into_inner())
                     .take(),
                 statuses: Arc::clone(&self.statuses),
+                adopt_unconfirmed: Vec::new(),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -1106,6 +1120,9 @@ struct Core {
     adopt_generation: Option<u32>,
     /// PRD #2662 M9a: told each status relayed to the deck.
     statuses: StatusSavers,
+    /// PRD #2662 M9a: the messages an adopted agent had not confirmed, named
+    /// in its pane after the restart notice.
+    adopt_unconfirmed: Vec<String>,
 }
 
 /// PRD #2662 M9a: what ends an agent's host once its session ends: stops
@@ -1148,12 +1165,36 @@ struct OpenExtras {
     adopt_generation: Option<u32>,
     on_attached: Option<OnAttached>,
     statuses: StatusSavers,
+    /// The ids of the messages the agent had not confirmed when the daemon
+    /// before this one went.
+    adopt_unconfirmed: Vec<String>,
 }
 
 /// PRD #2662 M9a: what the pane shows once a new daemon process adopted its
 /// agent. Its output so far is not on the new daemon, and keystrokes sent
 /// while the deck restarted may or may not have reached the agent.
 pub const RESTART_NOTICE: &str = "DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.";
+
+/// PRD #2662 M9a: the most message ids [`unconfirmed_notice`] names.
+const UNCONFIRMED_NAMED: usize = 5;
+
+/// PRD #2662 M9a: what the pane of an adopted agent says of the messages it
+/// had not confirmed when the deck restarted (review of M9a part 2, finding
+/// 7): they may not have reached it, and they are not sent again.
+pub fn unconfirmed_notice(ids: &[String]) -> String {
+    let mut named = ids
+        .iter()
+        .take(UNCONFIRMED_NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.len() > UNCONFIRMED_NAMED {
+        named.push_str(&format!(" and {} more", ids.len() - UNCONFIRMED_NAMED));
+    }
+    format!(
+        "Messages sent to this agent before DOT Deck restarted may not have reached it, and are not sent again: {named}. Ask their senders to send them again if they are still needed."
+    )
+}
 
 /// PRD #2662 M9a: how long a leaving session waits for the host to take what
 /// it queued (keystrokes typed just before the deck went).
@@ -1468,6 +1509,7 @@ impl LinkSession {
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
             statuses: extras.statuses,
+            adopt_unconfirmed: extras.adopt_unconfirmed,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -2344,6 +2386,9 @@ impl Core {
         *self.in_sent.lock().unwrap_or_else(|e| e.into_inner()) += input.admitted;
         self.adopting.store(false, Ordering::SeqCst);
         self.tell_panes(&pane_line(RESTART_NOTICE));
+        if !self.adopt_unconfirmed.is_empty() {
+            self.tell_panes(&pane_line(&unconfirmed_notice(&self.adopt_unconfirmed)));
+        }
         let running: Vec<u32> = self
             .lock_gens()
             .iter()

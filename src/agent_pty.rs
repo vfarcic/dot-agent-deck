@@ -2286,6 +2286,7 @@ impl SavedStart<'_> {
             checkout,
             allowed: Vec::new(),
             status: None,
+            unconfirmed: Vec::new(),
         }
     }
 }
@@ -16930,10 +16931,108 @@ impl AgentPtyRegistry {
                 let id = self.adopt_one(saved)?;
                 let pane = crate::substrate::launch::saved_pane(saved);
                 statuses.extend(saved.status.as_ref().and_then(|s| s.event(&pane, &id)));
+                // Named in its pane once ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]):
+                // this process's inbox does not hold them.
+                if let Err(e) = state.update(&saved.session_key, |kept| kept.unconfirmed.clear()) {
+                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                }
                 Ok(id)
             },
         );
         statuses
+    }
+
+    /// PRD #2662 M9a: keep in the actor map the ids of the messages each
+    /// agent of `pane` has not confirmed, as this daemon's inbox holds them
+    /// now (review of M9a part 2, finding 7). Blocking: it writes the map
+    /// when they changed.
+    #[cfg(unix)]
+    pub fn keep_unconfirmed(&self, pane: &str) {
+        use crate::inbox::StateName;
+        // A daemon that is going leaves its agents running for the next one:
+        // what its inbox does to their messages as it stops is not theirs.
+        if self.is_shutting_down() {
+            return;
+        }
+        let Some(state) = self.cluster_state() else {
+            return;
+        };
+        let agents: Vec<_> = state
+            .agents()
+            .into_iter()
+            .filter(|saved| crate::substrate::launch::saved_pane(saved) == pane)
+            .collect();
+        if agents.is_empty() {
+            return;
+        }
+        let messages = self.inbox().list(pane);
+        for saved in agents {
+            let ids: Vec<String> = messages
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        m.state,
+                        StateName::Queued | StateName::Fetched | StateName::Claimed
+                    ) && m
+                        .bind_agent
+                        .as_deref()
+                        .is_none_or(|agent| agent == saved.agent_id)
+                })
+                .map(|m| m.id.to_string())
+                .collect();
+            if let Err(e) = state.update(&saved.session_key, |kept| kept.unconfirmed = ids) {
+                tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+            }
+        }
+    }
+
+    /// PRD #2662 M9a: keep each agent's unconfirmed messages in the actor map
+    /// as the inbox's notices on `notices` say they change
+    /// ([`Self::keep_unconfirmed`]), on a thread of its own, until the
+    /// daemon's broadcast ends. Notices it missed are made up for by reading
+    /// every agent's again.
+    #[cfg(unix)]
+    pub fn spawn_unconfirmed_keeper(
+        self: &Arc<Self>,
+        mut notices: tokio::sync::broadcast::Receiver<crate::event::BroadcastMsg>,
+    ) {
+        use tokio::sync::broadcast::error::RecvError;
+        let registry = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("unconfirmed-keeper".into())
+            .spawn(move || {
+                loop {
+                    let panes = match notices.blocking_recv() {
+                        Ok(crate::event::BroadcastMsg::Inbox(notice)) => vec![notice.pane_id],
+                        Ok(_) => continue,
+                        Err(RecvError::Lagged(_)) => {
+                            let Some(registry) = registry.upgrade() else {
+                                return;
+                            };
+                            registry
+                                .cluster_state()
+                                .map(|state| {
+                                    state
+                                        .agents()
+                                        .iter()
+                                        .map(crate::substrate::launch::saved_pane)
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        }
+                        Err(RecvError::Closed) => return,
+                    };
+                    let Some(registry) = registry.upgrade() else {
+                        return;
+                    };
+                    for pane in panes {
+                        registry.keep_unconfirmed(&pane);
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "cluster state: unconfirmed messages will not be kept");
+        }
     }
 
     #[cfg(unix)]

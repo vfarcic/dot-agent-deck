@@ -130,6 +130,11 @@ pub struct SavedAgent {
     /// (review of M9a part 2, finding 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<SavedStatus>,
+    /// The ids of the messages for this agent it has not confirmed (queued,
+    /// or taken and not confirmed): they are not sent again after a restart,
+    /// and its pane names them (review of M9a part 2, finding 7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
 }
 
 /// PRD #2662 M9a: how an agent last said it stands, as the actor map keeps
@@ -548,6 +553,7 @@ mod tests {
             checkout: None,
             allowed: Vec::new(),
             status: None,
+            unconfirmed: Vec::new(),
         }
     }
 

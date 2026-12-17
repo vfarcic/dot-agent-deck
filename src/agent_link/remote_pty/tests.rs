@@ -4174,3 +4174,16 @@ fn restart_022_a_pane_restart_after_adoption_starts_in_the_clone() {
     );
     next.shutdown_all();
 }
+
+/// Scenario: An adopted agent had seven messages it had not confirmed when the deck restarted. Its pane line names the first five, says how many more there are, and that they are not sent again; with one message, it names that one alone.
+#[spec("substrate/restart/026")]
+#[test]
+fn restart_026_the_unconfirmed_line_names_at_most_five_messages() {
+    let ids: Vec<String> = (1..=7).map(|n| format!("m-{n}")).collect();
+    let line = super::unconfirmed_notice(&ids);
+    assert!(line.contains("m-1, m-2, m-3, m-4, m-5 and 2 more"), "{line}");
+    assert!(!line.contains("m-6"), "{line}");
+    assert!(line.contains("not sent again"), "{line}");
+    let one = super::unconfirmed_notice(&ids[..1]);
+    assert!(one.contains(": m-1."), "{one}");
+}
