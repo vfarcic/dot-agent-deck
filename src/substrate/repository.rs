@@ -120,8 +120,9 @@ pub(crate) fn reachable(mut checkout: Checkout, allow: &[String]) -> Result<Chec
     let host = host_of(&checkout.url);
     if !super::egress::allowed_by(allow, host) {
         return Err(format!(
-            "the repository is on {host}, which this agent's network does not allow: add it to \
-             git_hosts in the Substrate settings. Nothing was started."
+            "the repository is on {host}, which this agent cannot reach: add it to network.allow \
+             in the Substrate settings, or to git_hosts when the agent should also sign in there \
+             with the deck's git credential. Nothing was started."
         ));
     }
     // In e2e builds only, and only when the test names a stub.
@@ -565,7 +566,7 @@ mod tests {
         }
     }
 
-    /// Scenario: A repository is on a host the agent's network does not allow. The start is refused naming the host and the setting that would allow it.
+    /// Scenario: A repository is on a host the agent's network does not allow. The start is refused naming the host and both settings that would let the agent reach it, saying which one also sends the deck's git credential there.
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_a_host_the_network_refuses_is_named() {
@@ -574,8 +575,29 @@ mod tests {
         assert!(reachable(checkout(), &allow(&["*.example.com"])).is_ok());
         let refused = reachable(checkout(), &allow(&["github.com"])).unwrap_err();
         assert!(
-            refused.contains("git.example.com") && refused.contains("git_hosts"),
+            refused.contains("git.example.com")
+                && refused.contains("network.allow")
+                && refused.contains("git_hosts")
+                && refused.contains("credential"),
             "{refused}"
         );
+    }
+
+    /// Scenario: The deck's git_hosts names only github.com, and its network.allow names git.example.com. A start from a public repository on git.example.com is taken: the host only has to be reachable, and git_hosts says where the git credential goes.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_a_host_network_allow_reaches_needs_no_git_hosts() {
+        let mut settings = SubstrateSettings::default();
+        settings.git_hosts = Some("github.com".into());
+        settings.network.allow = Some("git.example.com".into());
+        let allow = crate::substrate::egress::allow_list(crate::substrate::egress::Inputs {
+            settings: &settings,
+            credentials: &[],
+            agent: &[],
+        });
+        let checkout = prepared(&start(Some(source("https://git.example.com/a/b")))).unwrap();
+        assert!(reachable(checkout, &allow).is_ok());
+        let elsewhere = prepared(&start(Some(source("https://git.other.org/a/b")))).unwrap();
+        assert!(reachable(elsewhere, &allow).is_err());
     }
 }
