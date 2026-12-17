@@ -68,6 +68,7 @@ pub mod daemon;
 pub mod daemon_attach;
 pub mod daemon_client;
 pub mod daemon_protocol;
+pub mod daemon_proxy_stdio;
 pub mod daemon_restart;
 pub mod daemon_service;
 pub mod daemon_supervise;

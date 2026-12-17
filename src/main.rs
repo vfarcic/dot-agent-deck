@@ -790,6 +790,16 @@ enum DaemonCmd {
     /// Read-only, and it never lazy-spawns: "no daemon here" is the answer, not
     /// a reason to start one.
     Endpoint,
+    /// Connect to this host's running daemon and relay its attach connection
+    /// over stdin and stdout, so `ssh <host> dot-agent-deck daemon proxy-stdio`
+    /// is a transport to that daemon.
+    ///
+    /// stdout carries only the daemon's bytes; messages go to stderr. It never
+    /// starts a daemon: with none running it exits non-zero naming the
+    /// endpoint (status 3, or 1 when something untrusted is there). It exits 0
+    /// when the daemon closes the connection. End of stdin closes only the
+    /// direction toward the daemon, so a pending reply still arrives.
+    ProxyStdio,
     /// Print a read-only snapshot of the daemon's managed agents: pane id,
     /// label, cwd, orchestration role, live status, and active tool. Fork
     /// #47: a CLI consumer of the existing `AttachRequest::ListAgents` — it
@@ -3718,6 +3728,7 @@ fn main() -> ExitCode {
                 ExitCode::from(u8::try_from(code).unwrap_or(1))
             }
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
+            DaemonCmd::ProxyStdio => dot_agent_deck::daemon_proxy_stdio::run_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
             DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),
             DaemonCmd::RestartInstalled {

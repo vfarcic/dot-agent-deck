@@ -46,7 +46,8 @@
 //!    buys is that there is a single place to carry it.)
 //! 3. It makes the transports that *would* be genuine second implementors cheap
 //!    to add later without touching a signature: DECISION 1B (`proxy-stdio`,
-//!    deferred — its halves are a child process's `ChildStdin`/`ChildStdout`,
+//!    whose remote half is [`crate::daemon_proxy_stdio`] and whose client is
+//!    not written yet — its halves are a child process's `ChildStdin`/`ChildStdout`,
 //!    see [`HalfCloseOnDrop`] for why that one is not merely a boxing question)
 //!    and a non-socket Windows path.
 //!
@@ -89,8 +90,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 /// like any other, so M5 adds no second `impl` here. Do not go looking for one:
 /// the seam exists so the client's long-lived structs stop *naming* the IPC
 /// backend's half types, not because a second backend is queued behind it. The
-/// candidates that would be a second implementor are both deferred — DECISION
-/// 1B's `proxy-stdio` and a non-socket Windows path.
+/// candidates that would be a second implementor are both unwritten — DECISION
+/// 1B's `proxy-stdio` client and a non-socket Windows path.
 ///
 /// The contract is a **split**, not a stream, because every client call site
 /// splits immediately — see [`Self::split_transport`].
@@ -139,7 +140,12 @@ pub trait AttachTransport: Send + 'static {
 /// `proxy-stdio` process notices its own stdin closing and propagates it as a
 /// half-close on the socket it holds. That is a property of a program on another
 /// host, and nothing here — not the type, not `Drop`, not the bound — can
-/// verify it.
+/// verify it. The remote program now exists ([`crate::daemon_proxy_stdio`], PRD
+/// #164): on a Unix far end it propagates the close as `SHUT_WR`
+/// (`remote/proxy-stdio/003`), and on a Windows far end, a named pipe with no
+/// half-close, it cannot, and keeps the connection open until the daemon closes
+/// it. So the answer depends on the far host's platform, which is one more
+/// reason no `impl` belongs here.
 ///
 /// So for a cross-hop half an `impl` is an assertion about the **far end's**
 /// behaviour rather than about this type's drop glue, and it earns its place
