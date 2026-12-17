@@ -10143,6 +10143,36 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the stand-in's absolute lifetime cap, or that `remote test` itself reaps its tunnel (`001`–`003` do).
 - **Platform coverage:** mac+linux (needs Python 3).
 
+#### remote/proxy-stdio
+
+##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; a sandbox daemon at a per-test attach socket.
+- **Asserts:** an attach-protocol Hello frame written to `daemon proxy-stdio`'s stdin produces the daemon's successful Hello reply on its stdout, carrying `PROTOCOL_VERSION`; stdout holds exactly that frame and no bytes of the proxy's own; with stdin still open, the proxy exits 0 once the daemon closes the connection after its reply.
+- **Does not assert:** a real ssh hop, `remote test` using the proxy, long-lived streaming sessions, or the Windows named-pipe endpoint (a `cfg(windows)` unit test beside the implementation covers that).
+- **Platform coverage:** mac+linux.
+
+##### remote/proxy-stdio/002 — Closing the proxy's stdin ends the proxy and not the daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; a sandbox daemon at a per-test attach socket.
+- **Asserts:** with no request sent, closing `daemon proxy-stdio`'s stdin makes it exit 0 with nothing on stdout; the sandbox daemon is still running and answers a direct Hello afterwards.
+- **Does not assert:** how long the proxy takes beyond the case's bound, or the daemon's client-count bookkeeping.
+- **Platform coverage:** mac+linux.
+
+##### remote/proxy-stdio/003 — Closing stdin after a request still delivers the daemon's pending reply.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; a sandbox daemon at a per-test attach socket.
+- **Asserts:** a Hello frame followed at once by end-of-file on stdin still yields the daemon's full Hello reply on stdout (the close is propagated as a half-close toward the daemon, not a teardown of both directions), the proxy then exits 0, and the daemon keeps running and answers a direct Hello.
+- **Does not assert:** half-close in the other direction (the daemon closing first is `001`), or the socket-level shutdown call the proxy makes.
+- **Platform coverage:** mac+linux.
+
+##### remote/proxy-stdio/004 — With no daemon at the endpoint the proxy fails promptly and starts none.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_daemon_proxy_stdio.rs`).
+- **Agent:** none; an empty sandbox whose attach and hook socket paths have nothing behind them.
+- **Asserts:** with stdin held open, `daemon proxy-stdio` exits non-zero within the case's bound, writes nothing to stdout, names the attach endpoint path on stderr, and no socket appears at the sandbox's attach or hook path afterwards.
+- **Does not assert:** the exact exit code, the wording around the path, or an endpoint that exists but is untrusted.
+- **Platform coverage:** mac+linux.
+
 #### remote/start
 
 ##### remote/start/001 — A stopped remote daemon starts at its configured socket.
