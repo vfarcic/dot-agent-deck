@@ -659,12 +659,15 @@ export function useDeckRuntime(): DeckRuntimeState {
     const toRead = cardsReadSinceConsumed.current ? arrived : [...connections].filter(([, connection]) => connection.connected).map(([deckId]) => deckId);
     cardsReadSinceConsumed.current = true;
     for (const deckId of toRead) {
-      // The read is bound to the connection it was asked under: an answer
-      // that lands after the deck reconnected to another process is dropped.
-      const askedOf = connections.get(deckId)?.incarnation;
+      // The read is bound to the process it was asked of: an answer that
+      // lands after the deck reconnected to another process is dropped, an
+      // empty one included (PRD #2662 M9a: a cluster deck keeps its
+      // incarnation across processes).
+      const asked = connections.get(deckId);
+      const askedOf = asked ? connectionProcess(asked) : undefined;
       void bridge.agentCards(deckId).then((snapshot) => {
         const now = cardsConnections.current.get(deckId);
-        if (!now?.connected || now.incarnation !== askedOf) return;
+        if (!now?.connected || connectionProcess(now) !== askedOf) return;
         if (snapshot) {
           offerCards(snapshot);
           return;
