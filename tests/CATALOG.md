@@ -7813,7 +7813,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), on the direct agent-host stand-in.
 - **Agent:** shell orchestrator and a shell reviewer in the direct host; no agent credential and no cluster.
-- **Asserts:** on a cluster deck, `delegate --to reviewer` starts reviewer-1 with a Substrate placement, in its own checkout, its task in its inbox, beside an orchestrator with a placement of its own; `instance close reviewer-1` closes it, and nothing it wrote is in the project's repository.
+- **Asserts:** on a cluster deck, `delegate --to reviewer` starts reviewer-1 with a Substrate placement, its task in its inbox, beside an orchestrator with a placement of its own; `instance close reviewer-1` closes it, and nothing it wrote is in the project's repository.
 - **Test:** `on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_it`.
 - **Does not assert:** a start Substrate refuses (unit `an_instance_substrate_cannot_place_is_refused_and_not_started_here`), or a real cluster.
 - **Platform coverage:** linux.
@@ -21424,10 +21424,10 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a cluster other than KinD, a real pod's mounts and their rotation, starting any actor (`substrate/kind/001`), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
 - **Platform coverage:** linux (a developer's machine with the KinD cluster).
 
-##### substrate/check/004 — An agent's pane cannot test, change or read the deck's Substrate connection.
+##### substrate/check/004 — An agent cannot change the connection or approve a repository start.
 - **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` for a cluster deck with the request-origin lookups replaced, no daemon process and no cluster.
 - **Agent:** none.
-- **Asserts:** a sender the daemon cannot place as a person (PRD #1886's `Unverified` caller) has `test-substrate-connection` refused with PRD #1886's `CLIENT_ONLY_REFUSED_FROM_AGENT` and no report, and `set-substrate-setting` (carrying a value the handler would store) and `get-substrate-settings` refused with the same sentence (no settings in the reply), with nothing dialling the deck's control API and the settings file unchanged; the same check from a person runs and dials it, and its `control_api` piece fails because the listener hangs up.
+- **Asserts:** an unverified caller has connection settings and checks refused with `CLIENT_ONLY_REFUSED_FROM_AGENT`; a repository start is refused even when it carries a self-asserted approval, with no agent created and no control API call. Saved settings stay unchanged; the same connection check from a person runs and dials the API.
 - **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
 - **Platform coverage:** mac+linux.
 
@@ -21836,7 +21836,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/pane/001 — The TUI starts an agent on a cluster deck, shows the running pane and its placement/status, and closes its agent.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
 - **Agent:** shell stand-in emitting the real agent-event CLI hook.
-- **Asserts:** on a deck whose agents run in Substrate, Ctrl+n and Space open the new-agent form, and Enter after typing the command starts the agent through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
+- **Asserts:** on a deck whose agents run in Substrate, Ctrl+n opens the new-agent form, and Enter after typing a repository, a branch and the command starts the agent in a clone of it through the direct provisioner: it prints a file only that branch has; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
 - **Team variant:** `pane_001_every_role_is_marked_on_its_card_and_pane_after_clear` in `tests/e2e_control_plane.rs` attaches the PTY/vt100 TUI to a team on a cluster deck and checks Substrate on each role's own card and focused pane. After clear, the replacement's own ready sentinel is visible in the pane and both checks still hold.
 - **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear` in `AgentOverviewStop.test.tsx` covers a team's table and a replaced worker, using supplied desktop agent snapshots.
 - **Desktop Table/Cards parity:** `substrate/pane/001: %s shows each role's placement, the worker's after clear too` in `OverviewCards.test.tsx` supplies identical agent/card snapshots of a team to both selectable views and requires Substrate on each role's own surface, the worker's before and after a replacement.
@@ -22085,7 +22085,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/004 — In a real actor, every credential reaches the stub upstream as the Secret's dummy value, and a blocked host can be allowed.
 - **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its image, the dummy Secret (`scripts/substrate-kind.sh secret --dummy`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell started as OpenCode (so it is granted every credential), in an actor from the deck's image, running curl, git and a real `claude -p`; no real credential, only the dummy Secret.
-- **Asserts:** the agent starts in a checkout of its git project, whose pushed commit the actor cloned from the stub's git server with the injected git credential and whose unpushed commit came from the deck; the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
+- **Asserts:** the agent starts in a clone of its repository, which the actor made from the stub's git server with the injected git credential; the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
 - **Does not assert:** a real provider accepting an injected key, Codex or OpenCode CLIs in an actor (the image carries Claude Code only), a Bedrock API key, a deck-wide allow in a real cluster (`substrate/net/004` drives it on the direct host), or a clone over HTTPS from a real git host.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
@@ -22095,6 +22095,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** with `claude_sign_in = subscription`, the Claude Code actor's environment holds a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN`, no `ANTHROPIC_API_KEY` and no dummy value; the stub sees its curl and `claude -p`'s `/v1/messages` with `authorization: Bearer DUMMY-CLAUDE-TOKEN-INJECTED`, `claude -p`'s with an `anthropic-beta` holding `oauth-2025-04-20` and no `x-api-key`; the OpenCode actor holds the Anthropic placeholder and no OAuth token, and its request reaches the stub with `x-api-key: DUMMY-ANTHROPIC-INJECTED`; no placeholder reaches the stub during those probes. Interactive Claude receives an inbox task, its pane shows the stub's authentication error, its authenticated prompt hook reaches the deck, and its `/v1/messages` also carries the dummy Bearer token and OAuth beta without `x-api-key`; each actor is deleted when its agent stops.
 - **Does not assert:** Anthropic accepting a subscription token sent this way (no real token is put in a cluster), a successful interactive model turn, the inbox delivery route, real OpenCode's request construction, token expiry or revocation, or Claude Code versions other than the image's.
 - **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/030 — Daemon replacement preserves working and sleeping actors.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
+- **Agent:** interactive shell stand-ins; dummy credentials only.
+- **Asserts:** SIGTERM and SIGKILL replacement of the actual daemon keeps the same working and sleeping agents; the working agent's independent file counts typed lines at most once; a concurrent command ends; the pane has the restart notice and the sleeping actor stays suspended.
+- **Does not assert:** the in-flight CreateActor/crash race, which needs a controllable provisioner boundary, or held RPC replay suppression.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/036 — A repository clone receives the chosen size and closing deletes its actor.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** the terminal reads the stub repository's committed sentinel; Substrate's actor template records one CPU and 2Gi, overriding the deck's 500m/1Gi default; StopAgent deletes the actor.
+- **Does not assert:** provider authentication or a private repository on an actual git host.
+- **Platform coverage:** Linux with KinD.
 
 #### substrate/secret
 
@@ -22245,7 +22259,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/012 — A settings file the deck cannot read is reported by its line and setting, never by its text.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** a fabricated token written as a string where the `size`, `network` or `checkout` table goes, as a list or table where a string goes, unquoted, alone on a line, as a key's name or in an unterminated string makes `parse`, `load_from` and `edit_at_checked` refuse the file with a reason holding the line number and, when the line's setting or table is one the deck knows, its name, never the token; `load_from` and `edit_at_checked` name the file (MD1 fix round 2, audit A2-2).
+- **Asserts:** a fabricated token written as a string where the `size` or `network` table goes, as a list or table where a string goes, unquoted, alone on a line, as a key's name or in an unterminated string makes `parse`, `load_from` and `edit_at_checked` refuse the file with a reason holding the line number and, when the line's setting or table is one the deck knows, its name, never the token; `load_from` and `edit_at_checked` name the file (MD1 fix round 2, audit A2-2).
 - **Does not assert:** the clients' rendering of the reason, which they receive as text.
 - **Platform coverage:** mac+linux+windows.
 
@@ -22372,12 +22386,12 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 
 #### substrate/work
 
-##### substrate/work/001 — An agent placed in Substrate starts in a checkout of its project.
-- **Layer:** fast unit (`src/substrate/work.rs`, `src/agent_host/repo.rs`, `src/agent_link/remote_pty/tests.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+##### substrate/work/001 — An agent starts from a repository's chosen branch and subdirectory.
+- **Layer:** fast unit (`src/substrate/repository.rs`, `src/agent_host/repo.rs`, `src/agent_link/remote_pty/tests.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_repository.rs`).
 - **Agent:** none; shell scripts and local git repositories, with no credential.
-- **Asserts:** the plan turns a repository's remote into an HTTPS one without its credentials, picks a remote the sandbox can reach, names a host missing from `git_hosts`, bundles only the commits that remote does not have (the whole history without one), and refuses a bundle past `checkout.max_bundle` before anything starts; a folder that is not a repository, or has no commit, gives an empty folder. The host starts the agent in the checkout, on the same branch, keeps it across a restart, holds keystrokes until the agent runs, ends the start with git's own reason when the checkout fails, and stops a checkout that hangs. Uncommitted files are not sent and the person's folder is not touched. An agent is not put to sleep while its project is being checked out.
+- **Asserts:** the L2 test starts from a repository URL, selects a non-default branch and subdirectory, and reads a sentinel committed only there through the attached terminal. The agent's writes stay in its clone. The unit tests check that the repository is turned into an HTTPS address without credentials, or refused without repeating it; the host clones the branch asked for, follows no redirect, and leaves nothing when a clone fails. Over the socket: a clone that fails ends the start with git's reason, stopping an agent ends a clone that hangs, what is typed during the clone reaches the agent, and an agent is not put to sleep while it clones.
 - **Does not assert:** an actor cloning through Substrate's gateway (`substrate/kind/004`), or a private repository on a real git host.
-- **Platform coverage:** mac+linux; the plan's tests also on windows; the L2 test on linux.
+- **Platform coverage:** mac+linux; `src/substrate/repository.rs` also on windows; the L2 test on linux.
 
 ##### substrate/work/003 — Closing an agent in Substrate says that its sandbox is deleted, and offers no worktree to keep.
 - **Layer:** fast unit (`src/agent_cards.rs`), L1 TUI render (`tests/render_close_confirmation.rs`), Vitest (`desktop/src/components/AgentOverviewStop.test.tsx`, `AgentCardsBatch.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
@@ -22385,6 +22399,73 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** the TUI's close question, for a pane and for a tab, the desktop app's for a role and for an orchestration, its card's close and its batch close each say that the sandbox, or the sandboxes, and everything in them will be deleted, with no choice to keep a worktree; the desktop app asks the deck for no worktree preview; the same questions about an agent on the deck's machine say nothing of a sandbox and keep the worktree choice; confirming in the TUI ends the agent.
 - **Does not assert:** the actor being deleted (`substrate/kind/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+##### substrate/work/004 — Both New agent forms ask for a repository and show size sources and one-start approval.
+- **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`) and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`); the TUI form's own tests are `substrate/start/003`.
+- **Agent:** none.
+- **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and explains that Start approves this start with the repository's settings and hooks. The desktop memory override shows `set here`; machine decks retain the directory form.
+- **Does not assert:** a successful clone (`substrate/work/001`) or remembered repository trust, which comes later.
+- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+#### substrate/start
+
+##### substrate/start/001 — Cluster decks refuse shells and directory starts.
+- **Layer:** fast unit (`src/substrate/repository.rs`) and L2, lane 1 (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none; requests which must be refused.
+- **Asserts:** each refusal explains why, and leaves no agent listed. The unit test adds a directory beside a repository, neither, and no command at all.
+- **Does not assert:** an agent caller's authority, covered by `substrate/check/004`.
+- **Platform coverage:** mac+linux+windows for the unit test; Linux for the L2 test.
+
+##### substrate/start/002 — A start's size goes over the deck's default, one number at a time.
+- **Layer:** fast unit (`src/substrate/repository.rs`).
+- **Agent:** none.
+- **Asserts:** each number a start names replaces the deck's, the other keeps it, and a number that is not one is refused naming its setting.
+- **Does not assert:** the limits an actor gets (`substrate/kind/036`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/start/003 — The TUI's New agent form on a cluster deck sends what was typed, and comes back when the deck refuses it.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
+- **Agent:** none.
+- **Asserts:** the form says what an empty branch and subdirectory mean, where each size comes from and what Start approves; typing, Tab and a paste fill it, and Enter on the last field sends the repository, branch, subdirectory and the one size typed, named after the repository when no name was typed; nothing is sent without a repository or a command, and the form says which is missing; a refused start reopens the form with everything typed and the deck's reason, and a refusal of another start does not.
+- **Does not assert:** the desktop's form (`substrate/work/004`), or the started agent (`substrate/pane/001`).
+- **Platform coverage:** mac+linux+windows.
+
+#### substrate/restart
+
+##### substrate/restart/001 — A newer saved format stops startup before writing.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none.
+- **Asserts:** after damaging the daemon's own format file with a future number, startup fails with the upgrade instruction, accepts no client, and leaves the saved file names and bytes intact.
+- **Does not assert:** deployment rollback through Helm or GitOps.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/002 — A truncated actor map stops startup before writing.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none.
+- **Asserts:** truncating the daemon's own map causes startup refusal without changing the saved file names or bytes.
+- **Does not assert:** every filesystem permission failure or cleanup of a real actor.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/003 — SIGTERM replacement keeps the agent and applies input at most once.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the pane explains lost output and uncertain input; a concurrent deck command ends.
+- **Does not assert:** that a terminal redraw proves execution, or a request held at the precise side-effect/acknowledgement boundary.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/004 — SIGKILL replacement keeps the agent and applies input at most once.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** the same contract as `substrate/restart/003` after an ungraceful daemon death.
+- **Does not assert:** loss of the agent host or its node.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/005 — Held input completion after earlier traffic does not swallow new typing.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** nonzero frame and byte traffic followed by a held InputDone acknowledgement and daemon replacement still allows new typing, without duplicated lines.
+- **Does not assert:** bytes physically held before being written to the PTY, or low-level connection-frame replay suppression.
+- **Platform coverage:** Linux.
 
 #### substrate/live
 
@@ -22409,9 +22490,9 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
 - **Platform coverage:** linux with an authenticated Claude Code; not run on macOS (no `/proc`).
 
-##### substrate/live/004 — A real Haiku works on a project in Substrate and commits in its own checkout.
+##### substrate/live/004 — A real Haiku reads a sentinel from its repository clone and commits its copy.
 - **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_work_live.rs`), with the direct host.
 - **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME.
-- **Asserts:** the New agent form, opened on a git repository with an uncommitted file, says that the uncommitted changes stay on this machine; Claude starts in the checkout; asked to write and commit a uniquely named sentinel, its card shows Working, then Idle; the sentinel is committed in the agent's own checkout, and the person's repository, its branch and files, is unchanged.
+- **Asserts:** the cluster New agent form accepts a repository and shows the settings/hooks approval; Claude reads a uniquely named sentinel from that clone, copies its contents to a new file, commits it and reports the nonce that the prompt did not supply. The real pane shows Working, then Idle; the source repository's branch and files stay unchanged.
 - **Does not assert:** a cluster, a clone through Substrate's gateway (`substrate/kind/004`), or an agent other than Claude Code.
 - **Platform coverage:** linux with an authenticated Claude Code.

@@ -1,19 +1,24 @@
 #![cfg(all(feature = "e2e", target_os = "linux"))]
 
 //! PRD #2662 M5b: the project an agent in Substrate works on, against a real
-//! daemon on the direct transport: the checkout it starts in, what the TUI
-//! says stays behind, and what closing it deletes.
+//! daemon on the direct transport: what its New agent form asks for, and what
+//! closing it deletes.
 //!
 //! Linux only, beside the other direct-host tests that read the host's
 //! process table.
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
 use dot_agent_deck::event::AgentType;
+use dot_agent_deck::substrate::repository::RepositorySource;
 use spec::spec;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -27,10 +32,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A repository `name` in the deck's work directory: one commit on `main`,
-/// and one uncommitted file.
-fn project(deck: &common::TuiDeck, name: &str) -> PathBuf {
-    let dir = deck.workdir().join(name);
+/// A repository `name` in `parent`: one commit on `main`, and one uncommitted
+/// file.
+fn project(parent: &Path, name: &str) -> PathBuf {
+    let dir = parent.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q", "-b", "main"]);
     std::fs::write(dir.join("readme.txt"), "hello\n").unwrap();
@@ -48,12 +53,12 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Start `script` in `project` as `pane`, placed in Substrate.
+/// Start `script` in a clone of the fixture repository as `pane`, placed in
+/// Substrate.
 fn start(
     rt: &tokio::runtime::Runtime,
     deck: &common::TuiDeck,
     pane: &str,
-    project: &Path,
     script: &str,
 ) -> Result<String, String> {
     let file = deck.workdir().join(format!("{pane}.sh"));
@@ -64,7 +69,10 @@ fn start(
                 "sh {}",
                 shlex::try_quote(&file.to_string_lossy()).unwrap()
             )),
-            cwd: Some(project.to_string_lossy().into()),
+            repository: Some(RepositorySource {
+                url: repository::URL.into(),
+                ..Default::default()
+            }),
             agent_type: Some(AgentType::Pi),
             env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
             ..Default::default()
@@ -80,64 +88,23 @@ fn host_dir(deck: &common::TuiDeck, pane: &str) -> PathBuf {
     PathBuf::from(std::fs::read_to_string(&pointer).unwrap().trim())
 }
 
-/// Scenario: Start a shell agent in Substrate (the direct host stand-in) on a git repository with one uncommitted file. It runs in the host's own checkout of the repository, on the same branch, without the uncommitted file, and what it writes there does not appear in the person's folder. With the deck's limit on unpushed commits set to a few bytes, starting another one is refused, naming the setting, and starts nothing.
-#[spec("substrate/work/001")]
-#[test]
-fn work_001_the_deck_starts_an_agent_in_a_checkout_of_its_project() {
-    let deck = common::TuiDeck::builder()
-        .with_pty_size(200, 50)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .launch_with_fixture("minimal");
-    deck.wait_for_string("No active agents");
-    let project = project(&deck, "widgets");
-    let rt = runtime();
-    let script =
-        "{ pwd; git branch --show-current; ls; } > \"$HOME/seen\"; touch made-here; exec cat";
-    let agent = start(&rt, &deck, "work-001", &project, script).expect("starts");
-    let host = host_dir(&deck, "work-001");
-    let checkout = host.join("work/widgets");
-    assert!(
-        common::wait_for_path(&checkout.join("made-here"), LIMIT),
-        "the agent runs in {}; host log: {}",
-        checkout.display(),
-        std::fs::read_to_string(host.join("host.log")).unwrap_or_default()
-    );
-    let seen = std::fs::read_to_string(host.join("home/seen")).unwrap();
-    let lines: Vec<&str> = seen.lines().collect();
-    assert_eq!(lines[1..], ["main", "readme.txt"], "{seen}");
-    assert!(lines[0].ends_with("/work/widgets"), "{seen}");
-    assert!(!project.join("made-here").exists());
-
-    let set = deck.run_deck_cli(
-        deck.workdir(),
-        &["substrate", "set", "checkout.max_bundle", "10"],
-    );
-    assert!(set.status.success(), "{set:?}");
-    let refused = start(&rt, &deck, "work-001-big", &project, "exec cat").unwrap_err();
-    assert!(
-        refused.contains("checkout.max_bundle") && refused.contains("Nothing was started"),
-        "{refused}"
-    );
-    assert!(
-        !deck
-            .workdir()
-            .join("state/sd/work-001-big.current")
-            .exists()
-    );
-    let client = DaemonClient::new(deck.attach_socket_path().into());
-    rt.block_on(client.stop_agent(&agent)).unwrap();
-}
-
-/// Scenario: In the TUI, an agent in Substrate (the direct host stand-in) works on a git repository and leaves a file in its checkout. Press Ctrl+W: the dialog says that the agent's sandbox and everything in it will be deleted, and offers Cancel and Close, with no worktree choice. Cancel keeps the agent. Press Ctrl+W again and choose Close: the agent and its sandbox are gone at once, and the person's repository is as it was.
+/// Scenario: In the TUI, an agent in Substrate (the direct host stand-in) works on a git repository and leaves a file in its clone. Press Ctrl+W: the dialog says that the agent's sandbox and everything in it will be deleted, and offers Cancel and Close, with no worktree choice. Cancel keeps the agent. Press Ctrl+W again and choose Close: the agent and its sandbox are gone at once, and the person's repository is as it was.
 #[spec("substrate/work/003")]
 #[test]
 fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
+    let fixture = common::harness_tempdir().unwrap();
+    let project = project(fixture.path(), "widgets");
+    let bin = fixture.path().join("bin");
+    repository::transport_shim(&bin, &project, repository::URL);
     let deck = common::TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
-    let project = project(&deck, "widgets");
     let state = || {
         (
             git(&project, &["for-each-ref"]),
@@ -146,14 +113,7 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
     };
     let before = state();
     let rt = runtime();
-    let agent = start(
-        &rt,
-        &deck,
-        "work-003",
-        &project,
-        "echo made > made-here; exec cat",
-    )
-    .expect("starts");
+    let agent = start(&rt, &deck, "work-003", "echo made > made-here; exec cat").expect("starts");
     let host = host_dir(&deck, "work-003");
     assert!(common::wait_for_path(
         &host.join("work/widgets/made-here"),
@@ -190,4 +150,61 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
         "its sandbox is gone"
     );
     assert_eq!(state(), before);
+}
+
+/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, and says that Start approves this start with the repository's settings and hooks. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
+#[spec("substrate/work/004")]
+#[test]
+fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() {
+    common::dummy_credentials_only();
+    let machine = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .launch_with_fixture("minimal");
+    machine.wait_for_string("No active agents");
+    machine.send_keys(b"\x0e");
+    machine.wait_for_string("Select Directory");
+    machine.send_keys(b" ");
+    machine.wait_for_string("[Submit]");
+    let local = machine.snapshot_grid();
+    assert!(!local.contains("Repository"), "{local}");
+
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository");
+    let grid = deck.snapshot_grid();
+    for label in [
+        "Repository",
+        "Branch",
+        "Subdirectory",
+        "CPU",
+        "Memory",
+        "default",
+        "Start",
+    ] {
+        assert!(
+            grid.contains(label),
+            "cluster New agent is missing {label:?}:\n{grid}"
+        );
+    }
+    assert!(!grid.contains("Select Directory"), "{grid}");
+    let words = grid.to_lowercase();
+    for word in ["settings", "hooks", "approv", "this one start"] {
+        assert!(
+            words.contains(word),
+            "Start must explain its one-start approval ({word}):\n{grid}"
+        );
+    }
+    deck.send_keys(b"https://github.com/acme/widgets\tfeature\tpackages/app\t1\t2Gi");
+    deck.wait_for_string("set here");
+    let edited = deck.snapshot_grid();
+    for value in ["feature", "packages/app", "2Gi"] {
+        assert!(
+            edited.contains(value),
+            "the form must retain {value:?}:\n{edited}"
+        );
+    }
 }
