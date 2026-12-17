@@ -464,7 +464,7 @@ mod tests {
     }
 
     /// Scenario: A cluster deck's first daemon process opens its saved state, names its agents with its own id and hands out agent ids 1 to 3; the next process, opening the same state, names its agents with the first process's id and hands out 4 next, even though no saved agent holds an id past 1. Agent ids a client holds so keep naming the agents they named.
-    #[spec::spec("substrate/restart/012")]
+    #[spec("substrate/restart/012")]
     #[test]
     fn restart_012_agent_ids_outlive_the_daemon_process() {
         let dir = crate::test_temp::tempdir().unwrap();

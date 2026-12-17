@@ -5,6 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use spec::spec;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
@@ -1189,7 +1191,7 @@ async fn adopt(
 }
 
 /// Scenario: An agent runs a deck command over the host's attach socket. The old daemon receives the whole command and carries it out, but neither answers it nor acknowledges any of its frames, and then goes. A new daemon process adopts the host: the command's caller ends without an answer, and the new daemon is never handed the command, so it took effect once, by the old daemon.
-#[spec::spec("substrate/restart/008")]
+#[spec("substrate/restart/008")]
 #[tokio::test]
 async fn restart_008_a_command_the_old_daemon_ran_is_not_run_again_and_its_caller_ends() {
     let served = serve_host().await;
@@ -1282,7 +1284,7 @@ async fn restart_008_a_command_the_old_daemon_ran_is_not_run_again_and_its_calle
 }
 
 /// Scenario: The host admits keystrokes from the old daemon and holds them before writing them to the agent's terminal; the old daemon goes. A new daemon process adopts the host, whose greeting counts the held bytes as admitted and not done, and types more. Once the hold is lifted, the agent receives the held line and then the new one, each once, and the new daemon's count of keystrokes the host is done with goes on from the host's.
-#[spec::spec("substrate/restart/009")]
+#[spec("substrate/restart/009")]
 #[tokio::test]
 async fn restart_009_keystrokes_held_before_the_terminal_arrive_once_after_adoption() {
     let served = serve_host().await;
@@ -1344,7 +1346,7 @@ async fn restart_009_keystrokes_held_before_the_terminal_arrive_once_after_adopt
 }
 
 /// Scenario: The daemon goes, and while none is attached the agent's hooks report three statuses to the host; each hook returns at once. A new daemon process adopts the host and receives the three reports, in order.
-#[spec::spec("substrate/restart/010")]
+#[spec("substrate/restart/010")]
 #[tokio::test]
 async fn restart_010_status_reported_while_the_deck_was_down_reaches_the_next_daemon() {
     let served = serve_host().await;
@@ -1399,7 +1401,7 @@ async fn restart_010_status_reported_while_the_deck_was_down_reaches_the_next_da
 }
 
 /// Scenario: With no daemon attached, the agent reports more statuses than the host keeps. Every report is taken at once; the newest reports up to the host's limit are kept, in order, and one gap names the oldest ones that gave way, so the next daemon is told what it missed instead of waiting for it.
-#[spec::spec("substrate/restart/010")]
+#[spec("substrate/restart/010")]
 #[test]
 fn restart_010_past_the_hosts_limit_the_oldest_reports_give_way_to_a_gap() {
     use crate::agent_link::log::{HOST_LOG_HOOKS, OutLog};
