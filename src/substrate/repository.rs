@@ -217,7 +217,11 @@ impl RepositorySource {
         if self.holds_credential() {
             return None;
         }
-        clone_url(self.url.trim()).map(|url| folder(&url))
+        // The folder is checked too (review of M9a part 2, finding 6): it
+        // is what becomes the agent's default name, shown and sent.
+        clone_url(self.url.trim())
+            .map(|url| folder(&url))
+            .filter(|name| !holds_credential(name))
     }
 
     /// Whether any of its fields looks like a credential ([`holds_credential`]).

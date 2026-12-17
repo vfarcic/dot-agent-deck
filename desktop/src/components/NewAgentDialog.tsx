@@ -262,7 +262,6 @@ export const NO_NEW_AGENT_DIALOG = "The New agent dialog is not open, so nothing
 const START_NEEDS_DECK = "Nothing was started: choose a daemon first.";
 /** A deck, but no directory chosen yet. */
 export const START_NEEDS_DIRECTORY = "Nothing was started: choose a directory first — the agent needs one to start in.";
-/** On a deck in a cluster, Start also approves what the repository brings, so voice does not press it. */
 /** A start is already in flight or waiting for the deck to list it. */
 export const START_IN_FLIGHT = "A start is already under way, so nothing else was started.";
 /** The sentence was about the Command field (PR #1451 round 4, audit A1): a start is asked for on its own. */
