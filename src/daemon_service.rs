@@ -1000,56 +1000,33 @@ fn refuse_foreign_task(name: &str) -> Result<(), String> {
     }
 }
 
-/// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
-fn shim_target(shim: &str) -> Option<PathBuf> {
-    shim.trim_start_matches('\u{feff}')
-        .lines()
-        .find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            key.trim()
-                .eq_ignore_ascii_case("path")
-                .then(|| PathBuf::from(value.trim().trim_matches('"')))
-        })
-}
-
 /// Refuse to have Windows run `binary` at every logon when another account
 /// could replace it: its file, a folder on the way to it, or, for a Scoop
-/// shim, the file naming the program it starts and that program.
+/// shim, the file naming the program it starts and that program
+/// ([`crate::platform::paths::untrusted_program_writer`], the judge the agent
+/// hook installers' pin goes through too).
 fn refuse_replaceable_binary(
     binary: &str,
     untrusted: impl Fn(&Path) -> Option<String>,
 ) -> Result<(), String> {
     let binary = Path::new(binary);
-    let refuse = |reason: String| {
-        Err(format!(
+    match crate::platform::paths::untrusted_program_writer(binary, untrusted) {
+        None => Ok(()),
+        Some(reason) => Err(format!(
             "the logon task would run {}, which someone besides you and this computer's \
              administrators could replace: {reason}. Nothing was installed. Install \
              dot-agent-deck on a local disk, where only you and administrators can change \
              files, such as a folder in your user profile, and run `daemon install` from \
              that copy",
             binary.display()
-        ))
-    };
-    if let Some(reason) = untrusted(binary) {
-        return refuse(reason);
-    }
-    let shim = binary.with_extension("shim");
-    let text = match std::fs::read_to_string(&shim) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return refuse(format!("`{}` cannot be read ({e})", shim.display())),
-    };
-    if let Some(reason) = untrusted(&shim) {
-        return refuse(reason);
-    }
-    match shim_target(&text) {
-        Some(target) => untrusted(&target).map_or(Ok(()), refuse),
-        None => refuse(format!("`{}` names no program", shim.display())),
+        )),
     }
 }
 
 /// [`refuse_replaceable_binary`]'s judge on this machine. Only the Windows task
-/// asks it here: on Unix `durable_binary_path` has already refused such a path.
+/// asks it here, after `durable_binary_path` has already passed over or refused
+/// such a path on every platform (on Windows since PRD #164); the logon task
+/// asks again so its refusal speaks of the task, not of agent hooks.
 fn untrusted_binary_writer(path: &Path) -> Option<String> {
     #[cfg(windows)]
     {
@@ -1731,6 +1708,7 @@ mod tests {
 
     #[test]
     fn a_shim_names_the_program_it_starts() {
+        use crate::platform::paths::shim_target;
         let target = r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe";
         for text in [
             format!("path = \"{target}\""),

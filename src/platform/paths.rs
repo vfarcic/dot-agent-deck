@@ -623,7 +623,9 @@ pub fn binary_name() -> String {
 /// kernel walks to reach it, and every symlink on the way — the link's own
 /// directories and its target's — must be owned by the current user or root,
 /// and writable by no one else, a sticky directory and a group the user alone
-/// is in excepted ([`TrustedWriters`]). A candidate failing that at step 1,
+/// is in excepted ([`TrustedWriters`]). On Windows the same question is asked
+/// of owners and DACLs, with SYSTEM, Administrators and TrustedInstaller in
+/// root's place (PRD #164). A candidate failing that at step 1,
 /// 1b, 2a or 2b is skipped and resolution continues; step 3 failing it is a
 /// refusal. The candidates skipped this way are named in the refusal, and in a
 /// warning whenever another candidate is pinned instead, so an install the
@@ -930,7 +932,7 @@ fn durable_binary_resolution_judged(
     if last_resort && let Some(reason) = untrusted_writer(&absolute, writers) {
         return Err(format!(
             "refusing to write `{}` into agent hook config: {reason}, and every hook would run \
-             it as you, so it must be a file only you and root can change.{} {}",
+             it as you, so it must be a file only {ONLY_TRUSTED_WRITERS} can change.{} {}",
             absolute.display(),
             passed_over_note(&passed_over.borrow(), Some(&absolute)),
             trust_repair_advice(&installed)
@@ -976,13 +978,14 @@ fn passed_over_note(passed_over: &[(PathBuf, String)], except: Option<&Path>) ->
         return String::new();
     }
     format!(
-        " Passed over because someone other than you or root can change them: {}.",
+        " Passed over because someone other than {TRUSTED_WRITERS} can change them: {}.",
         named.join("; ")
     )
 }
 
 /// The actionable half of a trust refusal (issue #732): what to fix, and the
 /// install that sidesteps it.
+#[cfg(not(windows))]
 fn trust_repair_advice(installed: &Path) -> String {
     format!(
         "Make the file and every directory above it owned by you or root and writable by no one \
@@ -991,6 +994,30 @@ fn trust_repair_advice(installed: &Path) -> String {
         installed.display()
     )
 }
+
+/// [`trust_repair_advice`] on Windows, where the judge is owners and DACLs
+/// rather than mode bits (PRD #164).
+#[cfg(windows)]
+fn trust_repair_advice(installed: &Path) -> String {
+    format!(
+        "Keep the deck on a local disk in a folder only you and administrators can change, such \
+         as your user profile (a Scoop install without `--global`), or install it to `{}` — then \
+         run `dot-agent-deck hooks install`.",
+        installed.display()
+    )
+}
+
+/// Who a trust refusal says may change a pinned binary (issue #732; PRD #164
+/// on Windows), so the message names the policy the judge applied.
+#[cfg(not(windows))]
+const TRUSTED_WRITERS: &str = "you or root";
+#[cfg(windows)]
+const TRUSTED_WRITERS: &str = "you, SYSTEM or administrators";
+/// [`TRUSTED_WRITERS`] after "only".
+#[cfg(not(windows))]
+const ONLY_TRUSTED_WRITERS: &str = "you and root";
+#[cfg(windows)]
+const ONLY_TRUSTED_WRITERS: &str = "you, SYSTEM and administrators";
 
 /// The file the running binary canonically is (issue #1637): what takeover
 /// eligibility checks beside the installed name, so an installed link to a
@@ -1671,8 +1698,9 @@ impl TrustedWriters {
         Self { uid, groups }
     }
 
-    /// Off Unix nothing is judged ([`untrusted_writer`]), so the value is
-    /// never consulted.
+    /// Off Unix the value is never consulted: Windows judges owners and DACLs
+    /// instead ([`untrusted_writer`]'s Windows arm), and elsewhere nothing is
+    /// judged.
     #[cfg(not(unix))]
     fn current() -> Self {
         Self {
@@ -1707,7 +1735,7 @@ impl TrustedWriters {
 /// candidate for the next, which costs nothing when the candidate is fine.
 /// Mode bits only — an ACL granting another account write is not seen.
 ///
-/// Off Unix there is no cheap equivalent, so nothing is refused.
+/// Mode bits are Unix's; Windows has its own judge below.
 #[cfg(unix)]
 fn untrusted_writer(path: &Path, writers: &TrustedWriters) -> Option<String> {
     use std::collections::VecDeque;
@@ -1824,7 +1852,63 @@ fn untrusted_writer(path: &Path, writers: &TrustedWriters) -> Option<String> {
     Some(format!("`{}` does not name a file", path.display()))
 }
 
-#[cfg(not(unix))]
+/// The Windows counterpart (PRD #164): who besides the user, SYSTEM,
+/// Administrators and TrustedInstaller could change what running `path` runs,
+/// judged by owners and DACLs along the whole path
+/// ([`crate::platform::fsperm::untrusted_path_writer`], the same judge
+/// `daemon install` puts its logon task's program to). `writers` is a Unix
+/// notion and is not consulted.
+#[cfg(windows)]
+fn untrusted_writer(path: &Path, _writers: &TrustedWriters) -> Option<String> {
+    untrusted_program_writer(path, crate::platform::fsperm::untrusted_path_writer)
+}
+
+/// Why someone `untrusted` names could change what running the program at
+/// `path` runs: the file itself and the folders leading to it, and, for a
+/// Scoop shim (a `<name>.shim` beside it), that file and the program it names.
+/// `None` when `untrusted` finds no such writer for any of them.
+///
+/// The Windows judge both `daemon install`'s logon task and the agent hook
+/// installers' pin ([`untrusted_writer`]) go through (PRD #164), with
+/// `untrusted` injected so the shim half is tested on every platform. A shim
+/// that cannot be read, or that names no program, is refused: what it starts
+/// is then unknown.
+pub(crate) fn untrusted_program_writer(
+    path: &Path,
+    untrusted: impl Fn(&Path) -> Option<String>,
+) -> Option<String> {
+    if let Some(reason) = untrusted(path) {
+        return Some(reason);
+    }
+    let shim = path.with_extension("shim");
+    let text = match std::fs::read_to_string(&shim) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("`{}` cannot be read ({e})", shim.display())),
+    };
+    if let Some(reason) = untrusted(&shim) {
+        return Some(reason);
+    }
+    match shim_target(&text) {
+        Some(target) => untrusted(&target),
+        None => Some(format!("`{}` names no program", shim.display())),
+    }
+}
+
+/// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
+pub(crate) fn shim_target(shim: &str) -> Option<PathBuf> {
+    shim.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("path")
+                .then(|| PathBuf::from(value.trim().trim_matches('"')))
+        })
+}
+
+/// Neither Unix nor Windows: no judge exists, so nothing is refused.
+#[cfg(not(any(unix, windows)))]
 fn untrusted_writer(_path: &Path, _writers: &TrustedWriters) -> Option<String> {
     None
 }
@@ -2985,6 +3069,10 @@ fn state_dir_platform_root() -> PathBuf {
 #[cfg(all(test, unix))]
 #[path = "paths_trust_tests.rs"]
 mod trust_tests;
+
+#[cfg(all(test, windows))]
+#[path = "paths_trust_windows_tests.rs"]
+mod trust_windows_tests;
 
 #[cfg(test)]
 mod tests {
