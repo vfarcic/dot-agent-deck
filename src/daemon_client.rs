@@ -1221,6 +1221,12 @@ pub struct AgentListing {
     /// on one of these records to ([`DaemonClient::bound_to`]). `None` from an
     /// ungated, unbound handle, which sends no `Hello` and so learns none.
     pub incarnation: Option<Incarnation>,
+    /// PRD #2662 M9a: the daemon process the same `Hello` named
+    /// ([`AttachResponse::instance_id`]). It differs from
+    /// [`Self::incarnation`] only on a deck whose agent ids outlive its
+    /// process, where the process's own lists (its agent cards) are named by
+    /// it rather than by the incarnation. `None` exactly when `incarnation` is.
+    pub process: Option<Incarnation>,
 }
 
 /// Sanitize a single `AgentRecord` echoed by the daemon before it reaches the
@@ -2304,12 +2310,28 @@ impl DaemonClient {
     async fn admitted_connect_learning(
         &self,
     ) -> Result<(TransportReadHalf, TransportWriteHalf, Option<Incarnation>), ClientError> {
+        let (rd, wr, named) = self.admitted_connect_naming().await?;
+        Ok((rd, wr, named.map(|(incarnation, _)| incarnation)))
+    }
+
+    /// [`Self::admitted_connect_learning`], also answering the daemon process
+    /// ([`Self::protocol_hello_naming`]).
+    async fn admitted_connect_naming(
+        &self,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            Option<(Incarnation, Incarnation)>,
+        ),
+        ClientError,
+    > {
         if !self.protocol_gate && self.bound.is_none() {
             let (rd, wr) = self.connect().await?;
             return Ok((rd, wr, None));
         }
-        let (rd, wr, _, incarnation) = self.protocol_hello(true).await?;
-        Ok((rd, wr, Some(incarnation)))
+        let (rd, wr, _, incarnation, process) = self.protocol_hello_naming(true).await?;
+        Ok((rd, wr, Some((incarnation, process))))
     }
 
     /// Issue #405's protocol check on a fresh connection: one `Hello`, `Ok`
@@ -2339,6 +2361,27 @@ impl DaemonClient {
             TransportReadHalf,
             TransportWriteHalf,
             DaemonCapabilities,
+            Incarnation,
+        ),
+        ClientError,
+    > {
+        let (rd, wr, capabilities, incarnation, _) = self.protocol_hello_naming(follow_on).await?;
+        Ok((rd, wr, capabilities, incarnation))
+    }
+
+    /// [`Self::protocol_hello`], also answering the daemon process the reply
+    /// named ([`AttachResponse::instance_id`]). PRD #2662 M9a: on a deck whose
+    /// agent ids outlive its process the incarnation is the deck's, and what
+    /// the process itself names (its card list) is told apart by this.
+    async fn protocol_hello_naming(
+        &self,
+        follow_on: bool,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
             Incarnation,
         ),
         ClientError,
@@ -2381,6 +2424,7 @@ impl DaemonClient {
         };
         let capabilities = self.store_capabilities_from_hello(&resp);
         let incarnation = Incarnation::of_hello(&resp);
+        let process = Incarnation(resp.instance_id.clone());
         // After the capabilities are stored: the reply is this endpoint's
         // current daemon, which is all the cache describes. What a mismatch
         // refuses is this request, aimed at the process before it. A binding
@@ -2400,7 +2444,7 @@ impl DaemonClient {
                     .into(),
             ));
         }
-        Ok((rd, wr, capabilities, incarnation))
+        Ok((rd, wr, capabilities, incarnation, process))
     }
 
     /// List daemon-side agents. Returns one [`AgentRecord`] per agent,
@@ -2431,7 +2475,8 @@ impl DaemonClient {
     /// the rest. Both go down one code path, so the sanitisation and the
     /// older-daemon fallback below cannot differ between them.
     pub async fn list_agents_detailed(&self) -> Result<AgentListing, ClientError> {
-        let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
+        let (mut rd, mut wr, named) = self.admitted_connect_naming().await?;
+        let (incarnation, process) = named.unzip();
         let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents).await?;
         if !resp.ok {
             return Err(ClientError::Server(
@@ -2456,6 +2501,7 @@ impl DaemonClient {
                 ended_roles,
                 on_demand_instance_agents,
                 incarnation,
+                process,
             });
         }
         Ok(AgentListing {
@@ -2500,6 +2546,7 @@ impl DaemonClient {
             ended_roles,
             on_demand_instance_agents,
             incarnation,
+            process,
         })
     }
 

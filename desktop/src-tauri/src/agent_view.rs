@@ -226,6 +226,10 @@ pub(crate) struct AgentView {
     /// it: a fold names no new process, and an event from a successor would
     /// only make an action on the row refuse, never retarget it.
     incarnation: Option<Incarnation>,
+    /// PRD #2662 M9a: the daemon process the same reply named, which differs
+    /// from `incarnation` only on a deck whose agent ids outlive its process
+    /// ([`AgentListing::process`]).
+    process: Option<Incarnation>,
     /// The daemon's `AppState`, run here over the same broadcast the daemon
     /// applies to its own.
     fold: AppState,
@@ -274,6 +278,7 @@ impl Default for AgentView {
             ended_roles: Vec::new(),
             on_demand_instance_agents: Vec::new(),
             incarnation: None,
+            process: None,
             fold: AppState::default(),
             due: Some(FetchReason::Initial),
             handshake_due: false,
@@ -311,6 +316,7 @@ impl AgentView {
         self.ended_roles.clear();
         self.on_demand_instance_agents.clear();
         self.incarnation = None;
+        self.process = None;
         // PRD #1258 M4: a new subscription may be a different daemon process.
         self.host_metrics = None;
         self.due = Some(FetchReason::Resubscribed);
@@ -541,6 +547,7 @@ impl AgentView {
             ended_roles,
             on_demand_instance_agents,
             incarnation,
+            process,
         } = listing;
         let mut fold = AppState::default();
         for record in &records {
@@ -567,6 +574,7 @@ impl AgentView {
         self.ended_roles = ended_roles;
         self.on_demand_instance_agents = on_demand_instance_agents;
         self.incarnation = incarnation;
+        self.process = process;
         self.due = None;
         self.fetched_at = Some(now);
         self.fetches += 1;
@@ -622,6 +630,11 @@ impl AgentView {
         self.incarnation.as_ref()
     }
 
+    /// PRD #2662 M9a: the daemon process that reply named — see the field.
+    pub(crate) fn process(&self) -> Option<&Incarnation> {
+        self.process.as_ref()
+    }
+
     fn mark(&mut self, reason: FetchReason) {
         if self.due.is_none() {
             self.due = Some(reason);
@@ -657,6 +670,7 @@ mod tests {
             ended_roles: Vec::new(),
             on_demand_instance_agents: Vec::new(),
             incarnation: None,
+            process: None,
         }
     }
 
@@ -777,6 +791,7 @@ mod tests {
                 ended_roles: vec![ended.clone()],
                 on_demand_instance_agents: vec!["7".into()],
                 incarnation: None,
+                process: None,
             },
             now,
         );
@@ -1583,6 +1598,7 @@ mod tests {
                 ended_roles: Vec::new(),
                 on_demand_instance_agents: Vec::new(),
                 incarnation: None,
+                process: None,
             },
             now,
         );
@@ -1610,6 +1626,7 @@ mod tests {
                 ended_roles: Vec::new(),
                 on_demand_instance_agents: Vec::new(),
                 incarnation: None,
+                process: None,
             },
             now,
         );

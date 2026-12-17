@@ -48,7 +48,7 @@ import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, compareRoleSlots, endedRoleOfCard, endedRolesOf, roleSlotKey } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
 import { useAgentCardsView, type AgentCardsView } from "../hooks/useAgentCardsView";
-import { needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
+import { cardIncarnation, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
 import { OverviewModeSwitch } from "./OverviewModeSwitch";
 import { AgentCardsDeckBody, AgentCardsNotes, AgentCardsSelectionBar, NO_UNCOUNTED, needsYouCountDescription, type SelectionBarEditor, type UncountedDaemons } from "./AgentCardsGrid";
 import { needsYouRowKeys } from "../lib/agentCardsTree";
@@ -2166,7 +2166,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     marker and row menu. A card's `open` action opens the agent exactly as a
     row does.
   */
-  const cardDeckList = useMemo(() => decks.map((deck) => ({ deckId: deck.snapshot.connection.deckId, connected: deck.connected })), [decks]);
+  const cardDeckList = useMemo(() => decks.map((deck) => ({ deckId: deck.snapshot.connection.deckId, connected: deck.connected, incarnation: deck.snapshot.connection.incarnation, process: deck.snapshot.connection.process })), [decks]);
   /* A card opens its agent's pane through the target the agent's table row
      opens (issue #2418, D12), so the two cannot open different things. The
      listed agent is the card's only when the daemon process that listed it is
@@ -2174,10 +2174,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      after a restart an older card keeps its own identity instead of opening
      the newer agent that took its id. */
   const cardOpenTarget = useCallback((card: PlacedCard): AgentViewTarget => {
-    const agent = decks.find((deck) => deck.snapshot.connection.deckId === card.deckId)?.agents.find((candidate) => cardIsAgent(card.entry, candidate));
+    const agent = decks.find((deck) => deck.snapshot.connection.deckId === card.deckId)?.agents.find((candidate) => cardIsAgent(card.entry, candidate, cardIncarnation(card)));
     return agent
       ? { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation }
-      : { deckId: card.deckId, agentId: card.entry.agent_id, from: "overview", ...(card.entry.instance_id ? { incarnation: card.entry.instance_id } : {}) };
+      : { deckId: card.deckId, agentId: card.entry.agent_id, from: "overview", ...(cardIncarnation(card) ? { incarnation: cardIncarnation(card) } : {}) };
   }, [decks]);
   const openCardAgent = useCallback((card: PlacedCard, options?: { cardTab?: boolean; cardSection?: CardTabSection }) => {
     VOICE_ACTIONS.openAgent.run(voiceContext, { ...cardOpenTarget(card), ...(options?.cardTab ? { cardTab: true } : {}), ...(options?.cardSection ? { cardSection: options.cardSection } : {}) });
@@ -2214,7 +2214,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const shown = cardsOnScreen(deck);
     const deckId = deck.snapshot.connection.deckId;
     if (shown === undefined || deckId === undefined) return undefined;
-    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} blockedOf={(card) => cardBlocked(deck.agents, card.entry, runtime.allowSubstrateHost ? blockedRowContext : undefined)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
+    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry, cardIncarnation(card))} blockedOf={(card) => cardBlocked(deck.agents, card.entry, runtime.allowSubstrateHost ? blockedRowContext : undefined, cardIncarnation(card))} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
   };
   /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
      each dispatcher's view and, below them, its agents that belong to no
@@ -3110,17 +3110,20 @@ interface FleetDeck {
  * their order or what they say (PRD #2374 review).
  */
 function cardMatchesFilter(card: PlacedCard, matching: readonly OverviewAgent[]): boolean {
-  return matching.some((agent) => cardIsAgent(card.entry, agent));
+  return matching.some((agent) => cardIsAgent(card.entry, agent, cardIncarnation(card)));
 }
 
 /**
  * Whether `entry` is the card of `agent`: the same id, listed by the same
  * daemon process when both name one. Agent ids are per-process, so a card from
  * before a restart is not the card of the newer agent that took its id.
+ * `incarnation` is what the entry's agent is named by (`cardIncarnation`),
+ * which on a deck whose agent ids outlive its process is the deck's rather
+ * than the listing process's (PRD #2662 M9a).
  */
-function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, agent: Pick<OverviewAgent, "id" | "incarnation">): boolean {
+function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, agent: Pick<OverviewAgent, "id" | "incarnation">, incarnation: string = entry.instance_id): boolean {
   return agent.id === entry.agent_id
-    && (agent.incarnation === undefined || entry.instance_id === "" || entry.instance_id === agent.incarnation);
+    && (agent.incarnation === undefined || entry.instance_id === "" || incarnation === agent.incarnation);
 }
 
 /**
@@ -3128,8 +3131,8 @@ function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, ag
  * (`Substrate`, `Substrate · reconnecting`, …); `undefined` for a local agent
  * and for a card whose agent the deck no longer lists.
  */
-export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "placement">[], entry: Pick<AgentCardEntry, "agent_id" | "instance_id">): string | undefined {
-  return agents.find((candidate) => cardIsAgent(entry, candidate))?.placement;
+export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "placement">[], entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, incarnation?: string): string | undefined {
+  return agents.find((candidate) => cardIsAgent(entry, candidate, incarnation))?.placement;
 }
 
 /** Review R11-3 — whether an agent of process `agent` is the one a target bound to process `target` names; either side unknown matches. */
@@ -3146,8 +3149,9 @@ export function cardBlocked(
   agents: readonly Pick<OverviewAgent, "id" | "daemonId" | "incarnation" | "blockedLine">[],
   entry: Pick<AgentCardEntry, "agent_id" | "instance_id">,
   controls: Pick<VoiceActionContext, "openBlockedHosts"> | undefined,
+  incarnation?: string,
 ): CardBlocked | undefined {
-  const agent = agents.find((candidate) => cardIsAgent(entry, candidate));
+  const agent = agents.find((candidate) => cardIsAgent(entry, candidate, incarnation));
   if (!agent?.blockedLine) return undefined;
   return {
     line: agent.blockedLine,

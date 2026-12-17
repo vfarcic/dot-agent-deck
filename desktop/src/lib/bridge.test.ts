@@ -1028,6 +1028,22 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
+  /// Scenario: A connected cluster deck's snapshot names its deck's id as the incarnation and the daemon process beside it; the mapped connection keeps both. A disconnected one keeps neither, and a machine deck's snapshot, which names no process, maps none.
+  it("PRD #2662 M9a: maps a connected cluster deck's process beside its incarnation", async () => {
+    const { mapDesktopSnapshot } = await import("./bridge");
+    const cluster = structuredClone(snapshot);
+    cluster.connection.status = "connected";
+    cluster.connection.incarnation = "deck-agent-ids";
+    cluster.connection.process = "process-a";
+    expect(mapDesktopSnapshot(cluster).connection).toMatchObject({ incarnation: "deck-agent-ids", process: "process-a" });
+    const gone = structuredClone(cluster);
+    gone.connection.status = "disconnected";
+    expect(mapDesktopSnapshot(gone).connection).not.toHaveProperty("process");
+    const machine = structuredClone(cluster);
+    delete machine.connection.process;
+    expect(mapDesktopSnapshot(machine).connection).not.toHaveProperty("process");
+  });
+
   /// Scenario: Stop a daemon, then send Stop, orchestration close and a voice answer from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
   it("sends stop_daemon and preserves the listed incarnation on card actions through the live bridge", async () => {
     const { TauriDeckBridge, mapDesktopSnapshot } = await import("./bridge");

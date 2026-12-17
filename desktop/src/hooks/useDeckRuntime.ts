@@ -19,7 +19,7 @@ import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
 import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } from "../lib/voiceQuestion";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
-import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
+import { acceptCardsSnapshot, connectionProcess, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
 import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type BlockedHostTarget, type TerminalBuffer } from "../types";
 
@@ -632,7 +632,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     const connections = new Map<string, CardsConnection>();
     for (const deck of fleet) {
       if (deck.connection.deckId === undefined) continue;
-      connections.set(deck.connection.deckId, { connected: deck.connection.status === "connected", ...(deck.connection.incarnation !== undefined ? { incarnation: deck.connection.incarnation } : {}) });
+      connections.set(deck.connection.deckId, { connected: deck.connection.status === "connected", ...(deck.connection.incarnation !== undefined ? { incarnation: deck.connection.incarnation } : {}), ...(deck.connection.process !== undefined ? { process: deck.connection.process } : {}) });
     }
     cardsConnections.current = connections;
     // A deck that newly connected, or whose connection now names another
@@ -640,7 +640,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     const arrived = [...connections].filter(([deckId, connection]) => {
       if (!connection.connected) return false;
       const before = previous.get(deckId);
-      return !before?.connected || before.incarnation !== connection.incarnation;
+      return !before?.connected || connectionProcess(before) !== connectionProcess(connection);
     }).map(([deckId]) => deckId);
     for (const deckId of [...cardsPushed.current.keys()]) if (!connections.get(deckId)?.connected) cardsPushed.current.delete(deckId);
     // A deck that left the fleet, stopped answering or was replaced shows no

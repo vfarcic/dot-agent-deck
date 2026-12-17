@@ -569,6 +569,14 @@ pub struct DesktopConnection {
     /// connected.
     #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
     pub incarnation: Incarnation,
+    /// PRD #2662 M9a: on a deck whose agent ids outlive its process (a
+    /// cluster deck), `incarnation` names the deck and this names the daemon
+    /// process that answered, which is what that process's own lists (its
+    /// agent cards) are named by. Absent where the two are the same, so a
+    /// machine deck's connection is as it was, and on a snapshot that is not
+    /// connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<Incarnation>,
 }
 
 /// One hook-binary notice as the webview reads it (issue #1637). Every string
@@ -4515,6 +4523,7 @@ pub(crate) fn disconnected_snapshot(
             trust_requests: Vec::new(),
             agent_permissions: None,
             incarnation: Incarnation::default(),
+            process: None,
         },
         agents: Vec::new(),
         // Issue #887: nothing answered, so this daemon reported no revision.

@@ -611,6 +611,50 @@ describe("useDeckRuntime agent cards (PRD #2374)", () => {
     }
   });
 
+  /*
+   * PRD #2662 M9a — a cluster deck names its agents by the deck's id, which
+   * outlives each daemon process, while its card lists are named by the
+   * process that answered (`connection.process`). Its cards are shown from
+   * that process, and a restart that keeps the deck's id but replaces the
+   * process takes them with it, as on a machine deck.
+   */
+  it("shows a cluster deck's cards from the process its connection names, and drops them when that process is replaced", async () => {
+    const clusterDeck = (process: string) => {
+      const deck = createFixtureSnapshot("docs-restart");
+      return { ...deck, connection: { ...deck.connection, incarnation: "deck-agent-ids", process } };
+    };
+    let onFleet: ((fleet: DeckFleet) => void) | undefined;
+    bridge.subscribe.mockImplementation(async (fleetListener) => {
+      onFleet = fleetListener as (fleet: DeckFleet) => void;
+      return () => {};
+    });
+    let push: ((snapshot: AgentCardsSnapshot) => void) | undefined;
+    cardsBridge.subscribeAgentCards = vi.fn(async (listener) => {
+      push = listener;
+      return () => {};
+    });
+    cardsBridge.agentCards = vi.fn(async () => null);
+    bridge.connect.mockResolvedValue([clusterDeck("process-a")]);
+    const { result } = renderConsuming();
+    await waitFor(() => expect(result.current.snapshot.connection.process).toBe("process-a"));
+    await waitFor(() => expect(push).toBeDefined());
+    const held = () => result.current.agentCards?.[FIXTURE_DAEMON_ID];
+
+    act(() => push!(cards("process-a", 2)));
+    expect(held(), "the cards of the process the cluster deck's connection names are shown").toMatchObject({ instanceId: "process-a", revision: 2 });
+    // The deck's id is not a process: a list named by it is no list of this connection's.
+    act(() => push!(cards("deck-agent-ids", 9)));
+    expect(held()).toMatchObject({ instanceId: "process-a", revision: 2 });
+
+    // The daemon restarts: the deck's id stays, the process changes.
+    act(() => onFleet!([clusterDeck("process-b")]));
+    expect(held(), "the replaced process's cards go").toBeUndefined();
+    act(() => push!(cards("process-a", 3)));
+    expect(held()).toBeUndefined();
+    act(() => push!(cards("process-b", 1)));
+    expect(held(), "the successor's first list is shown, whatever revision the replaced one reached").toMatchObject({ instanceId: "process-b", revision: 1 });
+  });
+
   it("drops a deck's cards when the daemon is replaced and shows nothing until the successor's arrive", async () => {
     let onFleet: ((fleet: DeckFleet) => void) | undefined;
     bridge.subscribe.mockImplementation(async (fleetListener) => {

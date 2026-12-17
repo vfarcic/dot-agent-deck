@@ -162,6 +162,8 @@ export interface DesktopSnapshotDto {
     agentPermissions?: AgentPermissions;
     /** PRD #1666 part 2 (G-fix7c) — the daemon process whose listing a connected snapshot carries; omitted when it named none. */
     incarnation?: string;
+    /** PRD #2662 M9a — on a deck whose agent ids outlive its process, the daemon process that answered; omitted where it is the incarnation. */
+    process?: string;
   };
   agents: DesktopAgentDto[];
   /*
@@ -3755,6 +3757,8 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       // PRD #1666 part 2 (G-fix7c): which process this listing is, so a
       // restart that leaves no agent behind is still seen as one.
       ...(dto.connection.status === "connected" && dto.connection.incarnation ? { incarnation: dto.connection.incarnation } : {}),
+      // PRD #2662 M9a: the process a cluster deck's card lists are named by.
+      ...(dto.connection.status === "connected" && dto.connection.process ? { process: dto.connection.process } : {}),
     },
     // Issue #714: a blocked agent needs a person, so it is `attention` — below
     // `failed`, since nothing has crashed.

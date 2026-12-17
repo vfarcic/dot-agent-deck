@@ -265,6 +265,13 @@ export interface ConnectionView {
    */
   incarnation?: string;
   /**
+   * PRD #2662 M9a — on a deck whose agent ids outlive its process (a cluster
+   * deck), `incarnation` names the deck and this names the daemon process that
+   * answered, which is what that process's card lists are named by. Absent
+   * where the two are the same.
+   */
+  process?: string;
+  /**
    * The technical half of an incompatible daemon's `message`: the declared
    * compatibility breaks by name, the protocol number on each side and the two
    * builds. A user cannot act on any of it, so it is shown only behind a
