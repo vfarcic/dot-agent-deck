@@ -2260,6 +2260,7 @@ impl SavedStart<'_> {
         &self,
         host: crate::substrate::cluster_state::SavedHost,
         session_key: String,
+        checkout: Option<crate::agent_link::frame::Checkout>,
     ) -> crate::substrate::cluster_state::SavedAgent {
         crate::substrate::cluster_state::SavedAgent {
             agent_id: self.agent_id.to_string(),
@@ -2282,6 +2283,7 @@ impl SavedStart<'_> {
             generation: 1,
             started: false,
             not_deleted: None,
+            checkout,
         }
     }
 }
@@ -10313,6 +10315,11 @@ pub struct AgentPtyRegistry {
     /// PRD #2662 test seam: the agent host the next fresh spawn runs on.
     #[cfg(all(test, unix))]
     next_launch: Mutex<HostLaunch>,
+    /// PRD #2662 M9a test seam: the host the next adoption reaches, in place
+    /// of the one its saved entry names; what the entry restores still applies
+    /// ([`crate::substrate::launch::resumed`]).
+    #[cfg(all(test, unix))]
+    next_adoption: Mutex<Option<crate::agent_link::remote_pty::RemoteLaunch>>,
     /// Issue #1950 test seam: replaces [`RESPAWN_SETTLE_TIMEOUT`] in
     /// [`Self::freeze_admission`] — see
     /// [`Self::shorten_respawn_settle_for_test`].
@@ -12927,6 +12934,8 @@ impl AgentPtyRegistry {
             respawn_written: Mutex::new(None),
             #[cfg(all(test, unix))]
             next_launch: Mutex::new(None),
+            #[cfg(all(test, unix))]
+            next_adoption: Mutex::new(None),
             cluster_state: Mutex::new(None),
             #[cfg(unix)]
             remote_launches: Mutex::new(Vec::new()),
@@ -16752,7 +16761,11 @@ impl AgentPtyRegistry {
     ) -> Result<AgentPty, AgentPtyError> {
         let state = self.cluster_state();
         let entry = match (&state, launch.saved_host()) {
-            (Some(_), Some((host, key))) => Some(saved.entry(host.clone(), key.to_string())),
+            (Some(_), Some((host, key))) => Some(saved.entry(
+                host.clone(),
+                key.to_string(),
+                launch.checkout().cloned(),
+            )),
             _ => None,
         };
         let (Some(state), Some(mut entry)) = (state, entry) else {
@@ -16879,7 +16892,19 @@ impl AgentPtyRegistry {
         self: &Arc<Self>,
         saved: &crate::substrate::cluster_state::SavedAgent,
     ) -> Result<String, String> {
-        let launch = Arc::new(crate::substrate::launch::adopt(self, saved)?);
+        #[cfg(test)]
+        let seam = self
+            .next_adoption
+            .lock()
+            .unwrap()
+            .take()
+            .map(|host| crate::substrate::launch::resumed(host, saved));
+        #[cfg(not(test))]
+        let seam: Option<crate::agent_link::remote_pty::RemoteLaunch> = None;
+        let launch = Arc::new(match seam {
+            Some(launch) => launch,
+            None => crate::substrate::launch::adopt(self, saved)?,
+        });
         let forget = self.cluster_state();
         let key = saved.session_key.clone();
         launch.then_after_cleanup(Box::new(move |done| {
@@ -16911,6 +16936,12 @@ impl AgentPtyRegistry {
             &std::cell::Cell::new(false),
         )
         .map_err(|e| e.to_string())
+    }
+
+    /// TEST: the next adoption reaches its agent on `launch`'s host.
+    #[cfg(all(test, unix))]
+    pub(crate) fn adopt_next_on(&self, launch: crate::agent_link::remote_pty::RemoteLaunch) {
+        *self.next_adoption.lock().unwrap() = Some(launch);
     }
 
     /// TEST: the next fresh spawn runs its agent on `launch`'s host.

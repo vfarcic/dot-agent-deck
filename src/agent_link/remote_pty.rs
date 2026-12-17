@@ -378,6 +378,11 @@ impl RemoteLaunch {
         self
     }
 
+    /// The repository the host clones for the agent, for the actor map.
+    pub fn checkout(&self) -> Option<&super::frame::Checkout> {
+        self.checkout.as_ref()
+    }
+
     /// PRD #2662 M9a: where the host is, for the actor map, with the session
     /// key it admits; `None` for a launch the map cannot keep.
     pub fn saved_host(&self) -> Option<(&crate::substrate::cluster_state::SavedHost, &str)> {

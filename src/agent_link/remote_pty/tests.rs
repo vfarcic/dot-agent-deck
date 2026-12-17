@@ -4085,3 +4085,92 @@ fn restart_020_a_sandbox_that_could_not_be_deleted_is_kept_and_deleted_again() {
     drop(last);
     assert!(ClusterState::open(&state_dir).unwrap().agents().is_empty());
 }
+
+/// Scenario: A cluster deck starts an agent on a repository's branch in a subdirectory of its clone, over a link that does not pass the deck's folder, as an actor's does. The daemon leaves and the next one adopts the agent from its actor map; restarting the agent's pane then starts it again in the same subdirectory of the clone, not in the host's work directory.
+#[spec("substrate/restart/022")]
+#[test]
+fn restart_022_a_pane_restart_after_adoption_starts_in_the_clone() {
+    use crate::agent_link::frame::Checkout;
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, SavedHost};
+
+    let served = serve_host();
+    // The clone as the host left it: a restart keeps it.
+    let inside = served.dir.path().join("work/widgets/packages/app");
+    std::fs::create_dir_all(&inside).unwrap();
+    let state_dir = served.dir.path().join("deck-state");
+    let key = "56".repeat(32);
+    let host = || {
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key(key.clone())
+        .with_saved_host(SavedHost::Actor {
+            name: "deck-1-p-restart-022".into(),
+        })
+    };
+    let cwds = served.dir.path().join("cwds");
+    let command = format!("pwd >> {}; exec cat", cwds.display());
+    let lines = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text = std::fs::read_to_string(&cwds).unwrap_or_default();
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            if lines.len() >= count {
+                return lines;
+            }
+            assert!(Instant::now() < deadline, "{count} starts: {text:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let first = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    first.set_cluster_state(Arc::clone(&state));
+    first.run_next_agent_on(host().with_checkout(Checkout {
+        name: "widgets".into(),
+        url: "https://example.test/team/widgets.git".into(),
+        branch: Some("feature".into()),
+        subdir: Some("packages/app".into()),
+    }));
+    first
+        .spawn_agent(SpawnOptions {
+            command: Some(&command),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r022".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !state.agents().iter().all(|a| a.started) {
+        assert!(Instant::now() < deadline, "the agent never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let inside = inside.canonicalize().unwrap();
+    assert_eq!(lines(1), [inside.display().to_string()]);
+    first.shutdown_all();
+    drop(first);
+    drop(state);
+
+    let next = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    next.set_cluster_state(Arc::clone(&state));
+    next.adopt_next_on(host());
+    next.adopt_saved_agents();
+    assert_eq!(state.agents().len(), 1, "the agent is adopted");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(next.respawn_agent_for_pane("r022", &command))
+        .expect("the pane restarts");
+    assert_eq!(
+        lines(2),
+        [inside.display().to_string(), inside.display().to_string()],
+        "the restart starts in the clone's subdirectory"
+    );
+    next.shutdown_all();
+}

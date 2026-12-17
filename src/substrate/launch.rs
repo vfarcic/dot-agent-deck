@@ -119,6 +119,7 @@ pub(crate) fn adopt(
 ) -> Result<RemoteLaunch, String> {
     use super::cluster_state::SavedHost;
     let pane = saved_pane(saved);
+    let with_checkout = |launch: RemoteLaunch| resumed(launch, saved);
     match (&saved.host, registry.deck_kind()) {
         #[cfg(feature = "e2e")]
         (SavedHost::Direct { dir, addr, pid }, DeckKind::Direct) => {
@@ -130,7 +131,7 @@ pub(crate) fn adopt(
                 saved.session_key.clone(),
                 registry.hook_socket(),
             )?;
-            Ok(direct::with_network(launch, &pane))
+            Ok(with_checkout(direct::with_network(launch, &pane)))
         }
         (SavedHost::Actor { name }, DeckKind::Cluster(_)) => {
             let (plan, deck_revision) = adoption_plan(registry, saved, pane)?;
@@ -143,16 +144,30 @@ pub(crate) fn adopt(
             let cleanup = transport.cleanup();
             let sleeper = Arc::clone(&transport) as Arc<dyn Sleeper>;
             let policy = Arc::clone(&transport) as Arc<dyn NetworkPolicy>;
-            Ok(
+            Ok(with_checkout(
                 RemoteLaunch::new_checked(transport, false, registry.hook_socket(), cleanup)
                     .with_session_key(saved.session_key.clone())
                     .with_saved_host(saved.host.clone())
                     .with_sleeper(sleeper)
                     .with_network(allow, Some(policy))
                     .with_deck_revision(deck_revision),
-            )
+            ))
         }
         _ => Err("this deck is not the kind that started the agent".to_string()),
+    }
+}
+
+/// PRD #2662 M9a: what an adopted agent's launch, over whichever host, takes
+/// back from the actor map. The clone the host made stays where it was, and a
+/// pane restart starts the agent in it again, in the same folder (review of
+/// M9a part 2, finding 4).
+pub(crate) fn resumed(
+    launch: RemoteLaunch,
+    saved: &super::cluster_state::SavedAgent,
+) -> RemoteLaunch {
+    match &saved.checkout {
+        Some(checkout) => launch.with_checkout(checkout.clone()),
+        None => launch,
     }
 }
 

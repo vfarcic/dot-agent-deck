@@ -114,6 +114,12 @@ pub struct SavedAgent {
     /// settings name it meanwhile ([`ClusterState::not_deleted`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_deleted: Option<String>,
+    /// The repository its host cloned, with the branch and the folder the
+    /// agent starts in (review of M9a part 2, finding 4): an adopted agent's
+    /// pane restart starts there again, in the clone the host kept. Its URL
+    /// holds no credential ([`crate::substrate::repository`] refuses one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<crate::agent_link::frame::Checkout>,
 }
 
 /// What [`MAP_FILE`] holds.
@@ -469,6 +475,7 @@ mod tests {
             generation: 1,
             started: false,
             not_deleted: None,
+            checkout: None,
         }
     }
 
