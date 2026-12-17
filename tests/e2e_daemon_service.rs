@@ -136,8 +136,9 @@ fn unit_is(root: &Path, active: &str, sub: &str) {
         stubs.join("unit-state.tmp"),
         format!(
             "ActiveState={active}\nSubState={sub}\nEnvironment=DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 \
-             DOT_AGENT_DECK_SOCKET={}\n",
-            root.join("hook.sock").display()
+             DOT_AGENT_DECK_SOCKET={} DOT_AGENT_DECK_ATTACH_SOCKET={}\n",
+            root.join("hook.sock").display(),
+            root.join("attach.sock").display()
         ),
     )
     .expect("write the unit state");
@@ -160,19 +161,25 @@ struct Serve(Child);
 impl Serve {
     /// As a client starts one: nothing supervises it.
     fn by_a_client(root: &Path) -> Self {
-        Self::start(root, None)
+        Self::start(root, None, &[])
     }
 
     /// As systemd starts the unit's `ExecStart`: `INVOCATION_ID`, and a
     /// `SYSTEMD_EXEC_PID` naming the daemon's own pid.
     fn by_systemd(root: &Path) -> Self {
+        Self::by_systemd_at(root, &[])
+    }
+
+    /// [`Self::by_systemd`], with these endpoint variables set otherwise.
+    fn by_systemd_at(root: &Path, endpoints: &[(&str, &str)]) -> Self {
         Self::start(
             root,
             Some("SYSTEMD_EXEC_PID=$$; export SYSTEMD_EXEC_PID; exec \"$0\" daemon serve"),
+            endpoints,
         )
     }
 
-    fn start(root: &Path, supervised: Option<&str>) -> Self {
+    fn start(root: &Path, supervised: Option<&str>, endpoints: &[(&str, &str)]) -> Self {
         let binary = root.join("home/.local/bin/dot-agent-deck");
         let mut command = match supervised {
             Some(script) => {
@@ -189,6 +196,9 @@ impl Serve {
                 command
             }
         };
+        for (variable, socket) in endpoints {
+            command.env(variable, root.join(socket));
+        }
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -426,4 +436,76 @@ fn daemon_service_007_a_service_that_finds_another_daemon_stops_instead_of_retry
         serve_log(root)
     );
     assert_eq!(serving_pid(root), Some(holder.pid()));
+
+    // The same daemon met at the attach endpoint alone is the same conflict.
+    let service = Serve::by_systemd_at(root, &[("DOT_AGENT_DECK_SOCKET", "other.sock")])
+        .exited()
+        .expect("the service's daemon at a held attach endpoint exits");
+    assert!(service.success(), "{service}; log:\n{}", serve_log(root));
+
+    // Endpoints that collide with each other name no other daemon.
+    let misconfigured = Serve::by_systemd_at(
+        root,
+        &[
+            ("DOT_AGENT_DECK_SOCKET", "one.sock"),
+            ("DOT_AGENT_DECK_ATTACH_SOCKET", "one.sock"),
+        ],
+    )
+    .exited()
+    .expect("a daemon with colliding endpoints exits");
+    assert!(
+        !misconfigured.success(),
+        "a configuration error was reported as another daemon; log:\n{}",
+        serve_log(root)
+    );
+}
+
+/// Scenario: Launch the TUI while a stand-in systemd is still stopping the deck's service, and let the stop outlast the TUI's own wait for a daemon. The TUI must not report a failed start: once the service's daemon is up the dashboard appears, attached to that daemon.
+#[spec("daemon/service/008")]
+#[test]
+fn daemon_service_008_the_tui_opens_on_a_service_whose_stop_outlasts_its_start_wait() {
+    let dir = common::race_safe_tempdir();
+    let root = dir.path();
+    let stubs = sandbox(root);
+    unit_is(root, "deactivating", "stop-sigterm");
+
+    let path = format!("{}:{}", stubs.display(), common::path_with_binary_dir());
+    let started = std::time::Instant::now();
+    // The shortest the TUI can be told to wait, so this stop has to be real.
+    let start_wait = dot_agent_deck::daemon_attach::DAEMON_START_POLL_TIMEOUT;
+    let deck = common::TuiDeck::builder()
+        .with_env("PATH", path)
+        .with_env("STUB_DIR", stubs.to_string_lossy())
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            root.join("hook.sock").to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            root.join("attach.sock").to_string_lossy(),
+        )
+        .with_env(
+            dot_agent_deck::daemon_attach::DAEMON_START_TIMEOUT_ENV,
+            start_wait.as_millis().to_string(),
+        )
+        .launch_with_fixture("minimal");
+    assert!(
+        common::wait_until(WAIT, || state_queries(root) >= 3),
+        "nothing waits for the service; screen:\n{}",
+        deck.snapshot_grid()
+    );
+    // The TUI began its wait before the daemon it started asked anything.
+    let hold = started.elapsed() + start_wait + Duration::from_secs(1);
+    common::wait_until(WAIT, || started.elapsed() > hold);
+    assert_eq!(serving_pid(root), None, "{}", deck.snapshot_grid());
+
+    unit_is(root, "active", "running");
+    let service = Serve::by_systemd(root);
+    deck.wait_for_string("No active agents");
+    assert_eq!(
+        serving_pid(root),
+        Some(service.pid()),
+        "the TUI is not on the service's daemon; log:\n{}",
+        serve_log(root)
+    );
 }

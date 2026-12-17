@@ -5838,11 +5838,11 @@ pub(crate) fn bind_endpoint_exclusive_after_probe(
             EndpointProbe::Live => {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
-                    format!(
+                    crate::error::LiveDaemon(format!(
                         "address already in use (AddrInUse): a live listener answers at {}; \
                          refusing to replace it",
                         path.display()
-                    ),
+                    )),
                 ));
             }
             EndpointProbe::Unproven(e) => {

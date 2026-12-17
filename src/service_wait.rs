@@ -164,7 +164,7 @@ pub fn phase_at(socket: &Path) -> Phase {
         let Ok(shown) = crate::run_cgroup::systemctl_show(
             crate::run_cgroup::Manager::User,
             crate::daemon_service::SYSTEMD_UNIT,
-            &["ActiveState", "Environment"],
+            &["ActiveState", "Environment", "EnvironmentFiles"],
         ) else {
             return Phase::Settled;
         };
@@ -177,7 +177,8 @@ pub fn phase_at(socket: &Path) -> Phase {
     }
 }
 
-/// [`phase_at`] from `systemctl show -p ActiveState -p Environment` output.
+/// [`phase_at`] from what `systemctl show` prints for those properties.
+#[cfg(target_os = "linux")]
 fn phase_from(shown: &str, socket: &Path, uid: u32) -> Phase {
     let property = |name: &str| {
         shown
@@ -185,7 +186,22 @@ fn phase_from(shown: &str, socket: &Path, uid: u32) -> Phase {
             .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
             .unwrap_or_default()
     };
-    let environment = shlex::split(property("Environment")).unwrap_or_default();
+    let mut environment = shlex::split(property("Environment")).unwrap_or_default();
+    // `EnvironmentFiles=<path> (ignore_errors=<yes|no>)`, one line per file. A
+    // later setting wins, and a file wins over `Environment=`.
+    for file in shown
+        .lines()
+        .filter_map(|line| line.strip_prefix("EnvironmentFiles="))
+    {
+        let path = file
+            .rsplit_once(" (ignore_errors=")
+            .map_or(file, |(path, _)| path);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        environment.extend(
+            text.lines()
+                .filter_map(|line| Some(shlex::split(line)?.join(" "))),
+        );
+    }
     // systemd gives a user service this runtime directory whatever the shell
     // that installed it had, so `daemon install` does not carry it.
     let serves = [
@@ -197,7 +213,11 @@ fn phase_from(shown: &str, socket: &Path, uid: u32) -> Phase {
     ]
     .iter()
     .any(|(variable, default)| {
-        match environment.iter().find_map(|e| e.strip_prefix(variable)) {
+        let set = environment
+            .iter()
+            .rev()
+            .find_map(|e| e.strip_prefix(variable));
+        match set {
             Some(path) => Path::new(path) == socket,
             None => Path::new(&format!("/run/user/{uid}/{default}")) == socket,
         }
@@ -297,6 +317,7 @@ mod tests {
         assert!(BOUNDS.starting > restart + crate::daemon_attach::DAEMON_START_POLL_TIMEOUT);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_phase_is_read_from_systemctl_show() {
         let default = Path::new("/run/user/1000/dot-agent-deck.sock");
@@ -326,6 +347,7 @@ mod tests {
 
     /// Another deck on the machine — a sandbox, a second socket — is not held
     /// up by this user's service.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_service_at_other_sockets_is_not_waited_for() {
         let shown = "ActiveState=deactivating\nEnvironment=A=b \"DOT_AGENT_DECK_SOCKET=/s/my deck.sock\" DOT_AGENT_DECK_ATTACH_SOCKET=/s/attach.sock\n";
@@ -334,5 +356,28 @@ mod tests {
         assert_eq!(phase("/s/attach.sock"), Phase::Stopping);
         assert_eq!(phase("/run/user/1000/dot-agent-deck.sock"), Phase::Settled);
         assert_eq!(phase("/tmp/other.sock"), Phase::Settled);
+    }
+
+    /// The docs suggest an `EnvironmentFile=` for the service's variables, and
+    /// it can move the sockets too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sockets_set_in_an_environment_file_are_the_services() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("daemon.env");
+        std::fs::write(
+            &file,
+            "# deck\nKEY=a b\nDOT_AGENT_DECK_SOCKET=\"/f/my deck.sock\"\n",
+        )
+        .expect("write the file");
+        let shown = format!(
+            "ActiveState=deactivating\nEnvironment=DOT_AGENT_DECK_SOCKET=/s/deck.sock\n\
+             EnvironmentFiles=/missing (ignore_errors=yes)\n\
+             EnvironmentFiles={} (ignore_errors=no)\n",
+            file.display()
+        );
+        let phase = |socket: &str| phase_from(&shown, Path::new(socket), 1000);
+        assert_eq!(phase("/f/my deck.sock"), Phase::Stopping);
+        assert_eq!(phase("/s/deck.sock"), Phase::Settled);
     }
 }

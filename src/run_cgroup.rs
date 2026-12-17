@@ -364,14 +364,28 @@ mod linux {
         for property in properties {
             cmd.args(["-p", property]);
         }
-        cmd.args(["--", unit])
-            .stdin(Stdio::null())
+        cmd.args(["--", unit]);
+        output_within(cmd, SHOW_TIMEOUT)
+    }
+
+    /// What `cmd`, a `systemctl show`, prints, if it succeeds within `timeout`.
+    fn output_within(mut cmd: Command, timeout: Duration) -> Result<String, String> {
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot run systemctl ({e})"))?;
-        let deadline = Instant::now() + SHOW_TIMEOUT;
+        // Read while it runs: an answer larger than the pipe blocks it.
+        let stdout = child.stdout.take();
+        let answer = std::thread::spawn(move || {
+            let mut out = String::new();
+            match stdout {
+                Some(mut stdout) => stdout.read_to_string(&mut out).map(|_| out),
+                None => Ok(out),
+            }
+        });
+        let deadline = Instant::now() + timeout;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
@@ -387,13 +401,10 @@ mod linux {
                 Err(e) => return Err(format!("cannot wait for systemctl ({e})")),
             }
         }
-        let mut out = String::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            stdout
-                .read_to_string(&mut out)
-                .map_err(|e| format!("cannot read systemctl's answer ({e})"))?;
-        }
-        Ok(out)
+        answer
+            .join()
+            .map_err(|_| "cannot read systemctl's answer".to_string())?
+            .map_err(|e| format!("cannot read systemctl's answer ({e})"))
     }
 
     /// Move the agent `child_pid` just started into a cgroup of its own:
@@ -530,6 +541,15 @@ mod linux {
         use std::cell::RefCell;
 
         use super::*;
+
+        /// Issue #2861: a unit with a long `Environment=` is still read.
+        #[test]
+        fn an_answer_larger_than_a_pipe_is_read_whole() {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "head -c 300000 /dev/zero | tr '\\0' x"]);
+            let out = output_within(cmd, Duration::from_secs(60)).expect("the answer");
+            assert_eq!(out.len(), 300_000);
+        }
 
         #[test]
         fn run_cgroups_001_a_sweep_removes_only_what_two_sweeps_found_empty() {

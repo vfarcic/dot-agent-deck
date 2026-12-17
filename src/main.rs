@@ -5791,11 +5791,7 @@ async fn run_daemon_serve_cli(
         // Issue #2861: a service manager restarts a failure, and this one lasts
         // as long as the other daemon does. A clean exit stops the service, in
         // units and plists already installed too.
-        let other_daemon = matches!(
-            &e,
-            dot_agent_deck::error::DaemonError::Io(io) if io.kind() == std::io::ErrorKind::AddrInUse
-        );
-        if other_daemon && dot_agent_deck::service_wait::under_service_manager() {
+        if e.is_live_daemon() && dot_agent_deck::service_wait::under_service_manager() {
             eprintln!(
                 "another daemon is serving this deck, so the service stops instead of retrying. \
                  To switch back to the service: `dot-agent-deck daemon stop`, then start it again"
