@@ -17003,11 +17003,6 @@ impl AgentPtyRegistry {
                 let id = self.adopt_one(saved)?;
                 let pane = crate::substrate::launch::saved_pane(saved);
                 statuses.extend(saved.status.as_ref().and_then(|s| s.event(&pane, &id)));
-                // Named in its pane once ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]):
-                // this process's inbox does not hold them.
-                if let Err(e) = state.update(&saved.session_key, |kept| kept.unconfirmed.clear()) {
-                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-                }
                 Ok(id)
             },
         );
@@ -17052,6 +17047,12 @@ impl AgentPtyRegistry {
                 })
                 .map(|m| m.id.to_string())
                 .collect();
+            let mut ids = ids;
+            for unnamed in state.unnamed_unconfirmed(&saved.session_key) {
+                if !ids.contains(&unnamed) {
+                    ids.push(unnamed);
+                }
+            }
             if let Err(e) = state.update(&saved.session_key, |kept| kept.unconfirmed = ids) {
                 tracing::warn!(error = %e, "cluster state: the actor map could not be written");
             }
@@ -17128,6 +17129,13 @@ impl AgentPtyRegistry {
         if let Some(state) = self.cluster_state() {
             settle_in_map(&launch, &state, &saved.session_key);
             keep_in_map(&launch, &state, &saved.session_key);
+            // Named in its pane once its host greets the adoption
+            // ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]),
+            // and kept in the map until then (re-review of M9a part 2,
+            // finding 2): this process's inbox does not hold them.
+            state.hold_unconfirmed(&saved.session_key, &saved.unconfirmed);
+            let (named, key) = (Arc::clone(&state), saved.session_key.clone());
+            launch.on_unconfirmed_told(Box::new(move || named.unconfirmed_named(&key)));
         }
         let host: HostLaunch = Some(launch);
         let opts = SpawnOptions {

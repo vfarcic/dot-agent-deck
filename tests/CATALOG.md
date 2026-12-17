@@ -22706,6 +22706,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the background-work line, which the map does not keep.
 - **Platform coverage:** linux.
 
+##### substrate/restart/035 — Messages are named after a restart whose host did not answer.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), the TUI on the direct host stand-in, its host stopped with `SIGSTOP` across one daemon replacement.
+- **Agent:** none.
+- **Asserts:** with the host not answering, the replaced daemon takes the agent back but the pane names nothing and the actor map keeps the unconfirmed message; after a second replacement with the host answering, the pane says the deck restarted and names the message, and only then does the map let it go.
+- **Does not assert:** a real cluster's unreachable router.
+- **Platform coverage:** linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

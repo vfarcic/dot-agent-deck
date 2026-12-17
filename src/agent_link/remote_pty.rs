@@ -284,6 +284,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9a: the messages an agent this launch adopts had not
     /// confirmed ([`Self::with_unconfirmed`]).
     unconfirmed: Vec<String>,
+    /// PRD #2662 M9a: told once [`Self::unconfirmed`] were named in the
+    /// pane ([`Self::on_unconfirmed_told`]).
+    unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
     /// PRD #2662 M9a: why the agent never started, once its session ended
     /// for good before its first attach ([`LinkState::StartFailed`]). Kept
     /// here, past the session, so an ended pane still says it.
@@ -389,6 +392,7 @@ impl RemoteLaunch {
             saved_host: None,
             statuses: Mutex::default(),
             unconfirmed: Vec::new(),
+            unconfirmed_told: Mutex::default(),
             start_failure: StartFailure::default(),
         }
     }
@@ -420,6 +424,16 @@ impl RemoteLaunch {
     pub fn with_unconfirmed(mut self, ids: Vec<String>) -> Self {
         self.unconfirmed = ids;
         self
+    }
+
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 2): run `told` once
+    /// the adopting session named [`Self::with_unconfirmed`]'s messages in
+    /// the pane, after the host greeted it; never, when it did not.
+    pub fn on_unconfirmed_told(&self, told: UnconfirmedTold) {
+        *self
+            .unconfirmed_told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(told);
     }
 
     /// PRD #2662 M9a: told how the agent's card stands, for the actor map
@@ -549,6 +563,11 @@ impl RemoteLaunch {
                 adopt_generation: Some(generation),
                 on_attached: None,
                 adopt_unconfirmed: self.unconfirmed.clone(),
+                unconfirmed_told: self
+                    .unconfirmed_told
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take(),
                 start_failure: Arc::clone(&self.start_failure),
             },
         )
@@ -965,6 +984,7 @@ impl RemoteLaunch {
                     .unwrap_or_else(|e| e.into_inner())
                     .take(),
                 adopt_unconfirmed: Vec::new(),
+                unconfirmed_told: None,
                 start_failure: Arc::clone(&self.start_failure),
             },
         )
@@ -1178,6 +1198,9 @@ struct Core {
     /// PRD #2662 M9a: the messages an adopted agent had not confirmed, named
     /// in its pane after the restart notice.
     adopt_unconfirmed: Vec<String>,
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 2): told once
+    /// [`Self::adopt_unconfirmed`] were named in the pane.
+    unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
     /// PRD #2662 M9a: where [`Self::fail_for_good`] records why an agent
     /// it never greeted did not start, for its launch to keep.
     start_failure: StartFailure,
@@ -1205,6 +1228,10 @@ const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old 
 /// PRD #2662 M9a: told the host's boot id at a session's first attach.
 type OnAttached = Box<dyn FnOnce(&str) + Send>;
 
+/// PRD #2662 M9a: told once an adopted agent's unconfirmed messages were
+/// named in its pane ([`RemoteLaunch::on_unconfirmed_told`]).
+pub type UnconfirmedTold = Box<dyn FnOnce() + Send>;
+
 /// PRD #2662 M9a: told how the agent's card stands each time the deck applies
 /// a report of it (review of M9a part 2, findings 7 and re-review 1).
 pub type StatusSaver = Arc<dyn Fn(&crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
@@ -1222,6 +1249,8 @@ struct OpenExtras {
     /// The ids of the messages the agent had not confirmed when the daemon
     /// before this one went.
     adopt_unconfirmed: Vec<String>,
+    /// Told once they were named in the pane.
+    unconfirmed_told: Option<UnconfirmedTold>,
     /// Where the session records why the agent never started.
     start_failure: StartFailure,
 }
@@ -1567,6 +1596,7 @@ impl LinkSession {
             adopt_generation: extras.adopt_generation,
             start_failure: extras.start_failure,
             adopt_unconfirmed: extras.adopt_unconfirmed,
+            unconfirmed_told: Mutex::new(extras.unconfirmed_told),
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -2455,6 +2485,14 @@ impl Core {
         self.tell_panes(&pane_line(RESTART_NOTICE));
         if !self.adopt_unconfirmed.is_empty() {
             self.tell_panes(&pane_line(&unconfirmed_notice(&self.adopt_unconfirmed)));
+        }
+        let told = self
+            .unconfirmed_told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(told) = told {
+            told();
         }
         let running: Vec<u32> = self
             .lock_gens()

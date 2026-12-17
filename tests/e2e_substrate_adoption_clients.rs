@@ -382,3 +382,108 @@ fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after
     deck.send_keys(b"\x1b[B\r");
     deck.wait_for_string("No active agents");
 }
+
+/// The deck's agent hosts: its `agent-host` processes, whose state is under
+/// the deck's own work directory.
+fn agent_host_pids(deck: &common::TuiDeck) -> Vec<i32> {
+    let root = deck.workdir().to_string_lossy().into_owned();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+                return false;
+            };
+            let args: Vec<String> = cmdline
+                .split(|b| *b == 0)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            args.iter().any(|a| a == "agent-host") && args.iter().any(|a| a.starts_with(&root))
+        })
+        .collect()
+}
+
+/// Hosts stopped with `SIGSTOP`, let go with `SIGCONT` when dropped,
+/// however the test ends.
+struct Frozen(Vec<i32>);
+
+impl Frozen {
+    fn new(pids: Vec<i32>) -> Self {
+        for pid in &pids {
+            // SAFETY: a signal to a process this test's deck started.
+            assert_eq!(unsafe { libc::kill(*pid, libc::SIGSTOP) }, 0);
+        }
+        Self(pids)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            // SAFETY: as in `Frozen::new`.
+            unsafe { libc::kill(*pid, libc::SIGCONT) };
+        }
+    }
+}
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its pane names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the pane says the restart and names the message; only then does the saved state let it go.
+#[spec("substrate/restart/035")]
+#[test]
+fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
+    let (_fixture, deck) = tui_with_agent(
+        &[],
+        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
+    );
+    deck.wait_for_string("TUI-INBOX-READY");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records[0].pane_id_env.clone().expect("pane id");
+    let posted = request(
+        deck.attach_socket_path(),
+        json!({"op":"post-message", "pane_id":pane,
+            "expected_agent_id":records[0].id, "subject":"task",
+            "body":"UNCONFIRMED-2662-TWICE", "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    let id = posted["id"].as_str().expect("the message id").to_string();
+    let map = deck.workdir().join("state/actor-map.json");
+    let kept = || std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id));
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), kept),
+        "the actor map keeps the unconfirmed message"
+    );
+    let hosts = agent_host_pids(&deck);
+    assert_eq!(hosts.len(), 1, "the agent's one host");
+    let frozen = Frozen::new(hosts);
+
+    replace_tui_daemon(&deck);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            listed(deck.attach_socket_path()).len() == 1
+        }),
+        "the new daemon took the agent back"
+    );
+    // What the adoption reaches without the host, given time to.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        kept(),
+        "the message stays saved while the pane has not named it"
+    );
+    assert!(!deck.snapshot_grid().contains(&id));
+
+    replace_tui_daemon(&deck);
+    drop(frozen);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string("may not have reached it");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || !kept()),
+        "once named, the saved state lets it go"
+    );
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}

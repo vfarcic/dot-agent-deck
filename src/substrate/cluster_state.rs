@@ -393,6 +393,10 @@ pub struct ClusterState {
     /// The session keys of the agents this process is deleting now: marked
     /// [`SavedAgent::closing`], and not yet a problem to show.
     deleting: Mutex<BTreeSet<String>>,
+    /// The unconfirmed message ids of each agent this process adopted that
+    /// its pane has not named yet (re-review of M9a part 2, finding 2): kept
+    /// in the map, whatever this process's inbox holds, until it has.
+    unnamed: Mutex<BTreeMap<String, Vec<String>>>,
     /// Held for the daemon's life.
     _lock: std::fs::File,
 }
@@ -457,6 +461,7 @@ impl ClusterState {
                     .collect(),
             ),
             deleting: Mutex::default(),
+            unnamed: Mutex::default(),
             _lock: lock,
         });
         if fresh {
@@ -596,6 +601,41 @@ impl ClusterState {
         if let Err(e) = kept {
             tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
+    }
+
+    /// The agent of `session_key` was adopted with `ids` unconfirmed: keep
+    /// them in the map until [`Self::unconfirmed_named`].
+    pub fn hold_unconfirmed(&self, session_key: &str, ids: &[String]) {
+        if !ids.is_empty() {
+            self.lock_unnamed()
+                .insert(session_key.to_string(), ids.to_vec());
+        }
+    }
+
+    /// The ids [`Self::hold_unconfirmed`] keeps for `session_key`'s agent.
+    pub fn unnamed_unconfirmed(&self, session_key: &str) -> Vec<String> {
+        self.lock_unnamed()
+            .get(session_key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The pane of `session_key`'s agent named the ids it was adopted with:
+    /// they leave the map, since this process's inbox does not hold them. A
+    /// failed write leaves them for the next process to name again.
+    pub fn unconfirmed_named(&self, session_key: &str) {
+        let Some(named) = self.lock_unnamed().remove(session_key) else {
+            return;
+        };
+        if let Err(e) = self.update(session_key, |kept| {
+            kept.unconfirmed.retain(|id| !named.contains(id));
+        }) {
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+        }
+    }
+
+    fn lock_unnamed(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<String>>> {
+        self.unnamed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock_deleting(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
