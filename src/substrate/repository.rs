@@ -53,6 +53,22 @@ const NOT_A_BRANCH: &str = "the branch is not a name git takes for one. Nothing 
 const NOT_A_SUBDIRECTORY: &str = "the subdirectory must be a folder inside the repository, such \
      as packages/app. Nothing was started.";
 
+/// PRD #2662 M9a audit 1: why a repository, branch or subdirectory shaped
+/// like a credential is refused. Never the value.
+const LOOKS_LIKE_A_CREDENTIAL: &str = "the repository, branch or subdirectory looks like a \
+     credential (a token or a key), which is never typed into a start: the deck's git credential \
+     reaches the repository through git_token_secret in the Substrate settings. Nothing was \
+     started.";
+
+/// PRD #2662 M9a audit 1: whether `value`, or a part of it between the
+/// `/`, `:` and `@` that separate a URL's parts, is a known token
+/// ([`super::settings::looks_like_credential`]).
+pub(crate) fn holds_credential(value: &str) -> bool {
+    value
+        .split(['/', ':', '@'])
+        .any(super::settings::looks_like_credential)
+}
+
 /// `e2e` builds only: `1` lets a cluster deck start an agent by directory, so
 /// the tests of teams, mail and sleep keep running until a team starts from a
 /// repository (PRD #2662 M9f), which deletes this. The TUI then offers such a
@@ -124,6 +140,10 @@ fn given(value: &Option<String>) -> Option<&str> {
 
 impl RepositorySource {
     fn checkout(&self) -> Result<Checkout, String> {
+        // First, so a token goes nowhere: not into the name, not to the host.
+        if self.holds_credential() {
+            return Err(LOOKS_LIKE_A_CREDENTIAL.into());
+        }
         let url = clone_url(self.url.trim()).ok_or(NOT_A_REPOSITORY)?;
         let branch = given(&self.branch);
         if branch.is_some_and(|branch| !is_branch(branch)) {
@@ -145,7 +165,19 @@ impl RepositorySource {
     /// what its agent is called when the start names nothing; `None` for a
     /// URL the deck does not take.
     pub fn name(&self) -> Option<String> {
+        if self.holds_credential() {
+            return None;
+        }
         clone_url(self.url.trim()).map(|url| folder(&url))
+    }
+
+    /// Whether any of its fields looks like a credential ([`holds_credential`]).
+    fn holds_credential(&self) -> bool {
+        holds_credential(&self.url)
+            || [&self.branch, &self.subdirectory]
+                .into_iter()
+                .flatten()
+                .any(|value| holds_credential(value))
     }
 }
 
@@ -417,6 +449,45 @@ mod tests {
         for dir in ["/etc", "../x", "a/../../x", "a//b", ".", "a\\b", "a\nb"] {
             assert_eq!(with("", dir).unwrap_err(), NOT_A_SUBDIRECTORY, "{dir:?}");
         }
+    }
+
+    /// Scenario: A person pastes a GitHub token into the repository URL's path, into Branch, or into Subdirectory, in each of the ways a URL separates its parts. Each start is refused before anything is sent or named, and the refusal does not repeat the token.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_a_token_in_a_repository_field_is_refused_without_repeating_it() {
+        let token = format!("ghp_{}", "A".repeat(40));
+        let field = |url: String, branch: Option<String>, dir: Option<String>| RepositorySource {
+            url,
+            branch,
+            subdirectory: dir,
+        };
+        for repository in [
+            field(format!("https://github.com/{token}/widgets"), None, None),
+            field(format!("https://github.com/acme/{token}"), None, None),
+            field(format!("git@github.com:{token}/widgets"), None, None),
+            field(
+                "https://github.com/acme/widgets".into(),
+                Some(token.clone()),
+                None,
+            ),
+            field(
+                "https://github.com/acme/widgets".into(),
+                Some(format!("feature/{token}")),
+                None,
+            ),
+            field(
+                "https://github.com/acme/widgets".into(),
+                None,
+                Some(format!("packages/{token}")),
+            ),
+        ] {
+            assert_eq!(repository.name(), None, "{repository:?}");
+            let refused = prepared(&start(Some(repository))).unwrap_err();
+            assert_eq!(refused, LOOKS_LIKE_A_CREDENTIAL);
+            assert!(!refused.contains("ghp_"), "{refused}");
+        }
+        // A name that only begins like one is a name.
+        assert!(prepared(&start(Some(source("https://github.com/acme/ghp_tools")))).is_ok());
     }
 
     /// Scenario: A clone's folder is named after the repository, and never becomes hidden, an option or a path.

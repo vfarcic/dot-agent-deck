@@ -46,6 +46,41 @@ pub fn check_out(
     checkout: &Checkout,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
+    // PRD #2662 M9a audit 1: nothing it says, git's words included, carries
+    // a value shaped like a credential.
+    let mut say = |line: &str| say(&guarded(line));
+    make(work, checkout, &mut say).map_err(|why| guarded(&why))
+}
+
+/// What stands for a word [`guarded`] hides.
+pub const HIDDEN: &str = "(a value that looks like a credential)";
+
+/// `text` with each word that looks like a credential
+/// ([`crate::substrate::repository::holds_credential`]) replaced by
+/// [`HIDDEN`]: the deck refuses such a URL, branch or subdirectory before it
+/// is sent, and the host checks again what it prints.
+pub fn guarded(text: &str) -> String {
+    let token =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | ':' | '@' | '.');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(token) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !token(c)).unwrap_or(rest.len());
+        let word = &rest[..end];
+        if crate::substrate::repository::holds_credential(word) {
+            out.push_str(HIDDEN);
+        } else {
+            out.push_str(word);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn make(work: &Path, checkout: &Checkout, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let at = work.join(&checkout.name);
     if std::fs::symlink_metadata(&at).is_ok() {
         return Ok(());
@@ -268,6 +303,33 @@ mod tests {
             assert!(refused.contains(why), "{refused}");
             assert!(f.holds().is_empty(), "{:?}", f.holds());
         }
+    }
+
+    /// Scenario: A host is handed a branch, then a subdirectory, then a repository path that is a GitHub token, as a deck that skipped its own check would send them. The clone fails, and neither what it said nor why it failed, git's words included, carries the token.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_the_host_prints_no_token_it_was_given() {
+        let f = Fixture::new();
+        let token = format!("ghp_{}", "B".repeat(40));
+        let mut in_url = f.checkout(None, None);
+        in_url.url = f.root.join(&token).to_str().unwrap().into();
+        for checkout in [
+            f.checkout(Some(&token), None),
+            f.checkout(None, Some(&format!("packages/{token}"))),
+            in_url,
+        ] {
+            let mut said = Vec::new();
+            let refused =
+                check_out(&f.work, &checkout, &mut |l| said.push(l.to_string())).unwrap_err();
+            for text in said.iter().chain([&refused]) {
+                assert!(!text.contains("ghp_"), "{text}");
+            }
+            assert!(refused.contains(HIDDEN), "{refused}");
+        }
+        assert_eq!(
+            guarded("fatal: 'https://github.com/acme/ghp_tools' and feature/x"),
+            "fatal: 'https://github.com/acme/ghp_tools' and feature/x"
+        );
     }
 
     /// Scenario: A repository with no commit yet is cloned all the same, for an agent that makes its first one.
