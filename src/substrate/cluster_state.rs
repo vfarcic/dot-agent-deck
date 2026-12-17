@@ -12,11 +12,12 @@
 //!   adopt the same agents.
 //!
 //! The map also keeps the id the deck's agent ids belong to, and the next
-//! agent id: every daemon process of the deck names its agents with that id
-//! in place of its own process id ([`ClusterState::agent_ids`]), and never
-//! hands out an agent id an earlier process gave. So a client that
-//! reconnects finds each agent id still naming the agent it named, as after
-//! any reconnect to the same process, and keeps the agent's pane.
+//! agent id: every daemon process of the deck names that id beside its own
+//! process id ([`ClusterState::agent_ids`],
+//! [`crate::daemon_protocol::AttachResponse::agent_ids`]), and never hands
+//! out an agent id an earlier process gave. So a client that binds its
+//! agents to that id finds each agent id still naming the agent it named
+//! after a restart, and keeps the agent's pane.
 //!
 //! On start ([`ClusterState::open`]), an entry whose agent never reported
 //! starting is a failed start, whose actor is deleted; every other entry is
