@@ -55,6 +55,13 @@ if '--resume' in args:
     if os.path.exists(wrong):
         # The conversation the sentinel names, else the fixture's other one.
         session = open(wrong).read().strip() or __WRONG_SESSION__
+    try:
+        # One resume only, the first to take the sentinel, comes back in the
+        # fixture's other conversation.
+        os.unlink(os.path.join(root, 'wrong-session-once'))
+        session = __WRONG_SESSION__
+    except FileNotFoundError:
+        pass
 elif '--session-id' in args:
     # A fresh start under the id the deck chose.
     session = args[args.index('--session-id') + 1]
@@ -3995,6 +4002,46 @@ fn journal_restore_251_a_stop_between_a_teams_starts_leaves_the_rest_for_the_nex
          orchestrator; work-done: {}; received: {}",
         text(&done),
         text(&received)
+    );
+}
+
+/// Scenario: Delegate a task to a synthetic team's worker and stop the deck. On the next start, the first member the automatic restore brings back comes up in another conversation, so the deck stops it; the other member, in the same team folder, is still brought back into its conversation rather than refused because the failed start was working in that folder.
+#[spec("journal/restore/294")]
+#[test]
+fn journal_restore_294_a_failed_member_restore_does_not_refuse_its_teammate() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (_, worker) = decks.delegate_task(&orchestrator, "FAILED-MEMBER-T1-294");
+    let attempt_of = |started: &Value| string(&decks.attempt(&string(started, "agent")), "attempt");
+    let members = [attempt_of(&orchestrator), attempt_of(&worker)];
+    // The first resume the next start makes comes back in another
+    // conversation, and only that one.
+    std::fs::write(decks.root.join("wrong-session-once"), "").unwrap();
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let outcomes: Vec<Value> = members
+        .iter()
+        .map(|attempt| auto_outcome(&decks, attempt))
+        .collect();
+    let failed: Vec<&Value> = outcomes
+        .iter()
+        .filter(|o| o["reason"] == "not-resumed")
+        .collect();
+    assert!(
+        failed.len() == 1 && failed[0]["attempt"] == members[0].as_str(),
+        "fixture: the orchestrator, brought back first, and only it must fail for its \
+         conversation: {status}"
+    );
+    let other = outcomes
+        .iter()
+        .find(|o| o["reason"] != "not-resumed")
+        .unwrap();
+    assert_eq!(
+        other["outcome"],
+        "restored",
+        "the teammate of a member whose restore failed must still come back, not be refused \
+         because the failed start was in the team's folder: {status}; interrupted: {}",
+        decks.list()
     );
 }
 
@@ -10486,8 +10533,13 @@ fn journal_restore_041_a_start_over_that_reports_the_old_conversation_is_not_fre
 // the sentinel root it ignores `resume <id>` and starts blank, as a wrapper
 // of the user's that drops its arguments would. The first, fresh start
 // reports its conversation through a hook, as the first prompt would.
+// With `resume-silently` in the sentinel root a resume behaves as Codex
+// 0.169.0 and 0.178.0 were measured to (issue #2879): it appends nothing to
+// the rollout file before a prompt, and about a second after it starts it
+// creates the thread's writer lock, `thread-writer-locks/<id>.lock` in the
+// Codex home. A blank start then creates the lock of a new conversation.
 const CODEX_STAND_IN: &str = r#"#!/usr/bin/env python3
-import glob, json, os, select, signal, subprocess, sys, tty
+import glob, json, os, select, signal, subprocess, sys, time, tty
 root = __ROOT__
 deck = __DECK__
 signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
@@ -10505,11 +10557,25 @@ if args[:1] == ['resume'] and not os.path.exists(os.path.join(root, 'drop-resume
     if len(found) != 1:
         sys.stderr.write('ERROR: No saved session found with ID ' + session + '\n')
         sys.exit(1)
-    with open(found[0], 'a') as f:
-        f.write(json.dumps({'type':'event_msg', 'payload':{
-            'type':'thread_settings_applied', 'thread_id':session,
-            'thread_settings':{'cwd':os.getcwd()}}}) + '\n')
+    if os.path.exists(os.path.join(root, 'resume-silently')):
+        locks = os.path.join(home, 'thread-writer-locks')
+        os.makedirs(locks, exist_ok=True)
+        if os.fork() == 0:
+            time.sleep(1)
+            open(os.path.join(locks, session + '.lock'), 'w').close()
+            os._exit(0)
+    else:
+        with open(found[0], 'a') as f:
+            f.write(json.dumps({'type':'event_msg', 'payload':{
+                'type':'thread_settings_applied', 'thread_id':session,
+                'thread_settings':{'cwd':os.getcwd()}}}) + '\n')
 fresh = session is None and not os.path.exists(os.path.join(root, 'drop-resume'))
+if session is None and os.path.exists(os.path.join(root, 'resume-silently')):
+    # A blank Codex of that release locks the new conversation it opens.
+    import uuid
+    locks = os.path.join(home, 'thread-writer-locks')
+    os.makedirs(locks, exist_ok=True)
+    open(os.path.join(locks, str(uuid.uuid4()) + '.lock'), 'w').close()
 if fresh:
     # The fresh start: its conversation, reported as its first prompt's
     # hook would, and its rollout file.
@@ -10634,7 +10700,7 @@ fn journal_restore_046_a_codex_started_by_a_launcher_is_confirmed_from_its_rollo
     decks.assert_gone_from_list(&id);
 }
 
-/// Scenario: Start a scripted Codex, restart the daemon, and make the next Codex start ignore its `resume <id>` arguments and come up blank, as a wrapper that drops its arguments would. The shim applied the resume, but nothing is written to the conversation's rollout file, so the restore is not confirmed: the blank Codex is stopped before any message reaches it, the restore answers not-resumed, and the item stays listed.
+/// Scenario: Start a scripted Codex, restart the daemon, and make the next Codex start ignore its `resume <id>` arguments and come up blank, as a wrapper that drops its arguments would, taking the writer lock of the new conversation it opens. The shim applied the resume, but nothing is written to the conversation's rollout file and its lock is not taken, so the restore is not confirmed: the blank Codex is stopped before any message reaches it, the restore answers not-resumed, and the item stays listed.
 #[spec("journal/restore/047")]
 #[test]
 fn journal_restore_047_a_blank_codex_is_never_taken_for_a_restored_one() {
@@ -10643,6 +10709,9 @@ fn journal_restore_047_a_blank_codex_is_never_taken_for_a_restored_one() {
     let attempt = decks.start_codex("restore-codex-047", "exec codex-launcher");
     decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "4")]);
     std::fs::write(decks.root.join("drop-resume"), "").unwrap();
+    // Issue #2879: and, as Codex 0.169 and later, it locks the new
+    // conversation it opens.
+    std::fs::write(decks.root.join("resume-silently"), "").unwrap();
     let item = decks.item_for(&attempt);
     let id = string(&item, "id");
     let reply = final_reply(&decks, restore_request(&id, &attempt));
@@ -10664,6 +10733,40 @@ fn journal_restore_047_a_blank_codex_is_never_taken_for_a_restored_one() {
     assert_eq!(failed["failure"], "timed_out", "{failed}");
     assert_eq!(failed["shim"], "resumed", "the shim did apply it: {failed}");
     assert_eq!(decks.item_for(&attempt)["id"], id, "the item stays listed");
+}
+
+/// Scenario: Start a scripted Codex, restart the daemon, and make the next Codex start resume as Codex 0.169 and 0.178 do: it opens the conversation and writes nothing to its rollout file before a prompt, but takes the conversation's writer lock. The restore is confirmed, the Codex keeps running with the restart note as its first message, and the item leaves the list.
+#[spec("journal/restore/295")]
+#[test]
+fn journal_restore_295_a_codex_that_writes_no_rollout_line_is_restored_by_its_writer_lock() {
+    let mut decks = Decks::start();
+    let codex_home = decks.install_codex();
+    let attempt = decks.start_codex("restore-codex-295", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "8")]);
+    std::fs::write(decks.root.join("resume-silently"), "").unwrap();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert!(
+        reply["interrupted_restore"]["restored"]
+            .as_array()
+            .is_some_and(|restored| restored.iter().any(|r| r["attempt"] == attempt.as_str())),
+        "a Codex that reopened its conversation, as its writer lock shows, is restored: {reply}"
+    );
+    assert!(
+        codex_home
+            .join("thread-writer-locks")
+            .join(format!("{SESSION}.lock"))
+            .is_file(),
+        "premise: the resumed Codex took its conversation's lock"
+    );
+    let resumed = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["pane"] != "restore-codex-295")
+        .unwrap();
+    decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
+    decks.assert_gone_from_list(&id);
 }
 
 // #2629: a synthetic `agy`. Like `agy` 1.5.21, a resumed one sends no hook

@@ -1235,7 +1235,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** real Codex on `common::codex_test_model()`, the harness's auth-appropriate cheap mini model, with workspace-write sandbox, low reasoning effort and approvals set to never. Existing `check_codex_available` verifies the installed CLI, persisted auth and a bounded live model request; `skip_unless!` produces a clean skip when unauthenticated and a failure under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`. A refused configured model remains the harness's deliberate hard failure.
 - **Asserts:** the same unique conversation-memory (with the same work-folder and visible-lookup checks), unchanged acknowledgement, first acknowledged restart-note, new-attempt/same-native-session, exactly-one-agent and attached live-card checks as 016, exercising Codex's `resume <session>` launch through the saved command. Native SessionStart, UserPromptSubmit and Stop hooks must be trusted before startup, and both lifetimes share the scratch CODEX_HOME and HOME.
 - **Does not assert:** Claude resume syntax (016), Codex picker navigation, remote state, orchestration/report-route recovery, or a start-over fallback.
-- **Confirmation (#2492):** Codex sends no hook before its first prompt, so the restore is confirmed from the record the resumed Codex appends to the conversation's rollout file when it loads it (`StoreWitness`), with no model turn; the restart note is posted only after that. This test was quarantined against #2492 until then.
+- **Confirmation (#2492):** Codex sends no hook before its first prompt, so the restore is confirmed from the record the resumed Codex appends to the conversation's rollout file when it loads it (`StoreWitness`), with no model turn; the restart note is posted only after that. This test was quarantined against #2492 until then. Codex 0.169.0 and later write no such record before a prompt, so since #2879 the restore is also confirmed by the writer lock the resumed Codex takes on the conversation (`thread-writer-locks/<id>.lock`).
+- **Quarantined (#2467):** on Codex 0.178.0 the restore is confirmed, but the restart note the deck types into the restored Codex is never submitted (doorbell `NoSubmitEvidence`; the same submit failure as #2467), so no turn starts and the test fails waiting for the restored agent's session (2026-12-17, two runs).
 - **Platform coverage:** mac+linux intended; lane 2 is run locally. The real CLI must preserve its native thread id and reach the composer after resume; no unmeasured `tui.resume_cwd` setting is added.
 
 ##### journal/restore/018 — Saved-workspace startup defers launches claimed by automatic restore and preserves older-daemon matching.
@@ -1474,8 +1475,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/047 — A blank Codex is never taken for a restored one.
 
 - **Layer:** L2 headless `daemon serve`, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** the 046 stand-in, told to ignore `resume <id>` and start blank, as a wrapper that drops its arguments would.
-- **Asserts:** the shim applied the resume (`shim: resumed`), but nothing names the conversation in its rollout file, so the restore answers `not-resumed`, records `restore_failed` with `failure: timed_out`, stops the blank Codex, sends it nothing, and leaves the item listed.
+- **Agent:** the 046 stand-in, told to ignore `resume <id>` and start blank, as a wrapper that drops its arguments would, and (issue #2879) to take the writer lock of the new conversation it opens, as Codex 0.169 and later do.
+- **Asserts:** the shim applied the resume (`shim: resumed`), but nothing names the conversation in its rollout file and its writer lock is not taken, so the restore answers `not-resumed`, records `restore_failed` with `failure: timed_out`, stops the blank Codex, sends it nothing, and leaves the item listed.
 - **Does not assert:** an id Codex cannot find, which Codex answers by exiting 1, read as the agent exiting.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1485,6 +1486,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** real Codex on `common::codex_test_model()`, started by `codex-launcher`, a script on `PATH` that runs `codex` by name with 017's arguments: the shape of `devbox run codex-big`.
 - **Asserts:** everything 017 asserts, with the resume reaching Codex through the launch shim behind the launcher, and the restore confirmed from the rollout file before any prompt.
 - **Does not assert:** `devbox` itself, or a launcher that changes `CODEX_HOME` (lane-1 `journal/restore/046` covers that with a stand-in).
+- **Quarantined (#2467):** on Codex 0.178.0 the restore is confirmed (by the writer lock since #2879), but the restart note typed into the restored Codex is never submitted (doorbell `NoSubmitEvidence`), so no turn starts and the test fails waiting for the restored agent's session (2026-12-17).
 - **Platform coverage:** mac+linux intended; lane 2 is run locally.
 
 ##### journal/restore/070 — Pi and OpenCode resume by their own session id.
@@ -2711,6 +2713,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** synthetic resumable Claude dispatcher and single unit; no credentials.
 - **Asserts:** after the unit's `work-done --done` and a restart, its restored dispatcher closes it by name without `--force` (a dry run naming the unit's id), and `inbox send --unit <name>` is accepted (issue #2863).
 - **Does not assert:** a dispatched team (the relink treats a team's orchestrator as the unit's terminal agent the same way), or the follow-up's answer reaching the dispatcher.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/294 — A failed member restore does not refuse its teammate.
+
+- **Layer:** L2 headless `daemon serve`, restarted with the automatic restore on, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; the first resume after the restart comes up in another conversation (`wrong-session-once`).
+- **Asserts:** the orchestrator, brought back first, and only it is refused `not-resumed`; the worker in the same team folder is restored, not refused `directory-in-use` beside the stopped start.
+- **Does not assert:** the order issue #2880 hit, where the stopped start's end reaches the journal after the next member's check: that depends on thread timing, and `journal/restore/296` pins it at L1. Nor a timed-out start (`journal/restore/295` covers Codex's confirmation), or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/296 — A stopped start not yet journalled as ended does not hold its folder.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal and team launch records in a temp dir, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records of one orchestration instance and team folder).
+- **Asserts:** with a teammate's failed restore start live in the folder, not ended and with no successor link (issue #2880: its `attempt_ended` reached the journal 142 ms after the next member was checked), the member being restored is not refused `directory-in-use` when that start's process is proven gone; it still is when that launch is running, or when its process cannot be checked. Fails with the proven-gone check removed.
+- **Does not assert:** the restore end to end (`journal/restore/294`), or a stopped start whose process leaves something running outside its session.
+- **Platform coverage:** linux (reads a process start time).
+
+##### journal/restore/295 — A Codex that writes no rollout line is restored by its writer lock.
+
+- **Layer:** L2 headless `daemon serve`, restarted with an 8-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 046 stand-in with `resume-silently`: like Codex 0.169.0 and 0.178.0 (issue #2879), a resumed one writes nothing to the rollout file before a prompt and creates `thread-writer-locks/<id>.lock` in its Codex home about a second after it starts.
+- **Asserts:** `interrupted restore` restores it, the lock the stand-in took is in place, the restart note is its first inbox message, and the item leaves the list. Fails (times out, `not-resumed`) with the Codex witness's `writer_lock` removed.
+- **Does not assert:** a real Codex (`journal/restore/017`), a lock held under `flock`, or the automatic restore (the confirmation is the same `confirm`).
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
