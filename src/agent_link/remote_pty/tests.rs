@@ -3750,3 +3750,63 @@ fn restart_011_a_daemon_killed_while_substrate_makes_the_actor_leaves_no_stray_a
     );
     registry.shutdown_all();
 }
+
+/// Scenario: A cluster deck starts an agent whose start carries an API key, a database password and an unrelated setting beside its pane id. The actor map, read as it is on disk once Substrate is asked for the actor, keeps the pane id and none of the three: it keeps only what the agent's sandbox is started with.
+#[spec("substrate/restart/016")]
+#[test]
+fn restart_016_the_actor_map_keeps_no_value_the_sandbox_does_not_get() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, SavedHost};
+
+    let dir = crate::test_temp::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let killed = dir.path().join("killed");
+    std::fs::create_dir_all(&killed).unwrap();
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let launch = RemoteLaunch::new(
+        Arc::new(AskedForAnActor {
+            state: state.clone(),
+            killed: killed.clone(),
+            asked: std::sync::Mutex::new(Some(asked_tx)),
+        }),
+        false,
+        None,
+        Box::new(|| {}),
+    )
+    .with_session_key("cd".repeat(32))
+    .with_saved_host(SavedHost::Actor {
+        name: "deck-1-p-env-0123456789".into(),
+    });
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.set_cluster_state(ClusterState::open(&state).unwrap());
+    registry.run_next_agent_on(launch);
+    let key = format!("sk-ant-{}", "Z".repeat(90));
+    registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![
+                ("DOT_AGENT_DECK_PANE_ID".into(), "env-pane".into()),
+                ("ANTHROPIC_API_KEY".into(), key.clone()),
+                ("DATABASE_PASSWORD".into(), "fabricated-password".into()),
+                ("SOME_SETTING".into(), "unrelated".into()),
+            ],
+            ..SpawnOptions::default()
+        })
+        .expect("the start is under way");
+    asked
+        .recv_timeout(Duration::from_secs(20))
+        .expect("Substrate was asked for the actor");
+    let saved = ClusterState::open(&killed).unwrap().agents();
+    assert_eq!(saved.len(), 1);
+    let env = &saved[0].env;
+    assert!(
+        env.contains(&("DOT_AGENT_DECK_PANE_ID".into(), "env-pane".into())),
+        "{env:?}"
+    );
+    let on_disk = std::fs::read_to_string(killed.join(crate::substrate::cluster_state::MAP_FILE))
+        .unwrap();
+    for leaked in [key.as_str(), "fabricated-password", "unrelated"] {
+        assert!(!on_disk.contains(leaked), "{leaked} was saved");
+    }
+    registry.shutdown_all();
+}

@@ -81,6 +81,9 @@ pub struct SavedAgent {
     pub display_name: Option<String>,
     pub rows: u16,
     pub cols: u16,
+    /// The environment its sandbox was started with
+    /// ([`crate::agent_pty::remote_pane_env`]): the deck's own variables,
+    /// placeholders and git settings, never a value the sandbox did not get.
     #[serde(default)]
     pub env: Vec<(String, String)>,
     #[serde(default)]

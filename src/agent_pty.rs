@@ -2269,7 +2269,10 @@ impl SavedStart<'_> {
             display_name: self.opts.display_name.map(str::to_string),
             rows: self.opts.rows,
             cols: self.opts.cols,
-            env: self.opts.env.clone(),
+            // What the sandbox is started with, and nothing else: the pane's
+            // own environment can hold credentials the sandbox never gets
+            // (security audit of M9a part 2, finding 3).
+            env: remote_pane_env(&self.opts.env),
             tab_membership: self.membership.cloned(),
             agent_type: self.opts.agent_type.clone(),
             work_id: self.opts.work_id.clone(),
