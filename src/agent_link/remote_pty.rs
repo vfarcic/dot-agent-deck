@@ -446,6 +446,7 @@ impl RemoteLaunch {
             Arc::clone(&self.net),
             OpenExtras {
                 adopt_boot_id: Some(boot_id),
+                adopt_generation: Some(generation),
                 on_attached: None,
             },
         )
@@ -841,6 +842,7 @@ impl RemoteLaunch {
             Arc::clone(&self.net),
             OpenExtras {
                 adopt_boot_id: None,
+                adopt_generation: None,
                 on_attached: self
                     .on_attached
                     .lock()
@@ -1048,7 +1050,21 @@ struct Core {
     /// PRD #2662 M9a: told the host's boot id at the first attach, so the
     /// deck's actor map records the agent as started.
     on_attached: Mutex<Option<OnAttached>>,
+    /// PRD #2662 M9a: the generation an adopting session registered, which
+    /// the host must be running ([`OpenExtras::adopt_generation`]).
+    adopt_generation: Option<u32>,
 }
+
+/// PRD #2662 M9a: why a host running another generation of the agent than
+/// the deck saved is not adopted.
+const ADOPTED_ANOTHER_GENERATION: &str = "the agent was restarted in its pane while DOT Deck \
+     restarted, and DOT Deck did not save which start of it runs there, so it cannot be taken \
+     back: start it again";
+
+/// PRD #2662 M9a: why a host from before adoption is not adopted.
+const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old to be taken \
+     back after DOT Deck restarts, so the agent cannot be taken back: start it again, and \
+     rebuild the image to keep agents across restarts";
 
 /// PRD #2662 M9a: told the host's boot id at a session's first attach.
 type OnAttached = Box<dyn FnOnce(&str) + Send>;
@@ -1059,6 +1075,9 @@ type OnAttached = Box<dyn FnOnce(&str) + Send>;
 struct OpenExtras {
     /// The host's boot id, as the daemon that started it read it.
     adopt_boot_id: Option<String>,
+    /// The generation the deck's actor map saved for it, whose agent id and
+    /// capability the adoption registers.
+    adopt_generation: Option<u32>,
     on_attached: Option<OnAttached>,
 }
 
@@ -1375,6 +1394,7 @@ impl LinkSession {
             adopting: AtomicBool::new(adopting),
             leaving: AtomicBool::new(false),
             on_attached: Mutex::new(extras.on_attached),
+            adopt_generation: extras.adopt_generation,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -2244,6 +2264,7 @@ impl Core {
     /// agent is asked to redraw its screen (`SIGWINCH`), since the output
     /// before it went with the old daemon.
     fn continue_from(&self, hello: &super::frame::Hello) {
+        // Present: a host without it is refused at the greeting.
         let input = hello.input.unwrap_or_default();
         self.end.adopt_peer(hello.in_applied, input);
         *self.in_sent.lock().unwrap_or_else(|e| e.into_inner()) += input.admitted;
@@ -2554,6 +2575,28 @@ impl Core {
                                 "the agent host restarted while DOT Deck was down, and the agent with it"
                                     .to_string(),
                             ));
+                        }
+                        // Security audit of M9a part 2, finding 4: the map's
+                        // agent id and capability are those of the generation
+                        // it saved. A host running another one (a pane restart
+                        // the daemon did not live to finish saving, or saved
+                        // before the host started it) runs an agent this
+                        // daemon cannot name, so it is not taken back.
+                        Some(_)
+                            if adopting
+                                && self
+                                    .adopt_generation
+                                    .is_some_and(|saved| saved != hello.generation) =>
+                        {
+                            return Err(ConnectError::Fatal(ADOPTED_ANOTHER_GENERATION.to_string()));
+                        }
+                        // Review of M9a part 2, finding 5: a host from before
+                        // adoption sends no keystroke counts, and neither ends
+                        // the commands the daemon before this one left open
+                        // nor drops their frames, so one could run twice. Its
+                        // counts are not taken for zero: it is not adopted.
+                        Some(_) if adopting && hello.input.is_none() => {
+                            return Err(ConnectError::Fatal(HOST_BEFORE_ADOPTION.to_string()));
                         }
                         Some(first) if first != hello.boot_id => {
                             return Err(ConnectError::Fatal(if adopting {

@@ -3810,3 +3810,142 @@ fn restart_016_the_actor_map_keeps_no_value_the_sandbox_does_not_get() {
     }
     registry.shutdown_all();
 }
+
+/// PRD #2662 M9a: a plain start on `served`'s host for the adoption tests.
+fn plain_start(command: &str) -> RemoteStart {
+    RemoteStart {
+        agent_type: None,
+        command: Some(command.into()),
+        shell: Some("/bin/sh".into()),
+        cwd: None,
+        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "adopted".into())],
+        rows: 24,
+        cols: 80,
+        role: None,
+        receipt_spool: None,
+    }
+}
+
+/// PRD #2662 M9a: adopt `boot`'s host as `generation` and read the pane to
+/// its end, within a bound: what a refused adoption shows.
+fn adopted_until_refused(launch: &RemoteLaunch, generation: u32, boot: &str) -> String {
+    let mut pty = launch
+        .adopt(generation, boot.to_string(), plain_start("exec cat"))
+        .unwrap();
+    let _ = pty.writer.write_all(b"typed-after-refusal\n");
+    let mut reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
+    let (shown_tx, shown) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = reader.read_to_string(&mut text);
+        let _ = shown_tx.send(text);
+    });
+    shown
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the pane ends when its adoption is refused")
+}
+
+/// Scenario: A daemon starts an agent on a host, restarts it in its pane (the host now runs its second start) and leaves it running. The next daemon process adopts that host twice with a saved start the host is not running, once behind it (the map was not updated before the daemon died) and once ahead of it (the map was updated but the host never got the start): each time the pane ends saying the agent cannot be taken back, the launch is cleaned up, and nothing typed reaches the agent. Adopting it with the start it runs works: what is typed reaches the agent, and a pane restart after it starts the agent again.
+#[spec("substrate/restart/017")]
+#[test]
+fn restart_017_a_host_running_another_generation_is_not_adopted() {
+    let served = serve_host();
+    let key = "ef".repeat(32);
+    let launch = |cleaned: Arc<AtomicBool>| {
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(move || cleaned.store(true, Ordering::SeqCst)),
+        )
+        .with_session_key(key.clone())
+    };
+    let received = served.dir.path().join("received");
+    let agent = |name: &str| {
+        plain_start(&format!(
+            "stty -echo; echo {name}-ready; while read l; do echo \"$l\" >> {}; echo \"{name}-got:$l\"; done",
+            received.display()
+        ))
+    };
+    let first = launch(Arc::new(AtomicBool::new(false)));
+    let (boot_tx, boot) = std::sync::mpsc::channel();
+    first.on_first_attach(Box::new(move |id| {
+        let _ = boot_tx.send(id.to_string());
+    }));
+    let mut pty = first.start(agent("first")).unwrap();
+    let mut seen = String::new();
+    read_until(&mut pty.reader, &mut seen, "first-ready");
+    let boot = boot.recv_timeout(Duration::from_secs(20)).unwrap();
+    let mut pty = first.start(agent("second")).unwrap();
+    read_until(&mut pty.reader, &mut seen, "second-ready");
+    first.leave();
+    drop(pty);
+
+    for (saved, window) in [(1, "behind the host"), (3, "ahead of the host")] {
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let refused = adopted_until_refused(&launch(Arc::clone(&cleaned)), saved, &boot);
+        assert!(refused.contains("cannot be taken back"), "{window}: {refused}");
+        assert!(!refused.contains("got:"), "{window}: {refused}");
+        assert!(cleaned.load(Ordering::SeqCst), "{window}: not cleaned up");
+    }
+
+    let control = launch(Arc::new(AtomicBool::new(false)));
+    let mut pty = control.adopt(2, boot, plain_start("exec cat")).unwrap();
+    let mut adopted = String::new();
+    read_until(&mut pty.reader, &mut adopted, super::RESTART_NOTICE);
+    pty.writer.write_all(b"typed-after-adoption\n").unwrap();
+    read_until(&mut pty.reader, &mut adopted, "second-got:typed-after-adoption");
+    let got = std::fs::read_to_string(&received).unwrap_or_default();
+    assert!(!got.contains("typed-after-refusal"), "{got}");
+    let mut pty = control.start(agent("third")).unwrap();
+    let mut restarted = String::new();
+    read_until(&mut pty.reader, &mut restarted, "third-ready");
+    control.leave();
+}
+
+/// Scenario: A daemon starts an agent on a host whose dot-agent-deck is older than adoption, and leaves it running. The next daemon process tries to adopt it: the pane ends saying the image is too old for the agent to be taken back, the launch is cleaned up, and nothing typed reaches the agent.
+#[spec("substrate/restart/018")]
+#[test]
+fn restart_018_a_host_older_than_adoption_is_not_adopted() {
+    let served = serve_host();
+    std::fs::write(
+        served.dir.path().join("state").join(crate::agent_host::E2E_BEFORE_ADOPTION_FILE),
+        "",
+    )
+    .unwrap();
+    let key = "ab".repeat(32);
+    let launch = |cleaned: Arc<AtomicBool>| {
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(move || cleaned.store(true, Ordering::SeqCst)),
+        )
+        .with_session_key(key.clone())
+    };
+    let received = served.dir.path().join("received");
+    let first = launch(Arc::new(AtomicBool::new(false)));
+    let (boot_tx, boot) = std::sync::mpsc::channel();
+    first.on_first_attach(Box::new(move |id| {
+        let _ = boot_tx.send(id.to_string());
+    }));
+    let mut pty = first
+        .start(plain_start(&format!(
+            "stty -echo; echo ready; while read l; do echo \"$l\" >> {}; done",
+            received.display()
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut pty.reader, &mut seen, "ready");
+    let boot = boot.recv_timeout(Duration::from_secs(20)).unwrap();
+    first.leave();
+    drop(pty);
+
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let refused = adopted_until_refused(&launch(Arc::clone(&cleaned)), 1, &boot);
+    assert!(refused.contains("too old to be taken back"), "{refused}");
+    assert!(cleaned.load(Ordering::SeqCst), "the launch is cleaned up");
+    std::thread::sleep(Duration::from_millis(300));
+    let got = std::fs::read_to_string(&received).unwrap_or_default();
+    assert!(!got.contains("typed-after-refusal"), "{got}");
+}

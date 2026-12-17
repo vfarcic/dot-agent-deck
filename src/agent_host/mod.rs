@@ -97,6 +97,11 @@ pub const E2E_HOLD_INPUT_DONE_FILE: &str = "e2e-hold-input-done";
 /// [`E2E_HOLD_INPUT_DONE_FILE`] holds them after it.
 pub const E2E_HOLD_INPUT_WRITE_FILE: &str = "e2e-hold-input-write";
 
+/// PRD #2662 M9a: in an `e2e` or test build, while this file is in the
+/// host's state directory, the host answers as one from before adoption: it
+/// ignores an attach's `adopt` and sends no keystroke counts in its `HELLO`.
+pub const E2E_BEFORE_ADOPTION_FILE: &str = "e2e-before-adoption";
+
 /// How long the daemon has to send its `ATTACH` after the upgrade.
 const ATTACH_WAIT: Duration = Duration::from_secs(10);
 
@@ -341,7 +346,8 @@ impl Host {
         // the one before it was serving end here, unanswered, and their
         // frames go: nobody is left to answer them, and the new daemon must
         // not run them again.
-        if attach.adopt {
+        let before_adoption = before_adoption(&self.options.state);
+        if attach.adopt && !before_adoption {
             let closed = self.conns.close_all();
             let dropped = self.link.drop_conn_frames();
             tracing::info!(
@@ -379,7 +385,7 @@ impl Host {
             out_head,
             out_tail,
             in_applied: self.link.applied(),
-            input: Some(self.link.input_counts()),
+            input: (!before_adoption).then(|| self.link.input_counts()),
         };
         if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
             return;
@@ -927,6 +933,20 @@ fn e2e_mode_delay(host: &Host) -> Duration {
 /// long messages are kept in its project's.
 pub(crate) fn copies_dir(home: &std::path::Path) -> std::path::PathBuf {
     home.join(".dot-agent-deck")
+}
+
+/// In an `e2e` or test build: whether [`E2E_BEFORE_ADOPTION_FILE`] makes
+/// the host answer as one from before adoption.
+fn before_adoption(state: &std::path::Path) -> bool {
+    #[cfg(any(test, feature = "e2e"))]
+    {
+        state.join(E2E_BEFORE_ADOPTION_FILE).exists()
+    }
+    #[cfg(not(any(test, feature = "e2e")))]
+    {
+        let _ = state;
+        false
+    }
 }
 
 /// In an `e2e` or test build: whether [`E2E_HOLD_INPUT_WRITE_FILE`] holds
