@@ -2697,6 +2697,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a started-over agent whose successor exited and which is listed again.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/292 — An idle worker comes back beside an open pull request; a mid-task one is not started over.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), automatic restore after SIGTERM (and a person's Start over with it off), with a `gh` stand-in on `PATH` that answers an open pull request for every branch and a GitHub `origin`; L1 `act_time_git_facts_refuse_a_gone_worktree_and_an_open_pr_start_over` (`src/agent_restore.rs`) over the act-time Git check.
+- **Agent:** synthetic resumable Claude orchestrator and `clear = true` worker; the mid-task worker's launch rewritten to the non-resumable Devin fixture.
+- **Asserts:** in a dispatched team, a `clear = true` worker that reported its task comes back `started_over` with reason `clear-worker`, is not sent the finished task, and the dispatcher reaches the team by its unit name afterwards (issue #2863); a worker that still owes a task and cannot resume is `not_restored` with reason `pr-open` and stays listed; with automatic restore off, a person's Start over of the idle worker is refused `pr-open` and starts nothing. The L1 tests pin that an open pull request refuses a start over that would repeat a task, and which team members start over without one (`only_a_worker_between_tasks_with_no_prompt_starts_over_without_a_task`, `src/team_restore_tests.rs`).
+- **Does not assert:** a worker launched through a wrapper that hides a prompt (the shim's check of the real arguments), or a dispatched unit's own agent started over beside a pull request (`journal/restore/029`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/293 — A unit that reported before a restart keeps its name.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), automatic restore after SIGTERM.
+- **Agent:** synthetic resumable Claude dispatcher and single unit; no credentials.
+- **Asserts:** after the unit's `work-done --done` and a restart, its restored dispatcher closes it by name without `--force` (a dry run naming the unit's id), and `inbox send --unit <name>` is accepted (issue #2863).
+- **Does not assert:** a dispatched team (the relink treats a team's orchestrator as the unit's terminal agent the same way), or the follow-up's answer reaching the dispatcher.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
