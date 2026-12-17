@@ -192,11 +192,14 @@ impl WitnessWatch {
 #[derive(Debug, Clone)]
 pub(crate) struct WriterLock {
     path: std::path::PathBuf,
-    /// When the restored agent started, in whole seconds since the Unix
-    /// epoch: a file modification time is compared at that granularity, so
-    /// a filesystem that keeps whole seconds does not miss a write in the
-    /// second the agent started.
-    since_secs: u64,
+    /// When the restored agent was spawned, compared at full precision:
+    /// a write before it, even in the same second, carries an earlier
+    /// modification time, since the clock a filesystem stamps files from
+    /// trails the system clock rather than leading it. So a lock left by an
+    /// earlier start never confirms this one. The cost is on a filesystem
+    /// that keeps whole seconds: a write in the second of the spawn is
+    /// missed there, and Codex takes its lock seconds after it starts.
+    since: std::time::SystemTime,
 }
 
 #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
@@ -210,15 +213,13 @@ impl WriterLock {
         since: std::time::SystemTime,
     ) -> Option<WriterLock> {
         let path = witness.writer_lock(file, id)?;
-        let since_secs = since.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        path.is_absolute()
-            .then_some(WriterLock { path, since_secs })
+        path.is_absolute().then_some(WriterLock { path, since })
     }
 
     /// Whether the lock was written at or after the agent started: a
     /// regular file, not reached through a link at its last component,
-    /// owned by the daemon's user, modified in the second the agent started
-    /// or later.
+    /// owned by the daemon's user, modified at or after the moment the agent
+    /// was spawned.
     pub(crate) fn taken(&self) -> bool {
         let Ok(meta) = std::fs::symlink_metadata(&self.path) else {
             return false;
@@ -231,12 +232,7 @@ impl WriterLock {
                 return false;
             }
         }
-        meta.is_file()
-            && meta
-                .modified()
-                .ok()
-                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-                .is_some_and(|at| at.as_secs() >= self.since_secs)
+        meta.is_file() && meta.modified().is_ok_and(|at| at >= self.since)
     }
 }
 
@@ -259,12 +255,9 @@ mod tests {
         )
     }
 
-    /// #2492: only a complete line appended past the shim's mark confirms;
-    /// one before the mark, a partial line, or a line naming another thread
-    /// does not.
     /// Issue #2879: Codex's writer lock confirms only when it was written in
-    /// the second the agent started or later, as a regular file of this
-    /// user, never through a link.
+    /// the moment the agent was spawned or later (not earlier in that
+    /// second), as a regular file of this user, never through a link.
     #[cfg(unix)]
     #[test]
     fn a_writer_lock_confirms_only_when_written_since_the_start() {
@@ -276,7 +269,9 @@ mod tests {
         std::fs::create_dir_all(&locks).unwrap();
         let lock_path = locks.join(format!("{ID}.lock"));
         let file = rollout(&day);
-        let now = SystemTime::now();
+        // A spawn a little in the past, so the write below is after it
+        // whatever the filesystem's clock granularity.
+        let now = SystemTime::now() - Duration::from_secs(5);
         let lock = WriterLock::of(&CODEX_ROLLOUT_WITNESS, &file, ID, now).expect("a lock");
         assert!(!lock.taken(), "no lock file yet");
         std::fs::write(&lock_path, "").unwrap();
@@ -287,6 +282,13 @@ mod tests {
             .unwrap();
         old.set_modified(now - Duration::from_secs(3600)).unwrap();
         assert!(!lock.taken(), "a lock left from before the start does not");
+        old.set_modified(now - Duration::from_millis(1)).unwrap();
+        assert!(
+            !lock.taken(),
+            "nor one written just before the start, in its own second"
+        );
+        old.set_modified(now).unwrap();
+        assert!(lock.taken(), "one written at the start does");
         std::fs::remove_file(&lock_path).unwrap();
         let elsewhere = home.path().join("elsewhere.lock");
         std::fs::write(&elsewhere, "").unwrap();
@@ -301,6 +303,9 @@ mod tests {
         );
     }
 
+    /// #2492: only a complete line appended past the shim's mark confirms;
+    /// one before the mark, a partial line, or a line naming another thread
+    /// does not.
     #[test]
     fn a_watch_reads_only_complete_lines_past_the_mark() {
         let dir = tempfile::tempdir().unwrap();
