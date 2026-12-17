@@ -2281,12 +2281,14 @@ impl SavedStart<'_> {
             boot_id: None,
             generation: 1,
             started: false,
+            not_deleted: None,
         }
     }
 }
 
 /// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
-/// started is handed to `remove` and forgotten once that succeeds (kept for
+/// started, or closed with an actor that could not be deleted then, is handed
+/// to `remove` and forgotten once that succeeds (kept, with the reason, for
 /// the next start to try again otherwise); every other one to `adopt`. An
 /// agent that cannot be adopted stays in the map, its reason logged.
 #[cfg(unix)]
@@ -2296,16 +2298,17 @@ pub(crate) fn adopt_or_remove(
     mut adopt: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<String, String>,
 ) {
     for saved in state.agents() {
-        if !saved.started {
-            match remove(&saved) {
+        if !saved.started || saved.not_deleted.is_some() {
+            let removed = remove(&saved);
+            match &removed {
                 Ok(()) => {
-                    tracing::info!(agent_id = %saved.agent_id, "cluster state: removed what an unfinished start left");
-                    state.forget(&saved.session_key);
+                    tracing::info!(agent_id = %saved.agent_id, "cluster state: removed what an unfinished start or a closed agent left");
                 }
                 Err(why) => {
-                    tracing::warn!(agent_id = %saved.agent_id, why, "cluster state: what an unfinished start left could not be removed; the next start tries again");
+                    tracing::warn!(agent_id = %saved.agent_id, why, "cluster state: what an unfinished start or a closed agent left could not be removed; the next start tries again");
                 }
             }
+            state.ended(&saved.session_key, &removed);
             continue;
         }
         match adopt(&saved) {
@@ -16803,14 +16806,14 @@ impl AgentPtyRegistry {
                 tracing::warn!(error = %e, "cluster state: the actor map could not be written");
             }
         }));
-        let forget = Arc::clone(&state);
-        let forget_key = key.clone();
-        launch.then_after_cleanup(Box::new(move || forget.forget(&forget_key)));
+        let ended = Arc::clone(&state);
+        let ended_key = key.clone();
+        launch.then_after_cleanup(Box::new(move |done| ended.ended(&ended_key, done)));
         launch.start(start).inspect_err(|_| {
             // A session never opened asked nothing of the host, nor of
-            // Substrate; one that was opened forgets the entry in its cleanup.
+            // Substrate; one that was opened settles the entry in its cleanup.
             if !launch.opened() {
-                state.forget(&key);
+                state.ended(&key, &Ok(()));
             }
         })
     }
@@ -16866,7 +16869,7 @@ impl AgentPtyRegistry {
         let registry = Arc::clone(self);
         adopt_or_remove(
             &state,
-            |saved| crate::substrate::launch::remove_failed_start(&registry, saved),
+            |saved| crate::substrate::launch::remove_left_host(&registry, saved),
             |saved| self.adopt_one(saved),
         );
     }
@@ -16879,9 +16882,9 @@ impl AgentPtyRegistry {
         let launch = Arc::new(crate::substrate::launch::adopt(self, saved)?);
         let forget = self.cluster_state();
         let key = saved.session_key.clone();
-        launch.then_after_cleanup(Box::new(move || {
+        launch.then_after_cleanup(Box::new(move |done| {
             if let Some(state) = forget {
-                state.forget(&key);
+                state.ended(&key, done);
             }
         }));
         let host: HostLaunch = Some(launch);

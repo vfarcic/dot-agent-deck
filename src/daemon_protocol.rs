@@ -7752,8 +7752,8 @@ async fn allow_on_deck(
             Err(_) => slow.push(agent),
         }
     }
-    let kind = registry.deck_kind().clone();
-    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&kind).ok())
+    let reading = Arc::clone(registry);
+    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&reading).ok())
         .await
         .ok()
         .flatten();
@@ -8792,16 +8792,23 @@ static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_
 /// PRD #2662: the daemon's Substrate settings as a client sees them; `Err`
 /// on a deck that is not in a cluster. A file that cannot be read answers the
 /// empty settings with the reason among its problems.
+///
+/// PRD #2662 M9a (security audit of M9a part 2, finding 6): its problems also
+/// name each closed agent whose sandbox could not be deleted, which the deck
+/// tries again at its next start.
 fn substrate_settings_view(
-    kind: &crate::substrate::cluster_deck::DeckKind,
+    registry: &AgentPtyRegistry,
 ) -> Result<crate::substrate::settings::SubstrateSettingsView, String> {
     use crate::substrate::{cluster_deck::ONLY_IN_A_CLUSTER, settings};
-    let install = kind.install().ok_or(ONLY_IN_A_CLUSTER)?;
+    let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
     let path = settings::settings_path();
-    let (stored, problems) = match settings::load_from(&path) {
+    let (stored, mut problems) = match settings::load_from(&path) {
         Ok(stored) => (stored, Vec::new()),
         Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
     };
+    if let Some(state) = registry.cluster_state() {
+        problems.extend(state.not_deleted());
+    }
     Ok(settings::view(&stored, &path, install, problems))
 }
 
@@ -10989,9 +10996,9 @@ async fn handle_connection(
             if crate::substrate::test_hooks::get_unanswered().await {
                 return Ok(());
             }
-            let kind = registry.deck_kind().clone();
+            let reading = Arc::clone(&registry);
             let resp =
-                match tokio::task::spawn_blocking(move || substrate_settings_view(&kind)).await {
+                match tokio::task::spawn_blocking(move || substrate_settings_view(&reading)).await {
                     Ok(Ok(view)) => AttachResponse {
                         substrate_settings: Some(view),
                         ..AttachResponse::ok()
@@ -11012,7 +11019,7 @@ async fn handle_connection(
                 let saving = Arc::clone(&registry);
                 let result = tokio::task::spawn_blocking(move || {
                     edit_substrate_setting(&saving, &edit)?;
-                    substrate_settings_view(saving.deck_kind())
+                    substrate_settings_view(&saving)
                 })
                 .await;
                 match result {

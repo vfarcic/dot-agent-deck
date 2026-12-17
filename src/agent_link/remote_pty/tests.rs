@@ -4006,3 +4006,82 @@ fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
     assert_eq!(std::fs::read_to_string(&started).unwrap().lines().count(), 1);
     registry.shutdown_all();
 }
+
+/// Scenario: A cluster deck starts an agent whose sandbox Substrate will not delete, and the person closes it. The deck keeps the agent in its actor map with Substrate's reason, and its Substrate settings show it as a problem. At the next daemon start the deck deletes it again instead of taking it back; while that fails it stays, with the newer reason, and once it works the agent is forgotten.
+#[spec("substrate/restart/020")]
+#[test]
+fn restart_020_a_sandbox_that_could_not_be_deleted_is_kept_and_deleted_again() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, SavedHost};
+
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let state = ClusterState::open(&state_dir).unwrap();
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.set_cluster_state(Arc::clone(&state));
+    registry.run_next_agent_on(
+        RemoteLaunch::new_checked(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| Err("Substrate refused: fabricated outage".to_string())),
+        )
+        .with_session_key("34".repeat(32))
+        .with_saved_host(SavedHost::Actor {
+            name: "deck-1-p-restart-020".into(),
+        }),
+    );
+    let id = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r020".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !state.agents().iter().all(|a| a.started) {
+        assert!(Instant::now() < deadline, "the agent never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    registry.close_agent(&id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !state.agents().iter().any(|a| a.not_deleted.is_some()) {
+        assert!(
+            Instant::now() < deadline,
+            "the closed agent was not kept: {:?}",
+            state.agents()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let shown = state.not_deleted();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].contains("deck-1-p-restart-020") && shown[0].contains("fabricated outage"),
+        "{}",
+        shown[0]
+    );
+    registry.shutdown_all();
+    drop(registry);
+    drop(state);
+
+    let next = ClusterState::open(&state_dir).unwrap();
+    let mut adopted = 0;
+    crate::agent_pty::adopt_or_remove(
+        &next,
+        |_| Err("still refused".to_string()),
+        |_| {
+            adopted += 1;
+            Ok(String::new())
+        },
+    );
+    assert_eq!(adopted, 0, "a closed agent is not taken back");
+    let kept = next.agents();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].not_deleted.as_deref(), Some("still refused"));
+    drop(next);
+
+    let last = ClusterState::open(&state_dir).unwrap();
+    crate::agent_pty::adopt_or_remove(&last, |_| Ok(()), |_| unreachable!());
+    drop(last);
+    assert!(ClusterState::open(&state_dir).unwrap().agents().is_empty());
+}

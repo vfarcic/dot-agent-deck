@@ -108,6 +108,12 @@ pub struct SavedAgent {
     /// failed one, and its actor is deleted.
     #[serde(default)]
     pub started: bool,
+    /// Why its actor could not be deleted when its session ended (security
+    /// audit of M9a part 2, finding 6). Such an agent is never adopted: each
+    /// daemon start deletes it again until that works, and the Substrate
+    /// settings name it meanwhile ([`ClusterState::not_deleted`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_deleted: Option<String>,
 }
 
 /// What [`MAP_FILE`] holds.
@@ -334,15 +340,51 @@ impl ClusterState {
     }
 
     /// Forget the agent of `session_key`: it was closed and its actor
-    /// deleted.
-    pub fn forget(&self, session_key: &str) {
+    /// deleted. An error keeps the entry.
+    pub fn forget(&self, session_key: &str) -> std::io::Result<()> {
         let mut agents = self.lock_agents();
-        if agents.remove(session_key).is_none() {
-            return;
+        let Some(agent) = agents.remove(session_key) else {
+            return Ok(());
+        };
+        let written = self.write(&agents);
+        if written.is_err() {
+            agents.insert(session_key.to_string(), agent);
         }
-        if let Err(e) = self.write(&agents) {
+        written
+    }
+
+    /// The session of `session_key`'s agent ended and `done` says whether
+    /// its host was ended with it: forget the agent once it was, and keep it
+    /// with the reason otherwise, for the next daemon start to end it.
+    pub fn ended(&self, session_key: &str, done: &Result<(), String>) {
+        let kept = match done {
+            Ok(()) => self.forget(session_key),
+            Err(why) => self.update(session_key, |kept| kept.not_deleted = Some(why.clone())),
+        };
+        if let Err(e) = kept {
             tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
+    }
+
+    /// What a person is shown of the agents whose actor could not be
+    /// deleted: one sentence each.
+    pub fn not_deleted(&self) -> Vec<String> {
+        self.lock_agents()
+            .values()
+            .filter_map(|agent| {
+                let why = agent.not_deleted.as_deref()?;
+                let sandbox = match &agent.host {
+                    SavedHost::Actor { name } => format!("the sandbox {name}"),
+                    #[allow(unreachable_patterns)]
+                    _ => "the host".to_string(),
+                };
+                Some(format!(
+                    "agent {} was closed, but {sandbox} could not be deleted: {why}. \
+                     DOT Deck tries again each time it starts.",
+                    agent.agent_id
+                ))
+            })
+            .collect()
     }
 
     fn write(&self, agents: &BTreeMap<String, SavedAgent>) -> std::io::Result<()> {
@@ -426,6 +468,7 @@ mod tests {
             boot_id: None,
             generation: 1,
             started: false,
+            not_deleted: None,
         }
     }
 
@@ -441,7 +484,7 @@ mod tests {
             state
                 .update(&"1".repeat(64), |a| a.started = true)
                 .unwrap();
-            state.forget(&"2".repeat(64));
+            state.forget(&"2".repeat(64)).unwrap();
         }
         let state = ClusterState::open(dir.path()).unwrap();
         let mut want = agent("1");

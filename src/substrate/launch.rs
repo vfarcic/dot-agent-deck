@@ -98,7 +98,7 @@ pub(crate) fn build(
     let saved = super::cluster_state::SavedHost::Actor {
         name: transport.actor().to_string(),
     };
-    let launch = RemoteLaunch::new(transport, false, registry.hook_socket(), cleanup)
+    let launch = RemoteLaunch::new_checked(transport, false, registry.hook_socket(), cleanup)
         .with_session_key(session_key)
         .with_saved_host(saved)
         .with_sleeper(sleeper)
@@ -144,7 +144,7 @@ pub(crate) fn adopt(
             let sleeper = Arc::clone(&transport) as Arc<dyn Sleeper>;
             let policy = Arc::clone(&transport) as Arc<dyn NetworkPolicy>;
             Ok(
-                RemoteLaunch::new(transport, false, registry.hook_socket(), cleanup)
+                RemoteLaunch::new_checked(transport, false, registry.hook_socket(), cleanup)
                     .with_session_key(saved.session_key.clone())
                     .with_saved_host(saved.host.clone())
                     .with_sleeper(sleeper)
@@ -156,16 +156,16 @@ pub(crate) fn adopt(
     }
 }
 
-/// PRD #2662 M9a: delete what a start that never reached its host may have
-/// made: the actor of `saved`, whose daemon went before Substrate answered
-/// for it, or the direct host it started. Blocking.
-pub(crate) fn remove_failed_start(
+/// PRD #2662 M9a: delete the host of `saved`, an agent the daemon before
+/// this one left behind: one whose start never reached its host (its daemon
+/// went before Substrate answered for it), or one that was closed and whose
+/// actor could not be deleted then. `Err` while it may still be there.
+/// Blocking.
+pub(crate) fn remove_left_host(
     registry: &Arc<AgentPtyRegistry>,
     saved: &super::cluster_state::SavedAgent,
 ) -> Result<(), String> {
-    let launch = adopt(registry, saved)?;
-    launch.remove_host();
-    Ok(())
+    adopt(registry, saved)?.remove_host()
 }
 
 /// The pane `saved` ran in, as its start named it.

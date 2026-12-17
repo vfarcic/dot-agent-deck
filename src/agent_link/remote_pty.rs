@@ -243,7 +243,7 @@ pub struct RemoteLaunch {
     /// The daemon's own hook socket, hooks are relayed into.
     hook_socket: Option<PathBuf>,
     /// Run when the session ends: stops the host (or deletes its actor).
-    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    cleanup: Mutex<Option<Cleanup>>,
     /// The session [`Self::start`] opened, for [`Self::view`].
     session: Mutex<std::sync::Weak<LinkSession>>,
     /// Told each change of the link's state, once the registry has
@@ -334,6 +334,25 @@ impl RemoteLaunch {
         hook_socket: Option<PathBuf>,
         cleanup: Box<dyn FnOnce() + Send>,
     ) -> Self {
+        Self::new_checked(
+            transport,
+            pass_cwd,
+            hook_socket,
+            Box::new(move || {
+                cleanup();
+                Ok(())
+            }),
+        )
+    }
+
+    /// PRD #2662 M9a: [`Self::new`] with a cleanup that says whether it
+    /// ended the host: an actor's deletion can fail.
+    pub fn new_checked(
+        transport: Arc<dyn LinkTransport>,
+        pass_cwd: bool,
+        hook_socket: Option<PathBuf>,
+        cleanup: Cleanup,
+    ) -> Self {
         Self {
             transport,
             pass_cwd,
@@ -379,30 +398,31 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M9a: wrap the cleanup the session runs when it ends, so
-    /// `then` runs after it. Not for a session left for the next daemon
-    /// ([`Self::leave`]), which runs no cleanup.
-    pub fn then_after_cleanup(&self, then: Box<dyn FnOnce() + Send>) {
+    /// `then` runs after it and is told whether it ended the host. Not for a
+    /// session left for the next daemon ([`Self::leave`]), which runs no
+    /// cleanup.
+    pub fn then_after_cleanup(&self, then: AfterCleanup) {
         let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(first) = cleanup.take() {
             *cleanup = Some(Box::new(move || {
-                first();
-                then();
+                let done = first();
+                then(&done);
+                done
             }));
         }
     }
 
     /// PRD #2662 M9a: run the cleanup now, without a session: stop the host
-    /// or delete its actor. For a start the daemon before this one left
-    /// unfinished.
-    pub fn remove_host(&self) {
+    /// or delete its actor, and say whether that was done. For an agent the
+    /// daemon before this one left behind.
+    pub fn remove_host(&self) -> Result<(), String> {
         let cleanup = self
             .cleanup
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(cleanup) = cleanup {
-            cleanup();
-        }
+            .take()
+            .ok_or_else(|| "its host is already being ended".to_string())?;
+        cleanup()
     }
 
     /// PRD #2662 M9a: whether this launch's session was opened: until then
@@ -980,7 +1000,7 @@ struct Core {
     /// Why the session ended for good, once it has: a generation started
     /// after that ends at once with it.
     failed: Mutex<Option<String>>,
-    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    cleanup: Mutex<Option<Cleanup>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
     /// PRD #2662 M5a: the agent's network, which the host's reports of
     /// refused names update.
@@ -1054,6 +1074,14 @@ struct Core {
     /// the host must be running ([`OpenExtras::adopt_generation`]).
     adopt_generation: Option<u32>,
 }
+
+/// PRD #2662 M9a: what ends an agent's host once its session ends: stops
+/// it, or deletes its actor. `Err` says why that was not done (security audit
+/// of M9a part 2, finding 6).
+pub type Cleanup = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// PRD #2662 M9a: told after a [`Cleanup`] whether it ended the host.
+pub type AfterCleanup = Box<dyn FnOnce(&Result<(), String>) + Send>;
 
 /// PRD #2662 M9a: why a host running another generation of the agent than
 /// the deck saved is not adopted.
@@ -1318,7 +1346,10 @@ impl LinkSession {
             transport,
             hook_socket,
             attach_service,
-            cleanup,
+            Box::new(move || {
+                cleanup();
+                Ok(())
+            }),
             size,
             watcher,
             session_key,
@@ -1333,7 +1364,7 @@ impl LinkSession {
         transport: Arc<dyn LinkTransport>,
         hook_socket: Option<PathBuf>,
         attach_service: Option<AgentAttachService>,
-        cleanup: Box<dyn FnOnce() + Send>,
+        cleanup: Cleanup,
         size: (u16, u16),
         watcher: Arc<Mutex<Option<LinkWatcher>>>,
         session_key: Option<String>,
@@ -1427,7 +1458,8 @@ impl LinkSession {
                 let cleanup = cleanup.filter(|_| !thread_core.leaving.load(Ordering::SeqCst));
                 // For Substrate, deleting the actor: it runs its own runtime.
                 if let Some(cleanup) = cleanup {
-                    cleanup();
+                    // What it says goes to what [`RemoteLaunch::then_after_cleanup`] added.
+                    let _ = cleanup();
                 }
                 // Whatever else the run left (a pending relay), the session
                 // is over. Let go of without waiting for its blocking pool
