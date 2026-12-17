@@ -52,7 +52,7 @@ struct QuestionFile {
 }
 
 /// The shape of a question id: lowercase words of `a-z` and `0-9` joined by
-/// `-`, ending in a number (`desktop-voice-02`). It is used as a transcript
+/// `-`, ending in a number (`desktop-settings-02`). It is used as a transcript
 /// file name, so nothing else is allowed.
 const ID_PATTERN: &str = r"^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+$";
 
@@ -245,11 +245,8 @@ all = ["dot-agent-deck close"]
     #[test]
     fn the_id_is_checked_on_its_own_and_the_page_by_its_shape() {
         let nested = ONE
-            .replace("closing-agents-01", "desktop-voice-02")
-            .replace(
-                "page = \"closing-agents\"",
-                "page = \"desktop/voice-typing\"",
-            );
+            .replace("closing-agents-01", "desktop-settings-02")
+            .replace("page = \"closing-agents\"", "page = \"desktop/settings\"");
         assert!(parse(&nested).is_ok());
         let no_number = ONE.replace("closing-agents-01", "closing-agents-x");
         assert!(
@@ -259,7 +256,7 @@ all = ["dot-agent-deck close"]
         );
         let upper = ONE.replace("closing-agents-01", "Closing-agents-01");
         assert!(parse(&upper).is_err());
-        for page in ["../escape", "/abs", "a b", "Desktop/voice", "a//b", ""] {
+        for page in ["../escape", "/abs", "a b", "Desktop/settings", "a//b", ""] {
             let text = ONE.replace("page = \"closing-agents\"", &format!("page = {page:?}"));
             assert!(parse(&text).is_err(), "page {page:?} accepted");
         }
@@ -268,8 +265,8 @@ all = ["dot-agent-deck close"]
     #[test]
     fn a_nested_slug_uses_dashes_in_its_id() {
         let text = ONE
-            .replace("closing-agents-01", "desktop-voice-01")
-            .replace("page = \"closing-agents\"", "page = \"desktop/voice\"");
+            .replace("closing-agents-01", "desktop-settings-01")
+            .replace("page = \"closing-agents\"", "page = \"desktop/settings\"");
         assert!(parse(&text).is_ok());
     }
 

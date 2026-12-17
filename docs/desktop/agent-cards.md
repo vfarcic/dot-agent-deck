@@ -83,7 +83,7 @@ A badge reads **checking…** until the first lookup finishes, and **stale** whe
 
 ## The Card tab
 
-An agent's pane has a **Card** tab beside **Terminal**. Switching tabs does not disturb the agent's terminal. The pane opens on **Terminal**, except from a card's **+N** or by saying "show the coder's card". While the agent needs you, the tab shows a bell.
+An agent's pane has a **Card** tab beside **Terminal**. Switching tabs does not disturb the agent's terminal. The pane opens on **Terminal**, except from a card's **+N**. While the agent needs you, the tab shows a bell.
 
 - **Status** (**deck checked**): the deck's status and agent type, why an orchestration role exited and its last output, the branch's pull request, **Pull requests and issues** with what the deck found and what the agent wrote, and **Sent from this card**, your last actions with their exact text and where each is now (**Cancel** while it waits).
 - **Report** (**agent says**): the summary and its own status, why it needs you, its fields (shown as text, so copy a web address), and its questions with their answers as buttons.
@@ -112,29 +112,6 @@ Send one action, such as **Go ahead** or **Close**, to many agents at once.
 3. **Send**, or **Cancel**. The dialog then shows, per agent, **Queued for the agent**, **Closed**, **Failed** with the reason, or **No answer** (a daemon stopped answering, so it may still deliver; check the cards before sending again).
 
 Nothing is resent on its own, and one failure does not stop the others. **Open**, your own reply and answers to a question are not offered for a batch. A daemon from an earlier release shows no checkboxes.
-
-## By voice
-
-With voice control on, you can say:
-
-| Say | What happens |
-| --- | --- |
-| "show cards", "show the table" | Switches the Dashboard's view. |
-| "show the coder's card" | Opens that agent's pane on its **Card** tab. |
-| "open the dispatcher's tree", "close the dispatcher's tree" | Opens or closes the tree under that card. |
-| "open the pull request on the coder's card", "open the issue on the coder's card" | Opens the first checked pull request or issue in the app. |
-| "next agent", "previous agent", "next one that needs me" | Moves to another agent's pane. |
-| "only the ones that need me", "show all cards" | Turns **Needs you only** on or off. |
-| "show the card", "show the terminal" | Switches the pane's tab. |
-| "cancel my press to the coder" | Cancels that agent's waiting press, when there is exactly one. |
-| "press go ahead on the coder's card", "answer main to the coder" | Presses that action or answer by its label. |
-| "go ahead on everything under the dispatcher", "go ahead on the selected agents" | Starts a batch and opens its confirmation. |
-| "select the coder's card", "clear the selection" | Selects or clears cards for a batch. |
-| "open card actions on build box" | Opens that daemon's **Card actions** editor. |
-
-With **All daemons** selected, add the daemon's name when an agent's name fits several, as in "show the coder's card on build box" ([Naming an agent](voice-commands.md#naming-an-agent)). These commands work in a pane opened from the Dashboard.
-
-Voice sends an action straight away only when its text comes from your catalog and it does not ask first. Agent-worded actions and answers open the review; closing, confirm-first actions and batches need your press. To reply in your own words, say "open the coder", then "tell it …" ([Typing into an agent](voice-typing.md)).
 
 ## Which agents publish a card
 

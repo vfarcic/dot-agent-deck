@@ -157,7 +157,7 @@ Errors include an orchestration with fewer than two roles or not exactly one `st
 
 ### Generate a config with your agent
 
-An agent already running in the project can write the file for you. In the desktop app, press **Generate config** in the agent's pane (or say "generate config with" and its name); in the TUI, select its card in command mode and press `g`. Choose **Yes** in the **Generate .dot-agent-deck.toml** dialog; the agent proposes a config and writes it after you approve. Then run `dot-agent-deck validate` and choose the orchestration under **Mode** in the New agent form.
+An agent already running in the project can write the file for you. In the desktop app, press **Generate config** in the agent's pane; in the TUI, select its card in command mode and press `g`. Choose **Yes** in the **Generate .dot-agent-deck.toml** dialog; the agent proposes a config and writes it after you approve. Then run `dot-agent-deck validate` and choose the orchestration under **Mode** in the New agent form.
 
 When the project already has the file, the control reads **Update** (**Update config** in the desktop app, `[Update g]` in the TUI) and the agent proposes changes to it, editing only after you approve. [Quick setup](orchestration.md#quick-setup) has what each message means when it does not work.
 
@@ -291,24 +291,8 @@ level = 1.0
 | `appearance.mode` | string | `"system"` | `"system"`, `"light"`, `"dark"` |
 | `zoom.level` | number | `1.0` | `0.75`, `0.9`, `1.0`, `1.1`, `1.25`, `1.5`, `1.75`, `2.0`, `2.5`, `3.0`; other numbers snap to the nearest |
 | `endpoints.selection` | string | `"local"` | `"local"`, `"all"` (every daemon), or a remote's `id` from `remotes.toml` |
-| `voice.activation` | string | `"toggle"` | `"toggle"` |
-| `voice.labels` | string | `"shared"` | `"shared"`, `"withheld"`: the [Send on-screen names](desktop/voice.md#settings--voice) switch |
-| `voice.reading` | string | `"off"` | `"off"`, `"on"` ([reading](desktop/voice-reading.md#reading) agents' turns aloud) |
-| `voice.reading_notice` | string | `"pending"` | `"pending"`, `"shown"`: whether the app has said where replies go |
-| `voice.speech` | string | `"auto"` | `"auto"`, `"provider"`, `"system"`: where reading's voice comes from |
-| `voice.read_aloud.route` | string | `"auto"` | `"auto"`, `"chat_audio"`, `"audio_speech"` ([Where the voice comes from](desktop/voice-reading.md#where-the-voice-comes-from)) |
-| `voice.read_aloud.model` | string | `gpt-audio-1.5` on chat audio, `gpt-4o-mini-tts` on the speech endpoint | `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` while Commands is OpenAI's are read as absent |
-| `voice.read_aloud.voice` | string | `alloy` | any voice the server offers |
-| `voice.transcription.backend` | string | `"local"` | `"local"` (no key; the endpoint must be on this machine), `"remote"` |
-| `voice.transcription.endpoint` | URL | `http://127.0.0.1:18000/v1/audio/transcriptions` for `local`, `https://api.openai.com/v1/audio/transcriptions` for `remote` | any URL; `local` refuses a non-loopback one |
-| `voice.transcription.model` | string | `Systran/faster-whisper-tiny.en` for `local`, `gpt-transcribe` for `remote` | `whisper-1` at OpenAI's endpoint is read as `gpt-transcribe` |
-| `voice.transcription.language` | string | `"en"` | `"auto"`, or a two-letter code the [Language](desktop/voice.md#settings--voice) row offers, such as `"de"` |
-| `voice.intent.backend` | string | `"openai_compatible"` | `"openai_compatible"`, `"anthropic"` |
-| `voice.intent.endpoint` | URL | `https://api.openai.com/v1/chat/completions` for `openai_compatible`, `https://api.anthropic.com/v1/messages` for `anthropic` | |
-| `voice.intent.model` | string | `gpt-6-luna` for `openai_compatible`, `claude-haiku-4-5` for `anthropic` | `gpt-5-mini` at OpenAI's endpoint is read as `gpt-6-luna` |
-| `voice.intent.max_tokens` | integer | `4096` | `64`–`32768` |
 
-An unrecognised string value means the default. The `voice` keys appear once you change a voice setting ([Voice Control](desktop/voice.md)); an omitted endpoint or model takes the backend's default. API keys are kept in the operating system's keychain, not here, and remote daemons are in `remotes.toml`.
+An unrecognised string value means the default. Remote daemons are in `remotes.toml`. A `[voice]` table left by an earlier version is removed the next time the app saves ([Settings → Settings and keys left by voice control](desktop/settings.md#settings-and-keys-left-by-voice-control)).
 
 A missing file means the defaults. When the file cannot be read or parsed, the app starts with the defaults, the **Settings** footer says what is wrong, and the app refuses to save over it until you fix or remove it. A save writes only changed values, keeping comments and unknown keys.
 

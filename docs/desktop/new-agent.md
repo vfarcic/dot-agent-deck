@@ -14,11 +14,11 @@
 
 To start an orchestration instead, choose a directory tagged **project** in step 3, pick its `Orch: <name>` chip in step 4, and press **Activate orchestration**. Every role starts, in one **ORCHESTRATION** group ([Orchestration](../orchestration.md)).
 
-If you have not approved that orchestration, or its roles changed since you did, **Review project commands** opens first: it lists each role's command, description and prompt and marks `changed` and `new` roles. **Approve and start** (or say "approve and start") approves exactly that text and starts it; **Cancel** or `Esc` starts nothing; `Enter` does not approve. The TUI shows the same review ([Approving Project Commands](../project-trust.md)).
+If you have not approved that orchestration, or its roles changed since you did, **Review project commands** opens first: it lists each role's command, description and prompt and marks `changed` and `new` roles. **Approve and start** approves exactly that text and starts it; **Cancel** or `Esc` starts nothing; `Enter` does not approve. The TUI shows the same review ([Approving Project Commands](../project-trust.md)).
 
 ## Daemon
 
-The daemons that can take a new agent are listed, tagged **LOCAL** or **REMOTE**; `j` / `k` or the arrow keys move, `Enter` chooses. A daemon that is not connected, refused as incompatible (unless you chose **Connect anyway**), or unable to list directories is left out, and the Dashboard shows why. When exactly one daemon can take an agent, it is chosen for you. Asked by voice for a daemon that cannot, the app says why, for example "“build box” can't take a new agent: it is older than this app."
+The daemons that can take a new agent are listed, tagged **LOCAL** or **REMOTE**; `j` / `k` or the arrow keys move, `Enter` chooses. A daemon that is not connected, refused as incompatible (unless you chose **Connect anyway**), or unable to list directories is left out, and the Dashboard shows why. When exactly one daemon can take an agent, it is chosen for you.
 
 ## Directory
 
@@ -61,8 +61,6 @@ Two orchestrations with the same name show disabled chips asking you to rename o
 
 - with **No mode**, it starts the daemon's default shell;
 - with **schedule**, **dispatcher** or **add a deck**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
-
-By [voice](voice-commands.md#setting-the-command), "set the command to" fills the field; "start it" starts the agent.
 
 ## Closing and discarding
 

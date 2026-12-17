@@ -99,7 +99,7 @@ Instead of writing the file yourself, ask an agent already running in the projec
 
 1. Start an agent on the project directory with **Mode** left on **No mode** (**New agent** in the desktop app, `Ctrl+n` in the TUI).
 2. Ask it to generate the config:
-   - **Desktop:** open the agent's pane and press **Generate config** in its header, or with voice on say **"generate config with"** and the agent's name ([Voice Control → Generating a config](desktop/voice-commands.md#generating-a-config)).
+   - **Desktop:** open the agent's pane and press **Generate config** in its header.
    - **TUI:** press `Ctrl+d`, select the agent's card and press `g`, or click **Generate** in the footer.
 
    With an existing `.dot-agent-deck.toml`, the control reads **Update config** (TUI `[Update g]`) and the agent proposes changes instead.

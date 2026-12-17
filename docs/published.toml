@@ -8,7 +8,7 @@
 #
 # Array order is the reading order used by every consumer.
 #
-#   slug        - the file path under `docs/` without `.md` ("desktop/voice")
+#   slug        - the file path under `docs/` without `.md` ("desktop/settings")
 #   title       - the page's title (its first `#` heading)
 #   description - one line saying what the page is for
 
@@ -80,7 +80,7 @@ description = "Start background units of AI agents (one agent or a team) from a 
 [[page]]
 slug = "fleet-view"
 title = "Fleet View"
-description = "The desktop Dashboard's experimental Fleet view: your dispatcher agent's picture of its work and what needs you, the deck's own checks, acting on it in place, what it costs, the commands a dispatcher composes it with, voice commands, and the TUI gap."
+description = "The desktop Dashboard's experimental Fleet view: your dispatcher agent's picture of its work and what needs you, the deck's own checks, acting on it in place, what it costs, the commands a dispatcher composes it with, and the TUI gap."
 
 [[page]]
 slug = "closing-agents"
@@ -170,12 +170,12 @@ description = "The desktop app's main screen: agents per daemon, their statuses,
 [[page]]
 slug = "desktop/agent-cards"
 title = "Agent Cards"
-description = "The desktop Dashboard's Cards view of your AI agents: status, reports, questions and actions on each card, the tree of cards, Needs you only, pull request and issue badges, the Card tab, sending one action to many agents, voice commands, and card list / card act from a shell."
+description = "The desktop Dashboard's Cards view of your AI agents: status, reports, questions and actions on each card, the tree of cards, Needs you only, pull request and issue badges, the Card tab, sending one action to many agents, and card list / card act from a shell."
 
 [[page]]
 slug = "desktop/agent-cards-catalog"
 title = "Card Fields and Actions"
-description = "Change the fields and actions agents put on their cards: the default catalog, the desktop app's Card actions editor (add, edit, hide, remove, why a save is refused, voice commands), and the [catalog] table in config.toml."
+description = "Change the fields and actions agents put on their cards: the default catalog, the desktop app's Card actions editor (add, edit, hide, remove, why a save is refused), and the [catalog] table in config.toml."
 
 [[page]]
 slug = "desktop/new-agent"
@@ -191,26 +191,6 @@ description = "Watch, start, stop and upgrade local and remote (ssh) DOT Deck da
 slug = "desktop/settings"
 title = "Settings"
 description = "The desktop app's settings and desktop.toml: appearance, zoom, the settings file's keys, and the app's keyboard shortcuts."
-
-[[page]]
-slug = "desktop/voice"
-title = "Voice Control"
-description = "Turn on voice control in the desktop app: how it understands you, the speech and command services it needs, their settings, what is sent where, and what to do when it does not work."
-
-[[page]]
-slug = "desktop/voice-commands"
-title = "Voice Commands"
-description = "Name agents, choose by number, pick from several matches, and the voice commands for each desktop screen and dialog."
-
-[[page]]
-slug = "desktop/voice-typing"
-title = "Typing and Answering Agents by Voice"
-description = "Dictate prompts, use typing mode, interrupt an agent, clear or scratch its prompt, and answer its questions by voice in the desktop app."
-
-[[page]]
-slug = "desktop/voice-reading"
-title = "Reading Agents Aloud"
-description = "Hear a spoken summary of each finished agent turn, permission prompt and error in the desktop app, and choose the voice."
 
 [[page]]
 slug = "troubleshooting"

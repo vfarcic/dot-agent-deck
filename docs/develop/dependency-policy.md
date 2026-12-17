@@ -34,7 +34,7 @@ This page is the evidence for PRD #629's discovery. It covers real task sets fro
 | C7 | semantic break | #1558 × #1524 → fix #1594 (2026-10-05) | an `AgentRecord` field against a `src/ui.rs` literal | Five CI jobs went red on `main`. | none |
 | C8 | semantic break | #1335 × #1341 → fix #1361 (2026-09-26) | a function signature against a `src/main.rs` test | `main`'s bin tests stopped compiling. | none (#530 was a docs issue) |
 | C9 | predictable overlap | PRD #1419 → #1443 against eight docs PRs (2026-09-29) | the user docs pages | #1443 (84 files, "docs rewritten for agents") landed first. Each of the other eight then needed a conflicted merge and stayed open 28–63 h. | yes: a sweep across `docs/` |
-| C10 | predictable overlap | PRDs #1258, #1401, #1631 → #1672, #1680, #1698 (2026-10-10..14) | desktop DTO, `fixture.ts`, voice commands | 3, 5 and 4 conflicted merges; each PR was open 43–52 h. | area level: three desktop features adding DTO fields |
+| C10 | predictable overlap | PRDs #1258, #1401, #1631 → #1672, #1680, #1698 (2026-10-10..14) | desktop DTO, `fixture.ts`, the desktop's command table | 3, 5 and 4 conflicted merges; each PR was open 43–52 h. | area level: three desktop features adding DTO fields |
 | C11 | stale base | the same three PRDs, first dispatch (2026-10-10) | — | Cut from a feature branch 19 commits behind `main`. #1631's unit lacked #1617 although its task said it was present. All three were stopped and re-dispatched ([account](dispatcher-mode.md#incidents-behind-the-dispatch-skills-rules)). | yes: the reply said `cut from prd/1487-shared-daemon-upgrade`, and #1631's own title names #1617 |
 | C12 | stale base | PRDs #740 and #745 (2026-08-30) | `desktop/` | Cut from a local `main` six commits behind, which lacked the commit that adds `desktop/`. They were re-dispatched with no original commit kept ([account](dispatcher-mode.md#incidents-behind-the-dispatch-skills-rules)). | yes: base distance |
 | C13 | premise moved | revert #1363 against #1360 and Renovate #1358 (2026-09-26/27) | Tauri crate versus npm versions | Merging the revert would have re-broken the desktop build. An advisory check caught it. | none |
@@ -89,7 +89,7 @@ This sample is biased toward success: it holds only merged PRs. The declared dep
 
 - **Simulate, do not guess from file lists.** Guessing the order from file overlap held six approved PRs back for no reason on 2026-09-26.
 - **Stack the awaiting-review PRs together.** On 2026-09-26 #1338 and #1331 each merged cleanly on top of the ready stack, and #1331 went `CONFLICTING` the moment #1338 landed.
-- **A clean merge is not a green merge.** #1340's voice deck-switch test failed after #1334 changed how desktop settings save, with no conflict marker anywhere.
+- **A clean merge is not a green merge.** #1340's deck-switch test failed after #1334 changed how desktop settings save, with no conflict marker anywhere.
 - **Batch what the simulation clears.** Finding collisions during merging instead, as on 2026-09-26, turned every one into a push, a CI run and a re-review.
 - **Stacking does not survive a squash.** Measured on 2026-09-27: #1346 went `CONFLICTING` the moment #1347 (its base) landed, and four of #1346's six review threads were about #1347's code; those went to a follow-up issue (#1365).
 - **A stack moves together.** On 2026-09-27 #1347 drew a `REQUEST_CHANGES` while #1346 (stacked on it) and #1342 (stacked on #1346) were queued behind it; reviewing them first would have spent two reviews on heads about to change.

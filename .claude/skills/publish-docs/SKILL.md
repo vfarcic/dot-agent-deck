@@ -97,7 +97,7 @@ BASE=https://deck.devopstoolkit.ai
 curl -sSI "$BASE/docs/getting-started/" | grep -iE '^(HTTP|content-type)'
 curl -sS "$BASE/docs/getting-started/" | grep -E '<title>|rel="canonical"|type="text/markdown"'
 # 2. The slashless form reaches the same page (200, or a 301 to the slashed URL), and the Markdown is unchanged.
-curl -sSI "$BASE/docs/desktop/voice" | grep -iE '^(HTTP|location)'
+curl -sSI "$BASE/docs/desktop/settings" | grep -iE '^(HTTP|location)'
 curl -sSI "$BASE/docs/getting-started.md" | grep -iE '^(HTTP|content-type)'
 # 3. The sitemap lists HTML URLs, each with a <lastmod>, and the bundles are served as text.
 curl -sS "$BASE/sitemap.xml" | head -5

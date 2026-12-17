@@ -26,7 +26,7 @@ Four things derive from that entry and are written nowhere else: the `[16]` tag 
 
 1. **Write the rule.** Two shapes exist, and the second is the default for anything new.
 
-   - Its **own module**, `xtask/linkage-check/src/<rule>.rs`, exposing `pub fn run(root: &Path) -> Vec<String>` — one string per finding, no `[N]` prefix. Use this whenever the rule reads its own files: `desktop_project_boundary` (12), `git_program_literal` (13), `voice_command_registry` (14), `site_image_refs` (16) and `unit_test_endpoint_pin` (17) all do. Declare the module in `main.rs`'s alphabetical `mod` list with a doc comment saying what it is for.
+   - Its **own module**, `xtask/linkage-check/src/<rule>.rs`, exposing `pub fn run(root: &Path) -> Vec<String>` — one string per finding, no `[N]` prefix. Use this whenever the rule reads its own files: `desktop_project_boundary` (12), `git_program_literal` (13), `site_image_refs` (16) and `unit_test_endpoint_pin` (17) all do. Declare the module in `main.rs`'s alphabetical `mod` list with a doc comment saying what it is for.
    - A **bucket on the shared scan**, for a rule that is a line scan over `tests/` + `src/`. `scan_sources` walks and comment-strips those files once, and each rule that reads that walk owns one field of `ScannedFindings` — rules 5, 8, 10, 11 and 15. Add a field, fill it in the loop, and have your rule function return a clone of it. Do not add a second walk of the same tree.
 
 2. **Report what the rule cannot see, at the finding.** Every rule here is a text or AST scan with a blind spot, and the repository's convention is that the rule sentence says so rather than leaving a green result to be over-read — see `VOICE_REGISTRY_RULE`, which states outright that it proves the registry is consistent and not that it is complete.
@@ -56,7 +56,7 @@ Four tests in `main.rs` (`rule_numbers_are_unique_and_run_from_one_without_a_gap
 - the numbers run `1..=RULES.len()` in declaration order, with no gap and no duplicate. This is what turns the one collision the registry cannot prevent — two branches both claiming the next number, appended at different offsets so git merges them — into a **red test** instead of a quiet merge with two rules numbered the same and one number never used;
 - names are unique and kebab-case, so a `grep` for one finds every mention;
 - every entry carries a usable summary, because `--list-rules` is the only rule list there is;
-- no entry's summary cites another rule's number. That drift is not hypothetical: `check 13` named three different rules across this one crate — the git-literal rule (13, correctly), the bare-`git` rule (15) and the voice-registry rule (14) — because each was written while its rule was expected to land as 13, and nothing tied the prose to the registration.
+- no entry's summary cites another rule's number. That drift is not hypothetical: `check 13` named three different rules across this one crate — the git-literal rule (13, correctly), the bare-`git` rule (15) and a since-retired rule (14) — because each was written while its rule was expected to land as 13, and nothing tied the prose to the registration.
 
 ## Reading a failure
 
