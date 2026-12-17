@@ -1976,8 +1976,9 @@ async fn revalidate(
 /// Act-time Git facts (review R#3): a refusal of `want` when the worktree is
 /// gone, or, for a start over, when the branch has an open pull request,
 /// beside which the new agent would do its task again. Issue #2863: not for
-/// a start over that repeats no task (`repeats_no_task`): a team's worker
-/// between tasks, sent nothing when it starts.
+/// a start over that repeats no task (`repeats_no_task`): the automatic
+/// restore's start over of a team's worker between tasks, sent nothing when
+/// it starts.
 fn git_refusal(git: &GitFacts, want: Want, repeats_no_task: bool) -> Option<RestoreRefusal> {
     if git.worktree_exists == Some(false) {
         return Some(RestoreRefusal::FolderMissing);
@@ -2281,7 +2282,7 @@ async fn start_over_as(
         );
     }
     // Issue #2863: as `start` reads it.
-    let repeats_no_task = target.between_tasks && !(target.wants_task && !auto);
+    let repeats_no_task = auto && target.between_tasks;
     if let Some(reason) = git
         .as_ref()
         .and_then(|git| git_refusal(git, Want::StartOver, repeats_no_task))
@@ -2636,8 +2637,11 @@ async fn start(
     let wants_task = target.wants_task && !auto;
     if !dry_run {
         let git = crate::interrupted_work_daemon::item_git_facts(&fresh_item).await;
-        // Issue #2863: from this fresh read, with the claims held.
-        let repeats_no_task = target.between_tasks && !wants_task;
+        // Issue #2863: from this fresh read, with the claims held. Only for a
+        // start nobody chose, which sends nothing and whose real arguments
+        // the shim checks for a task the recorded command does not show
+        // (PR #2873 review): a person's Start over has neither guard.
+        let repeats_no_task = auto && target.between_tasks && !wants_task;
         if let Some(reason) = git_refusal(&git, want, repeats_no_task) {
             return refuse(reason);
         }

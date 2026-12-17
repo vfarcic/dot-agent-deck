@@ -84,7 +84,7 @@ It warns when your command or script calls the agent by its full path, replaces 
 - **Antigravity is restored with a debug log**: the deck empties the file your command names with `--log-file` (or uses one of its own) before the restore, as Antigravity does when it starts.
 - **A prompt on the agent's command line is sent again**, such as `claude "fix the login tests"`.
 - **The old agent must be gone.** The deck restores only when it can confirm the stopped agent is no longer running, so two copies do not write to one conversation.
-- **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request, except for a team's worker that was between tasks, which has no task to do again.
+- **The deck checks again when you choose**: the worktree must still be there and no newer agent may work in the folder. Start over is refused while the branch has an open pull request.
 - **Start over must start a new conversation.** A command with `--continue`, `--resume` or `codex resume` is refused for Start over; remove that option, or restore instead.
 - **One at a time.** While one restore or start-over is starting its agent, another is refused with `Refused: another restore or start over is in progress. …`.
 

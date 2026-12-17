@@ -1440,6 +1440,38 @@ fn journal_restore_292_a_mid_task_worker_start_over_beside_an_open_pull_request_
     );
 }
 
+/// Scenario: A dispatched team's clear-on-delegate worker is idle between tasks beside an open pull request, and the daemon restarts with bringing agents back turned off. A person's Start over of that worker is still refused pr-open, since a command can hide a task the deck only checks for in its own automatic start; nothing is started.
+#[spec("journal/restore/292")]
+#[test]
+fn journal_restore_292_a_persons_start_over_of_an_idle_worker_beside_an_open_pull_request_is_refused()
+ {
+    let mut decks = Decks::start();
+    decks.open_pull_request_on_every_branch();
+    let dispatcher = decks.start_pane("dispatcher-292-manual");
+    let (orchestrator, _) = decks.dispatch_team(&dispatcher, "team-manual-292", true);
+    let (task, worker) = decks.delegate_task(&orchestrator, "MANUAL-PR-TASK-292");
+    exit(
+        &decks.actor(
+            &worker,
+            &[
+                "work-done",
+                "--task-id",
+                &task,
+                "--task",
+                "MANUAL-PR-DONE-292",
+            ],
+        ),
+        0,
+    );
+    let attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    let before = decks.starts().len();
+    decks.restart();
+    let id = string(&decks.item_for(&attempt), "id");
+    let reply = inbox::attach(&decks.live, start_over_request(&id, &attempt));
+    assert_eq!(start_over_refusal(&reply), "pr-open", "{reply}");
+    assert_eq!(decks.starts().len(), before, "nothing more started");
+}
+
 /// Scenario: A dispatched unit reports back with work-done and is left open for its dispatcher, then the daemon restarts. The unit and its dispatcher come back, and the dispatcher still reaches the unit by its name: a follow-up by name is delivered and close finds it by name.
 #[spec("journal/restore/293")]
 #[test]
