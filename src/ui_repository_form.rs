@@ -23,6 +23,11 @@ const NO_REPOSITORY: &str =
     "Give the repository to clone, such as https://github.com/acme/widgets.";
 const NO_COMMAND: &str = "Give the command that starts the agent, such as claude.";
 
+/// PRD #2662 M9a review 1: why Start does nothing while [`APPROVAL`] is off
+/// the screen, on the form's key row, which every height that shows Start
+/// shows too.
+pub const APPROVAL_HIDDEN: &str = "Make the terminal taller to read what Start approves";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Repository,
@@ -82,6 +87,9 @@ pub(super) struct RepositoryForm {
     focused: Field,
     /// Why Start did not start anything.
     refusal: Option<String>,
+    /// Whether the last drawing showed all of [`APPROVAL`]: Start starts
+    /// nothing until it did.
+    approval_shown: std::cell::Cell<bool>,
 }
 
 impl RepositoryForm {
@@ -92,6 +100,7 @@ impl RepositoryForm {
             sizes: [size("size.cpu"), size("size.memory")],
             focused: Field::Repository,
             refusal: None,
+            approval_shown: std::cell::Cell::new(false),
         };
         *form.value_mut(Field::Command) = command;
         form
@@ -230,6 +239,8 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Box<NewPaneRequest
             ui.repository_form = None;
             ui.mode = UiMode::Normal;
         }
+        // What Start approves was not on the screen: the key row says why.
+        Press::Start if !form.approval_shown.get() => {}
         Press::Start => match form.request() {
             Ok(request) => {
                 form.refusal = None;
@@ -253,6 +264,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Ve
         .into_iter()
         .map(|line| Line::styled(format!(" {line}"), text_primary()))
         .collect();
+    let approval_rows = below.len() as u16;
     if let Some(why) = &form.refusal {
         below.push(Line::default());
         below.extend(blocked_view::wrap(why, text_width).into_iter().map(|line| {
@@ -324,6 +336,10 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Ve
         Rect::new(inner.x, inner.y, inner.width, body),
     );
     targets.retain(|(_, row)| row.y < inner.y + body);
+    // The fields, the blank under them, then the approval: all of it in the
+    // body, or Start starts nothing.
+    let shown = inner.height >= 2 && Field::ALL.len() as u16 + 1 + approval_rows <= body;
+    form.approval_shown.set(shown);
     if inner.height >= 2 {
         let row = |from_end: u16| Rect {
             y: inner.bottom() - from_end,
@@ -331,22 +347,21 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Ve
             ..inner
         };
         let buttons = [
-            Button::new("Start", "", Action::Repository(Press::Start), true),
+            Button::new("Start", "", Action::Repository(Press::Start), shown),
             Button::new("Cancel", "", Action::Repository(Press::Cancel), true),
         ];
         targets.extend(render_modal_button_row(frame, &buttons, row(2), 1));
-        let enter = if form.focused == Field::Command {
-            "Enter: start"
+        let keys = if !shown {
+            format!(" {APPROVAL_HIDDEN}  Esc: cancel")
         } else {
-            "Enter: next"
+            let enter = if form.focused == Field::Command {
+                "Enter: start"
+            } else {
+                "Enter: next"
+            };
+            format!(" Tab/↑↓: fields  {enter}  Ctrl+u: clear  Esc: cancel")
         };
-        frame.render_widget(
-            Paragraph::new(format!(
-                " Tab/↑↓: fields  {enter}  Ctrl+u: clear  Esc: cancel"
-            ))
-            .style(text_primary()),
-            row(1),
-        );
+        frame.render_widget(Paragraph::new(keys).style(text_primary()), row(1));
     }
     targets
 }
@@ -376,6 +391,8 @@ mod tests {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         ui.repository_form = Some(RepositoryForm::new("claude".into(), Some(&settings())));
         ui.mode = UiMode::RepositoryForm;
+        // As the TUI does before any key reaches it.
+        drawn(&ui, 100, 30);
         ui
     }
 
@@ -514,5 +531,43 @@ mod tests {
                 assert!(rect.bottom() < height.max(1), "{action:?} {rect:?}");
             }
         }
+    }
+
+    /// Scenario: fill the form, then draw it at 76 columns on every height from 3 to 30 rows and press Enter on Command and Start. Wherever the sentence saying what Start approves is not all on the screen, Start is not offered, the key row says to make the terminal taller, and neither press starts anything; once it is all there, Enter starts.
+    #[spec("substrate/start/003")]
+    #[test]
+    fn start_003_a_short_terminal_does_not_start_without_showing_the_approval() {
+        let filled = || {
+            let mut ui = opened();
+            type_text(&mut ui, "https://github.com/acme/widgets");
+            press(&mut ui, Press::Focus(Field::Command));
+            ui
+        };
+        let approval = APPROVAL.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut tall_enough = false;
+        for height in 3..30 {
+            for by_enter in [true, false] {
+                let mut ui = filled();
+                let (text, targets) = drawn(&ui, 76, height);
+                let flat = text.replace('│', " ");
+                let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+                let shown = flat.contains(&approval);
+                let start_target = targets
+                    .iter()
+                    .any(|(action, _)| matches!(action, Action::Repository(Press::Start)));
+                let started = if by_enter {
+                    keys(&mut ui, &[KeyCode::Enter]).is_some()
+                } else {
+                    press(&mut ui, Press::Start).is_some()
+                };
+                assert_eq!(started, shown, "{height} {by_enter}\n{text}");
+                assert!(shown || !start_target, "{height}\n{text}");
+                if !shown && height >= 4 {
+                    assert!(text.contains(APPROVAL_HIDDEN), "{height}\n{text}");
+                }
+                tall_enough |= shown;
+            }
+        }
+        assert!(tall_enough, "a tall terminal starts");
     }
 }
