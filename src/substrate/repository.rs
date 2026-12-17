@@ -557,12 +557,32 @@ mod tests {
         let widgets = || "https://github.com/acme/widgets".to_string();
         let mut repositories = Vec::new();
         for suffix in [".git", "/", ".git/", ".lock", "~1", "?x"] {
-            repositories.push(field(format!("https://github.com/acme/{token}{suffix}"), None, None));
-            repositories.push(field(format!("git@github.com:acme/{token}{suffix}"), None, None));
-            repositories.push(field(widgets(), Some(format!("feature/{token}{suffix}")), None));
-            repositories.push(field(widgets(), None, Some(format!("packages/{token}{suffix}"))));
+            repositories.push(field(
+                format!("https://github.com/acme/{token}{suffix}"),
+                None,
+                None,
+            ));
+            repositories.push(field(
+                format!("git@github.com:acme/{token}{suffix}"),
+                None,
+                None,
+            ));
+            repositories.push(field(
+                widgets(),
+                Some(format!("feature/{token}{suffix}")),
+                None,
+            ));
+            repositories.push(field(
+                widgets(),
+                None,
+                Some(format!("packages/{token}{suffix}")),
+            ));
         }
-        repositories.push(field(format!("https://github.com/acme/{escaped}.git"), None, None));
+        repositories.push(field(
+            format!("https://github.com/acme/{escaped}.git"),
+            None,
+            None,
+        ));
         repositories.push(field(widgets(), Some(format!("feature/{escaped}")), None));
         repositories.push(field(widgets(), None, Some(format!("packages/{escaped}"))));
         repositories.push(field(

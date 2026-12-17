@@ -3803,8 +3803,8 @@ fn restart_016_the_actor_map_keeps_no_value_the_sandbox_does_not_get() {
         env.contains(&("DOT_AGENT_DECK_PANE_ID".into(), "env-pane".into())),
         "{env:?}"
     );
-    let on_disk = std::fs::read_to_string(killed.join(crate::substrate::cluster_state::MAP_FILE))
-        .unwrap();
+    let on_disk =
+        std::fs::read_to_string(killed.join(crate::substrate::cluster_state::MAP_FILE)).unwrap();
     for leaked in [key.as_str(), "fabricated-password", "unrelated"] {
         assert!(!on_disk.contains(leaked), "{leaked} was saved");
     }
@@ -3884,7 +3884,10 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     for (saved, window) in [(1, "behind the host"), (3, "ahead of the host")] {
         let cleaned = Arc::new(AtomicBool::new(false));
         let refused = adopted_until_refused(&launch(Arc::clone(&cleaned)), saved, &boot);
-        assert!(refused.contains("cannot be taken back"), "{window}: {refused}");
+        assert!(
+            refused.contains("cannot be taken back"),
+            "{window}: {refused}"
+        );
         assert!(!refused.contains("got:"), "{window}: {refused}");
         assert!(cleaned.load(Ordering::SeqCst), "{window}: not cleaned up");
     }
@@ -3894,7 +3897,11 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     let mut adopted = String::new();
     read_until(&mut pty.reader, &mut adopted, super::RESTART_NOTICE);
     pty.writer.write_all(b"typed-after-adoption\n").unwrap();
-    read_until(&mut pty.reader, &mut adopted, "second-got:typed-after-adoption");
+    read_until(
+        &mut pty.reader,
+        &mut adopted,
+        "second-got:typed-after-adoption",
+    );
     let got = std::fs::read_to_string(&received).unwrap_or_default();
     assert!(!got.contains("typed-after-refusal"), "{got}");
     let mut pty = control.start(agent("third")).unwrap();
@@ -3909,7 +3916,11 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
 fn restart_018_a_host_older_than_adoption_is_not_adopted() {
     let served = serve_host();
     std::fs::write(
-        served.dir.path().join("state").join(crate::agent_host::E2E_BEFORE_ADOPTION_FILE),
+        served
+            .dir
+            .path()
+            .join("state")
+            .join(crate::agent_host::E2E_BEFORE_ADOPTION_FILE),
         "",
     )
     .unwrap();
@@ -4003,7 +4014,10 @@ fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
     assert!(error.contains("actor map could not be written"), "{error}");
     assert_eq!(state.agents(), saved);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(std::fs::read_to_string(&started).unwrap().lines().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&started).unwrap().lines().count(),
+        1
+    );
     registry.shutdown_all();
 }
 
@@ -4181,7 +4195,10 @@ fn restart_022_a_pane_restart_after_adoption_starts_in_the_clone() {
 fn restart_026_the_unconfirmed_line_names_at_most_five_messages() {
     let ids: Vec<String> = (1..=7).map(|n| format!("m-{n}")).collect();
     let line = super::unconfirmed_notice(&ids);
-    assert!(line.contains("m-1, m-2, m-3, m-4, m-5 and 2 more"), "{line}");
+    assert!(
+        line.contains("m-1, m-2, m-3, m-4, m-5 and 2 more"),
+        "{line}"
+    );
     assert!(!line.contains("m-6"), "{line}");
     assert!(line.contains("not sent again"), "{line}");
     let one = super::unconfirmed_notice(&ids[..1]);

@@ -567,9 +567,7 @@ mod tests {
             let state = ClusterState::open(dir.path()).unwrap();
             state.save(agent("1")).unwrap();
             state.save(agent("2")).unwrap();
-            state
-                .update(&"1".repeat(64), |a| a.started = true)
-                .unwrap();
+            state.update(&"1".repeat(64), |a| a.started = true).unwrap();
             state.forget(&"2".repeat(64)).unwrap();
         }
         let state = ClusterState::open(dir.path()).unwrap();
@@ -694,11 +692,13 @@ mod tests {
         let dir = crate::test_temp::tempdir().unwrap();
         let first = ClusterState::open_as(dir.path(), || Ok("first".into())).unwrap();
         let path = dir.path().to_path_buf();
-        let waiting =
-            std::thread::spawn(move || ClusterState::open_as(&path, || Ok("next".into())).map(drop));
+        let waiting = std::thread::spawn(move || {
+            ClusterState::open_as(&path, || Ok("next".into())).map(drop)
+        });
         std::thread::sleep(std::time::Duration::from_millis(500));
+        let format = dir.path().join(FORMAT_FILE);
         std::fs::write(
-            dir.path().join(FORMAT_FILE),
+            &format,
             serde_json::json!({ "format": FORMAT + 1 }).to_string(),
         )
         .unwrap();

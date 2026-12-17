@@ -17,12 +17,18 @@ const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
 
 /// The process a `Hello` names, the id its agent ids belong to, and the
 /// incarnation a client binds the ids it learns to.
-fn identity_of(rt: &tokio::runtime::Runtime, client: &DaemonClient) -> (String, String, Incarnation) {
+fn identity_of(
+    rt: &tokio::runtime::Runtime,
+    client: &DaemonClient,
+) -> (String, String, Incarnation) {
     let hello = rt
         .block_on(client.hello_response())
         .expect("the deck answers Hello");
     (
-        hello.instance_id.clone().expect("the deck names its process"),
+        hello
+            .instance_id
+            .clone()
+            .expect("the deck names its process"),
         hello
             .agent_ids
             .clone()
@@ -278,9 +284,8 @@ fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
 #[spec("substrate/restart/025")]
 #[test]
 fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
-    let (_fixture, deck) = tui_with_agent(
-        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
-    );
+    let (_fixture, deck) =
+        tui_with_agent("#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n");
     deck.wait_for_string("TUI-INBOX-READY");
     let records = common::agent_records_on(deck.attach_socket_path());
     let pane = records[0].pane_id_env.clone().expect("pane id");

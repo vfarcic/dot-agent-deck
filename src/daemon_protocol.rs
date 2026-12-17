@@ -11023,15 +11023,16 @@ async fn handle_connection(
                 return Ok(());
             }
             let reading = Arc::clone(&registry);
-            let resp =
-                match tokio::task::spawn_blocking(move || substrate_settings_view(&reading)).await {
-                    Ok(Ok(view)) => AttachResponse {
-                        substrate_settings: Some(view),
-                        ..AttachResponse::ok()
-                    },
-                    Ok(Err(reason)) => AttachResponse::err(reason),
-                    Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
-                };
+            let resp = match tokio::task::spawn_blocking(move || substrate_settings_view(&reading))
+                .await
+            {
+                Ok(Ok(view)) => AttachResponse {
+                    substrate_settings: Some(view),
+                    ..AttachResponse::ok()
+                },
+                Ok(Err(reason)) => AttachResponse::err(reason),
+                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
+            };
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::SetSubstrateSetting { key, value } => {
@@ -19604,7 +19605,11 @@ mod tests {
         assert!(named(Some("first-process")));
         assert!(!named(Some("another-process")));
         assert!(!named(None));
-        assert!(!names_daemon(Some("first-process"), Some("this-process"), None));
+        assert!(!names_daemon(
+            Some("first-process"),
+            Some("this-process"),
+            None
+        ));
         assert!(!names_daemon(Some("x"), None, None));
     }
 

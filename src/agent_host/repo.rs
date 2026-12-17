@@ -341,7 +341,10 @@ mod tests {
             format!("cloning https://github.com/acme/{token}.git"),
             format!("fatal: repository 'https://github.com/acme/{token}.git/' not found"),
             format!("fatal: Remote branch feature/{token}/ not found"),
-            format!("cloning https://github.com/acme/ghp%5F{}.git", "C".repeat(40)),
+            format!(
+                "cloning https://github.com/acme/ghp%5F{}.git",
+                "C".repeat(40)
+            ),
         ] {
             let shown = guarded(&line);
             assert!(!shown.contains(&"C".repeat(40)), "{shown}");

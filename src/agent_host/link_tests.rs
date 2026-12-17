@@ -1527,7 +1527,10 @@ async fn restart_021_a_frame_the_old_connection_holds_does_not_take_effect_after
     end.push(Sequenced::In(b"after\n".to_vec())).unwrap();
     let (mut seen, mut events) = (String::new(), Vec::new());
     output_until(&mut rx, &mut seen, &mut events, |s, _| s.contains("after")).await;
-    assert!(hello.in_applied > 2, "the host applied the old daemon's frames");
+    assert!(
+        hello.in_applied > 2,
+        "the host applied the old daemon's frames"
+    );
     flood.abort();
     pump.abort();
 }

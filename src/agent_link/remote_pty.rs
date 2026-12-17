@@ -2707,7 +2707,9 @@ impl Core {
                                     .adopt_generation
                                     .is_some_and(|saved| saved != hello.generation) =>
                         {
-                            return Err(ConnectError::Fatal(ADOPTED_ANOTHER_GENERATION.to_string()));
+                            return Err(ConnectError::Fatal(
+                                ADOPTED_ANOTHER_GENERATION.to_string(),
+                            ));
                         }
                         // Review of M9a part 2, finding 5: a host from before
                         // adoption sends no keystroke counts, and neither ends

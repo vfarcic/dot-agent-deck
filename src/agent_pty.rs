@@ -16800,11 +16800,9 @@ impl AgentPtyRegistry {
     ) -> Result<AgentPty, AgentPtyError> {
         let state = self.cluster_state();
         let entry = match (&state, launch.saved_host()) {
-            (Some(_), Some((host, key))) => Some(saved.entry(
-                host.clone(),
-                key.to_string(),
-                launch.checkout().cloned(),
-            )),
+            (Some(_), Some((host, key))) => {
+                Some(saved.entry(host.clone(), key.to_string(), launch.checkout().cloned()))
+            }
             _ => None,
         };
         let (Some(state), Some(mut entry)) = (state, entry) else {
