@@ -222,14 +222,13 @@ impl Serve {
 
     /// Its exit status, once it has exited within `WAIT`.
     fn exited(&mut self) -> Option<ExitStatus> {
-        let deadline = std::time::Instant::now() + WAIT;
-        loop {
-            let status = self.0.try_wait().expect("poll daemon serve");
-            if status.is_some() || std::time::Instant::now() >= deadline {
-                return status;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let child = std::cell::RefCell::new(&mut self.0);
+        let status = std::cell::Cell::new(None);
+        common::wait_until(WAIT, || {
+            status.set(child.borrow_mut().try_wait().expect("poll daemon serve"));
+            status.get().is_some()
+        });
+        status.get()
     }
 }
 
