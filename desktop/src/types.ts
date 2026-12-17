@@ -1903,6 +1903,21 @@ export interface HandoffEdge {
   at: string;
 }
 
+/** PRD #2662 M9a — the git repository an agent in a cluster starts from. */
+export interface AgentRepository {
+  url: string;
+  /** The repository's default branch when absent. */
+  branch?: string;
+  /** The folder in it the agent starts in; its top when absent. */
+  subdirectory?: string;
+}
+
+/** PRD #2662 M9a — one agent's own size; what is absent is the deck's. */
+export interface AgentSize {
+  cpu?: string;
+  memory?: string;
+}
+
 export type DeckAction =
   /**
    * Start the daemon of deck `deckId` (issue #1490), on this machine or on a
@@ -1938,8 +1953,11 @@ export type DeckAction =
    * `cwd` and a resolved `command` — a blank one would start the deck's
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
+   *
+   * `repository` and `size` (PRD #2662 M9a) are a start on a deck in a
+   * cluster, which clones the repository instead of using a `cwd`.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: AgentRepository; size?: AgentSize }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)

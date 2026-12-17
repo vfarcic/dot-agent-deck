@@ -1505,9 +1505,11 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         // without them starts no orchestration: the dialog says why.
         ...(runtime.projectTrustState ? { projectTrustState: runtime.projectTrustState } : {}),
         ...(runtime.approveProjectTrust ? { approveProjectTrust: runtime.approveProjectTrust } : {}),
+        // PRD #2662 M9a — the sizes of a deck in a cluster.
+        ...(runtime.substrate ? { substrate: runtime.substrate } : {}),
       }
       : undefined
-  ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectTrustState, runtime.runAction]);
+  ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectTrustState, runtime.runAction, runtime.substrate]);
   /** The open flow and the deck it preselects; `undefined` while it is closed. */
   const [newAgent, setNewAgent] = useState<{ deckId?: string }>();
   /** The open dialog's own close — every route it has, blocked while a start is in flight — published by the dialog (PRD #1223 U5). */

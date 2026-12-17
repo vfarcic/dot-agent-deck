@@ -41,6 +41,17 @@ export interface NewAgentDraft {
   /** The Command field, and whether it was edited (typed, or an agent chosen by voice). */
   command: string;
   commandTouched: boolean;
+  /** PRD #2662 M9a — what was typed for a start from a repository, on a deck in a cluster; absent when nothing was. */
+  repository?: RepositoryStart;
+}
+
+/** PRD #2662 M9a — what was typed for a start from a repository: which one, where in it, and the agent's own size. */
+export interface RepositoryStart {
+  url: string;
+  branch: string;
+  subdirectory: string;
+  cpu: string;
+  memory: string;
 }
 
 /** The Mode id of a plain agent — the dialog's `NO_MODE`. */
@@ -52,7 +63,7 @@ export const NO_MODE_ID = "none";
  * derived from the deck and the directory, so on its own it is nothing.
  */
 export function draftWorthKeeping(draft: NewAgentDraft): boolean {
-  return draft.deckId !== undefined || draft.nameTouched || draft.commandTouched;
+  return draft.deckId !== undefined || draft.nameTouched || draft.commandTouched || draft.repository !== undefined;
 }
 
 /**
@@ -62,5 +73,5 @@ export function draftWorthKeeping(draft: NewAgentDraft): boolean {
  * fresh open shows, and a notice on every reopen would be noise.
  */
 export function draftHasEdits(draft: NewAgentDraft): boolean {
-  return draft.directory !== undefined || draft.nameTouched || draft.commandTouched || draft.mode !== NO_MODE_ID;
+  return draft.directory !== undefined || draft.repository !== undefined || draft.nameTouched || draft.commandTouched || draft.mode !== NO_MODE_ID;
 }

@@ -417,6 +417,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-new-agent",
+        description: "New agent on a deck in a cluster: the repository to start from, the agent's size with where each number comes from, and what Start approves.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-pane",
         description: "An agent in Substrate at work, its card and pane wearing the Substrate badge.",
         clients: &[Client::Tui, Client::Desktop],

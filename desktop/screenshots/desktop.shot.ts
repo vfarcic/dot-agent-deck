@@ -2005,10 +2005,26 @@ desktopScenario("substrate-check-router-fail", async (page) => {
   await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
 });
 
-// Start the dialog's agent on a deck in a cluster, whose fixture
-// reports its link as `state` (`1` for connected), and wait for its pane.
+// PRD #2662 M9a — New agent on a deck in a cluster, whose fixture reports an
+// agent's link as `state` (`1` for connected), filled in as the TUI's image is.
+async function repositoryInNewAgent(page: Page, state: string): Promise<void> {
+  await page.goto(`/?fixture=1&state=docs&substrate=${state}`);
+  await page.getByTestId("overview-new-agent").click();
+  await page.getByTestId("new-agent-repository").fill("https://github.com/acme/widgets");
+  await page.getByTestId("new-agent-memory").fill("16Gi");
+  await page.getByTestId("new-agent-command").fill("claude");
+  await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
+}
+
+desktopScenario("substrate-new-agent", async (page) => {
+  await repositoryInNewAgent(page, "1");
+  await expect(page.getByTestId("new-agent-cpu-source")).toHaveText("2, the deck's default");
+  await expect(page.getByTestId("new-agent-memory-source")).toHaveText("set here");
+});
+
+// Start that agent and wait for its pane.
 async function startInSubstrate(page: Page, state: string): Promise<void> {
-  await projectInNewAgent(page, `&substrate=${state}`);
+  await repositoryInNewAgent(page, state);
   await page.getByTestId("new-agent-start").click();
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible();

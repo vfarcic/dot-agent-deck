@@ -1149,8 +1149,12 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-current .new-agent-keys { flex: 1; }
 .new-agent-unset { color: var(--faint); font-family: inherit; font-weight: 400; }
 .new-agent-field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 9px; font-size: var(--text-base); }
-.new-agent-field > span { color: var(--muted); font-weight: 650; }
+.new-agent-field > span, .new-agent-field > label { color: var(--muted); font-weight: 650; }
 .new-agent-field > .new-agent-hint { grid-column: 2; }
+/* PRD #2662 M9a — a deck in a cluster: a wider label column for Subdirectory, and each size beside where it comes from. */
+.new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); }
+.new-agent-form.is-repository .new-agent-field.is-size { grid-template-columns: 92px 96px minmax(0, 1fr); }
+.new-agent-field.is-size > .new-agent-hint { grid-column: 3; }
 .new-agent-field > strong { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; font-size: var(--text-base); text-overflow: ellipsis; white-space: nowrap; }
 .new-agent-field input[data-testid="new-agent-command"] { font-family: "JetBrains Mono", monospace; }
 .new-agent-chips { display: flex; flex-wrap: wrap; gap: 5px; }
