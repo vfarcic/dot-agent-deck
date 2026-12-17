@@ -564,7 +564,7 @@ fn host_dirs(state_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI and replace the deck's daemon while its host is paused. Before the host answers again, the deck's state directory is made read-only and the host is set to refuse the adoption for good, so the agent's session ends on its own while the deck cannot record that it is closing. The deck keeps the sandbox and keeps the agent listed, and the TUI's Substrate connection form shows a problem saying the agent ended and its sandbox was kept, and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, so its session ends while the deck cannot record that it is closing. The deck keeps the sandbox and the agent listed, and the TUI's Substrate connection form shows a problem saying the sandbox was kept and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
 #[spec("substrate/restart/043")]
 #[test]
 fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_deleted_by_a_close() {
