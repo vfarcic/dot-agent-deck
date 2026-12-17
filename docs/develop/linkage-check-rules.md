@@ -29,7 +29,7 @@ Four things derive from that entry and are written nowhere else: the `[16]` tag 
    - Its **own module**, `xtask/linkage-check/src/<rule>.rs`, exposing `pub fn run(root: &Path) -> Vec<String>` — one string per finding, no `[N]` prefix. Use this whenever the rule reads its own files: `desktop_project_boundary` (12), `git_program_literal` (13), `site_image_refs` (16) and `unit_test_endpoint_pin` (17) all do. Declare the module in `main.rs`'s alphabetical `mod` list with a doc comment saying what it is for.
    - A **bucket on the shared scan**, for a rule that is a line scan over `tests/` + `src/`. `scan_sources` walks and comment-strips those files once, and each rule that reads that walk owns one field of `ScannedFindings` — rules 5, 8, 10, 11 and 15. Add a field, fill it in the loop, and have your rule function return a clone of it. Do not add a second walk of the same tree.
 
-2. **Report what the rule cannot see, at the finding.** Every rule here is a text or AST scan with a blind spot, and the repository's convention is that the rule sentence says so rather than leaving a green result to be over-read — see `VOICE_REGISTRY_RULE`, which states outright that it proves the registry is consistent and not that it is complete.
+2. **Report what the rule cannot see, at the finding.** Every rule here is a text or AST scan with a blind spot, and the repository's convention is that the rule sentence says so rather than leaving a green result to be over-read — rule 17's summary, for example, ends by calling the rule "a tripwire for literals, not a proof".
 
 3. **Refuse to pass vacuously.** A rule whose input has moved or gone missing reports *nothing*, which is indistinguishable from a clean tree. Make the missing input a finding: rule 12 reports an absent `desktop/src-tauri/src/`, and rule 16 reports both an absent `site/static/img/` and a scan that matched no reference at all.
 
@@ -47,6 +47,8 @@ The numbers are **stable identifiers**, cited by number in `CLAUDE.md`, under `d
 
 So: a new rule takes the next unused number, and no existing rule is ever renumbered — including when one is retired. Retire a rule by making its `check` a no-op with a `summary` that says it is retired, not by deleting the entry and shifting its successors. `number` is written in each entry rather than taken from the entry's position for exactly this reason: moving an entry cannot renumber a cited rule.
 
+Rules 14 and 18 are retired that way: PRD #2875 removed the feature they checked, and their entries stay as no-ops named `retired-rule-14` and `retired-rule-18`.
+
 `name` is the same identity without the renumbering hazard, which is what makes it the better handle in new prose.
 
 ### The invariants that hold this honest
@@ -57,6 +59,12 @@ Four tests in `main.rs` (`rule_numbers_are_unique_and_run_from_one_without_a_gap
 - names are unique and kebab-case, so a `grep` for one finds every mention;
 - every entry carries a usable summary, because `--list-rules` is the only rule list there is;
 - no entry's summary cites another rule's number. That drift is not hypothetical: `check 13` named three different rules across this one crate — the git-literal rule (13, correctly), the bare-`git` rule (15) and a since-retired rule (14) — because each was written while its rule was expected to land as 13, and nothing tied the prose to the registration.
+
+## A rule with an allowlist file
+
+Rule 21, `voice-stays-removed`, keeps the feature PRD #2875 removed out of the tree: it reads every file `git ls-files` lists and fails on a voice word — `voice`, `voices`, `speech`, `tts`, `microphone` or `dictation`, matched as a word after splitting identifiers on `_`, `-` and case, so `VOICE_ACTIONS` and `voiceState` match and `invoice` does not — in a line or a file name. Its exceptions live in [`xtask/linkage-check/removed-feature-allowlist.toml`](../../xtask/linkage-check/removed-feature-allowlist.toml), not in a marker on the line, because most of them are history or a fixed note that the next reader should not have to find by grepping.
+
+Each entry names a `path` (with `*` and `**` globs) and a non-empty `reason`, and should carry `contains` unless the whole file is history: `contains` narrows the entry to the lines holding that text, so one allowed sentence does not let new code into the rest of the file. An entry that covers nothing is a failure, so the list only shrinks; the entries marked `removed in PR 2 (#2875)` are meant to go stale and be deleted with the daemon-side removal. When the rule fails on your change, remove the reference, or add an entry whose reason a reviewer can check.
 
 ## Reading a failure
 

@@ -1,0 +1,652 @@
+//! Rule 21 (PRD #2875): voice control was removed from DOT Deck, and this rule
+//! fails when a change brings a voice reference back.
+//!
+//! ## What it is for
+//!
+//! The removal touched the desktop app, the daemon, the docs, the skills and
+//! this crate. A long-running branch cut before it, merged after it, can carry
+//! voice code that applies cleanly — no conflict, no compile error, because the
+//! files it adds are new. Nothing else would notice. This rule reads every file
+//! git tracks and reports each line, and each file name, that names voice.
+//!
+//! ## How a reference is matched
+//!
+//! As a WORD, not a substring, so `invoice` is not a hit. A line is cut into
+//! segments: first on everything that is not an ASCII letter or digit (so `_`,
+//! `-`, `.` and `/` separate), then on case and digit boundaries, so
+//! `VOICE_ACTIONS`, `no_voice`, `voiceActions`, `VoiceState`, `TTSEngine` and
+//! `text-to-speech` each yield a listed word. A segment matches when it equals
+//! one of [`WORDS`] ignoring case.
+//!
+//! `WORDS` is the PRD's list (`voice`, `speech`, `tts`, with the plural
+//! `voices`) plus `microphone` and `dictation`, which only voice ever used here:
+//! a microphone instruction survived the removal in a maintainer doc that no
+//! PRD word was on. `transcription` and `transcribe` are left out, because the
+//! repository uses them in their ordinary sense ("a fuller transcription of
+//! SemVer", "screen fixtures transcribe the spike").
+//!
+//! ## The allowlist
+//!
+//! [`ALLOWLIST_PATH`] lists what may still name voice: the changelog's history,
+//! the release note of the removal, the migration note users need to delete the
+//! leftover keychain keys, redirects for the deleted pages, uses that are not
+//! about the feature at all, and — temporarily — the daemon side PR 2 removes.
+//! Each entry is `path` (a repo-relative path, where `*` matches within one
+//! path component and `**` across them), a non-empty `reason`, and optionally
+//! `contains`, which narrows the entry to the lines (or the file name) holding
+//! that text, so an entry for one sentence of a file does not let new voice
+//! code into the rest of it. An entry that covers no hit is a failure too, so
+//! the list only shrinks.
+//!
+//! ## What it does not see
+//!
+//! A file git does not track, so an untracked file passes until it is added —
+//! CI's checkout tracks everything a pull request carries. Content inside a
+//! file with a NUL byte (an image, a binary fixture), though its NAME is still
+//! checked. A symlink's own content, which is its target's, read under the
+//! target's path. And the feature under another name: this is a tripwire for
+//! the words, not a proof that the feature is gone.
+
+use std::path::Path;
+
+/// The rule's `name` in `RULES`. It and [`SUMMARY`] live here rather than in
+/// `main.rs` so the registration carries no listed word: this file is the
+/// guard's own, and the allowlist names it whole.
+pub const NAME: &str = "voice-stays-removed";
+
+/// The rule's `summary` in `RULES`.
+pub const SUMMARY: &str = "No tracked file names voice control again, in its content or its file \
+     name, matched as a word (`invoice` is not a hit; `VOICE_ACTIONS`, `voiceState` and \
+     `text-to-speech` are), unless an entry in \
+     `xtask/linkage-check/removed-feature-allowlist.toml` covers it with a reason; an entry that \
+     covers nothing fails too, so the list only shrinks (PRD #2875). Content of a file with a NUL \
+     byte, and untracked files, are not read. See `removed_feature_guard`.";
+
+/// Where the allowlist lives, repo-relative.
+pub const ALLOWLIST_PATH: &str = "xtask/linkage-check/removed-feature-allowlist.toml";
+
+/// The words a segment is compared against, lowercase. See the module docs for
+/// why these and not others.
+const WORDS: &[&str] = &[
+    "voice",
+    "voices",
+    "speech",
+    "tts",
+    "microphone",
+    "microphones",
+    "dictation",
+];
+
+/// The longest excerpt of a line a finding quotes, in characters.
+const EXCERPT_CHARS: usize = 120;
+
+/// One voice reference: a line of a file, or (`line == 0`) the file's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub path: String,
+    pub line: usize,
+    pub word: String,
+    pub text: String,
+}
+
+/// One allowlist entry, parsed.
+#[derive(Debug)]
+pub struct Entry {
+    /// 1-based position in the file, for messages.
+    pub index: usize,
+    pub path: String,
+    pattern: regex::Regex,
+    pub contains: Option<String>,
+    pub reason: String,
+}
+
+impl Entry {
+    fn covers(&self, hit: &Hit) -> bool {
+        self.pattern.is_match(&hit.path)
+            && self
+                .contains
+                .as_deref()
+                .is_none_or(|needle| hit.text.contains(needle))
+    }
+
+    fn describe(&self) -> String {
+        match &self.contains {
+            Some(needle) => format!(
+                "entry {} (path = {:?}, contains = {:?})",
+                self.index, self.path, needle
+            ),
+            None => format!("entry {} (path = {:?})", self.index, self.path),
+        }
+    }
+}
+
+/// The ASCII-alphanumeric runs of `text`, each cut further at a lowercase →
+/// uppercase step, a letter ↔ digit step, and before the last capital of a
+/// capital run that a lowercase letter follows (`TTSEngine` → `TTS`, `Engine`).
+fn segments(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .flat_map(split_case)
+}
+
+fn split_case(token: &str) -> Vec<&str> {
+    let bytes = token.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for i in 1..bytes.len() {
+        let (prev, cur) = (bytes[i - 1], bytes[i]);
+        let lower_to_upper = prev.is_ascii_lowercase() && cur.is_ascii_uppercase();
+        let letter_digit = prev.is_ascii_alphabetic() != cur.is_ascii_alphabetic();
+        let acronym_end = prev.is_ascii_uppercase()
+            && cur.is_ascii_uppercase()
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+        if lower_to_upper || letter_digit || acronym_end {
+            parts.push(&token[start..i]);
+            start = i;
+        }
+    }
+    parts.push(&token[start..]);
+    parts
+}
+
+/// The first listed word in `text`, lowercase, if any.
+pub fn listed_word(text: &str) -> Option<&'static str> {
+    segments(text).find_map(|segment| {
+        WORDS
+            .iter()
+            .copied()
+            .find(|word| segment.eq_ignore_ascii_case(word))
+    })
+}
+
+/// The hits in one file: its name, then each line of `content` when the file
+/// was read as text (`None` for a binary or unread file).
+pub fn hits_in_file(path: &str, content: Option<&str>) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    if let Some(word) = listed_word(path) {
+        hits.push(Hit {
+            path: path.to_string(),
+            line: 0,
+            word: word.to_string(),
+            text: path.to_string(),
+        });
+    }
+    if let Some(content) = content {
+        for (index, line) in content.lines().enumerate() {
+            if let Some(word) = listed_word(line) {
+                hits.push(Hit {
+                    path: path.to_string(),
+                    line: index + 1,
+                    word: word.to_string(),
+                    text: line.to_string(),
+                });
+            }
+        }
+    }
+    hits
+}
+
+/// `path` as an anchored regex: `**` matches anything, `*` anything but `/`,
+/// `?` one character but `/`, everything else itself.
+fn glob(path: &str) -> Result<regex::Regex, String> {
+    let mut out = String::from("^");
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                out.push_str(".*");
+            }
+            '*' => out.push_str("[^/]*"),
+            '?' => out.push_str("[^/]"),
+            other => out.push_str(&regex::escape(&other.to_string())),
+        }
+    }
+    out.push('$');
+    regex::Regex::new(&out).map_err(|e| format!("path {path:?} is not a usable pattern: {e}"))
+}
+
+/// Parse the allowlist. Every problem is a finding, so a malformed entry fails
+/// the rule rather than quietly allowing or refusing nothing.
+pub fn parse_allowlist(text: &str) -> Result<Vec<Entry>, Vec<String>> {
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| vec![format!("{ALLOWLIST_PATH} is not valid TOML: {e}")])?;
+    let mut problems = Vec::new();
+    for (key, _) in doc.iter() {
+        if key != "allow" {
+            problems.push(format!(
+                "{ALLOWLIST_PATH}: unknown top-level key {key:?}; entries are `[[allow]]` tables"
+            ));
+        }
+    }
+    let mut entries = Vec::new();
+    let tables = match doc.get("allow") {
+        None => {
+            return if problems.is_empty() {
+                Ok(entries)
+            } else {
+                Err(problems)
+            };
+        }
+        Some(item) => match item.as_array_of_tables() {
+            Some(tables) => tables,
+            None => {
+                problems.push(format!(
+                    "{ALLOWLIST_PATH}: `allow` must be an array of tables (`[[allow]]`)"
+                ));
+                return Err(problems);
+            }
+        },
+    };
+    for (i, table) in tables.iter().enumerate() {
+        let index = i + 1;
+        let string = |key: &str| -> Result<Option<String>, String> {
+            match table.get(key) {
+                None => Ok(None),
+                Some(item) => item.as_str().map(|s| Some(s.to_string())).ok_or_else(|| {
+                    format!("{ALLOWLIST_PATH}: entry {index}: `{key}` must be a string")
+                }),
+            }
+        };
+        for (key, _) in table.iter() {
+            if !matches!(key, "path" | "reason" | "contains") {
+                problems.push(format!(
+                    "{ALLOWLIST_PATH}: entry {index}: unknown key {key:?} (allowed: path, reason, \
+                     contains)"
+                ));
+            }
+        }
+        let (path, reason, contains) = match (string("path"), string("reason"), string("contains"))
+        {
+            (Ok(p), Ok(r), Ok(c)) => (p, r, c),
+            (p, r, c) => {
+                problems.extend([p.err(), r.err(), c.err()].into_iter().flatten());
+                continue;
+            }
+        };
+        let Some(path) = path.filter(|p| !p.trim().is_empty()) else {
+            problems.push(format!(
+                "{ALLOWLIST_PATH}: entry {index} has no `path`; name the file it allows"
+            ));
+            continue;
+        };
+        let Some(reason) = reason.filter(|r| !r.trim().is_empty()) else {
+            problems.push(format!(
+                "{ALLOWLIST_PATH}: entry {index} (path = {path:?}) has no `reason`; every entry \
+                 says why that file may still name voice (PRD #2875)"
+            ));
+            continue;
+        };
+        if contains.as_deref().is_some_and(|c| c.is_empty()) {
+            problems.push(format!(
+                "{ALLOWLIST_PATH}: entry {index} (path = {path:?}) has an empty `contains`; omit \
+                 it to allow the whole file"
+            ));
+            continue;
+        }
+        match glob(&path) {
+            Ok(pattern) => entries.push(Entry {
+                index,
+                path,
+                pattern,
+                contains,
+                reason,
+            }),
+            Err(e) => problems.push(format!("{ALLOWLIST_PATH}: entry {index}: {e}")),
+        }
+    }
+    if problems.is_empty() {
+        Ok(entries)
+    } else {
+        Err(problems)
+    }
+}
+
+/// At most [`EXCERPT_CHARS`] characters of `text`, trimmed.
+fn excerpt(text: &str) -> String {
+    let trimmed = text.trim();
+    match trimmed.char_indices().nth(EXCERPT_CHARS) {
+        Some((cut, _)) => format!("{}…", &trimmed[..cut]),
+        None => trimmed.to_string(),
+    }
+}
+
+/// The findings for `hits` against `entries`: every hit no entry covers, then
+/// every entry that covers no hit.
+pub fn check(hits: &[Hit], entries: &[Entry]) -> Vec<String> {
+    let mut used = vec![false; entries.len()];
+    let mut out = Vec::new();
+    for hit in hits {
+        let mut covered = false;
+        for (i, entry) in entries.iter().enumerate() {
+            if entry.covers(hit) {
+                used[i] = true;
+                covered = true;
+            }
+        }
+        if covered {
+            continue;
+        }
+        let place = if hit.line == 0 {
+            format!("{} (its file name)", hit.path)
+        } else {
+            format!("{}:{}", hit.path, hit.line)
+        };
+        out.push(format!(
+            "{place}: `{}` names voice control, which PRD #2875 removed — remove the voice code, \
+             or, if this is not voice control or is history that has to stay, add an entry with \
+             a `reason` to {ALLOWLIST_PATH}: {}",
+            hit.word,
+            excerpt(&hit.text)
+        ));
+    }
+    for (entry, used) in entries.iter().zip(used) {
+        if !used {
+            out.push(format!(
+                "{ALLOWLIST_PATH}: {} covers no voice reference any more — delete it, so the \
+                 list only shrinks (PRD #2875); its reason was: {}",
+                entry.describe(),
+                entry.reason
+            ));
+        }
+    }
+    out
+}
+
+/// Read each of `paths` under `root` and collect its hits. A missing file (in
+/// the index, gone from the work tree) is skipped; a symlink is checked by name
+/// only; a file with a NUL byte is binary and checked by name only.
+pub fn scan(root: &Path, paths: &[String]) -> (Vec<Hit>, Vec<String>) {
+    let mut hits = Vec::new();
+    let mut problems = Vec::new();
+    for path in paths {
+        let full = crate::paths::join_repo_relative(root, path);
+        let content = match std::fs::symlink_metadata(&full) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                problems.push(format!(
+                    "{path}: cannot stat it ({e}), so it was not checked"
+                ));
+                None
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => None,
+            Ok(_) => match std::fs::read(&full) {
+                Ok(bytes) if bytes.contains(&0) => None,
+                Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(e) => {
+                    problems.push(format!(
+                        "{path}: cannot read it ({e}), so it was not checked"
+                    ));
+                    None
+                }
+            },
+        };
+        hits.extend(hits_in_file(path, content.as_deref()));
+    }
+    (hits, problems)
+}
+
+pub fn run(root: &Path) -> Vec<String> {
+    let listed = match crate::affected_checks::git(root, &["ls-files", "-z"]) {
+        Ok(bytes) => crate::affected_checks::parse_nul_list(&bytes),
+        Err(e) => {
+            return vec![format!(
+                "cannot list the tracked files ({e}), so no file was checked for voice references"
+            )];
+        }
+    };
+    if listed.is_empty() {
+        return vec![
+            "`git ls-files` listed no file, so no file was checked for voice references".into(),
+        ];
+    }
+    let allowlist_text =
+        match std::fs::read_to_string(crate::paths::join_repo_relative(root, ALLOWLIST_PATH)) {
+            Ok(text) => text,
+            Err(e) => return vec![format!("cannot read {ALLOWLIST_PATH}: {e}")],
+        };
+    let entries = match parse_allowlist(&allowlist_text) {
+        Ok(entries) => entries,
+        Err(problems) => return problems,
+    };
+    let (hits, mut out) = scan(root, &listed);
+    out.extend(check(&hits, &entries));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allow(text: &str) -> Vec<Entry> {
+        parse_allowlist(text).expect("the test allowlist parses")
+    }
+
+    #[test]
+    fn identifiers_are_cut_into_words() {
+        for text in [
+            "VOICE_ACTIONS",
+            "no_voice",
+            "voiceActions",
+            "VoiceState",
+            "desktop_voice_start",
+            "text-to-speech",
+            "TTS",
+            "TTSEngine",
+            "useVoice2",
+            "a <Voice> tag",
+            "voices",
+            "microphone capture",
+            "push-to-talk dictation",
+            "docs/desktop/voice.md",
+        ] {
+            assert!(listed_word(text).is_some(), "{text:?} should match");
+        }
+    }
+
+    #[test]
+    fn invoice_and_other_containing_words_do_not_match() {
+        for text in [
+            "invoice",
+            "Invoice",
+            "invoices",
+            "INVOICE_TOTAL",
+            "invoiceId",
+            "voiceover",
+            "speechless",
+            "settings",
+            "attest",
+            "transcription",
+        ] {
+            assert_eq!(listed_word(text), None, "{text:?} should not match");
+        }
+    }
+
+    #[test]
+    fn a_new_voice_reference_fails_and_names_its_line() {
+        let hits = hits_in_file(
+            "src/new.rs",
+            Some("fn ok() {}\nlet v = VoiceState::new();\n"),
+        );
+        let out = check(&hits, &[]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].starts_with("src/new.rs:2: `voice`"), "{out:?}");
+        assert!(out[0].contains(ALLOWLIST_PATH), "{out:?}");
+        assert!(out[0].contains("PRD #2875"), "{out:?}");
+    }
+
+    #[test]
+    fn a_voice_file_name_fails_even_with_clean_content() {
+        let out = check(
+            &hits_in_file("desktop/src/VoicePanel.tsx", Some("x\n")),
+            &[],
+        );
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("(its file name)"), "{out:?}");
+    }
+
+    #[test]
+    fn invoice_code_passes_with_an_empty_allowlist() {
+        let hits = hits_in_file(
+            "src/billing.rs",
+            Some("struct Invoice;\nlet invoices = 3;\n"),
+        );
+        assert!(hits.is_empty(), "{hits:?}");
+        assert!(check(&hits, &[]).is_empty());
+    }
+
+    #[test]
+    fn an_allowlisted_reference_passes() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "CHANGELOG.md"
+reason = "release history"
+"#,
+        );
+        let hits = hits_in_file("CHANGELOG.md", Some("## Voice\nVoice typing.\n"));
+        assert_eq!(hits.len(), 2);
+        assert!(check(&hits, &entries).is_empty());
+    }
+
+    #[test]
+    fn contains_narrows_an_entry_to_its_lines() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "src/state.rs"
+contains = "in a different voice"
+reason = "grammatical voice"
+"#,
+        );
+        let hits = hits_in_file(
+            "src/state.rs",
+            Some("/// written in a different voice\nlet voice_panel = 1;\n"),
+        );
+        let out = check(&hits, &entries);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].starts_with("src/state.rs:2:"), "{out:?}");
+    }
+
+    #[test]
+    fn globs_match_within_and_across_components() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "src/**"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_*.rs"
+reason = "removed in PR 2 (#2875)"
+"#,
+        );
+        let mut hits = hits_in_file("src/a/b/c.rs", Some("voice\n"));
+        hits.extend(hits_in_file("tests/e2e_x.rs", Some("voice\n")));
+        assert!(check(&hits, &entries).is_empty());
+        // `*` stops at `/`, so the nested file is uncovered (and the entry,
+        // covering nothing, is stale).
+        let nested = hits_in_file("tests/sub/e2e_x.rs", Some("voice\n"));
+        let out = check(&nested, &entries[1..]);
+        assert!(
+            out.iter().any(|f| f.starts_with("tests/sub/e2e_x.rs:1:")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_stale_entry_fails() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "docs/gone.md"
+reason = "was the voice page"
+"#,
+        );
+        let out = check(&[], &entries);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("covers no voice reference"), "{out:?}");
+        assert!(out[0].contains("docs/gone.md"), "{out:?}");
+    }
+
+    #[test]
+    fn an_entry_without_a_reason_fails() {
+        for body in [
+            "path = \"a.md\"",
+            "path = \"a.md\"\nreason = \"\"",
+            "path = \"a.md\"\nreason = \"   \"",
+        ] {
+            let problems = parse_allowlist(&format!("[[allow]]\n{body}\n"))
+                .expect_err("an entry with no reason is refused");
+            assert!(
+                problems.iter().any(|p| p.contains("has no `reason`")),
+                "{body:?}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_entries_are_findings() {
+        for (text, needle) in [
+            ("[[allow]]\nreason = \"x\"\n", "has no `path`"),
+            (
+                "[[allow]]\npath = \"a\"\nreason = \"x\"\nreasons = \"y\"\n",
+                "unknown key",
+            ),
+            (
+                "[[allow]]\npath = \"a\"\nreason = \"x\"\ncontains = \"\"\n",
+                "empty `contains`",
+            ),
+            ("[[allow]]\npath = 3\nreason = \"x\"\n", "must be a string"),
+            ("allow = 1\n", "array of tables"),
+            ("other = 1\n", "unknown top-level key"),
+            ("[[allow]\n", "not valid TOML"),
+        ] {
+            let problems = parse_allowlist(text).expect_err(text);
+            assert!(
+                problems.iter().any(|p| p.contains(needle)),
+                "{text:?}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_reads_text_skips_binary_content_and_missing_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.md"), "speech\n").expect("write");
+        std::fs::write(dir.path().join("img.png"), b"\0voice").expect("write");
+        std::fs::write(dir.path().join("voice.png"), b"\0x").expect("write");
+        let paths: Vec<String> = ["a.md", "img.png", "voice.png", "gone.md"]
+            .map(String::from)
+            .to_vec();
+        let (hits, problems) = scan(dir.path(), &paths);
+        assert!(problems.is_empty(), "{problems:?}");
+        let places: Vec<(&str, usize)> = hits.iter().map(|h| (h.path.as_str(), h.line)).collect();
+        assert_eq!(places, [("a.md", 1), ("voice.png", 0)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_does_not_read_through_a_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("target.md"), "voice\n").expect("write");
+        std::os::unix::fs::symlink("target.md", dir.path().join("link.md")).expect("symlink");
+        let (hits, _) = scan(dir.path(), &["link.md".to_string()]);
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    /// The committed allowlist parses, so a malformed edit to it is red in the
+    /// fast tier rather than first at `cargo xtask linkage-check`.
+    #[test]
+    fn the_real_allowlist_parses() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("xtask/linkage-check sits two levels below the workspace root");
+        let text = std::fs::read_to_string(crate::paths::join_repo_relative(root, ALLOWLIST_PATH))
+            .expect("the allowlist is committed");
+        let entries = parse_allowlist(&text).unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(!entries.is_empty());
+    }
+}

@@ -271,6 +271,11 @@ mod release_version_lookup;
 /// release has gone out wrong.
 #[cfg(test)]
 mod release_workflow_wiring;
+/// PRD #2875: the feature that PRD removed does not come back. Every tracked
+/// file is read for its words, against an allowlist with a reason per entry.
+/// Carries a live rule — rule 21 in [`RULES`] — as well as its own
+/// planted-bad-input tests.
+mod removed_feature_guard;
 /// Issue #2790: which Renovate updates automerge and which wait for a person
 /// depends on the order of `renovate.json`'s packageRules, since later rules
 /// override earlier ones. Tests only — the config validator accepts any order,
@@ -1134,6 +1139,12 @@ const RULES: &[Rule] = &[
                   without a git conflict (issue #2513). It does not see a collision whose \
                   conflict was resolved by keeping one entry; see `duplicate_heading_failures`.",
         check: rule_catalog_heading_used_once,
+    },
+    Rule {
+        number: 21,
+        name: removed_feature_guard::NAME,
+        summary: removed_feature_guard::SUMMARY,
+        check: rule_removed_feature_guard,
     },
 ];
 
@@ -2002,6 +2013,12 @@ fn duplicate_heading_failures(headings: &BTreeMap<String, Vec<CatalogHeading>>) 
             )
         })
         .collect()
+}
+
+/// Rule 21 (PRD #2875). Its own read of every tracked file; see
+/// `removed_feature_guard`.
+fn rule_removed_feature_guard(inputs: &Inputs) -> Vec<String> {
+    removed_feature_guard::run(&inputs.root)
 }
 
 fn rule_catalog_heading_used_once(inputs: &Inputs) -> Vec<String> {
