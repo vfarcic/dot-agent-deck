@@ -110,7 +110,8 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     expect(voice.current?.nameNewAgent({ text: "widgets fix", declaredForm } as VoiceDispatchTarget)).toBeUndefined();
     await waitFor(() => expect(screen.getByTestId("new-agent-name")).not.toHaveValue(""));
     expect(screen.getByTestId("new-agent-approval")).toBeVisible();
-    expect(voice.current?.startNewAgent({ declaredForm: { ...declaredForm!, deckId: "another-deck" } } as VoiceDispatchTarget)).toBe(FORM_MOVED_ON);
+    const formOfAnotherDeck: VoiceDispatchTarget["declaredForm"] = { deckId: "another-deck", path: declaredForm!.path };
+    expect(voice.current?.startNewAgent({ declaredForm: formOfAnotherDeck } as VoiceDispatchTarget)).toBe(FORM_MOVED_ON);
     expect(runtime.runAction).not.toHaveBeenCalled();
     expect(voice.current?.startNewAgent({ declaredForm } as VoiceDispatchTarget)).toBeUndefined();
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: CLUSTER, repository: expect.objectContaining({ url: "https://github.com/acme/widgets" }) })));

@@ -2288,6 +2288,7 @@ impl SavedStart<'_> {
 /// started is handed to `remove` and forgotten once that succeeds (kept for
 /// the next start to try again otherwise); every other one to `adopt`. An
 /// agent that cannot be adopted stays in the map, its reason logged.
+#[cfg(unix)]
 pub(crate) fn adopt_or_remove(
     state: &crate::substrate::cluster_state::ClusterState,
     mut remove: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<(), String>,
@@ -8937,7 +8938,9 @@ enum Admission<'a> {
     },
     /// PRD #2662 M9a: an agent a daemon process before this one started on
     /// `host` and left running, registered again under its own id and
-    /// capability ([`AgentPtyRegistry::adopt_saved_agents`]).
+    /// capability ([`AgentPtyRegistry::adopt_saved_agents`]). Off Unix
+    /// nothing adopts, as nothing runs on an agent host.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Adopt {
         saved: &'a crate::substrate::cluster_state::SavedAgent,
         host: &'a HostLaunch,
