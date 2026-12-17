@@ -263,7 +263,6 @@ const START_NEEDS_DECK = "Nothing was started: choose a daemon first.";
 /** A deck, but no directory chosen yet. */
 export const START_NEEDS_DIRECTORY = "Nothing was started: choose a directory first — the agent needs one to start in.";
 /** On a deck in a cluster, Start also approves what the repository brings, so voice does not press it. */
-export const START_APPROVES_REPOSITORY = "Nothing was started: Start also approves the repository's own settings and hooks, so press it yourself.";
 /** A start is already in flight or waiting for the deck to list it. */
 export const START_IN_FLIGHT = "A start is already under way, so nothing else was started.";
 /** The sentence was about the Command field (PR #1451 round 4, audit A1): a start is asked for on its own. */
@@ -1725,8 +1724,18 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     if (trust.shown) return REVIEW_FIRST;
     if (dispatch.saysCommand) return START_SAID_A_COMMAND;
     if (!deck) return START_NEEDS_DECK;
-    // PRD #2662 M9a: that press approves the repository's settings and hooks.
-    if (inCluster) return START_APPROVES_REPOSITORY;
+    // PRD #2662 M9a review 2: saying "start" to the form on screen approves
+    // the repository's settings and hooks for this one start, as pressing
+    // Start does: the sentence saying so is on that form, and only a person
+    // speaks to it.
+    if (inCluster) {
+      const declared = dispatch.declaredForm;
+      if (declared && (declared.deckId !== deck.deckId || declared.path !== startPath)) return FORM_MOVED_ON;
+      const missing = repository.url.trim() === "" ? NO_REPOSITORY : command.trim() === "" ? NO_COMMAND : undefined;
+      if (missing !== undefined) return `Nothing was started: ${missing}`;
+      void submit();
+      return undefined;
+    }
     if (!target) return START_NEEDS_DIRECTORY;
     const declared = dispatch.declaredForm;
     if (declared && (declared.deckId !== deck.deckId || declared.path !== target.path)) return FORM_MOVED_ON;

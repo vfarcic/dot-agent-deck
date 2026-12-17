@@ -6,7 +6,7 @@ import { fixtureSubstrateApi } from "../lib/substrate";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import type { NewAgentVoiceChannel, VoiceDispatchTarget } from "../lib/voiceActions";
 import type { ConnectionView } from "../types";
-import { NewAgentDialog, START_APPROVES_REPOSITORY, type NewAgentRuntime } from "./NewAgentDialog";
+import { FORM_MOVED_ON, NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
 import { NO_COMMAND, NO_REPOSITORY } from "./RepositoryStartFields";
 
 const CLUSTER = "deck-cluster";
@@ -97,17 +97,22 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     expect(screen.getByTestId("new-agent-repository")).toHaveValue("https://github.com/acme/widgets");
   });
 
-  /** Start approves what the repository brings, so that press is the person's. The name is not part of that. */
-  it("lets voice name the agent, and not start it", async () => {
+  /** PRD #2662 M9a review 2: "start" said to the form on screen is the same approval as pressing Start. */
+  it("lets voice name the agent and start it, as the Start button would", async () => {
     const runtime = runtimeWith();
     const voice: NewAgentVoiceChannel = { current: undefined };
     await open(runtime, { voice });
+    const emptyForm = voice.current?.newAgent.form;
+    expect(voice.current?.startNewAgent({ declaredForm: emptyForm } as VoiceDispatchTarget)).toMatch(/^Nothing was started: Give the repository/);
     type("new-agent-repository", "https://github.com/acme/widgets");
     const declaredForm = voice.current?.newAgent.form;
     expect(declaredForm).toMatchObject({ deckId: CLUSTER, modes: [], withheldModes: [] });
     expect(voice.current?.nameNewAgent({ text: "widgets fix", declaredForm } as VoiceDispatchTarget)).toBeUndefined();
     await waitFor(() => expect(screen.getByTestId("new-agent-name")).not.toHaveValue(""));
-    expect(voice.current?.startNewAgent({ declaredForm } as VoiceDispatchTarget)).toBe(START_APPROVES_REPOSITORY);
+    expect(screen.getByTestId("new-agent-approval")).toBeVisible();
+    expect(voice.current?.startNewAgent({ declaredForm: { ...declaredForm!, deckId: "another-deck" } } as VoiceDispatchTarget)).toBe(FORM_MOVED_ON);
     expect(runtime.runAction).not.toHaveBeenCalled();
+    expect(voice.current?.startNewAgent({ declaredForm } as VoiceDispatchTarget)).toBeUndefined();
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: CLUSTER, repository: expect.objectContaining({ url: "https://github.com/acme/widgets" }) })));
   });
 });
