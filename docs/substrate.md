@@ -130,6 +130,8 @@ The deletion can fail, for example while the cluster cannot be reached. The deck
 
 A close can also be refused before anything is deleted: when the deck cannot save, in its own state, that the agent is closing, for example because that storage is full or read-only. Either client then says `The agent was not closed: the deck could not record that it is closing`, with the reason, and the agent keeps running as it was. Fix what the reason names and close it again.
 
+The same applies when an agent ends without being closed, for example because its sandbox stopped answering: if the deck cannot record that, it keeps the sandbox instead of deleting it, and its Substrate settings list a problem saying the agent ended, the sandbox was kept and why, and to close the agent to delete it. Close it once the reason is fixed; if the deck restarts first, it takes the agent back.
+
 ## What an agent's badge says
 
 The agent's card, its row in the desktop app's Table view and its pane carry a badge that says where it runs, in both clients.

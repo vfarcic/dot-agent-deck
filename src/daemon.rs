@@ -2869,7 +2869,8 @@ where
     // keeps of the card is the card as this apply leaves it, so a report the
     // card does not follow (a subagent's tool, the Idle that ends a failed
     // OpenCode run) is not saved as if it did. Read under this lock, saved
-    // after it.
+    // after it, for the agent the pane ran then and in the order of the
+    // reports (final review of M9a, finding 3).
     #[cfg(unix)]
     let card_report = registry
         .cluster_state()
@@ -2880,13 +2881,17 @@ where
     let card_status = card_report.and_then(|(pane, agent_type, timestamp)| {
         let status = state.pane_status_of(&pane)?;
         let session = state.pane_hook_session_id(&pane)?;
+        let agent = registry.pane_current_agent_id(&pane)?;
         crate::substrate::cluster_state::SavedStatus::of_card(
             &session,
             &agent_type,
             &status,
             timestamp,
         )
-        .map(|saved| (pane, saved))
+        .map(|saved| {
+            let revision = crate::substrate::cluster_state::next_status_revision();
+            (agent, revision, saved)
+        })
     });
     // The session is the attempt's once the apply made it the pane's current
     // hook session: a report the state refused, or one about a conversation
@@ -2964,8 +2969,8 @@ where
     }
     drop(state);
     #[cfg(unix)]
-    if let Some((pane, status)) = card_status {
-        registry.save_card_status(&pane, &status);
+    if let Some((agent, revision, status)) = card_status {
+        registry.save_card_status(&agent, revision, &status);
     }
     if let Some((pane_id, agent_id, epoch)) = reported_block {
         notify_orchestrator_of_quota_block(registry, &pane_id, &agent_id, epoch);

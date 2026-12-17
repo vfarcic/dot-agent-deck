@@ -281,6 +281,9 @@ pub struct RemoteLaunch {
     saved_host: Option<crate::substrate::cluster_state::SavedHost>,
     /// PRD #2662 M9a: told how the agent's card stands ([`Self::on_status`]).
     statuses: Mutex<Option<StatusSaver>>,
+    /// PRD #2662 M9a (final review, finding 3): the revision of the last
+    /// status saved ([`Self::save_status`]); held while one is saved.
+    status_revision: Mutex<u64>,
     /// PRD #2662 M9a: the messages an agent this launch adopts had not
     /// confirmed ([`Self::with_unconfirmed`]).
     unconfirmed: Vec<String>,
@@ -293,6 +296,13 @@ pub struct RemoteLaunch {
     start_failure: StartFailure,
     /// PRD #2662 M9a: asked before the agent is closed ([`Self::may_close`]).
     close_gate: Mutex<Option<CloseGate>>,
+    /// Test seam ([`Self::hold_registration`]).
+    #[cfg(test)]
+    before_registration: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// PRD #2662 M9a (final audit, F1): the cleanup a session that ended on
+    /// its own did not run, because what [`Self::before_cleanup`] added
+    /// refused it; [`Self::end_withheld`] runs it once the agent is closed.
+    withheld: Arc<Mutex<Option<Cleanup>>>,
 }
 
 /// PRD #2662 M9a: where a session records why its agent never started
@@ -393,10 +403,14 @@ impl RemoteLaunch {
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: Mutex::default(),
+            status_revision: Mutex::new(0),
             unconfirmed: Vec::new(),
             unconfirmed_told: Mutex::default(),
             start_failure: StartFailure::default(),
             close_gate: Mutex::new(None),
+            #[cfg(test)]
+            before_registration: Mutex::new(None),
+            withheld: Arc::default(),
         }
     }
 
@@ -447,7 +461,22 @@ impl RemoteLaunch {
 
     /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the agent's card
     /// now stands as `status` says, after the deck applied a report of it.
-    pub fn save_status(&self, status: &crate::substrate::cluster_state::SavedStatus) {
+    /// `revision` orders the saves as the deck folded the reports
+    /// ([`crate::substrate::cluster_state::next_status_revision`]): one older
+    /// than a status already saved is dropped (final review, finding 3).
+    pub fn save_status(
+        &self,
+        revision: u64,
+        status: &crate::substrate::cluster_state::SavedStatus,
+    ) {
+        let mut last = self
+            .status_revision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if revision <= *last {
+            return;
+        }
+        *last = revision;
         let saver = self
             .statuses
             .lock()
@@ -514,15 +543,48 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M9a (re-audit R2): run `first` before the cleanup, whatever
-    /// runs after it.
-    pub fn before_cleanup(&self, first: Box<dyn FnOnce() + Send>) {
+    /// runs after it. When `first` says no (final audit, F1), the cleanup
+    /// does not run: the host is left as it is, and the cleanup is kept for
+    /// [`Self::end_withheld`].
+    pub fn before_cleanup(&self, first: BeforeCleanup) {
         let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(then) = cleanup.take() {
-            *cleanup = Some(Box::new(move || {
-                first();
-                then()
+            let withheld = Arc::clone(&self.withheld);
+            *cleanup = Some(Box::new(move || match first() {
+                Ok(()) => then(),
+                Err(why) => {
+                    *withheld.lock().unwrap_or_else(|e| e.into_inner()) = Some(then);
+                    Err(why)
+                }
             }));
         }
+    }
+
+    /// PRD #2662 M9a (final audit, F1): run the cleanup a session that ended
+    /// on its own held back ([`Self::before_cleanup`]), on a thread of its
+    /// own, as the session's would have. `false` when none was held back.
+    pub fn end_withheld(&self) -> bool {
+        let Some(cleanup) = self
+            .withheld
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return false;
+        };
+        *PENDING_CLEANUPS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let spawned = std::thread::Builder::new()
+            .name("agent-link-cleanup".into())
+            .spawn(move || {
+                // What it says goes to what [`Self::then_after_cleanup`] added.
+                let _ = cleanup();
+                cleanup_finished();
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "agent link: the held-back cleanup could not be started");
+            cleanup_finished();
+        }
+        true
     }
 
     /// PRD #2662 M9a: run the cleanup now, without a session: stop the host
@@ -592,7 +654,33 @@ impl RemoteLaunch {
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
-        self.start_on(session, generation, start, false)
+        let core = Arc::clone(&session.core);
+        #[cfg(test)]
+        if let Some(hold) = self
+            .before_registration
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            hold();
+        }
+        let adopted = self.start_on(session, generation, start, false);
+        // Registered, or failed and ending: either way the link may go on
+        // (final review of M9a, finding 2).
+        core.registered.store(true, Ordering::SeqCst);
+        core.registered_now.notify_one();
+        adopted
+    }
+
+    /// PRD #2662 M9a (final review, finding 2): run `hold` in
+    /// [`Self::adopt`] after its session opened and before its generation
+    /// is registered.
+    #[cfg(test)]
+    pub(crate) fn hold_registration(&self, hold: Box<dyn FnOnce() + Send>) {
+        *self
+            .before_registration
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hold);
     }
 
     /// PRD #2662 M5b: the agent works on a clone of `checkout`'s repository,
@@ -1220,6 +1308,11 @@ struct Core {
     /// PRD #2662 M9a (re-review of M9a part 2, finding 2): told once
     /// [`Self::adopt_unconfirmed`] were named in the pane.
     unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
+    /// PRD #2662 M9a (final review, finding 2): the adopted generation is
+    /// registered, so a greeting has a pane to name the restart and the
+    /// unconfirmed messages in. An adopting session attempts nothing before.
+    registered: AtomicBool,
+    registered_now: Notify,
     /// PRD #2662 M9a: where [`Self::fail_for_good`] records why an agent
     /// it never greeted did not start, for its launch to keep.
     start_failure: StartFailure,
@@ -1229,6 +1322,10 @@ struct Core {
 /// it, or deletes its actor. `Err` says why that was not done (security audit
 /// of M9a part 2, finding 6).
 pub type Cleanup = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// PRD #2662 M9a: run before a [`Cleanup`] ([`RemoteLaunch::before_cleanup`]);
+/// `Err` says why the cleanup must not run yet.
+pub type BeforeCleanup = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 /// PRD #2662 M9a: told after a [`Cleanup`] whether it ended the host.
 pub type AfterCleanup = Box<dyn FnOnce(&Result<(), String>) + Send>;
@@ -1620,6 +1717,8 @@ impl LinkSession {
             start_failure: extras.start_failure,
             adopt_unconfirmed: extras.adopt_unconfirmed,
             unconfirmed_told: Mutex::new(extras.unconfirmed_told),
+            registered: AtomicBool::new(!adopting),
+            registered_now: Notify::new(),
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -2030,16 +2129,19 @@ impl Core {
         }
     }
 
-    /// A line in every running generation's pane. Never waits.
-    fn tell_panes(&self, line: &str) {
+    /// A line in every running generation's pane. Never waits. `true` when
+    /// some pane's output took it.
+    fn tell_panes(&self, line: &str) -> bool {
+        let mut taken = false;
         for out in self
             .lock_gens()
             .values()
             .filter(|g| g.exit.is_none())
             .filter_map(|g| g.out.as_ref())
         {
-            let _ = out.try_send(line.as_bytes().to_vec());
+            taken |= out.try_send(line.as_bytes().to_vec()).is_ok();
         }
+        taken
     }
 
     /// Ask `sleeper` whether a host whose suspend erred is asleep (Qodo
@@ -2506,14 +2608,18 @@ impl Core {
         *self.in_sent.lock().unwrap_or_else(|e| e.into_inner()) += input.admitted;
         self.adopting.store(false, Ordering::SeqCst);
         self.tell_panes(&pane_line(RESTART_NOTICE));
-        if !self.adopt_unconfirmed.is_empty() {
-            self.tell_panes(&pane_line(&unconfirmed_notice(&self.adopt_unconfirmed)));
-        }
-        let told = self
-            .unconfirmed_told
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        // Settled only once a pane took the line (final review of M9a,
+        // finding 2); otherwise the ids stay saved for the next process.
+        let named = self.adopt_unconfirmed.is_empty()
+            || self.tell_panes(&pane_line(&unconfirmed_notice(&self.adopt_unconfirmed)));
+        let told = named
+            .then(|| {
+                self.unconfirmed_told
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+            })
+            .flatten();
         if let Some(told) = told {
             told();
         }
@@ -2605,6 +2711,14 @@ impl Core {
         tokio::spawn(Arc::clone(self).consume(Arc::clone(&inlet)));
         if self.stopping.load(Ordering::SeqCst) {
             return;
+        }
+        // PRD #2662 M9a (final review, finding 2): an adoption greets its
+        // host only once its generation is registered ([`Self::registered`]).
+        while !self.registered.load(Ordering::SeqCst) {
+            tokio::select! {
+                () = self.registered_now.notified() => {}
+                () = self.stop.notified() => return,
+            }
         }
         let prepared = tokio::select! {
             prepared = self.transport.prepare() => prepared,

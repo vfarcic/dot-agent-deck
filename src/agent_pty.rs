@@ -2337,8 +2337,9 @@ fn keep_in_map(
 /// `key`: marked closing before the agent is closed (re-audit of M9a part 2,
 /// R2), its close refused when that mark cannot be written, then forgotten,
 /// or kept with why its actor could not be deleted. A session that ends some
-/// other way is marked before its host is ended too, and a mark that cannot be
-/// written there is logged.
+/// other way is marked before its host is ended too; when that mark cannot be
+/// written (final audit of M9a, F1), the host is kept, the map on disk left as
+/// it was, and the Substrate settings say so until the agent is closed.
 #[cfg(unix)]
 fn settle_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
@@ -2357,9 +2358,12 @@ fn settle_in_map(
     let closing = Arc::clone(state);
     let closing_key = key.to_string();
     launch.before_cleanup(Box::new(move || {
-        if let Err(e) = closing.closing(&closing_key) {
-            tracing::warn!(error = %e, "cluster state: the actor map could not mark the agent closing before its host is ended");
-        }
+        closing.closing(&closing_key).map_err(|e| {
+            let why = format!("the deck could not record that it is closing ({e})");
+            tracing::warn!(why, "cluster state: the agent's host is kept, not ended");
+            closing.kept(&closing_key, why.clone());
+            why
+        })
     }));
 }
 
@@ -19286,6 +19290,9 @@ impl AgentPtyRegistry {
                 .and_then(|placement| placement.remote_launch());
             if let Some(launch) = launch {
                 launch.may_close().map_err(AgentPtyError::CloseRefused)?;
+                // Final audit of M9a, F1: a host its session kept when it
+                // ended on its own is ended now that the close is recorded.
+                launch.end_withheld();
             }
         }
         let mut closed_pane = None;
@@ -21269,20 +21276,20 @@ impl AgentPtyRegistry {
         let _ = (pane_id, agent_id);
     }
 
-    /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the card of the
-    /// agent in `pane_id` now stands as `status` says; the actor map keeps
-    /// it for an agent on a cluster deck's host. Nothing for any other pane.
+    /// PRD #2662 M9a (re-review of M9a part 2, finding 1): the card of agent
+    /// `agent_id` now stands as `status` says, as of `revision`; the actor map
+    /// keeps it for an agent on a cluster deck's host. Nothing for any other
+    /// agent, nor for one the pane has since moved past (final review,
+    /// finding 3).
     #[cfg(unix)]
     pub fn save_card_status(
         &self,
-        pane_id: &str,
+        agent_id: &str,
+        revision: u64,
         status: &crate::substrate::cluster_state::SavedStatus,
     ) {
-        if let Some(launch) = self
-            .pane_current_agent_id(pane_id)
-            .and_then(|id| self.remote_launch_of(&id))
-        {
-            launch.save_status(status);
+        if let Some(launch) = self.remote_launch_of(agent_id) {
+            launch.save_status(revision, status);
         }
     }
 

@@ -22734,6 +22734,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop's display of the refusal (the daemon's sentence, which the desktop shows as a failed stop), or a state volume that fails in another way than refusing writes.
 - **Platform coverage:** Linux.
 
+##### substrate/restart/038 — An automatic cleanup that cannot be recorded keeps the sandbox.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host and a counting cleanup standing in for the actor's deletion.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** an adopted agent whose host never answers ends its session on its own while the deck's state directory is read-only; the actor is not deleted, the saved entry stays started and not closing, and the Substrate settings' problem list names the sandbox, that the deck could not record that it is closing, and to close the agent. With the directory writable again, closing the agent deletes the actor once and forgets it.
+- **Does not assert:** a fatal refusal from the host (the other way a session ends on its own), or the problem line as either client renders it.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/039 — Card status saves keep the order the deck folded them.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host and the deck's actor map in a temporary directory.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** of two card statuses folded Thinking then Idle, saving Idle first and Thinking after leaves Idle in the actor map; after the pane restarts its agent, a status read for the agent before the restart is not saved, and one for the new agent is.
+- **Does not assert:** two hook handlers racing in the daemon (the revisions are taken by hand here), or the status an adoption then shows.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/040 — Unconfirmed messages are settled only once the adopted pane names them.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** an adoption whose pane registration is held for 3s does not settle the agent's unconfirmed message ids during the hold; once registered, the pane shows the restart notice and names the message, and the ids are then settled.
+- **Does not assert:** a pane output queue that refuses the line (the ids then stay saved, by reading of `continue_from`), or the actor map's copy of the ids (restart_035 covers that through the registry).
+- **Platform coverage:** Linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
