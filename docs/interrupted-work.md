@@ -20,9 +20,9 @@ A brought-back agent appears under the same name, as a row on the desktop dashbo
 
 An orchestration comes back as a team, each role in its seat (the orchestration's group on the desktop dashboard, its tab in the TUI), and a dispatched unit's agents come back the same way. Each member waits for you, and the deck re-sends no task or report.
 
-- **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. A task keeps its id, and a unit keeps its id and name, so `dot-agent-deck close` still finds it, and no agent but its dispatcher can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
+- **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. A task keeps its id, and a unit keeps its id and name, whether or not it had reported, so its dispatcher can still follow it up with `inbox send --unit` and `dot-agent-deck close` still finds it, and no agent but its dispatcher can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
 - **Each member restored with its conversation is told who it is now**: its pane, role and orchestration, who it reports to, and which task or unit is still open. A restored orchestrator is told which tasks it is still waiting for.
-- **A `clear = true` worker** comes back with its conversation when it was mid-task, and starts over when it was between tasks.
+- **A `clear = true` worker** comes back with its conversation when it was mid-task, and starts over when it was between tasks, also while the team's branch has an open pull request.
 - **Reports nobody read are counted, not delivered.** The restored agent is told how many were kept; each stays listed with the work that sent it ([Reports nobody received](#reports-nobody-received)).
 - A member whose agent cannot be restored with its conversation starts over in its seat.
 

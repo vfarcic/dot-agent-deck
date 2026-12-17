@@ -229,6 +229,19 @@ pub fn owes_task(lines: &[Line], attempt: &AttemptId) -> bool {
         .any(|task| same_lineage(&previous, &task.worker, attempt))
 }
 
+/// Issue #2863: `record`'s agent is a worker of a team, not its start role,
+/// that owes no task ([`owes_task`]): it was between tasks, so starting it
+/// over does no task again.
+pub fn worker_between_tasks(lines: &[Line], record: &LaunchRecord) -> bool {
+    matches!(
+        record.tab_membership(),
+        Some(crate::agent_pty::TabMembership::Orchestration {
+            is_start_role: false,
+            ..
+        })
+    ) && !owes_task(lines, &record.attempt)
+}
+
 /// Decision 5 of 2026-12-01: `record`'s agent is a worker of a role that
 /// starts fresh for each task (`clear = true` in its project config as it
 /// reads now) and owes no task, so it comes back started over in its seat
@@ -1117,12 +1130,17 @@ mod relinking {
         relink_units(daemon, &read.lines, &launches, &live).await;
     }
 
-    /// Record every dispatched unit that has not reported, whose terminal
-    /// agent runs again in this run, under its old id and its old name. Its
+    /// Record every dispatched unit that has not ended, whose terminal agent
+    /// runs again in this run, under its old id and its old name. Its
     /// dispatcher is the successor of the generation that dispatched it
     /// (`refs.caller`), never another agent of the same work; while that
     /// successor is not back, the unit has none, so its report is kept, and
     /// it is given its dispatcher by a later relink once that is back.
+    ///
+    /// Issue #2863: a unit that reported before the restart and was not
+    /// closed is recorded too, as reported: its dispatcher still follows it
+    /// up and closes it by name, as it could before the restart. It owes no
+    /// report, so no return route is armed for it.
     async fn relink_units(
         daemon: &Daemon<'_>,
         lines: &[Line],
@@ -1130,7 +1148,8 @@ mod relinking {
         live: &(dyn Fn(&AttemptId) -> Option<Live> + Sync),
     ) {
         let registry = daemon.registry;
-        let mut reported: HashSet<&str> = HashSet::new();
+        // Each unit's first report, and when it was made.
+        let mut reported: HashMap<&str, u64> = HashMap::new();
         let mut ended: HashSet<&WorkId> = HashSet::new();
         let mut attempts_of: HashMap<&WorkId, Vec<&AttemptId>> = HashMap::new();
         // A dispatched orchestration's own work, under its dispatch's.
@@ -1141,7 +1160,7 @@ mod relinking {
                     unit_id: Some(unit),
                     ..
                 } => {
-                    reported.insert(unit.as_str());
+                    reported.entry(unit.as_str()).or_insert(line.ts_ms);
                 }
                 Event::Closed { work, how } if settles(*how) => {
                     ended.insert(work);
@@ -1189,9 +1208,10 @@ mod relinking {
                 }
                 continue;
             }
-            if reported.contains(unit_id) || ended.contains(work) {
+            if ended.contains(work) {
                 continue;
             }
+            let reported_at = reported.get(unit_id).copied();
             // The unit's terminal agent: its one agent, or its orchestrator,
             // whose attempts are under the orchestration's own work.
             let unit_attempts: Vec<&AttemptId> = std::iter::once(work)
@@ -1285,17 +1305,25 @@ mod relinking {
                 dispatcher.as_ref().map(|d| d.agent.as_str()),
                 Some(caller_work),
             );
-            registry.register_dispatch_return(
-                &unit_agent.pane,
-                &unit_agent.agent,
-                unit_id,
-                crate::dispatch_return::DispatchCaller {
-                    pane_id: dispatcher_pane.clone(),
-                    agent_id: dispatcher_agent.clone(),
-                    unit_name: name,
-                },
-                None,
-            );
+            match reported_at {
+                // Issue #2863: its report was taken before the restart.
+                Some(at) => {
+                    let _ = registry
+                        .dispatched_units()
+                        .mark_completed_unit(unit_id, i64::try_from(at).unwrap_or(i64::MAX));
+                }
+                None => registry.register_dispatch_return(
+                    &unit_agent.pane,
+                    &unit_agent.agent,
+                    unit_id,
+                    crate::dispatch_return::DispatchCaller {
+                        pane_id: dispatcher_pane.clone(),
+                        agent_id: dispatcher_agent.clone(),
+                        unit_name: name,
+                    },
+                    None,
+                ),
+            }
             match dispatcher {
                 Some(dispatcher) => {
                     tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit dispatched before the restart reports to its restored dispatcher");
