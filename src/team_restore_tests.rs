@@ -748,6 +748,76 @@ fn an_unrelinked_clear_worker_keeps_its_conversation_across_two_restarts() {
     );
 }
 
+/// Scenario: Ask whether starting a team member over would do a task again beside an open pull request (issue #2863). Only a worker that owes no task and whose command gives it none starts over without one; a mid-task worker, the team's start role, an agent outside a team, a command carrying a prompt and an agent the deck cannot name all count as ones that may.
+#[test]
+fn only_a_worker_between_tasks_with_no_prompt_starts_over_without_a_task() {
+    use crate::event::AgentType;
+    let (mut j, mut worker) = worker_after_unrelinked_restarts();
+    worker.command = Some("claude".into());
+    let claude = Some(&AgentType::ClaudeCode);
+    assert!(
+        !start_over_repeats_no_task(&j.lines, &worker, claude),
+        "a worker that still owes its task would do it again"
+    );
+    j.reported(&work(2), "r-finished", Some(NOTE_TASK), &work(1));
+    assert!(
+        start_over_repeats_no_task(&j.lines, &worker, claude),
+        "a worker between tasks has no task to do again"
+    );
+    assert!(
+        !start_over_repeats_no_task(&j.lines, &worker, None),
+        "an agent the deck cannot name is not judged"
+    );
+    let mut prompted = worker.clone();
+    prompted.command = Some("claude \"fix the tests\"".into());
+    assert!(
+        !start_over_repeats_no_task(&j.lines, &prompted, claude),
+        "a command that gives the agent a task would give it again"
+    );
+    let lead = launch(&work(1), &attempt(LIVE, 10), Some("lead"), true);
+    assert!(
+        !start_over_repeats_no_task(&j.lines, &lead, claude),
+        "the team's start role is the unit's own agent"
+    );
+    let alone = launch(&work(1), &attempt(LIVE, 11), None, false);
+    assert!(
+        !start_over_repeats_no_task(&j.lines, &alone, claude),
+        "an agent outside a team is not a worker"
+    );
+}
+
+/// Scenario: A dispatched unit reports and is not closed before a restart (issue #2863). The relink still looks up its terminal agent's launch record, so a record the relink's listing skipped is read again for it; once the unit closes it is no longer looked up.
+#[cfg(unix)]
+#[test]
+fn a_reported_unit_is_still_relinked_until_it_closes() {
+    let mut j = Journal::default();
+    let dispatcher = attempt(OLD, 1);
+    let unit_agent = attempt(OLD, 2);
+    j.started(&work(1), &dispatcher, "dispatcher-pane");
+    dispatched(&mut j, &work(2), &work(1), "u-1", &dispatcher);
+    j.started(&work(2), &unit_agent, "unit-pane");
+    j.push(
+        OLD,
+        Event::Reported {
+            work: work(2),
+            report_id: "r-unit".into(),
+            task_id: None,
+            unit_id: Some("u-1".into()),
+            destination: Destination::Inbox,
+            to: Some(work(1)),
+        },
+    );
+    assert!(
+        relink_needs(&j.lines).contains(&unit_agent),
+        "a reported unit's agent is still looked up"
+    );
+    j.closed(&work(2), CloseHow::UnitEnded);
+    assert!(
+        !relink_needs(&j.lines).contains(&unit_agent),
+        "control: a closed unit is not"
+    );
+}
+
 /// Scenario: Read the restart note for a worker with an open task. The report description waits for an explicit continue instruction rather than telling the agent it still owes immediate action.
 #[test]
 fn restart_note_reports_are_conditional_on_being_told_to_continue() {

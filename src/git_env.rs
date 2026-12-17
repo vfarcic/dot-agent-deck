@@ -39,17 +39,18 @@
 //! `post-checkout` hook it planted runs on the deck's next `git worktree add`,
 //! and a `core.fsmonitor` command it configured runs on the deck's next `git
 //! status`, both in the daemon's process and environment.
-//! [`NO_HOOKS_OR_FSMONITOR`] is the list, and every builder below puts it on
-//! the command line. The production calls are reads plus `fetch`, `pull
-//! --ff-only`, `worktree add`/`remove`/`prune` and `branch -D`, and none of
-//! them needs a hook: what they can fire is `post-checkout`, `post-merge` and
-//! `reference-transaction`, and Git LFS's copies of the first two only mark
-//! lockable files read-only (its content arrives through the smudge filter,
-//! which is configuration, not a hook). What the user loses is their own
-//! `post-checkout` that bootstraps a fresh worktree, which no longer runs when
-//! the deck creates one.
+//! [`no_hooks_or_fsmonitor`] is the list, and every builder below puts it on
+//! the command line. The production calls are
+//! reads plus `fetch`, `pull --ff-only`, `worktree add`/`remove`/`prune` and
+//! `branch -D`, and none of them needs a hook: what they can fire is
+//! `post-checkout`, `post-merge` and `reference-transaction`, and Git LFS's
+//! copies of the first two only mark lockable files read-only (its content
+//! arrives through the smudge filter, which is configuration, not a hook).
+//! What the user loses is their own `post-checkout` that bootstraps a fresh
+//! worktree, which no longer runs when the deck creates one.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The environment variables through which git's *location* discovery can be
@@ -102,31 +103,59 @@ pub(crate) const AMBIENT_LOCATION_VARS: [&str; 8] = [
 /// module header on why a second copy of anything in this file is the defect.
 pub(crate) const GIT: &str = "git";
 
-/// `-c` overrides that keep the deck's own git commands from running a hook or
-/// an fsmonitor command that a repository's configuration or `hooks/`
-/// directory names (issue #1888). A `-c` outranks every configuration file,
-/// the repository's own included, so neither `core.hooksPath` in
-/// `.git/config` nor a script in `.git/hooks/` brings one back.
+/// `-c` overrides that keep the deck's own git commands from running a hook
+/// from a hooks folder, or an fsmonitor command, that a repository names
+/// (issue #1888). A `-c` outranks every configuration file, the repository's
+/// own included, so neither `core.hooksPath` in `.git/config` nor a script in
+/// `.git/hooks/` brings one back.
 ///
-/// Git looks a hook up as `<core.hooksPath>/<name>`, and under `/dev/null` that
-/// is never a file on Linux or macOS. Git for Windows is not a target the deck
-/// ships for yet; there the path reads as `\dev\null\<name>` on the current
-/// drive, which is absent unless someone creates it, so this list is to be
-/// revisited before Windows ships.
+/// Hooks a configuration file defines for an event (`hook.<name>.command`)
+/// are switched off by [`hardened`], one `hook.<event>.enabled=false` per
+/// event in [`HOOK_EVENTS`].
 ///
 /// The telemetry probe (`crate::telemetry::run_context`) builds on these
 /// builders and adds its own list on top, so this list is not repeated there.
-pub(crate) const NO_HOOKS_OR_FSMONITOR: [&str; 2] =
-    ["core.hooksPath=/dev/null", "core.fsmonitor=false"];
+pub(crate) fn no_hooks_or_fsmonitor() -> [OsString; 2] {
+    let mut hooks = OsString::from("core.hooksPath=");
+    hooks.push(no_hooks_path());
+    [hooks, "core.fsmonitor=false".into()]
+}
+
+/// A `core.hooksPath` with no hook in it, now or later: the path of something
+/// that is not a folder and that no other account can replace. Git looks a hook
+/// up as `<core.hooksPath>/<name>`.
+#[cfg(unix)]
+fn no_hooks_path() -> PathBuf {
+    "/dev/null".into()
+}
+
+/// A `core.hooksPath` with no hook in it, now or later: the path of something
+/// that is not a folder and that no other account can replace. Git looks a hook
+/// up as `<core.hooksPath>/<name>`.
+///
+/// `/dev/null` is not that here. Git for Windows reads `/dev/null/<name>` as a
+/// path on the current drive, where an ordinary account can create it, and then
+/// runs a `<name>.exe` another user put there (PRD #164). `NUL` is worse: it is
+/// relative, so it names a folder in the repository. `cmd.exe` is a file in
+/// `System32`, which only administrators and Windows itself can write to.
+#[cfg(windows)]
+fn no_hooks_path() -> PathBuf {
+    // Without an answer there is no value as safe to fall back to, and going on
+    // could run another user's hook.
+    crate::platform::exe_lookup::system_program("cmd.exe").expect("Windows names its system folder")
+}
 
 /// `git` with the ambient location environment cleared and
-/// [`NO_HOOKS_OR_FSMONITOR`] on the command line — the one body both
+/// [`no_hooks_or_fsmonitor`] on the command line — the one body both
 /// [`git_at`] and [`git_async`] are built from, so the two cannot drift. The
 /// `-c` pairs come first, so they precede whatever subcommand a caller adds.
 fn hardened() -> Command {
     let mut cmd = scrubbed();
-    for config in NO_HOOKS_OR_FSMONITOR {
+    for config in no_hooks_or_fsmonitor() {
         cmd.arg("-c").arg(config);
+    }
+    for event in HOOK_EVENTS {
+        cmd.arg("-c").arg(format!("hook.{event}.enabled=false"));
     }
     cmd
 }
@@ -140,9 +169,47 @@ fn scrubbed() -> Command {
     cmd
 }
 
+/// The hook events `githooks(5)` lists in Git 2.56. [`hardened`] passes
+/// `-c hook.<event>.enabled=false` for each, git's own switch for the hooks a
+/// configuration file defines for that event (`hook.<name>.command` with
+/// `hook.<name>.event`), which `core.hooksPath` does not cover. Git has the
+/// switch from 2.55 and an older one ignores the key. The list names every
+/// event rather than the few today's commands fire, so a command added later
+/// needs no change here; an event a newer Git adds does.
+const HOOK_EVENTS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
+
 /// `git`, to be run from inside `dir`, with the ambient location environment
 /// switched off so the answer depends on `dir` and nothing else, and with
-/// hooks and fsmonitor off ([`NO_HOOKS_OR_FSMONITOR`]).
+/// hooks and fsmonitor off ([`no_hooks_or_fsmonitor`]).
 ///
 /// Every synchronous `git` invocation in [`crate::worktree_owner`]'s and
 /// [`crate::worktree_reclaim`]'s PRODUCTION code goes through here — checked
@@ -193,12 +260,11 @@ pub(crate) fn fixture_git(dir: &Path, sandbox_root: &Path) -> Command {
     sandboxed(git_at(dir), sandbox_root)
 }
 
-/// Test-only: [`fixture_git`] WITHOUT [`NO_HOOKS_OR_FSMONITOR`], so the
+/// Test-only: [`fixture_git`] WITHOUT [`no_hooks_or_fsmonitor`], so the
 /// repository's hooks and fsmonitor run as they would for a plain `git`. For a
 /// control that proves a planted hook is armed before a test shows the deck's
 /// own commands do not run it; never for building a fixture.
 #[cfg(test)]
-#[cfg(unix)]
 pub(crate) fn fixture_git_with_hooks(dir: &Path, sandbox_root: &Path) -> Command {
     let mut cmd = scrubbed();
     cmd.current_dir(dir);
@@ -220,4 +286,21 @@ fn sandboxed(mut cmd: Command, sandbox_root: &Path) -> Command {
         .env("GIT_COMMITTER_EMAIL", "t@t.t")
         .env("GIT_CEILING_DIRECTORIES", sandbox_root);
     cmd
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// PRD #164: what `core.hooksPath` is set to on Windows is a file, so that
+    /// no hook can be under it, and one no other account can replace.
+    #[test]
+    fn the_path_hooks_are_looked_for_under_is_a_file_nobody_else_can_replace() {
+        let path = super::no_hooks_path();
+        assert!(path.is_absolute() && path.is_file(), "{}", path.display());
+        assert_eq!(
+            crate::platform::fsperm::untrusted_path_writer(&path),
+            None,
+            "{}",
+            path.display()
+        );
+    }
 }

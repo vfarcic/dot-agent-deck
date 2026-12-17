@@ -755,42 +755,22 @@ pub fn pi_on_path() -> bool {
     }
 }
 
-/// Scan a `PATH`-shaped value for a regular, *executable* file named `name`.
-/// Pure over its `path` argument (no environment read) so it is testable without
-/// mutating the process-global `PATH` — see the note on global-state races under
-/// CI's shared `cargo test` process. Follows symlinks (Pi's launcher is
-/// typically a symlink into its npm install) and requires a regular file, so a
-/// directory of that name in a `PATH` entry does not count.
-fn path_contains_binary(path: &std::ffi::OsStr, name: &str) -> bool {
-    std::env::split_paths(path).any(|dir| is_executable_file(&dir.join(name)))
-}
-
-/// Whether `candidate` is a regular file that is *also* executable.
+/// Scan a `PATH`-shaped value for a program named `name`, the way the host
+/// would run it ([`crate::platform::exe_lookup`], shared with Codex, Devin and
+/// Antigravity). Pure over its `path` argument (no `PATH` read) so it is
+/// testable without mutating the process-global `PATH` — see the note on
+/// global-state races under CI's shared `cargo test` process. Follows symlinks
+/// (Pi's launcher is typically a symlink into its npm install) and requires a
+/// regular file, so a directory of that name in a `PATH` entry does not count.
 ///
-/// `is_file()` alone is not enough: a regular but non-executable file named `pi`
-/// on `PATH` would make `orchestrator setup` falsely report success, only for
-/// the Pi pane to fail to spawn later (Greptile #2). On Unix we additionally
-/// require at least one exec bit (`mode & 0o111 != 0`); a non-executable
-/// candidate is treated as "pi not usable", so the setup core takes the
-/// not-present branch (prints the install hint, exits non-zero). On non-Unix
-/// targets there is no cheap exec-bit check, so a regular file is accepted.
-/// `metadata()` follows symlinks, matching `is_file()`'s symlink behavior.
-fn is_executable_file(candidate: &Path) -> bool {
-    if !candidate.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match std::fs::metadata(candidate) {
-            Ok(meta) => meta.permissions().mode() & 0o111 != 0,
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+/// On Unix the file also needs an exec bit: a regular but non-executable file
+/// named `pi` on `PATH` would make `orchestrator setup` falsely report success,
+/// only for the Pi pane to fail to spawn later (Greptile #2), so such a
+/// candidate is treated as "pi not usable" and the setup core takes the
+/// not-present branch (prints the install hint, exits non-zero). On Windows
+/// `pi.exe` or `pi.cmd` (any `PATHEXT` extension) is Pi.
+fn path_contains_binary(path: &std::ffi::OsStr, name: &str) -> bool {
+    crate::platform::exe_lookup::executable_on_path(Some(path), name)
 }
 
 #[cfg(test)]
@@ -1610,11 +1590,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin_dir = tmp.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
-        let faux = bin_dir.join("faux-pi");
+        // The file a host runs for `faux-pi`: the name itself on Unix, the
+        // name plus a `PATHEXT` extension on Windows (PRD #164, C8).
+        let faux = bin_dir.join(format!("faux-pi{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&faux, b"#!/bin/sh\n").unwrap();
         set_mode(&faux, 0o755);
         // A directory that shares the name must NOT count as the binary.
-        std::fs::create_dir_all(bin_dir.join("faux-dir")).unwrap();
+        std::fs::create_dir_all(bin_dir.join(format!("faux-dir{}", std::env::consts::EXE_SUFFIX)))
+            .unwrap();
 
         // Build a PATH-shaped value pointing only at our temp bin dir — no
         // process-global env mutation, so this is safe under shared-process runs.
@@ -1682,8 +1665,8 @@ mod tests {
         std::fs::set_permissions(path, perms).unwrap();
     }
 
-    /// No-op on non-Unix targets, where `is_executable_file` accepts any regular
-    /// file and exec bits are not consulted.
+    /// No-op on non-Unix targets, where `path_contains_binary` accepts any
+    /// regular file and exec bits are not consulted.
     #[cfg(not(unix))]
     fn set_mode(_path: &Path, _mode: u32) {}
 

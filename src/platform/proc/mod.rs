@@ -141,6 +141,16 @@ pub enum GracefulStopDelivery {
     ShutdownProtocol,
 }
 
+/// The exit code a Windows daemon ends with when a requested stop had to
+/// terminate it ([`force_kill_pid`], `daemon stop --force` after the grace
+/// window). `TerminateProcess` sets the target's exit code, so this is how
+/// `daemon supervise` tells a stop somebody asked for, which stays stopped,
+/// from a crash or a kill from outside (Task Manager and `taskkill /F` use 1),
+/// which it answers with a restart ([`crate::daemon_supervise::after_exit`]).
+/// Any value works that nothing else ends a process with; this one spells
+/// `0xDAD`. Unix has no counterpart: `SIGKILL` leaves no exit code.
+pub const REQUESTED_STOP_EXIT: i32 = 0xDAD;
+
 /// Unix delivers the graceful stop as a signal — see
 /// [`GracefulStopDelivery::Signal`] for the zero-protocol-bytes property this
 /// pins.
@@ -229,6 +239,10 @@ pub use unix::{
 };
 #[cfg(unix)]
 pub(crate) use unix::{answer_signal_request, signal_group};
+#[cfg(windows)]
+pub(crate) use windows::ProbeJob;
+#[cfg(all(test, windows))]
+pub(crate) use windows::lingering_launcher;
 #[cfg(windows)]
 pub use windows::{
     AgentProcessGroup, PinnedProcess, current_ppid, executable_of, force_kill_child_and_wait,

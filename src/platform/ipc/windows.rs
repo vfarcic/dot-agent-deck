@@ -245,6 +245,9 @@ impl AsRawHandle for IpcStream {
 pub struct IpcListener {
     name: std::ffi::OsString,
     pending: Mutex<Option<NamedPipeServer>>,
+    /// Test seam: how many of the next replacement instances fail to be created.
+    #[cfg(test)]
+    fail_next_creates: AtomicU32,
 }
 
 impl IpcListener {
@@ -269,6 +272,8 @@ impl IpcListener {
         Ok(Self {
             name,
             pending: Mutex::new(Some(first)),
+            #[cfg(test)]
+            fail_next_creates: AtomicU32::new(0),
         })
     }
 
@@ -289,22 +294,55 @@ impl IpcListener {
     /// concurrent `accept` would find `None` and error. The daemon's serve loop
     /// calls `accept` sequentially (one accept, spawn handler, loop), so this
     /// holds; do not call it from multiple tasks concurrently.
+    ///
+    /// **A missing pending instance is created again here (PRD #164, finding
+    /// a).** When creating the replacement fails, or `connect` fails and takes
+    /// its instance with it, the slot is left empty; every later accept used
+    /// to fail on it at once, and the hook loop, which nothing rebinds, spun
+    /// on that error. Now the next accept creates the instance first, through
+    /// the same [`create_secured_instance`], and returns that creation's error
+    /// if it fails again, so its caller's backoff paces the retries. A client
+    /// that did connect is served even when its replacement could not be
+    /// created: the failure is logged and the next accept retries it.
     pub async fn accept(&self) -> io::Result<IpcStream> {
-        let server = self
+        let pending = self
             .pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .take()
-            .ok_or_else(|| io::Error::other("IPC listener has no pending pipe instance"))?;
+            .take();
+        let server = match pending {
+            Some(server) => server,
+            None => self.create_replacement()?,
+        };
 
         server.connect().await?;
 
         // Keep one instance pending so there is no window where a client sees
         // ERROR_FILE_NOT_FOUND between connections.
-        let next = create_secured_instance(&self.name, false)?;
-        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(next);
+        match self.create_replacement() {
+            Ok(next) => *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(next),
+            Err(err) => tracing::warn!(
+                "could not create the next instance of the pipe {}: {err}; \
+                 the next accept creates it",
+                self.name.to_string_lossy()
+            ),
+        }
 
         Ok(IpcStream::Server(server))
+    }
+
+    /// A further (non-first) instance of this listener's pipe, with the same
+    /// owner-only descriptor as the first.
+    fn create_replacement(&self) -> io::Result<NamedPipeServer> {
+        #[cfg(test)]
+        if self
+            .fail_next_creates
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(io::Error::other("injected pipe-instance creation failure"));
+        }
+        create_secured_instance(&self.name, false)
     }
 }
 
@@ -332,6 +370,10 @@ fn create_secured_instance(name: &std::ffi::OsStr, first: bool) -> io::Result<Na
             .create_with_security_attributes_raw(name, (&raw mut attrs).cast::<std::ffi::c_void>())
     };
     drop(descriptor);
+    #[cfg(test)]
+    if created.is_ok() {
+        *instances_created().entry(name.to_owned()).or_default() += 1;
+    }
 
     created.map_err(|err| {
         if first && err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
@@ -347,6 +389,17 @@ fn create_secured_instance(name: &std::ffi::OsStr, first: bool) -> io::Result<Na
             err
         }
     })
+}
+
+/// Test seam: how many instances of each pipe [`create_secured_instance`] has
+/// created in this process, so a test can tell that a listener has put the
+/// next one in place.
+#[cfg(test)]
+fn instances_created()
+-> std::sync::MutexGuard<'static, std::collections::BTreeMap<std::ffi::OsString, u32>> {
+    static CREATED: Mutex<std::collections::BTreeMap<std::ffi::OsString, u32>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    CREATED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Run the client-side owner-SID check on a freshly-opened pipe handle, turning a
@@ -701,6 +754,76 @@ fn duration_to_ms(timeout: Duration) -> u32 {
 mod tests {
     use super::*;
 
+    /// A pipe name no other test or daemon uses.
+    fn unique_pipe() -> std::path::PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::path::PathBuf::from(format!(
+            r"\\.\pipe\dot-agent-deck-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    /// Accept one client on `listener`, connecting it from another task.
+    async fn accept_one(listener: &IpcListener, endpoint: &Path) -> io::Result<IpcStream> {
+        let endpoint = endpoint.to_path_buf();
+        let client = tokio::spawn(async move { IpcStream::connect(&endpoint).await });
+        let accepted = listener.accept().await;
+        let client = client.await.expect("the client task ran");
+        if accepted.is_ok() {
+            client.expect("the client connected");
+        }
+        accepted
+    }
+
+    /// PRD #164 (finding a): a replacement instance that cannot be created no
+    /// longer leaves the listener failing every later accept. The client that
+    /// connected is still served, and the next accept creates the instance.
+    #[tokio::test]
+    async fn a_failed_replacement_instance_is_created_again_on_the_next_accept() {
+        let endpoint = unique_pipe();
+        let listener = IpcListener::bind(&endpoint).expect("bind");
+        listener.fail_next_creates.store(1, Ordering::SeqCst);
+
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("the connected client is served although its replacement failed");
+        assert!(
+            listener.pending.lock().unwrap().is_none(),
+            "the failed replacement left no pending instance"
+        );
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("the next accept creates the missing instance and serves a client");
+        assert!(listener.pending.lock().unwrap().is_some());
+    }
+
+    /// PRD #164 (finding a): while the instance still cannot be created, an
+    /// accept fails at once with that creation's error, for the caller's
+    /// backoff to pace, and succeeds once creating it works again.
+    #[tokio::test]
+    async fn an_accept_reports_a_creation_that_fails_again_and_recovers_after() {
+        let endpoint = unique_pipe();
+        let listener = IpcListener::bind(&endpoint).expect("bind");
+        listener.fail_next_creates.store(1, Ordering::SeqCst);
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("first accept");
+
+        listener.fail_next_creates.store(2, Ordering::SeqCst);
+        for _ in 0..2 {
+            let err = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("a failed creation fails the accept at once")
+                .err()
+                .expect("no instance, no accept");
+            assert!(err.to_string().contains("injected"), "{err}");
+        }
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("creating the instance works again, so does accepting");
+    }
+
     /// Millisecond conversion is pure data; the interesting cases are the two
     /// ends, where getting it wrong turns a deadline into "wait forever" (the
     /// exact hang this milestone removes) or into a non-blocking poll.
@@ -736,5 +859,309 @@ mod tests {
         let err = classify_cancelled_transfer(0, 300).expect_err("zero transfer is a real timeout");
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("300ms"));
+    }
+
+    /// Access rights `CreateFileW` is asked for one at a time below: reading
+    /// or writing the pipe, and reading or changing who may open it.
+    const ACCESS_RIGHTS: [(&str, u32); 4] = [
+        ("read", GENERIC_READ),
+        ("write", GENERIC_WRITE),
+        ("read its permissions", 0x0002_0000),   // READ_CONTROL
+        ("change its permissions", 0x0004_0000), // WRITE_DAC
+    ];
+
+    /// Open `pipe` for `access` alone, with none of the deck's own checks.
+    fn open_raw(pipe: &Path, access: u32) -> io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().access_mode(access).open(pipe)
+    }
+
+    /// Create one more server instance of `pipe`, as the deck creates its own
+    /// but with the caller's default permissions. Needs a tokio runtime.
+    fn create_instance(pipe: &Path, first: bool) -> io::Result<NamedPipeServer> {
+        ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(first)
+            .create(pipe)
+    }
+
+    /// Create `pipe` open to everyone, owned by `owner`, which must be the
+    /// calling thread's account. Named, as the deck names it: an elevated
+    /// administrator's pipe otherwise belongs to the Administrators group.
+    fn create_open_to_everyone(pipe: &Path, owner: &str) -> io::Result<NamedPipeServer> {
+        let descriptor = crate::platform::fsperm::security_descriptor_from_sddl(&format!(
+            "O:{owner}D:(A;;GA;;;WD)"
+        ))?;
+        let mut attrs = descriptor.security_attributes();
+        // SAFETY: as in `create_secured_instance`: `attrs` points at
+        // `descriptor`, which outlives the call, and neither is retained.
+        unsafe {
+            ServerOptions::new()
+                .pipe_mode(PipeMode::Byte)
+                .first_pipe_instance(true)
+                .create_with_security_attributes_raw(
+                    pipe,
+                    (&raw mut attrs).cast::<std::ffi::c_void>(),
+                )
+        }
+    }
+
+    fn assert_access_denied<T>(what: &str, result: io::Result<T>) {
+        let Err(err) = result else {
+            panic!("{what}: was allowed");
+        };
+        eprintln!("{what}: {err}");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED as i32),
+            "{what}: {err}"
+        );
+    }
+
+    /// Wait, as whoever calls, until `pipe` exists: until opening it fails with
+    /// anything but "no such pipe", or succeeds.
+    fn wait_until_served(pipe: &Path, daemon: &tokio::task::JoinHandle<()>) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while let Err(err) = open_raw(pipe, GENERIC_READ)
+            && err.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32)
+        {
+            assert!(!daemon.is_finished(), "the daemon stopped");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "nothing serves {}",
+                pipe.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// How many instances of `pipe` the deck has created in this process.
+    fn created(pipe: &Path) -> u32 {
+        instances_created()
+            .get(pipe.as_os_str())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// PRD #164: with the daemon running, its user opens each of its three
+    /// pipes and an ordinary second account is refused on every one: by the
+    /// deck's own client, for reading, writing and permissions taken alone,
+    /// and as another server of the same pipe. Both the instance the daemon
+    /// created first and the one that replaces it after a client are tried:
+    /// the second round starts once the daemon has created that replacement,
+    /// by when the first instance is the client's and no longer listening.
+    #[test]
+    fn another_user_cannot_open_a_running_daemons_pipes_second_account() {
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        // Read, and cached, before anything runs as the other account.
+        let ours = crate::platform::paths::current_user_sid().expect("our SID");
+        let theirs = other.sid();
+        assert_ne!(ours, theirs);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let _runtime = runtime.enter();
+        let handle = runtime.handle().clone();
+
+        // The second account can open a pipe that lets it, with the same calls.
+        let control = unique_pipe();
+        for access in ACCESS_RIGHTS.iter().take(3) {
+            let server = create_open_to_everyone(&control, &ours).expect("a pipe open to everyone");
+            other
+                .run(|| open_raw(&control, access.1))
+                .unwrap_or_else(|err| panic!("the control, {}: {err}", access.0));
+            drop(server);
+        }
+        let server = create_open_to_everyone(&control, &ours).expect("a pipe open to everyone");
+        other
+            .run(|| IpcClient::connect(&control).map(drop))
+            .expect("the control, with the deck's client");
+        drop(server);
+
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let hook = unique_pipe();
+        let attach = unique_pipe();
+        let agent = runtime
+            .block_on(crate::control_plane::resolve_agent_endpoint(&attach))
+            .expect("the agents' pipe");
+        // A pipe nobody serves is a different error, which the checks below
+        // therefore cannot mistake for a refusal.
+        let missing = other.run(|| open_raw(&hook, GENERIC_READ)).unwrap_err();
+        assert_eq!(
+            missing.raw_os_error(),
+            Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32)
+        );
+
+        // What `dot-agent-deck daemon serve` runs, on pipes of this test's own.
+        let state =
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let daemon = crate::daemon::Daemon::with_attach(state, attach.clone())
+            .with_idle_shutdown(None)
+            .with_lock_dir_override(Some(dir.path().join("locks")))
+            .with_state_dir_override(Some(dir.path().join("state")));
+        let serving = {
+            let hook = hook.clone();
+            runtime.spawn(async move {
+                if let Err(err) = crate::daemon::run_daemon_with(&hook, daemon).await {
+                    eprintln!("the daemon stopped: {err}");
+                }
+            })
+        };
+
+        for (name, pipe) in [("hook", &hook), ("attach", &attach), ("agent", &agent)] {
+            // The second account waits for the pipe, so the instance it is
+            // refused on is the one the daemon created at startup.
+            other.run(|| wait_until_served(pipe, &serving));
+            for (instance, number) in [("first", 1), ("replacement", 2)] {
+                assert_eq!(created(pipe), number, "{name} pipe, {instance} instance");
+                let what = |action: &str| {
+                    format!("second account, {name} pipe, {instance} instance, {action}")
+                };
+                assert_access_denied(
+                    &what("the deck's client"),
+                    other.run(|| IpcClient::connect(pipe).map(drop)),
+                );
+                for (action, access) in ACCESS_RIGHTS {
+                    assert_access_denied(&what(action), other.run(|| open_raw(pipe, access)));
+                }
+                assert_access_denied(
+                    &what("serve it too"),
+                    other.run(|| {
+                        let _runtime = handle.enter();
+                        create_instance(pipe, false).map(drop)
+                    }),
+                );
+                assert_eq!(
+                    created(pipe),
+                    number,
+                    "{name} pipe: the {instance} instance was still the one listening"
+                );
+                // The daemon's own user opens it, which makes the daemon
+                // replace the instance.
+                IpcClient::connect(pipe).unwrap_or_else(|err| {
+                    panic!("the daemon's own user, {name} pipe, {instance} instance: {err}")
+                });
+                eprintln!("the daemon's own user, {name} pipe, {instance} instance: opened");
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while created(pipe) == number {
+                    assert!(!serving.is_finished(), "the daemon stopped");
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{name} pipe: the {instance} instance was not replaced"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            create_instance(pipe, false)
+                .map(drop)
+                .unwrap_or_else(|err| panic!("the daemon's own user, {name} pipe, serve: {err}"));
+        }
+        assert!(!serving.is_finished(), "the daemon stopped");
+        serving.abort();
+        runtime.shutdown_timeout(Duration::from_secs(10));
+    }
+
+    /// PRD #164: a second account that creates the pipe's name first cannot
+    /// make it look like ours, and both of the deck's clients refuse it,
+    /// naming who owns it and sending nothing. A daemon that finds its name
+    /// taken does not start.
+    #[test]
+    fn a_pipe_another_user_created_first_is_refused_second_account() {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_OWNER;
+
+        let Some(other) = crate::platform::second_account::SecondAccount::create() else {
+            return;
+        };
+        // Read, and cached, before anything runs as the other account.
+        let ours = crate::platform::paths::current_user_sid().expect("our SID");
+        let theirs = other.sid();
+        assert_ne!(ours, theirs);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let handle = runtime.handle().clone();
+        let _runtime = runtime.enter();
+
+        // Naming us as the owner is refused by Windows.
+        let forged = unique_pipe();
+        let err = other
+            .run(|| {
+                let _runtime = handle.enter();
+                create_secured_instance(forged.as_os_str(), true).map(drop)
+            })
+            .expect_err("another account created a pipe owned by us");
+        eprintln!("second account, a pipe owned by us: {err}");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(ERROR_INVALID_OWNER as i32),
+            "{err}"
+        );
+
+        let squat = || {
+            let pipe = unique_pipe();
+            let server = other
+                .run(|| {
+                    let _runtime = handle.enter();
+                    create_open_to_everyone(&pipe, &theirs)
+                })
+                .expect("the second account creates the pipe first");
+            (pipe, server)
+        };
+        // The pipe can be opened: what follows is the deck refusing it.
+        let (pipe, server) = squat();
+        open_raw(&pipe, GENERIC_READ | GENERIC_WRITE).expect("the squatted pipe opens");
+        drop(server);
+
+        for client in ["IpcClient", "IpcStream"] {
+            let (pipe, server) = squat();
+            let result = if client == "IpcClient" {
+                IpcClient::connect(&pipe).map(drop)
+            } else {
+                runtime.block_on(IpcStream::connect(&pipe)).map(drop)
+            };
+            let err = result.expect_err("the client accepted another user's pipe");
+            eprintln!("{client}: {err}");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+            assert_eq!(
+                err.raw_os_error(),
+                None,
+                "refused by the deck, not by Windows: {err}"
+            );
+            let message = err.to_string();
+            for part in [
+                format!("refusing to talk to the named pipe {}", pipe.display()),
+                format!("owned by SID {theirs} (expected {ours})"),
+            ] {
+                assert!(message.contains(&part), "{message:?} lacks {part:?}");
+            }
+            let mut received = [0u8; 16];
+            let read = runtime.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(1), server.connect()).await;
+                tokio::time::timeout(Duration::from_secs(1), server.readable())
+                    .await
+                    .map(|_| server.try_read(&mut received))
+            });
+            assert!(
+                !matches!(read, Ok(Ok(1..))),
+                "the second account received bytes: {read:?}"
+            );
+
+            // The daemon cannot take the name either, and says why.
+            let err = IpcListener::bind(&pipe)
+                .err()
+                .expect("a daemon bound a name another user holds");
+            eprintln!("the daemon, the same name: {err}");
+            assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err}");
+        }
+        runtime.shutdown_timeout(Duration::from_secs(10));
     }
 }

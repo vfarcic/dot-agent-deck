@@ -796,23 +796,7 @@ fn question_version_line(program: &str) -> Option<String> {
     let timeout = std::time::Duration::from_secs(2);
     let probe = |path: &std::ffi::OsStr| crate::hooks_manage::probe_version_line(path, timeout);
     let executable = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| {
-                #[cfg(windows)]
-                let program = format!("{program}.exe");
-                dir.join(program)
-            })
-            .find(|path| {
-                std::fs::metadata(path).is_ok_and(|metadata| {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt as _;
-                        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-                    }
-                    #[cfg(not(unix))]
-                    metadata.is_file()
-                })
-            })
+        crate::platform::exe_lookup::find_program(&path, program)
             .and_then(|path| std::path::absolute(path).ok())
     });
     let Some(key) = executable.as_deref().and_then(QuestionVersionKey::of) else {
@@ -2406,6 +2390,17 @@ fn codex_patch_path(patch: &str) -> Option<String> {
     None
 }
 
+/// Issue #2846: the most scheduled prompts one `Stop` reports, so the event
+/// stays small whatever the payload lists.
+const MAX_SCHEDULED_PROMPTS: usize = 64;
+
+/// The event a Claude Code hook payload builds, for tests outside this module
+/// that feed a recorded payload to the daemon's state.
+#[cfg(test)]
+pub(crate) fn claude_event_from_payload(payload: Value) -> Option<AgentEvent> {
+    build_event(serde_json::from_value(payload).ok()?)
+}
+
 /// Claude-Code hook builder — the [`AgentType::ClaudeCode`] specialization of
 /// [`build_event_typed_with_version`], with no version probe for unit tests.
 #[cfg(test)]
@@ -2673,6 +2668,36 @@ fn build_event_typed_with_version(
                 kind,
                 resets_at_ms,
                 last_assistant_message.as_deref(),
+            );
+        }
+    }
+
+    // Issue #2846: the prompts the agent has scheduled for itself, which Claude
+    // Code lists on every `Stop` as `session_crons`, and the prompt a turn opens
+    // with, so the daemon can tell that one of those opened it.
+    if agent_type == AgentType::ClaudeCode {
+        if hook_event_name == "Stop"
+            && let Some(crons) = extra.get("session_crons").and_then(Value::as_array)
+        {
+            let keys: Vec<String> = crons
+                .iter()
+                .filter_map(|cron| cron.get("prompt")?.as_str())
+                .take(MAX_SCHEDULED_PROMPTS)
+                .map(crate::injected_prompt::scheduled_prompt_key)
+                .collect();
+            if !keys.is_empty() {
+                metadata.insert(
+                    crate::event::SCHEDULED_PROMPTS_METADATA_KEY.to_string(),
+                    keys.join(","),
+                );
+            }
+        }
+        if hook_event_name == "UserPromptSubmit"
+            && let Some(prompt) = prompt.as_deref()
+        {
+            metadata.insert(
+                crate::event::PROMPT_KEY_METADATA_KEY.to_string(),
+                crate::injected_prompt::submitted_prompt_key(prompt),
             );
         }
     }
@@ -9552,6 +9577,43 @@ mod question_tests {
         assert_eq!(pending(&state).as_deref(), props["id"].as_str());
         state.apply_event(opencode("tool.execute.after", Some(&call), None));
         assert_eq!(pending(&state), None);
+    }
+}
+
+#[cfg(test)]
+mod scheduled_prompt_tests {
+    use super::*;
+    use crate::event::SCHEDULED_PROMPTS_METADATA_KEY;
+
+    /// Issue #2846: a Claude Code `Stop` reports what is scheduled, as bounded
+    /// keys with no prompt text, and another hook, another agent or an empty
+    /// list reports nothing.
+    #[test]
+    fn only_a_claude_stop_reports_its_scheduled_prompts() {
+        let keys = |hook: &str, agent: AgentType, crons: Value| {
+            let payload = serde_json::json!({"hook_event_name": hook, "session_id": "s",
+                "agent_id": null, "session_crons": crons});
+            build_event_typed(serde_json::from_value(payload).unwrap(), agent)
+                .expect("a known hook")
+                .metadata
+                .get(SCHEDULED_PROMPTS_METADATA_KEY)
+                .cloned()
+        };
+        let two = serde_json::json!([{"id": "a", "prompt": "check the build"},
+            {"id": "b"}, {"id": "c", "prompt": "<<autonomous-loop-dynamic>>"}]);
+        let reported = keys("Stop", AgentType::ClaudeCode, two.clone()).expect("two keys");
+        assert_eq!(reported.split(',').count(), 2, "{reported}");
+        assert!(!reported.contains("check"), "no prompt text: {reported}");
+        assert_eq!(keys("PreToolUse", AgentType::ClaudeCode, two.clone()), None);
+        assert_eq!(keys("Stop", AgentType::Codex, two), None);
+        for nothing in [serde_json::json!([]), Value::Null, "odd".into()] {
+            assert_eq!(keys("Stop", AgentType::ClaudeCode, nothing), None);
+        }
+        let many: Vec<_> = (0..500)
+            .map(|n| serde_json::json!({"prompt": format!("job {n}")}))
+            .collect();
+        let reported = keys("Stop", AgentType::ClaudeCode, many.into()).expect("keys");
+        assert_eq!(reported.split(',').count(), MAX_SCHEDULED_PROMPTS);
     }
 }
 

@@ -32,6 +32,7 @@ use thiserror::Error;
 use crate::agent_pty::DOT_AGENT_DECK_VIA_DAEMON;
 use crate::config::state_dir;
 use crate::daemon_client::LocalEndpoint;
+use crate::service_wait::{Phase, ServiceWait};
 
 /// How long [`ensure_external_daemon_or_die`] polls for the freshly-spawned
 /// daemon's endpoint before giving up.
@@ -190,12 +191,39 @@ pub enum AttachError {
 /// named pipes), the presence test is a connect-probe instead of `exists()`, and
 /// trust verification happens inside that connect. See the body for why an
 /// unconditional `exists()` would make Windows lazy-spawn always time out.
+///
+/// Issue #2861: when `poll_timeout` runs out while systemd is still stopping
+/// or starting the deck's service, the wait goes on within
+/// [`crate::service_wait::BOUNDS`], as the started daemon's own does.
 pub async fn ensure_daemon_running<F>(
     endpoint: &LocalEndpoint,
     state_dir: &Path,
     spawn_fn: F,
     poll_interval: Duration,
     poll_timeout: Duration,
+) -> Result<(), AttachError>
+where
+    F: FnOnce() -> std::io::Result<()>,
+{
+    ensure_daemon_running_beside(
+        endpoint,
+        state_dir,
+        spawn_fn,
+        poll_interval,
+        poll_timeout,
+        crate::service_wait::phase_at,
+    )
+    .await
+}
+
+/// [`ensure_daemon_running`], with the service's state from `service_phase`.
+async fn ensure_daemon_running_beside<F>(
+    endpoint: &LocalEndpoint,
+    state_dir: &Path,
+    spawn_fn: F,
+    poll_interval: Duration,
+    poll_timeout: Duration,
+    service_phase: impl Fn(&Path) -> Phase + Clone + Send + 'static,
 ) -> Result<(), AttachError>
 where
     F: FnOnce() -> std::io::Result<()>,
@@ -276,7 +304,8 @@ where
     spawn_fn().map_err(|source| AttachError::DaemonSpawnFailed { source })?;
 
     let log_path = state_dir.join("daemon.log");
-    let start = Instant::now();
+    let mut start = Instant::now();
+    let mut service = ServiceWait::new(crate::service_wait::BOUNDS);
     loop {
         if crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE.is_daemon_owned_inode() {
             if endpoint_entry_present(socket_path) {
@@ -295,6 +324,16 @@ where
             return Ok(());
         }
         if start.elapsed() >= poll_timeout {
+            let at = socket_path.to_path_buf();
+            let ask = service_phase.clone();
+            let phase = tokio::task::spawn_blocking(move || ask(&at))
+                .await
+                .unwrap_or(Phase::Settled);
+            if service.goes_on(phase) {
+                tracing::info!("still waiting for the deck's service to start its daemon");
+                start = Instant::now();
+                continue;
+            }
             return Err(AttachError::DaemonStartTimeout {
                 path: socket_path.to_path_buf(),
                 log_path,
@@ -759,6 +798,46 @@ mod tests {
         .await
         .expect("an absent endpoint must be spawned for, not refused");
         drop(fresh_holder);
+    }
+
+    /// Issue #2861: the daemon a client starts leaves the sockets to a service
+    /// systemd is still stopping, so the client must outwait that too rather
+    /// than report that nothing started. Control: with the service settled,
+    /// the timeout stands.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ensure_daemon_running_outwaits_a_service_that_is_still_stopping() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        for (phase, comes_up) in [(Phase::Stopping, true), (Phase::Settled, false)] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let socket = root.path().join("attach.sock");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let listener = Arc::new(Mutex::new(None));
+            let (bound, at) = (listener.clone(), socket.clone());
+            let outcome = ensure_daemon_running_beside(
+                &LocalEndpoint::at(&socket),
+                &root.path().join("state"),
+                || Ok(()),
+                Duration::from_millis(1),
+                Duration::from_millis(20),
+                move |_: &Path| {
+                    // The service's daemon listens once the timeout has run
+                    // out twice.
+                    if phase == Phase::Stopping && asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                        let service =
+                            std::os::unix::net::UnixListener::bind(&at).expect("the service binds");
+                        crate::platform::fsperm::set_endpoint_mode_owner_only(&at).expect("0o600");
+                        *bound.lock().unwrap() = Some(service);
+                    }
+                    phase
+                },
+            )
+            .await;
+            assert_eq!(outcome.is_ok(), comes_up, "{phase:?}: {outcome:?}");
+            drop(listener);
+        }
     }
 
     /// A Unix socket bound with `bind(2)` but not yet `listen(2)`ed: the inode

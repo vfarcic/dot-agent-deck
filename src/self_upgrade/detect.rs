@@ -8,15 +8,30 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use super::scoop::{self, ScoopManifest, ScoopRoot};
 use super::{DESKTOP_DEB_PACKAGE, Host};
 
-/// A platform a release ships assets for.
+/// Whether releases carry the Windows builds [`Platform::cli_asset`] names and
+/// the Scoop manifest that installs them (PRD #164). While this is off, a copy
+/// running on Windows was built by whoever runs it, so an upgrade names no file
+/// or package to get ([`InstallMethod::NoWindowsBuilds`]).
+///
+/// `docs/develop/windows.md` lists what has to work before this is turned on,
+/// and the other files that change with it;
+/// `xtask/linkage-check/src/release_workflow_wiring.rs` fails while the release
+/// workflow says otherwise.
+pub const WINDOWS_BUILDS_PUBLISHED: bool = false;
+
+/// A platform the deck has release asset names for. A release carries the
+/// Windows ones only once [`WINDOWS_BUILDS_PUBLISHED`] is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     LinuxAmd64,
     LinuxArm64,
     MacosAmd64,
     MacosArm64,
+    WindowsAmd64,
+    WindowsArm64,
 }
 
 impl Platform {
@@ -27,11 +42,13 @@ impl Platform {
             ("linux", "aarch64") => Some(Self::LinuxArm64),
             ("macos", "x86_64") => Some(Self::MacosAmd64),
             ("macos", "aarch64") => Some(Self::MacosArm64),
+            ("windows", "x86_64") => Some(Self::WindowsAmd64),
+            ("windows", "aarch64") => Some(Self::WindowsArm64),
             _ => None,
         }
     }
 
-    /// The platform this process runs on, when releases ship for it.
+    /// The platform this process runs on, when it is one of these.
     pub fn current() -> Option<Self> {
         Self::from_os_arch(std::env::consts::OS, std::env::consts::ARCH)
     }
@@ -41,17 +58,26 @@ impl Platform {
     }
 
     pub fn is_linux(self) -> bool {
-        !self.is_macos()
+        matches!(self, Self::LinuxAmd64 | Self::LinuxArm64)
     }
 
-    /// The release asset holding the CLI binary (`release.yml`'s
-    /// `artifact_suffix` matrix).
+    pub fn is_windows(self) -> bool {
+        matches!(self, Self::WindowsAmd64 | Self::WindowsArm64)
+    }
+
+    /// The release asset holding the CLI binary. `release.yml`'s `build`
+    /// matrix (its Windows legs once [`WINDOWS_BUILDS_PUBLISHED`] is on) and
+    /// `Taskfile.yml`'s Scoop manifest use the same names;
+    /// `xtask/linkage-check/src/release_workflow_wiring.rs` reads them from
+    /// this `match` and compares.
     pub fn cli_asset(self) -> &'static str {
         match self {
             Self::LinuxAmd64 => "dot-agent-deck-linux-amd64",
             Self::LinuxArm64 => "dot-agent-deck-linux-arm64",
             Self::MacosAmd64 => "dot-agent-deck-darwin-amd64",
             Self::MacosArm64 => "dot-agent-deck-darwin-arm64",
+            Self::WindowsAmd64 => "dot-agent-deck-windows-amd64.exe",
+            Self::WindowsArm64 => "dot-agent-deck-windows-arm64.exe",
         }
     }
 
@@ -61,7 +87,7 @@ impl Platform {
         match self {
             Self::MacosArm64 => Some("dot-agent-deck-desktop-macos-arm64.dmg"),
             Self::LinuxAmd64 => Some("dot-agent-deck-desktop-linux-amd64.deb"),
-            Self::LinuxArm64 | Self::MacosAmd64 => None,
+            Self::LinuxArm64 | Self::MacosAmd64 | Self::WindowsAmd64 | Self::WindowsArm64 => None,
         }
     }
 
@@ -71,7 +97,7 @@ impl Platform {
         match self {
             Self::LinuxAmd64 => Some("dot-agent-deck-collector-linux-amd64"),
             Self::LinuxArm64 => Some("dot-agent-deck-collector-linux-arm64"),
-            Self::MacosAmd64 | Self::MacosArm64 => None,
+            Self::MacosAmd64 | Self::MacosArm64 | Self::WindowsAmd64 | Self::WindowsArm64 => None,
         }
     }
 }
@@ -126,6 +152,11 @@ pub enum InstallMethod {
         formula: HomebrewFormula,
         prefix: PathBuf,
     },
+    /// A Scoop app on Windows, for this user or `global`.
+    Scoop {
+        manifest: ScoopManifest,
+        global: bool,
+    },
     /// A downloaded release binary in a directory the user can write.
     DownloadedWritable { binary: PathBuf },
     /// A downloaded release binary in a directory the user cannot write.
@@ -134,6 +165,9 @@ pub enum InstallMethod {
     Nix,
     /// Built from source. Never replaced.
     Source { reason: SourceReason },
+    /// On Windows while [`WINDOWS_BUILDS_PUBLISHED`] is off: whatever folder it
+    /// is in, somebody built it, and there is nothing to replace it with.
+    NoWindowsBuilds,
     /// A file another system package owns.
     SystemPackage { package: String },
     /// The desktop app from the `.dmg`, at `app`.
@@ -173,6 +207,11 @@ pub struct DetectInputs {
     pub target_dir_writable: bool,
     /// `brew --prefix`, for a Homebrew outside the default prefixes.
     pub brew_prefix: Option<PathBuf>,
+    /// Where Scoop installs on this machine; empty off Windows.
+    pub scoop_roots: Vec<ScoopRoot>,
+    /// Whether Scoop's own files sit beside the executable
+    /// ([`scoop::has_receipt`]).
+    pub scoop_receipt: bool,
     /// The Debian package that owns the executable (`dpkg-query -S`).
     pub dpkg_owner: Option<String>,
     /// The enclosing app bundle's Team ID (`codesign -dv`), when signed.
@@ -182,7 +221,7 @@ pub struct DetectInputs {
 /// Classify an install. Pure.
 ///
 /// The order matters where two rules could both match: a Nix store path, a
-/// Homebrew keg and a package-owned file are each definitive about who owns
+/// Homebrew keg, a Scoop app and a package-owned file are each definitive about who owns
 /// the file, so they come before the build-tree check, which comes before the
 /// app-bundle check (a `tauri build` leaves an `.app` inside `target/`).
 pub fn detect(inputs: &DetectInputs) -> InstallMethod {
@@ -194,6 +233,12 @@ pub fn detect(inputs: &DetectInputs) -> InstallMethod {
         && is_homebrew_prefix(&prefix, inputs.brew_prefix.as_deref())
     {
         return InstallMethod::Homebrew { formula, prefix };
+    }
+    if inputs.platform.is_some_and(Platform::is_windows)
+        && let Some((manifest, global)) =
+            scoop::install_of(exe, &inputs.scoop_roots, inputs.scoop_receipt)
+    {
+        return InstallMethod::Scoop { manifest, global };
     }
     match inputs.dpkg_owner.as_deref() {
         Some(DESKTOP_DEB_PACKAGE) => return InstallMethod::DesktopDeb,
@@ -335,9 +380,34 @@ pub fn inspect(
     build_id: Option<&str>,
     platform: Option<Platform>,
 ) -> Installation {
+    inspect_with(
+        host,
+        copy,
+        executable,
+        version,
+        build_id,
+        platform,
+        WINDOWS_BUILDS_PUBLISHED,
+    )
+}
+
+/// [`inspect`], with [`WINDOWS_BUILDS_PUBLISHED`] as an argument so the tests
+/// cover both of its values.
+fn inspect_with(
+    host: &dyn Host,
+    copy: CopyKind,
+    executable: &Path,
+    version: &str,
+    build_id: Option<&str>,
+    platform: Option<Platform>,
+    windows_builds_published: bool,
+) -> Installation {
     let mut tools = Tools::find(host);
-    let inputs = gather_inputs(host, &tools, executable, build_id, platform);
-    let method = detect(&inputs);
+    let method = if platform.is_some_and(Platform::is_windows) && !windows_builds_published {
+        InstallMethod::NoWindowsBuilds
+    } else {
+        detect(&gather_inputs(host, &tools, executable, build_id, platform))
+    };
     if let InstallMethod::Homebrew { prefix, .. } = &method {
         tools.brew = formula_brew(host, tools.brew.take(), prefix);
     }
@@ -394,6 +464,7 @@ fn gather_inputs(
         }
         _ => None,
     };
+    let windows = platform.is_some_and(Platform::is_windows);
     let app_team_id = app.as_deref().and_then(|app| team_id(host, app));
     DetectInputs {
         executable: executable.to_path_buf(),
@@ -402,6 +473,12 @@ fn gather_inputs(
         in_build_tree: crate::platform::paths::is_build_artifact_path(executable),
         target_dir_writable: target_dir.is_some_and(|dir| host.dir_writable(dir)),
         brew_prefix,
+        scoop_roots: if windows {
+            scoop::roots(host)
+        } else {
+            Vec::new()
+        },
+        scoop_receipt: windows && scoop::has_receipt(host, executable),
         dpkg_owner,
         app_team_id,
     }
@@ -537,7 +614,7 @@ fn running_version() -> String {
 mod tests {
     use super::*;
     use crate::self_upgrade::test_host::{FakeHost, fail};
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     use crate::self_upgrade::test_host::ok;
 
@@ -549,6 +626,8 @@ mod tests {
             in_build_tree: false,
             target_dir_writable: true,
             brew_prefix: None,
+            scoop_roots: Vec::new(),
+            scoop_receipt: false,
             dpkg_owner: None,
             app_team_id: None,
         }
@@ -754,7 +833,7 @@ mod tests {
 
     // ── The impure wrapper, against a fake host ──
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // A Unix install layout, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn inspect_001_bundled_cli_in_deb_is_the_desktop_copy() {
@@ -778,7 +857,7 @@ mod tests {
         assert_eq!(found.copy, CopyKind::Desktop);
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // A Unix install layout, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn inspect_004_the_formulas_own_brew_is_used_only_when_it_exists() {
@@ -913,6 +992,8 @@ mod tests {
             Platform::LinuxArm64,
             Platform::MacosAmd64,
             Platform::MacosArm64,
+            Platform::WindowsAmd64,
+            Platform::WindowsArm64,
         ] {
             assert_eq!(
                 super::super::manifest_for(platform.cli_asset()),
@@ -926,6 +1007,166 @@ mod tests {
             Platform::from_os_arch("macos", "aarch64"),
             Some(Platform::MacosArm64)
         );
-        assert_eq!(Platform::from_os_arch("windows", "x86_64"), None);
+        assert_eq!(Platform::from_os_arch("windows", "x86"), None);
+    }
+
+    /// Windows is neither Linux (no collector, no `.deb`) nor macOS.
+    #[test]
+    fn windows_platforms_have_their_own_assets_and_are_not_linux() {
+        for (arch, platform, asset) in [
+            (
+                "x86_64",
+                Platform::WindowsAmd64,
+                "dot-agent-deck-windows-amd64.exe",
+            ),
+            (
+                "aarch64",
+                Platform::WindowsArm64,
+                "dot-agent-deck-windows-arm64.exe",
+            ),
+        ] {
+            assert_eq!(Platform::from_os_arch("windows", arch), Some(platform));
+            assert_eq!(platform.cli_asset(), asset);
+            assert!(platform.is_windows());
+            assert!(!platform.is_linux() && !platform.is_macos());
+            assert_eq!(platform.desktop_asset(), None);
+            assert_eq!(platform.collector_asset(), None);
+        }
+        for platform in [Platform::LinuxAmd64, Platform::LinuxArm64] {
+            assert!(platform.is_linux() && !platform.is_windows());
+        }
+        assert!(!Platform::MacosArm64.is_linux());
+    }
+
+    // ── Matrix rows: Windows ──
+
+    /// The install method once Windows builds are published.
+    fn inspect_windows(host: &FakeHost, exe: &str) -> InstallMethod {
+        inspect_with(
+            host,
+            CopyKind::Cli,
+            Path::new(exe),
+            "0.50.0",
+            None,
+            Some(Platform::WindowsAmd64),
+            true,
+        )
+        .method
+    }
+
+    /// Scenario: the same Scoop copy, downloaded `.exe` and build-tree copy are
+    /// inspected with Windows builds published and not. Not published, each is
+    /// a copy with nothing to upgrade to; published, each is what its folder
+    /// says. No other platform is affected, and a release build follows
+    /// [`WINDOWS_BUILDS_PUBLISHED`].
+    #[test]
+    fn inspect_006_no_windows_copy_has_an_upgrade_until_builds_are_published() {
+        let host = FakeHost::new().home(r"C:\Users\u");
+        let inspect_on = |exe: &str, platform, published| {
+            inspect_with(
+                &host,
+                CopyKind::Cli,
+                Path::new(exe),
+                "0.50.0",
+                None,
+                Some(platform),
+                published,
+            )
+            .method
+        };
+        for exe in [
+            r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe",
+            r"C:\Users\u\bin\dot-agent-deck.exe",
+        ] {
+            for platform in [Platform::WindowsAmd64, Platform::WindowsArm64] {
+                assert_eq!(
+                    inspect_on(exe, platform, false),
+                    InstallMethod::NoWindowsBuilds
+                );
+                let published = inspect_on(exe, platform, true);
+                assert_ne!(published, InstallMethod::NoWindowsBuilds, "{exe}");
+                let shipped = inspect(
+                    &host,
+                    CopyKind::Cli,
+                    Path::new(exe),
+                    "0.50.0",
+                    None,
+                    Some(platform),
+                );
+                assert_eq!(
+                    shipped.method == InstallMethod::NoWindowsBuilds,
+                    !WINDOWS_BUILDS_PUBLISHED
+                );
+            }
+        }
+        for platform in [Platform::LinuxAmd64, Platform::MacosArm64] {
+            let exe = "/home/u/.local/bin/dot-agent-deck";
+            assert_eq!(
+                inspect_on(exe, platform, false),
+                inspect_on(exe, platform, true)
+            );
+        }
+    }
+
+    #[test]
+    fn inspect_005_a_scoop_install_for_the_user_or_the_machine() {
+        let host = FakeHost::new()
+            .home(r"C:\Users\u")
+            .env("SCOOP", r"D:\scoop")
+            .env("ProgramData", r"C:\ProgramData")
+            .text(
+                r"C:\Users\u\.config\scoop\config.json",
+                r#"{"global_path": "E:\\scoop-global"}"#,
+            );
+        for (exe, global) in [
+            (
+                r"C:\Users\u\scoop\apps\dot-agent-deck\current\dot-agent-deck-windows-amd64.exe",
+                false,
+            ),
+            (
+                r"D:\scoop\apps\dot-agent-deck\0.50.0\dot-agent-deck-windows-amd64.exe",
+                false,
+            ),
+            (
+                r"C:\ProgramData\scoop\apps\dot-agent-deck\current\dot-agent-deck-windows-amd64.exe",
+                true,
+            ),
+            (
+                r"E:\scoop-global\apps\dot-agent-deck\current\dot-agent-deck-windows-amd64.exe",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                inspect_windows(&host, exe),
+                InstallMethod::Scoop {
+                    manifest: ScoopManifest::Stable,
+                    global
+                },
+                "{exe}"
+            );
+        }
+        let direct = r"C:\Users\u\bin\dot-agent-deck.exe";
+        assert_eq!(
+            inspect_windows(&host, direct),
+            InstallMethod::DownloadedNonWritable {
+                binary: PathBuf::from(direct)
+            }
+        );
+    }
+
+    #[test]
+    fn detect_016_scoops_layout_means_nothing_off_windows() {
+        let exe = "/home/u/scoop/apps/dot-agent-deck/current/dot-agent-deck";
+        let mut input = inputs(exe);
+        input.scoop_roots = vec![ScoopRoot {
+            path: PathBuf::from("/home/u/scoop"),
+            global: false,
+        }];
+        assert!(matches!(
+            detect(&input),
+            InstallMethod::DownloadedWritable { .. }
+        ));
+        input.platform = Some(Platform::WindowsArm64);
+        assert!(matches!(detect(&input), InstallMethod::Scoop { .. }));
     }
 }

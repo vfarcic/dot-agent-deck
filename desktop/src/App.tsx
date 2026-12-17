@@ -268,6 +268,15 @@ interface AutoNotice {
 }
 
 /**
+ * Issue #2862 — a daemon process whose listing answers its restart notice with
+ * nothing to show: the person closed it (`dismissed`), in this app or another
+ * client, or every agent it named was since dealt with by hand.
+ */
+interface EndedAutoNotice extends Omit<AutoNotice, "text"> {
+  dismissed: boolean;
+}
+
+/**
  * PR #2646 review (Greptile P2) — `kept` with `live` laid over it, one notice
  * per daemon process: a process still listed shows its live words, in the
  * place it was first shown; a process no longer listed keeps its last words;
@@ -283,6 +292,13 @@ function mergeAutoNotices(kept: readonly AutoNotice[], live: readonly AutoNotice
   const known = new Set(kept.map((notice) => notice.process));
   return [...merged, ...live.filter((notice) => !known.has(notice.process))];
 }
+
+/** PR #2646 review G2, audit B6 — whether `notice` speaks for stopped agent `stopped`: its daemon says it accounts for the process the agent ran under. */
+const supersededBy = (notice: Pick<AutoNotice, "deckId" | "process" | "covers">) => (stopped: RestartOf) =>
+  stopped.deckId === notice.deckId && stopped.from !== undefined && stopped.from !== notice.process && (notice.covers?.includes(stopped.from) ?? false);
+
+/** Whether the listing of `notice`'s daemon process ended it. */
+const ended = (notice: AutoNotice, over: readonly EndedAutoNotice[]) => over.some((one) => one.process === notice.process);
 
 export function DeckShell({ runtime, initialView = { kind: "overview" } }: { runtime: DeckRuntimeState; initialView?: DeckView }) {
   /* PRD #1666 part 2 (G-fix6): the latest fleet, for binding a view to the
@@ -722,32 +738,54 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     word), rather than calling those agents stopped. Raised once per daemon
     process, even with no stopped card to report, and dismissed with the rest.
   */
-  const liveAutoNotices = interruptedWork
-    ? Object.entries(interruptedWork.decks).flatMap(([deckId, deck]) => {
-      const auto = deck.list?.auto_restore;
-      if (auto === undefined || auto.process !== deck.instance) return [];
-      const text = autoRestoreNotice(auto);
-      return text === undefined ? [] : [{ deckId, process: deck.instance, text, covers: auto.decided_runs }];
-    })
-    : [];
+  const liveAutoNotices: AutoNotice[] = [];
+  const endedAutoNotices: EndedAutoNotice[] = [];
+  for (const [deckId, deck] of Object.entries(interruptedWork?.decks ?? {})) {
+    const auto = deck.list?.auto_restore;
+    if (auto === undefined || auto.process !== deck.instance) continue;
+    const of = { deckId, process: deck.instance, covers: auto.decided_runs };
+    const text = auto.dismissed ? undefined : autoRestoreNotice(auto);
+    if (text === undefined) endedAutoNotices.push({ ...of, dismissed: auto.dismissed === true });
+    else liveAutoNotices.push({ ...of, text });
+  }
   /*
     PR #2646 review (Greptile P2) — each daemon process's notice stays until
     the person dismisses it: the last words its listing gave are kept when
     that listing goes away (the deck disconnects or is removed, its list
     empties or cannot be read, or interrupted work is not supported), and
     when a replacement daemon raises its own. While the listing is there,
-    the notice follows it, so a running restore's progress updates. The
-    TUI keeps one notice per daemon process the same way.
+    the notice follows it, so a running restore's progress updates, and goes
+    when the listing has nothing left to show (issue #2862). The TUI keeps
+    one notice per daemon process the same way.
   */
-  const liveAutoKey = JSON.stringify(liveAutoNotices);
+  const liveAutoKey = JSON.stringify([liveAutoNotices, endedAutoNotices]);
   const [keptAuto, setKeptAuto] = useState<readonly AutoNotice[]>([]); // voice-registry-exempt: the automatic restore notices already shown, kept until dismissed when their listing goes away
+  const autoNotices = mergeAutoNotices(keptAuto, liveAutoNotices).filter((notice) => !ended(notice, endedAutoNotices));
+  const keptAutoNow = useRef(keptAuto);
+  keptAutoNow.current = keptAuto;
+  const dismissStopped = restart.dismiss;
   useEffect(() => {
-    const live: AutoNotice[] = JSON.parse(liveAutoKey);
-    if (live.length > 0) setKeptAuto((kept) => mergeAutoNotices(kept, live));
-  }, [liveAutoKey]);
-  const autoNotices = mergeAutoNotices(keptAuto, liveAutoNotices);
+    const [live, over]: [AutoNotice[], EndedAutoNotice[]] = JSON.parse(liveAutoKey);
+    /* A notice that ends takes the stopped agents it stood in for with it, as dismissing it does. */
+    for (const one of over) {
+      const shown = keptAutoNow.current.find((notice) => notice.process === one.process);
+      if (one.dismissed || shown) dismissStopped(supersededBy({ ...one, covers: one.covers ?? shown?.covers }));
+    }
+    if (live.length > 0 || over.length > 0) setKeptAuto((kept) => mergeAutoNotices(kept, live).filter((notice) => !ended(notice, over)));
+  }, [dismissStopped, liveAutoKey]);
   const [dismissedAuto, setDismissedAuto] = useState<ReadonlySet<string>>(new Set()); // voice-registry-exempt: which daemon processes' automatic restore notice the person dismissed
   const shownAuto = autoNotices.filter((notice) => !dismissedAuto.has(notice.process));
+  /*
+    Issue #2862 — the daemon process keeps the dismissal, so the notice stays
+    closed when the app starts again and goes from the TUI too. Sent for each
+    process whose listing still shows a notice closed here, so one closed
+    while its deck was away is told once the deck is back.
+  */
+  const tellDismissed = interruptedWork?.dismissRestartNotice;
+  useEffect(() => {
+    const [live]: [AutoNotice[]] = JSON.parse(liveAutoKey);
+    for (const { deckId, process } of live) if (dismissedAuto.has(process)) tellDismissed?.({ deckId, instance: process });
+  }, [dismissedAuto, liveAutoKey, tellDismissed]);
   /*
     PR #2646 review G2, audit B6 — a daemon process that says what it brought
     back has its own notice, in place of naming stopped the agents it says it
@@ -758,8 +796,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     and each is dismissed on its own. Dismissing an automatic notice also
     drops the stopped agents it accounted for, and only those.
   */
-  const supersededBy = (notice: AutoNotice) => (stopped: RestartOf) =>
-    stopped.deckId === notice.deckId && stopped.from !== undefined && stopped.from !== notice.process && (notice.covers?.includes(stopped.from) ?? false);
   const superseded = (stopped: RestartOf) => shownAuto.some((notice) => supersededBy(notice)(stopped));
   const stoppedText = restart.notice(superseded);
   const restartNotices: RestartNoticeEntry[] = [

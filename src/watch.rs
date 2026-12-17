@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,12 +48,12 @@ fn run_once<W: Write + Send>(command: &str, sink: &Mutex<W>) {
     // POSIX command line, so Unix keeps the deterministic `sh -c …` rather
     // than switching to `$SHELL`.
     let shell = crate::platform::shell::fixed_command_shell("sh");
-    let spawned = Command::new(shell)
-        .arg(crate::platform::shell::shell_command_flag())
-        .arg(command)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+    let spawned = crate::platform::shell::shell_command(&shell, command).and_then(|mut command| {
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    });
 
     let mut child = match spawned {
         Ok(child) => child,

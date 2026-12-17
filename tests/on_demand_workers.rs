@@ -155,7 +155,7 @@ fn on_demand_009_context_explains_instances_and_shared_worktrees() {
             }),
         ),
         (
-            "separate worktrees for overlapping edits",
+            "separate worktrees for parallel edits",
             lower.contains("separate worktrees") && lower.contains("same files"),
         ),
     ];

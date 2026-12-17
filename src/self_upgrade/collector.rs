@@ -756,8 +756,8 @@ pub(crate) fn plan_line(plan: &UpgradePlan) -> Option<PlanLine> {
     Some(PlanLine::Text(line))
 }
 
-// The fake host's `PATH`, links and the tests' scripts are Unix-only, and
-// native Windows is unsupported (#164); the collector is Linux-only anyway.
+// The fake host's `PATH`, links and the tests' scripts are Unix-only, and so
+// is the collector: it runs on Linux.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

@@ -227,6 +227,13 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig, sandboxed: bool)
     } else {
         ordinary_follow_up_paragraph(&bin)
     };
+    // Issue #2864: "worker" can be read as "role" where one role has several
+    // instances, so an on-demand orchestrator is told the limit per instance.
+    let one_task_each = if config.on_demand {
+        ONE_TASK_PER_INSTANCE
+    } else {
+        ONE_TASK_PER_WORKER
+    };
     // 4. Important guidelines.
     content.push_str(&format!(
         "\n## Important\n\n\
@@ -236,11 +243,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig, sandboxed: bool)
          Do NOT offer to design, analyze, or plan — that is the workers' job. \
          Do NOT ask 'should I proceed?' or 'do you want me to delegate?' — just delegate. \
          Your only job: understand what needs doing, frame clear task descriptions, and hand off.\n\n\
-         Never send a new task to a worker that is still working on a previous task. \
-         Wait for its work-done signal before delegating again to the same worker. \
-         The daemon enforces this: a delegate to a worker that still owes a work-done is \
-         refused, and the refusal names the worker and what to do. \
-         Delegating to different workers in parallel is fine. \
+         {one_task_each} \
          Each task the deck hands a worker names its task id, and the worker reports with it: \
          a report that arrives as `<role> completed task <id>` completes that task. A report \
          that names no task arrives as a note from the worker and completes nothing, so the \
@@ -284,6 +287,22 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig, sandboxed: bool)
 
     content
 }
+
+/// How many tasks a worker takes at once, in an ordinary orchestration.
+const ONE_TASK_PER_WORKER: &str = "Never send a new task to a worker that is still working on a \
+     previous task. Wait for its work-done signal before delegating again to the same worker. \
+     The daemon enforces this: a delegate to a worker that still owes a work-done is refused, \
+     and the refusal names the worker and what to do. Delegating to different workers in \
+     parallel is fine.";
+
+/// Issue #2864: the same limit for an on-demand orchestration, where it is an
+/// instance's and not its role's.
+const ONE_TASK_PER_INSTANCE: &str = "Never send a new task to an instance that is still working \
+     on a previous task. Wait for its work-done signal before delegating again to the same \
+     instance. The daemon enforces this: a delegate to an instance that still owes a work-done \
+     is refused, and the refusal names the instance and what to do. The limit applies to that \
+     one instance, not to its role: while `<role>-1` is busy, a delegate to `<role>` still \
+     starts another instance. Delegating to different instances in parallel is fine.";
 
 /// Issue #1784: how to add to, or follow up on, a task in an ordinary
 /// orchestration, where a worker marked [`FRESH_FOR_EVERY_TASK`] loses its
@@ -329,7 +348,8 @@ fn on_demand_follow_up_paragraph(bin: &str) -> String {
 
 /// Issue #929: what the orchestrator of an on-demand orchestration needs to
 /// know about instances: how they are named and addressed, how to list and
-/// close them, and that closing is its call alone. Where they work is
+/// close them, that closing is its call alone, and that they can work at the
+/// same time. Where they work, and when sharing a worktree is safe, is
 /// [`SHARED_CHECKOUT`] or, on a deck in a cluster, [`SANDBOXES_SECTION`].
 fn on_demand_instances_section(bin: &str) -> String {
     format!(
@@ -339,6 +359,8 @@ fn on_demand_instances_section(bin: &str) -> String {
          agent of its own, named `<role>-N` (`reviewer-1`, then `reviewer-2`, and so on). A \
          delegate to the role's name never reuses an idle instance; it always starts a new \
          instance. The instance's report names it.\n\n\
+         Several instances of one role can work at the same time when their tasks do not \
+         depend on each other. A task that needs another task's result waits for it.\n\n\
          To send a follow-up into an instance's running conversation, such as more work after \
          its report, address the instance by its name instead of the role:\n\n\
          ```bash\n\
@@ -360,9 +382,13 @@ fn on_demand_instances_section(bin: &str) -> String {
 
 /// Issue #929: the instances of a deck on a machine work in one checkout.
 const SHARED_CHECKOUT: &str = "\nEvery instance shares this orchestration's worktree: they all \
-     work in the same checkout. When two instances would edit the same files at the same time, \
-     create separate worktrees for them (`git worktree add`) and say in each task which worktree \
-     that instance works in; the deck does not create worktrees for instances.\n";
+     work in the same checkout. That can cause trouble even when they do not edit the same files: \
+     while one instance is partway through an edit, another's build or tests can fail because of \
+     it, and one instance can commit another's unfinished changes. So instances that edit in \
+     parallel usually want separate worktrees (`git worktree add`), with one instance combining \
+     the results. Say in each task which worktree that instance works in; the deck does not \
+     create worktrees for instances. Instances that only read can share a worktree while nobody \
+     is editing it.\n";
 
 /// PRD #2662: what the orchestrator of a deck in a cluster has to know about
 /// where its team works. It runs there too, so nothing it writes reaches a
@@ -5894,6 +5920,48 @@ mod tests {
                 && c.contains("one work-done, for the task and the addendum together"),
             "the guidance must name --addendum as the way to add to a task in progress; got: {c}"
         );
+    }
+
+    /// Issue #2864: the whole text an orchestration without `on_demand`
+    /// receives, so a change meant for on-demand orchestrators that also
+    /// reaches it fails here.
+    #[test]
+    fn the_context_without_on_demand_is_pinned_whole() {
+        let mut config = config();
+        config.roles[1].clear = true;
+        let bin = crate::platform::paths::binary_name();
+        insta::assert_snapshot!(
+            "orchestrator_context_without_on_demand",
+            build_orchestrator_context(&config, false).replace(&bin, "dot-agent-deck")
+        );
+    }
+
+    /// Issue #2864: an on-demand orchestrator is told that instances of one
+    /// role can work at the same time, when sharing the worktree is safe, and
+    /// that the one-task limit is an instance's and not its role's.
+    #[test]
+    fn on_demand_context_says_when_instances_can_work_at_the_same_time() {
+        let mut config = config();
+        config.on_demand = true;
+        let c = build_orchestrator_context(&config, false);
+        for told in [
+            "Several instances of one role can work at the same time when their tasks do not \
+             depend on each other.",
+            "even when they do not edit the same files",
+            "instances that edit in parallel usually want separate worktrees",
+            "with one instance combining the results",
+            "Instances that only read can share a worktree while nobody is editing it.",
+            "Never send a new task to an instance that is still working on a previous task.",
+            "The limit applies to that one instance, not to its role",
+        ] {
+            assert!(c.contains(told), "missing {told:?}; got: {c}");
+        }
+        for ambiguous in [
+            "Never send a new task to a worker",
+            "Delegating to different workers in parallel",
+        ] {
+            assert!(!c.contains(ambiguous), "still says {ambiguous:?}; got: {c}");
+        }
     }
 
     /// Issues #929 and #1784: an on-demand orchestrator adds to an instance's

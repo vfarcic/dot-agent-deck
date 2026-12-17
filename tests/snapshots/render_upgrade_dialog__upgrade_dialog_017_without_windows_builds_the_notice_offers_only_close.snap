@@ -1,0 +1,29 @@
+---
+source: tests/render_upgrade_dialog.rs
+expression: text
+---
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+  ┌ Upgrade to v0.47.0 ──────────────────────────────────────────────────────────────────────────────────────────────┐  
+  │                                                                                                                  │  
+  │ dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0)                                                 │  
+  │ No Windows builds of DOT Deck are published, so there is nothing to download or install here. To run v0.47.0 on  │  
+  │ Windows, check out its source and build it, or use the Linux build inside WSL.                                   │  
+  │                                                                                                                  │  
+  │ > Close                                                                                                          │  
+  │                                                                                                                  │  
+  │ Enter or Esc closes                                                                                              │  
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

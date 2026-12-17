@@ -579,6 +579,14 @@ pub struct StoreWitness {
     names: fn(&str, &str) -> bool,
     /// Whether one line says the agent does not have conversation `id`.
     refutes: fn(&str, &str) -> bool,
+    /// Issue #2879: the file the agent creates or rewrites when it opens
+    /// conversation `id` for writing, found from the path of the witness
+    /// file the shim named for it; `None` for an agent that keeps none, or a
+    /// path it cannot be found from. Written after the restored agent
+    /// started, it confirms the resume as a line in the witness file does
+    /// (Codex's thread writer lock: Codex 0.169.0 and 0.178.0 write no line
+    /// before a prompt).
+    writer_lock: Option<fn(&std::path::Path, &str) -> Option<std::path::PathBuf>>,
 }
 
 /// Where a [`StoreWitness`]'s file is.
@@ -629,6 +637,13 @@ impl StoreWitness {
     /// conversation `id`.
     pub fn refutes(&self, line: &str, id: &str) -> bool {
         (self.refutes)(line, id)
+    }
+
+    /// Issue #2879: the file the agent writes when it opens conversation
+    /// `id` for writing, from `file`, the witness file the shim named for
+    /// it; `None` when the agent keeps none or it cannot be told.
+    pub fn writer_lock(&self, file: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+        self.writer_lock.and_then(|lock| lock(file, id))
     }
 }
 
@@ -762,7 +777,32 @@ fn codex_record_names(line: &str, id: &str) -> bool {
         == Some(id)
 }
 
-/// #2492: Codex's restore witness, its rollout file.
+/// Issue #2879: the writer lock Codex takes on conversation `id` when it
+/// opens it, `<codex home>/thread-writer-locks/<id>.lock`, found from
+/// `rollout`, that conversation's rollout file as [`codex_rollout_for`] names
+/// it: `<codex home>/sessions/<year>/<month>/<day>/<file>`. `None` for a
+/// path of another shape. Measured on Codex 0.169.0 (a deck's restore, issue
+/// #2879) and 0.178.0: a resumed Codex writes nothing to the rollout file
+/// before a prompt, and creates this file (0.178.0: about 3.5 s after it
+/// starts, held under `flock` by its app server) or rewrites it.
+fn codex_writer_lock(rollout: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    if !codex_rollout_names(rollout, id) {
+        return None;
+    }
+    let sessions = rollout.ancestors().nth(4)?;
+    if sessions.file_name()? != "sessions" {
+        return None;
+    }
+    Some(
+        sessions
+            .parent()?
+            .join("thread-writer-locks")
+            .join(format!("{id}.lock")),
+    )
+}
+
+/// #2492: Codex's restore witness, its rollout file, and (issue #2879) the
+/// writer lock it takes on the conversation.
 pub static CODEX_ROLLOUT_WITNESS: StoreWitness = StoreWitness {
     source: WitnessSource::Store(codex_rollout_for),
     file_names: codex_rollout_names,
@@ -770,6 +810,7 @@ pub static CODEX_ROLLOUT_WITNESS: StoreWitness = StoreWitness {
     // An id Codex cannot find exits it (`No saved session found`), read as
     // the agent exiting.
     refutes: |_, _| false,
+    writer_lock: Some(codex_writer_lock),
 };
 
 /// The message of one line of `agy`'s debug log, after its glog header
@@ -820,6 +861,7 @@ pub static AGY_LOG_WITNESS: StoreWitness = StoreWitness {
     file_names: |_, id| is_canonical_uuid(id),
     names: agy_log_resumes,
     refutes: agy_log_lacks,
+    writer_lock: None,
 };
 
 impl ResumeSpec {
@@ -4048,6 +4090,34 @@ mod tests {
         for agent in [AgentType::Pi, AgentType::ClaudeCode, AgentType::Codex] {
             assert!(!needs_own_session(&agent), "{agent:?}");
         }
+    }
+
+    /// Issue #2879: Codex's writer lock is found from the rollout path the
+    /// shim names, in the same Codex home, for the same conversation only;
+    /// a path of another shape names none, and Antigravity keeps none.
+    #[test]
+    fn codex_writer_lock_is_found_from_the_rollout_path() {
+        const ID: &str = "01a22c97-0fe7-70e1-b272-e6a3747b84e1";
+        const OTHER: &str = "01a22c97-0fe7-70e1-b272-e6a3747b84e2";
+        let rollout = std::path::Path::new(
+            "/home/u/.codex/sessions/2026/11/30/rollout-2026-11-30T13-13-47-01a22c97-0fe7-70e1-b272-e6a3747b84e1.jsonl",
+        );
+        assert_eq!(
+            CODEX_ROLLOUT_WITNESS.writer_lock(rollout, ID),
+            Some(std::path::PathBuf::from(format!(
+                "/home/u/.codex/thread-writer-locks/{ID}.lock"
+            )))
+        );
+        assert_eq!(
+            CODEX_ROLLOUT_WITNESS.writer_lock(rollout, OTHER),
+            None,
+            "a rollout of another conversation names no lock for this one"
+        );
+        let shallow = std::path::Path::new(
+            "/home/u/.codex/sessions/2026/rollout-2026-11-30T13-13-47-01a22c97-0fe7-70e1-b272-e6a3747b84e1.jsonl",
+        );
+        assert_eq!(CODEX_ROLLOUT_WITNESS.writer_lock(shallow, ID), None);
+        assert_eq!(AGY_LOG_WITNESS.writer_lock(rollout, ID), None);
     }
 
     /// #2492: Codex's restore witness finds the conversation's rollout file

@@ -49,7 +49,12 @@ Within the orchestration, only the orchestrator closes instances: its workers ca
 
 ## Instances sharing one working tree
 
-On a deck on your own machine or a server, every instance works in the orchestration's directory. The deck tells the orchestrator that when two instances would edit the same files at once, it should give each its own git worktree and say in the task which one to work in. The deck does not create those worktrees itself. To see that it does, ask the orchestrator, or add it to its `prompt_template`.
+On a deck on your own machine or a server, every instance works in the orchestration's directory. The deck tells the orchestrator that several instances of one role can work at the same time when their tasks do not depend on each other, and what is safe in a shared directory:
+
+- **Instances that edit in parallel** usually want a git worktree each, even when they edit different files: one instance's build or tests can fail on another's half-finished edit, and one can commit another's unfinished changes. The orchestrator says in each task which worktree to work in, and has one instance combine the results.
+- **Instances that only read**, such as reviewers, can share a directory while nobody is editing it.
+
+The deck does not create those worktrees itself, and how your team divides its work is yours to decide: put it in the orchestrator's `prompt_template`, or ask the orchestrator in its pane.
 
 A deck installed in a cluster [does not run orchestrations yet](substrate.md#run-an-agent-in-substrate).
 

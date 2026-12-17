@@ -210,6 +210,10 @@ struct BackgroundTrack {
     /// same millisecond as a turn's end or start is still placed on the right
     /// side of it.
     turn_generation: u64,
+    /// Issue #2846: the prompts the agent has scheduled for itself, as its last
+    /// `Stop` listed them ([`crate::event::SCHEDULED_PROMPTS_METADATA_KEY`]).
+    /// Empty when it listed none.
+    scheduled_prompts: String,
     /// D4/D5: qualifying POSIX session id → when the daemon first sampled it.
     /// Raw: every qualifying session keeps its own first-seen age, so a
     /// session that started this turn is awaited whatever it is paired with.
@@ -323,6 +327,7 @@ impl BackgroundTrack {
     fn end_conversation(&mut self, drop_commands: bool) -> bool {
         self.subagents.clear();
         self.subagent_turns.clear();
+        self.scheduled_prompts.clear();
         if drop_commands {
             self.commands.clear();
         }
@@ -384,6 +389,7 @@ impl BackgroundTrack {
         if new_conversation {
             self.subagents.clear();
             self.subagent_turns.clear();
+            self.scheduled_prompts.clear();
             self.start_conversation_clock(now_ms);
         }
         let subagent = event.metadata.get(crate::event::SUBAGENT_ID_METADATA_KEY);
@@ -411,7 +417,15 @@ impl BackgroundTrack {
             }
             // Subagent events never move the main thread's turn.
             _ if subagent.is_some() => {}
-            EventType::Idle | EventType::QuotaBlocked => self.end_turn(now_ms),
+            EventType::Idle => {
+                self.scheduled_prompts = event
+                    .metadata
+                    .get(crate::event::SCHEDULED_PROMPTS_METADATA_KEY)
+                    .cloned()
+                    .unwrap_or_default();
+                self.end_turn(now_ms);
+            }
+            EventType::QuotaBlocked => self.end_turn(now_ms),
             // A terminal failure ends the turn (Claude's `StopFailure`, OpenCode's
             // `session.error`); a failed tool call carries its tool and does not.
             EventType::Error
@@ -428,8 +442,12 @@ impl BackgroundTrack {
                 // starts a turn. Issue #2505: a turn Claude Code opens itself
                 // to report a finished background job continues the chain
                 // that started the job, so a command started earlier in that
-                // chain is still this turn's when it ends.
-                if self.turn_ended && !crate::injected_prompt::opens_harness_turn(event) {
+                // chain is still this turn's when it ends. Issue #2846: so does
+                // a turn the agent scheduled for itself.
+                if self.turn_ended
+                    && !crate::injected_prompt::opens_harness_turn(event)
+                    && !crate::injected_prompt::opens_scheduled_turn(event, &self.scheduled_prompts)
+                {
                     self.turn_started_ms = now_ms;
                     self.turn_generation = self.turn_generation.wrapping_add(1);
                 }
@@ -5384,8 +5402,15 @@ impl AppState {
         // the pane's status before it, to see the turn start.
         let may_start_turn = !event.is_daemon_synthetic();
         // Issue #2505: a turn Claude Code opens itself to report a finished
-        // background job is not the agent moving on from its report.
-        let harness_turn = crate::injected_prompt::opens_harness_turn(&event);
+        // background job is not the agent moving on from its report. Issue
+        // #2846: nor is one the agent scheduled for itself.
+        let harness_turn = crate::injected_prompt::opens_harness_turn(&event)
+            || pane_id
+                .as_deref()
+                .and_then(|pane| self.background_tracks.get(&self.pane_session_id(pane)?))
+                .is_some_and(|track| {
+                    crate::injected_prompt::opens_scheduled_turn(&event, &track.scheduled_prompts)
+                });
         let status_before = pane_id.as_deref().and_then(|pane| self.pane_status(pane));
         let applied = self.apply_event_reporting(event, attested_agent);
         let Some(pane_id) = pane_id else {
@@ -19985,6 +20010,52 @@ mod tests {
         assert_eq!(dealt_with(), Some(true), "the next typed prompt");
     }
 
+    /// Issue #2846: a turn the agent scheduled for itself is not the agent
+    /// moving on either, so a `failed` it reported still needs the user after
+    /// its own wake-up; the next typed prompt deals with it.
+    #[test]
+    fn a_turn_the_agent_scheduled_does_not_deal_with_its_card_report() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let agent = registry.insert_idle_member_for_test(CLI_PANE, "team-1", true);
+        let mut state = AppState::default();
+        let _ownership = install_ownership(&mut state, StubOwnership::owning(CLI_PANE, &agent));
+        state.register_pane(CLI_PANE.into());
+        let hook = |state: &mut AppState, mut payload: serde_json::Value| {
+            payload["session_id"] = "conversation".into();
+            let mut event = crate::hook::claude_event_from_payload(payload).expect("a known hook");
+            event.pane_id = Some(CLI_PANE.into());
+            event.agent_id = Some(agent.clone());
+            state.apply_event_watching_waiting(event, &registry);
+        };
+        let prompt =
+            |text: &str| serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": text});
+        let dealt_with = || {
+            registry
+                .agent_cards()
+                .report_dealt_with_for_test(CLI_PANE, &agent)
+        };
+        hook(&mut state, prompt("run the gate"));
+        registry.agent_cards().publish(
+            CLI_PANE,
+            &agent,
+            crate::agent_cards::AgentReport::parse_json(r#"{"status": "failed"}"#).unwrap(),
+        );
+        hook(
+            &mut state,
+            serde_json::json!({"hook_event_name": "Stop", "session_crons": [{"prompt": "tick"}]}),
+        );
+        hook(&mut state, prompt("tick"));
+        assert_eq!(
+            state.pane_status(CLI_PANE),
+            Some(SessionStatus::Thinking),
+            "precondition: the scheduled turn opened"
+        );
+        assert_eq!(dealt_with(), Some(false), "the agent's own scheduled turn");
+        hook(&mut state, serde_json::json!({"hook_event_name": "Stop"}));
+        hook(&mut state, prompt("carry on"));
+        assert_eq!(dealt_with(), Some(true), "the next typed prompt");
+    }
+
     /// Issue #447 (Qodo, #1347): the waiting watch's record of the hook sessions
     /// a pane has moved past is dropped when the pane is unregistered, so a
     /// closed pane leaves nothing behind and a later pane reusing its id starts
@@ -24620,6 +24691,217 @@ mod tests {
         );
         let work = state.pane_background_of(CLI_PANE).expect("the command");
         assert_eq!((work.commands, awaited_of(Some(work))), (1, 0));
+    }
+
+    /// Scenario: Feed a daemon-owned Claude Code pane the hook payloads Claude Code 2.1.348 sends: a turn starts a background command and a subagent, schedules a prompt for itself (a `ScheduleWakeup` or a `CronCreate`) and ends, so the card reads Waiting. The scheduled prompt then opens a turn that ends while both still run: the card still reads Waiting, and Idle once both end. A prompt the user types, and a scheduled prompt's text once nothing has it scheduled, start a new chain, so the carried-over work leaves the card Idle with its background line (issue #2846).
+    #[spec("status/waiting/030")]
+    #[test]
+    fn status_waiting_030_a_turn_the_agent_scheduled_continues_the_chain() {
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let waiting = waiting_status_1757();
+        let hook = |state: &mut AppState, name: &str, mut payload: serde_json::Value| {
+            payload["hook_event_name"] = name.into();
+            if payload.get("session_id").is_none() {
+                payload["session_id"] = "conversation".into();
+            }
+            let mut event = crate::hook::claude_event_from_payload(payload).expect("a known hook");
+            event.pane_id = Some(CLI_PANE.into());
+            event.agent_id = Some(CLI_AGENT_ID.into());
+            tick();
+            state.apply_event(event);
+        };
+        let prompt = |state: &mut AppState, text: &str| {
+            hook(
+                state,
+                "UserPromptSubmit",
+                serde_json::json!({"prompt": text}),
+            );
+        };
+        // `Stop` lists what is still scheduled; a one-shot that fired is gone.
+        let stop = |state: &mut AppState, scheduled: &[&str]| {
+            let crons: Vec<_> = scheduled
+                .iter()
+                .map(|prompt| {
+                    serde_json::json!({"id": "4136fac5", "schedule": "24 14 * * *",
+                        "recurring": false, "prompt": prompt, "loop": true})
+                })
+                .collect();
+            hook(state, "Stop", serde_json::json!({"session_crons": crons}));
+        };
+        let commands = |state: &mut AppState, sessions: &[i32]| {
+            state.observe_command_sessions(
+                CLI_PANE,
+                CLI_AGENT_ID,
+                &sessions.iter().copied().collect(),
+            );
+        };
+        let counts = |state: &AppState| {
+            state
+                .pane_background_of(CLI_PANE)
+                .map(|work| (work.commands, work.subagents, awaited_of(Some(work))))
+        };
+        // A pane whose typed turn left a command and a subagent running.
+        let started_chain = |scheduled: &[&str]| {
+            let mut state = AppState::default();
+            let ownership =
+                install_ownership(&mut state, StubOwnership::owning(CLI_PANE, CLI_AGENT_ID));
+            state.register_pane(CLI_PANE.into());
+            hook(
+                &mut state,
+                "SessionStart",
+                serde_json::json!({"source": "startup"}),
+            );
+            prompt(&mut state, "run the gate and review it");
+            commands(&mut state, &[5001]);
+            hook(
+                &mut state,
+                "SubagentStart",
+                serde_json::json!({"agent_id": "a8b79539", "agent_type": "general-purpose"}),
+            );
+            stop(&mut state, scheduled);
+            assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+            assert_eq!(counts(&state), Some((1, 1, 2)));
+            (state, ownership)
+        };
+
+        // Longer than the hook reports, and sharing its first 200 bytes with
+        // another prompt; and longer than Claude Code lists.
+        let long = format!("Fallback: read the café log. {}", "é pad ".repeat(60));
+        let longer = format!("{}{}", "é".repeat(1000), " check".repeat(500));
+        let longer_listed = format!("{}… [+3000 chars]", "é".repeat(1000));
+        for (scheduled, fired) in [
+            (
+                "Fallback: check the CI run.",
+                "Fallback: check the CI run.".to_string(),
+            ),
+            (&long, long.clone()),
+            (&longer_listed, longer.clone()),
+            ("/loop watch the deploy", "/loop watch the deploy".into()),
+            // Claude Code replaces its own loop prompts' text as it fires them.
+            (
+                "<<autonomous-loop-dynamic>>",
+                "# Autonomous loop check\n\nYou're being invoked on a timer".into(),
+            ),
+            (
+                "<<autonomous-loop>>",
+                "# Autonomous loop tick (dynamic pacing)\n\nRun it".into(),
+            ),
+        ] {
+            let (mut state, _ownership) = started_chain(&[scheduled]);
+            // Twice, as a recurring job or a re-armed wake-up fires.
+            for still_scheduled in [&[scheduled][..], &[]] {
+                prompt(&mut state, &fired);
+                assert_eq!(
+                    state.pane_status_of(CLI_PANE),
+                    Some(SessionStatus::Thinking)
+                );
+                stop(&mut state, still_scheduled);
+                assert_eq!(
+                    state.pane_status_of(CLI_PANE),
+                    Some(waiting.clone()),
+                    "{scheduled:?}: the agent's own scheduled turn ended while the work it \
+                     waits for still runs"
+                );
+                assert_eq!(counts(&state), Some((1, 1, 2)), "{scheduled:?}");
+            }
+            // Both end: nothing is left running, so the card must not stay
+            // Waiting.
+            hook(
+                &mut state,
+                "SubagentStop",
+                serde_json::json!({"agent_id": "a8b79539"}),
+            );
+            assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+            commands(&mut state, &[]);
+            state.apply_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "conversation", "pane_id": CLI_PANE, "agent_id": CLI_AGENT_ID,
+                    "agent_type": "claude_code", "event_type": "shell_idle",
+                    "timestamp": Utc::now()
+                }))
+                .unwrap(),
+            );
+            assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+            assert_eq!(counts(&state), None);
+        }
+
+        // A scheduled turn with nothing left running ends Idle.
+        let (mut state, _ownership) = started_chain(&["tick"]);
+        hook(
+            &mut state,
+            "SubagentStop",
+            serde_json::json!({"agent_id": "a8b79539"}),
+        );
+        commands(&mut state, &[]);
+        prompt(&mut state, "tick");
+        stop(&mut state, &["tick"]);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+        assert_eq!(counts(&state), None);
+
+        // Controls: each of these prompts starts a new chain.
+        for (what, scheduled, typed) in [
+            (
+                "typed while another prompt is scheduled",
+                &["tick"][..],
+                "what is left?",
+            ),
+            ("typed with nothing scheduled", &[], "tick"),
+            (
+                "typed with the start of a scheduled prompt",
+                &[&long],
+                &format!("{long}and one more thing"),
+            ),
+            (
+                "typed with the start of a prompt too long to be listed whole",
+                &[&longer_listed],
+                &format!("{longer} now"),
+            ),
+            (
+                "typed with a heading like Claude Code's loop text",
+                &["<<autonomous-loop>>"],
+                "# Autonomous loop checks in our docs",
+            ),
+            (
+                "typed like Claude Code's loop text with no loop scheduled",
+                &["tick"],
+                "# Autonomous loop check",
+            ),
+        ] {
+            let (mut state, _ownership) = started_chain(scheduled);
+            prompt(&mut state, typed);
+            stop(&mut state, scheduled);
+            assert_eq!(
+                state.pane_status_of(CLI_PANE),
+                Some(SessionStatus::Idle),
+                "{what}"
+            );
+            assert_eq!(counts(&state), Some((1, 1, 0)), "{what}");
+        }
+        // A new conversation drops what the one before it had scheduled, also
+        // when no `SessionEnd` came between them: a command sampled before its
+        // first prompt is not that prompt's work.
+        let (mut state, _ownership) = started_chain(&["tick"]);
+        hook(
+            &mut state,
+            "SessionStart",
+            serde_json::json!({"source": "clear", "session_id": "next"}),
+        );
+        assert!(
+            state
+                .background_tracks
+                .values()
+                .all(|track| track.scheduled_prompts.is_empty()),
+            "the new conversation has nothing scheduled"
+        );
+        // And so does a one-shot's text after the turn it opened: the last
+        // `Stop` no longer lists it.
+        let (mut state, _ownership) = started_chain(&["tick"]);
+        prompt(&mut state, "tick");
+        stop(&mut state, &[]);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting));
+        prompt(&mut state, "tick");
+        stop(&mut state, &[]);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
     }
 
     /// Scenario: An OpenCode pane whose private server the deck could not recognise (its command line was not read) is sampled before a turn, so the server counts as a command from an earlier turn. The next turn's tool starts a command in a session of its own below that server, and the turn ends while it runs. The scan counts the new command as a session of its own, so the card reads Waiting with two commands, one of them awaited.

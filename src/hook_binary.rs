@@ -1974,6 +1974,11 @@ pub fn shell_program(path: &str) -> String {
     Shell::CURRENT.program(path)
 }
 
+/// [`shell_program`] for PowerShell, whatever this platform is.
+pub(crate) fn powershell_program(path: &str) -> String {
+    Shell::PowerShell.program(path)
+}
+
 /// The shell a notice's command is written for: the one a user pastes it into
 /// by default on this platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

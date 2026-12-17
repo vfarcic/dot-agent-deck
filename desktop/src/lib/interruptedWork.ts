@@ -166,6 +166,8 @@ export interface AutoRestoreStatus {
    * from a daemon that predates it: the notice then covers no stopped agent.
    */
   decided_runs?: string[];
+  /** Issue #2862 — the person closed this restart's notice, in either client: none shows it again while this daemon process runs. Absent while open, and from an older daemon. */
+  dismissed?: boolean;
 }
 
 interface ShownReport {

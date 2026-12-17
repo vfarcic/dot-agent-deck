@@ -99,7 +99,18 @@ pub enum Supervisor {
     Systemd,
     /// A launchd job.
     Launchd,
+    /// `dot-agent-deck daemon supervise`, which the Windows Task Scheduler
+    /// logon task `daemon install` registers runs (PRD #164 D5-a): it starts
+    /// `daemon serve` again after any exit but a requested stop, as
+    /// `Restart=on-failure` does.
+    Supervise,
 }
+
+/// Set by `dot-agent-deck daemon supervise` on each `daemon serve` it starts,
+/// to its own pid. Like the systemd and launchd variables it is inherited by
+/// everything the daemon starts, so [`detect_supervisor`] also requires the
+/// daemon's parent to be that pid.
+pub const SUPERVISOR_PID_ENV: &str = "DOT_AGENT_DECK_SUPERVISOR_PID";
 
 /// The exit status of a supervised daemon that accepted a restart: non-zero so
 /// systemd's `Restart=on-failure` restarts the unit, and `EX_TEMPFAIL` because
@@ -122,6 +133,8 @@ pub struct SupervisionFacts {
     pub systemd_exec_pid: Option<String>,
     /// `XPC_SERVICE_NAME`, which launchd sets to a job's label.
     pub xpc_service_name: Option<String>,
+    /// [`SUPERVISOR_PID_ENV`], which `daemon supervise` sets to its own pid.
+    pub supervisor_pid: Option<String>,
 }
 
 impl SupervisionFacts {
@@ -132,8 +145,11 @@ impl SupervisionFacts {
         // SAFETY: getppid has no preconditions and cannot fail.
         #[cfg(unix)]
         let ppid = unsafe { libc::getppid() } as u32;
+        // Windows: the recorded parent, `0` when it cannot be followed (it
+        // exited and its pid may since have been reused), which matches no
+        // supervisor pid.
         #[cfg(not(unix))]
-        let ppid = 0;
+        let ppid = crate::platform::proc::parent_pid_of(std::process::id()).unwrap_or(0);
         #[cfg(target_os = "linux")]
         let parent_comm = std::fs::read_to_string(format!("/proc/{ppid}/comm"))
             .ok()
@@ -147,6 +163,7 @@ impl SupervisionFacts {
             invocation_id: env("INVOCATION_ID"),
             systemd_exec_pid: env("SYSTEMD_EXEC_PID"),
             xpc_service_name: env("XPC_SERVICE_NAME"),
+            supervisor_pid: env(SUPERVISOR_PID_ENV),
         }
     }
 }
@@ -165,6 +182,7 @@ impl SupervisionFacts {
 ///   must be the service manager itself (`systemd`).
 /// - **launchd**: `XPC_SERVICE_NAME` names a job (a shell under Terminal has
 ///   `0`), and the parent is launchd (pid 1).
+/// - **`daemon supervise`**: [`SUPERVISOR_PID_ENV`] names the parent's pid.
 pub fn detect_supervisor(facts: &SupervisionFacts) -> Supervisor {
     if facts.invocation_id.is_some() {
         let started_us = match facts.systemd_exec_pid.as_deref() {
@@ -180,6 +198,12 @@ pub fn detect_supervisor(facts: &SupervisionFacts) -> Supervisor {
         && facts.ppid == 1
     {
         return Supervisor::Launchd;
+    }
+    if let Some(pid) = facts.supervisor_pid.as_deref()
+        && facts.ppid != 0
+        && pid.trim().parse::<u32>().ok() == Some(facts.ppid)
+    {
+        return Supervisor::Supervise;
     }
     Supervisor::None
 }
@@ -2132,6 +2156,7 @@ mod tests {
             invocation_id: Some("0f3c9a".into()),
             systemd_exec_pid: Some("4242".into()),
             xpc_service_name: None,
+            supervisor_pid: None,
         }
     }
 
@@ -2216,6 +2241,38 @@ mod tests {
         assert_eq!(detect_supervisor(&child), Supervisor::None);
     }
 
+    /// PRD #164 D5-a: the Windows logon task runs `daemon supervise`, which
+    /// names itself in [`SUPERVISOR_PID_ENV`]. Only its own child is
+    /// supervised: an agent's deck inherits the variable with another parent.
+    #[test]
+    fn a_daemon_started_by_daemon_supervise_is_supervised_and_its_descendants_are_not() {
+        let child = SupervisionFacts {
+            pid: 900,
+            ppid: 800,
+            supervisor_pid: Some("800".into()),
+            ..SupervisionFacts::default()
+        };
+        assert_eq!(detect_supervisor(&child), Supervisor::Supervise);
+        let grandchild = SupervisionFacts {
+            pid: 1000,
+            ppid: 950,
+            ..child.clone()
+        };
+        assert_eq!(detect_supervisor(&grandchild), Supervisor::None);
+        // A parent that cannot be followed is recorded as 0 and proves nothing.
+        let orphan = SupervisionFacts {
+            ppid: 0,
+            supervisor_pid: Some("0".into()),
+            ..child.clone()
+        };
+        assert_eq!(detect_supervisor(&orphan), Supervisor::None);
+        let garbled = SupervisionFacts {
+            supervisor_pid: Some("eight hundred".into()),
+            ..child
+        };
+        assert_eq!(detect_supervisor(&garbled), Supervisor::None);
+    }
+
     #[test]
     fn a_supervised_daemon_leaves_the_successor_to_its_manager() {
         let target = PathBuf::from("/home/u/.local/bin/dot-agent-deck");
@@ -2224,7 +2281,11 @@ mod tests {
             SuccessorPlan::Spawn(target.clone()),
             "unsupervised: unchanged, the daemon starts its successor"
         );
-        for supervisor in [Supervisor::Systemd, Supervisor::Launchd] {
+        for supervisor in [
+            Supervisor::Systemd,
+            Supervisor::Launchd,
+            Supervisor::Supervise,
+        ] {
             assert_eq!(
                 successor_plan(Some(target.clone()), supervisor),
                 SuccessorPlan::LeaveToSupervisor(supervisor)

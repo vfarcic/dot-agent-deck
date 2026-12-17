@@ -41,6 +41,8 @@ pub mod detect;
 pub mod discover;
 pub mod execute;
 pub mod plan;
+pub mod replace_running;
+pub mod scoop;
 pub mod verify;
 
 use std::ffi::OsStr;
@@ -187,6 +189,17 @@ pub trait Host: Send + Sync {
     fn dir_writable(&self, dir: &Path) -> bool;
     /// The user's home directory.
     fn home(&self) -> Option<PathBuf>;
+    /// The environment variable `name`, read to find where Scoop installs
+    /// ([`scoop::roots`]). Unset unless the host reads an environment.
+    fn env(&self, _name: &str) -> Option<std::ffi::OsString> {
+        None
+    }
+    /// The text of the file `path`, read to find the folders Scoop's own
+    /// configuration names ([`scoop::roots`]). `None` when it cannot be read,
+    /// and for a host that reads no files.
+    fn read_text(&self, _path: &Path) -> Option<String> {
+        None
+    }
     /// Whether this is Linux running under WSL.
     fn is_wsl(&self) -> bool;
     /// Whether the user has cancelled the upgrade. Asked by the install work
@@ -238,6 +251,7 @@ impl SystemHost {
     ) -> std::io::Result<CommandOutput> {
         let mut command = std::process::Command::new(program);
         command.args(args);
+        crate::platform::shell::skip_working_directory(&mut command);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
@@ -259,9 +273,11 @@ impl Host for SystemHost {
 
     fn find_program(&self, name: &str) -> Option<PathBuf> {
         let path = self.path.clone().or_else(|| std::env::var_os("PATH"))?;
+        // On Windows `gh` is `gh.exe`: the name plus a `PATHEXT` extension.
+        let names = crate::platform::exe_lookup::LookupStyle::host().file_names(name);
         std::env::split_paths(&path)
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(name))
+            .flat_map(|dir| names.iter().map(|name| dir.join(name)).collect::<Vec<_>>())
             .find(|candidate| self.is_executable(candidate))
     }
 
@@ -287,8 +303,23 @@ impl Host for SystemHost {
         path.exists()
     }
 
+    fn read_text(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+
     fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(path).ok()
+        let canonical = std::fs::canonicalize(path).ok()?;
+        // Windows answers `\\?\C:\…`, which is not how a user, or a hook
+        // command made from it, names the file.
+        #[cfg(windows)]
+        if let Some(text) = canonical.to_str() {
+            return Some(
+                crate::platform::paths::without_verbatim_prefix(text)
+                    .into_owned()
+                    .into(),
+            );
+        }
+        Some(canonical)
     }
 
     fn dir_writable(&self, dir: &Path) -> bool {
@@ -315,6 +346,10 @@ impl Host for SystemHost {
         Some(crate::platform::paths::home_dir())
     }
 
+    fn env(&self, name: &str) -> Option<std::ffi::OsString> {
+        std::env::var_os(name)
+    }
+
     fn is_wsl(&self) -> bool {
         if !cfg!(target_os = "linux") {
             return false;
@@ -335,7 +370,7 @@ const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How often a reader looks at whether it has been told to stop.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const READ_POLL_MS: i32 = 50;
 
 /// Run `command` (stdin closed, stdout and stderr captured) for at most
@@ -357,10 +392,17 @@ const READ_POLL_MS: i32 = 50;
 /// The output is read on two threads, so a chatty command cannot fill a pipe
 /// and stall. Each keeps at most [`MAX_CAPTURE_BYTES`] of its stream and
 /// reads and drops the rest. They stop at the bound, or [`EXIT_GRACE`] after
-/// the command exits, even when a descendant still holds the pipes: on Unix
-/// they wait for data with `poll` and look at a stop flag between waits, and
-/// once they stop the read ends are closed, so a descendant still writing
-/// gets `EPIPE`. Elsewhere a reader stops at the end of its stream only.
+/// the command exits, even when a descendant still holds the pipes: they wait
+/// for data with `poll` (`PeekNamedPipe` on Windows) and look at a stop flag
+/// between waits, and once they stop the read ends are closed, so a descendant
+/// still writing gets `EPIPE`.
+///
+/// On Windows the command gets a console of its own that is never shown
+/// (`CREATE_NO_WINDOW`), so the terminal's Ctrl+C does not reach it there
+/// either. When the runner gives up on it, the processes in its Job Object are
+/// stopped, best effort: a job that could not be set up, a descendant started
+/// before the command was in it, or a termination that fails leaves processes
+/// running (the limits on `AgentProcessGroup::adopt`, `platform/proc/windows.rs`).
 ///
 /// Signalling the command's pid and group is safe only while this runner has
 /// not reaped it, because until then the pid cannot be reissued. That rests
@@ -396,11 +438,19 @@ fn run_bounded(
             });
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    // Every error return below drops this, which stops the whole tree.
+    #[cfg(windows)]
+    let tree = crate::platform::proc::ProbeJob::adopt(&child, "bounded command");
     let stop_reading = Arc::new(AtomicBool::new(false));
     let readers = [
         drain(child.stdout.take(), stop_reading.clone()),
@@ -441,6 +491,8 @@ fn run_bounded(
         }
         std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
     };
+    #[cfg(windows)]
+    tree.release();
     let until = deadline.min(Instant::now() + EXIT_GRACE);
     while !readers.iter().all(std::thread::JoinHandle::is_finished) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
@@ -459,9 +511,13 @@ fn run_bounded(
 trait Pipe: std::io::Read + std::os::fd::AsRawFd + Send + 'static {}
 #[cfg(unix)]
 impl<T: std::io::Read + std::os::fd::AsRawFd + Send + 'static> Pipe for T {}
-#[cfg(not(unix))]
+#[cfg(windows)]
+trait Pipe: std::io::Read + std::os::windows::io::AsRawHandle + Send + 'static {}
+#[cfg(windows)]
+impl<T: std::io::Read + std::os::windows::io::AsRawHandle + Send + 'static> Pipe for T {}
+#[cfg(not(any(unix, windows)))]
 trait Pipe: std::io::Read + Send + 'static {}
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl<T: std::io::Read + Send + 'static> Pipe for T {}
 
 /// Whether `pipe` has something to read (its end included), waiting at most
@@ -489,7 +545,33 @@ fn readable(pipe: &impl Pipe) -> std::io::Result<bool> {
     }
 }
 
-#[cfg(not(unix))]
+/// Whether `pipe` has something to read, or has ended, after at most
+/// [`READ_POLL_MS`]: an anonymous pipe cannot be waited on, so it is asked how
+/// many bytes are there. A failed peek means its write ends are gone, which
+/// the read that follows reports as the end.
+#[cfg(windows)]
+fn readable(pipe: &impl Pipe) -> std::io::Result<bool> {
+    let mut available: u32 = 0;
+    // SAFETY: `pipe` owns the handle and keeps it open for the call; no buffer
+    // is passed, only the out-parameter for the available count.
+    let peeked = unsafe {
+        windows_sys::Win32::System::Pipes::PeekNamedPipe(
+            pipe.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut available,
+            std::ptr::null_mut(),
+        )
+    };
+    if peeked == 0 || available > 0 {
+        return Ok(true);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(READ_POLL_MS as u64));
+    Ok(false)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn readable(_pipe: &impl Pipe) -> std::io::Result<bool> {
     Ok(true)
 }
@@ -950,8 +1032,8 @@ fn reported_version_from(output: std::io::Result<CommandOutput>) -> Option<Strin
 }
 
 /// The release channel `installation` follows: `Prerelease` for the
-/// `dot-agent-deck-beta` Homebrew formula, which only ever receives
-/// prereleases, or for any copy whose own version is a prerelease; `Stable`
+/// `dot-agent-deck-beta` Homebrew formula or Scoop manifest, which only ever
+/// receive prereleases, or for any copy whose own version is a prerelease; `Stable`
 /// otherwise. Each copy on the machine is planned on its own channel
 /// ([`plan::plan`]), so a stable copy beside a prerelease one is never offered
 /// a prerelease, and a copy on the beta formula is offered only a prerelease
@@ -960,6 +1042,10 @@ pub fn release_channel(installation: &Installation) -> ReleaseChannel {
     match installation.method {
         InstallMethod::Homebrew {
             formula: HomebrewFormula::Beta,
+            ..
+        }
+        | InstallMethod::Scoop {
+            manifest: scoop::ScoopManifest::Beta,
             ..
         } => ReleaseChannel::Prerelease,
         _ => ReleaseChannel::of_version(&installation.version),
@@ -982,7 +1068,7 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
     crate::version::should_notify(&current, latest).is_some()
 }
 
-// Real subprocesses through `/bin/sh`: native Windows is unsupported (#164).
+// Real subprocesses through `/bin/sh`; `windows_tests` has the Windows ones.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1437,6 +1523,89 @@ mod tests {
     }
 }
 
+/// The bounded runner and [`SystemHost`] with real Windows programs.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn cmd(line: &str, bound: Duration) -> std::io::Result<CommandOutput> {
+        let shell = std::env::var_os("ComSpec").expect("Windows sets ComSpec");
+        let args: Vec<&OsStr> = std::iter::once("/C")
+            .chain(line.split(' '))
+            .map(OsStr::new)
+            .collect();
+        SystemHost::default().run_within(Path::new(&shell), &args, bound)
+    }
+
+    #[test]
+    fn host_windows_001_output_and_exit_code_are_captured() {
+        let output = cmd("echo out& exit 3", Duration::from_secs(30)).unwrap();
+        assert_eq!(output.code, Some(3));
+        assert_eq!(output.stdout.trim(), "out");
+    }
+
+    #[test]
+    fn host_windows_002_a_command_past_its_bound_is_stopped() {
+        let started = Instant::now();
+        let error = SystemHost::default()
+            .run_within(
+                Path::new(r"C:\Windows\System32\PING.EXE"),
+                &["-n", "60", "127.0.0.1"].map(OsStr::new),
+                Duration::from_millis(500),
+            )
+            .unwrap_err();
+        assert_eq!(unfinished_stopped(&error), Some(true), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    /// Scenario: a command starts a program that inherits its output and keeps
+    /// running, then exits. The call returns soon after the command does,
+    /// instead of waiting for that program to close the output.
+    #[test]
+    fn host_windows_003_a_descendant_holding_the_output_does_not_hold_the_call() {
+        let started = Instant::now();
+        let output = cmd("start /B ping -n 30 127.0.0.1", Duration::from_secs(60)).unwrap();
+        assert!(output.success);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn host_windows_004_programs_are_found_by_extension_and_paths_are_not_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh.exe");
+        std::fs::write(&gh, b"MZ").unwrap();
+        let host = SystemHost {
+            path: Some(dir.path().into()),
+        };
+        assert_eq!(host.find_program("gh"), Some(gh.clone()));
+        let canonical = host.canonicalize(&gh).unwrap();
+        assert!(
+            !canonical.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            canonical.display()
+        );
+        assert!(canonical.is_file());
+    }
+
+    /// Scenario: a command that is still running at its bound started a program
+    /// of its own. Both are stopped, not the command alone.
+    #[test]
+    fn host_windows_005_what_a_stopped_command_started_is_stopped_too() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("tool", true);
+        let error = SystemHost::default()
+            .run_within(&launcher.program, &[], BOUND)
+            .unwrap_err();
+        assert_eq!(unfinished_stopped(&error), Some(true), "{error}");
+        launcher.assert_child_stopped();
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_host {
     //! A fake [`Host`]: a set of files, a table of command answers, and a log
@@ -1456,6 +1625,9 @@ pub(crate) mod test_host {
         pub writable: HashSet<PathBuf>,
         pub path: Vec<PathBuf>,
         pub home: Option<PathBuf>,
+        pub env: HashMap<String, std::ffi::OsString>,
+        /// What [`Host::read_text`] answers, by path.
+        pub texts: HashMap<PathBuf, String>,
         pub wsl: bool,
         pub answers: HashMap<String, CommandOutput>,
         pub handlers: HashMap<String, Handler>,
@@ -1507,7 +1679,7 @@ pub(crate) mod test_host {
             )
         }
 
-        // Used only by Unix-gated tests: native Windows is unsupported (#164).
+        // Used only by Unix-gated tests.
         #[cfg(unix)]
         pub fn link(mut self, from: &str, to: &str) -> Self {
             self.links.insert(PathBuf::from(from), PathBuf::from(to));
@@ -1519,21 +1691,30 @@ pub(crate) mod test_host {
             self
         }
 
-        // Used only by Unix-gated tests: native Windows is unsupported (#164).
+        // Used only by Unix-gated tests.
         #[cfg(unix)]
         pub fn on_path(mut self, dir: &str) -> Self {
             self.path.push(PathBuf::from(dir));
             self
         }
 
-        // Used only by Unix-gated tests: native Windows is unsupported (#164).
-        #[cfg(unix)]
+        pub fn env(mut self, name: &str, value: &str) -> Self {
+            self.env.insert(name.to_string(), value.into());
+            self
+        }
+
+        /// A file at `path` holding `text`.
+        pub fn text(mut self, path: &str, text: &str) -> Self {
+            self.texts.insert(PathBuf::from(path), text.to_string());
+            self
+        }
+
         pub fn home(mut self, dir: &str) -> Self {
             self.home = Some(PathBuf::from(dir));
             self
         }
 
-        // Used only by Unix-gated tests: native Windows is unsupported (#164).
+        // Used only by Unix-gated tests.
         #[cfg(unix)]
         pub fn wsl(mut self) -> Self {
             self.wsl = true;
@@ -1583,6 +1764,10 @@ pub(crate) mod test_host {
     }
 
     impl Host for FakeHost {
+        fn read_text(&self, path: &Path) -> Option<String> {
+            self.texts.get(path).cloned()
+        }
+
         fn run_within(
             &self,
             program: &Path,
@@ -1637,6 +1822,10 @@ pub(crate) mod test_host {
 
         fn home(&self) -> Option<PathBuf> {
             self.home.clone()
+        }
+
+        fn env(&self, name: &str) -> Option<std::ffi::OsString> {
+            self.env.get(name).cloned()
         }
 
         fn is_wsl(&self) -> bool {

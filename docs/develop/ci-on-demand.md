@@ -13,17 +13,23 @@ So pick the sweep by what you are missing, not by habit:
 | your situation | the sweep | GitHub job-minutes |
 | --- | --- | --- |
 | you need `build-macos`, and the pull request's own Linux and Windows run is soon enough | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_windows=false` | `changes` and `build-macos` only |
-| you need `build-windows` alone, e.g. iterating on a Windows-only failure | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false` | `changes` and `build-windows` only |
+| you need the Windows jobs alone, e.g. iterating on a Windows-only failure, or a change to the Windows release build, which runs only on a dispatch | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false` | `changes`, `build-windows` and `build-windows-release` only |
 | you want the Linux jobs and `build-windows` before opening the pull request, and your gates ran `cargo test-fast` on macOS (below) | `gh workflow run ci.yml --ref <branch> -f build_macos=false` | the Linux jobs and `build-windows` |
 | you want both before opening the pull request | `gh workflow run ci.yml --ref <branch>`, the whole matrix | everything, as before #2090 |
 
 **Your gates ran `cargo test-fast` on macOS** only when you were on a Mac, `cargo xtask affected-checks --run` selected `cargo test-fast` (it does for any Rust, build input or unmapped path, and not for a change that is only mapped text, `.github/` included). Anything else counts as your gates not having run on macOS. And keep `build-macos` whatever your gates did when the change touches that job itself or anything it runs (its steps in `ci.yml`, the toolchain or nextest pins it installs): no other run exercises it before the merge. A pull request does not run `build-macos`, so on such a machine a sweep is how that job runs before the merge, and dropping it moves a macOS-only defect's discovery to `main`'s push run (rule 8's post-merge watch). On a Mac running its gates locally, `cargo test-fast` has already run on macOS the `cargo nextest run --workspace` tier that `build-macos` runs. What the job still adds there is its bare `cargo clippy -- -D warnings`, which lints the `not(feature = "e2e")` arms in `src/` that the gate's clippy does not (CLAUDE.md rule 2): keep `build_macos` on for a change inside one of those arms. How much the job adds beyond that is not measured, which is #2090's open caveat.
 
-**Not sweeping at all is an option too.** The sweep buys the answer earlier than opening the pull request; it adds no check the pull request would not run, apart from `build-macos`. A pull request runs `build-windows` (on again since issue #2827), so a sweep that keeps it buys that answer twice as well.
+**Not sweeping at all is an option too.** The sweep buys the answer earlier than opening the pull request; it adds no check the pull request would not run, apart from `build-macos`, which `main`'s push run has, and `build-windows-release`, which only a dispatch runs. A pull request runs `build-windows` (on again since issue #2827), so a sweep that keeps it buys that answer twice as well.
 
 ### Where `build-macos` runs
 
 **On `main`, not on pull requests.** On a pull request it was the slowest required check (5 to 18 minutes) for a 3% rate of macOS-only failures (545 runs, 2026-10-06 to 10-21). A macOS-only defect therefore surfaces on `main`: whoever merged watches that run and owns a red (the `merge-pr` skill), `notify-main-red` sends a Telegram message, and `tag-release.yml` refuses to release a `main` whose run is not green. **A `build-macos` red can also be GitHub not giving a job a runner**: on 2026-11-16 the hosted macOS arm64 pool ran short and four runs had `build-macos-*` jobs cancelled after 15 minutes in the queue with "The job was not acquired by Runner of type hosted even after multiple attempts". `rerun-unacquired.yml` reruns a `main` push or dispatched run whose only failures are such jobs (and the aggregates over them), once, and `notify-main-red` holds its alert for that first attempt only; `scripts/ci-unacquired-runners.sh` decides, and any other failure leaves the run red for a person.
+
+### Where `build-windows-release` runs
+
+**On a manual dispatch only, not on pull requests and not on `main`.** It makes the release build of the Windows binaries through `.github/actions/windows-release-build`, with the C runtime linked in, and is the one job that builds ARM64 Windows. No release publishes those binaries yet ([Native Windows](windows.md)). On pushes to `main` a red leg would make `tag-release.yml` refuse the Linux and macOS release over a file nobody can download, and each merge would pay for two release builds. What that gives up: a dependency that stops building for ARM64, or in release mode, is found at the next dispatch rather than at the merge. Dispatch it before the merge for a change to that action or to a dependency with native code, and before a person goes through the Windows desktop checklist. When the release gets its Windows legs, the job goes back on pushes to `main`.
+
+**Each leg keeps the `.exe` it built for 7 days**, so a person can try a branch on a Windows desktop without a Rust toolchain. The artifacts are `dot-agent-deck-x86_64-pc-windows-msvc-attempt-<n>` and `dot-agent-deck-aarch64-pc-windows-msvc-attempt-<n>`, each holding `dot-agent-deck.exe`; take one from the run's page, or with `gh run download <run-id> -n <name>`. It is not a release: its version is the check's sentinel, `0.0.0-windows-release-check.<run-id>`, which is what `--version` prints, and it is not signed.
 
 ### Why `build-macos` is one job
 
@@ -75,8 +81,8 @@ Apple's linker prints `__eh_frame section too large (max 16MB) to encode dwarf u
 `ci.yml`'s `workflow_dispatch` takes three boolean inputs, all defaulting to `true`, so a dispatch with no `-f` runs every job:
 
 - `build_macos=false` skips `build-macos`, the only macOS job ([one job](#why-build-macos-is-one-job) since issue #2848).
-- `build_windows=false` skips `build-windows`, the only Windows job that builds and tests (issue #2827). `windows-cross-check` is a Linux job and follows `linux_jobs`.
-- `linux_jobs=false` skips every Linux job but `changes`, `cross-version` and `windows-cross-check` included, by setting the `changes` job's `linux_jobs` output to `false`, which each of those jobs' `if:` reads. What runs is `changes` and, unless you turn them off too, `build-macos` and `build-windows`. So `-f linux_jobs=false -f build_windows=false` is `build-macos` alone, and `-f linux_jobs=false -f build_macos=false` is `build-windows` alone.
+- `build_windows=false` skips the two jobs that run on Windows: `build-windows`, which builds and tests x86_64 (issue #2827), and `build-windows-release`, which makes the x86_64 and ARM64 Windows release builds without publishing them (PRD #164) and runs on no other event. `windows-cross-check` is a Linux job and follows `linux_jobs`.
+- `linux_jobs=false` skips every Linux job but `changes`, `cross-version` and `windows-cross-check` included, by setting the `changes` job's `linux_jobs` output to `false`, which each of those jobs' `if:` reads. What runs is `changes` and, unless you turn them off too, `build-macos` and the two Windows jobs. So `-f linux_jobs=false -f build_windows=false` is `build-macos` alone, and `-f linux_jobs=false -f build_macos=false` is the two Windows jobs alone.
 
 ## The commands
 
@@ -85,7 +91,7 @@ git push -u origin <branch>
 gh workflow run ci.yml --ref <branch>                         # the whole matrix; prints the new run's URL
 gh workflow run ci.yml --ref <branch> -f build_macos=false    # or: everything but build-macos
 gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_windows=false  # or: build-macos alone
-gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false    # or: build-windows alone
+gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false    # or: the Windows jobs alone
 gh run watch <run-id>                                         # follow it
 gh run view <run-id> --log-failed                             # read only what broke
 ```
@@ -105,7 +111,7 @@ That block is not a sketch: it was run end to end against this repository on 202
 
 ## What a dispatch actually runs
 
-With all three inputs at their defaults, every job in `ci.yml` but one: `changes`, `desktop-web`, `desktop-browser`, `desktop-driver`, `fmt`, `clippy`, `build-release`, `test`, `release-lib`, `build`, `e2e-build`, the five `e2e` shards, `e2e-deterministic`, `cross-version`, `windows-cross-check`, `build-windows`, `build-macos`, `security`, `nix` and `devbox`. The exception, `notify-main-red`, is gated on `github.event_name == 'push' && github.ref == 'refs/heads/main'` and is silent here by design.
+With all three inputs at their defaults, every job in `ci.yml` but one: `changes`, `desktop-web`, `desktop-browser`, `desktop-driver`, `fmt`, `clippy`, `build-release`, `test`, `release-lib`, `build`, `e2e-build`, the five `e2e` shards, `e2e-deterministic`, `cross-version`, `windows-cross-check`, `build-windows`, the two `build-windows-release` legs, `build-macos`, `security`, `nix` and `devbox`. The exception, `notify-main-red`, is gated on `github.event_name == 'push' && github.ref == 'refs/heads/main'` and is silent here by design.
 
 That list is read off a real dispatch rather than off the file: run [`35025264144`](https://github.com/vfarcic/dot-agent-deck/actions/runs/35025264144), a `workflow_dispatch` on this repository on 2026-09-15, ran exactly the eleven that existed then and reported `notify-main-red` as `skipped`, finishing green in 8.8 minutes; issue #953 added `desktop-driver`, and run [`36231844544`](https://github.com/vfarcic/dot-agent-deck/actions/runs/36231844544), a dispatch of that issue's branch on 2026-09-26, ran the twelve that existed then and skipped `notify-main-red`, green in 14.1 minutes; issue #1507 added `cross-version`, and run [`37141989587`](https://github.com/vfarcic/dot-agent-deck/actions/runs/37141989587), a dispatch of that issue's branch on 2026-10-03, listed the thirteen that existed then while `notify-main-red` was still unresolved. The split of `build` into `fmt`, `clippy`, `build-release` and `test`, and of `e2e-deterministic` into `e2e-build` and five `e2e` shards, both kept as aggregators under their old names, came after that and has not been read off a dispatch here. Note the shape of that last part before reading a job list yourself — a completed run reports **fourteen** jobs, the fourteenth `skipped`, while a run still in progress lists only the thirteen, because a skipped job appears only once its condition has resolved. So filter rather than counting:
 

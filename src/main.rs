@@ -819,10 +819,21 @@ enum DaemonCmd {
     /// macOS), so it starts at login and comes back after a crash or an
     /// upgrade. Starts it now unless a daemon is already running; never stops
     /// one (PRD #143).
+    // On Windows it registers a Task Scheduler logon task (PRD #164). The help
+    // above says so once Windows builds are published (docs/develop/windows.md).
     Install,
     /// Remove the service `install` set up, so the daemon no longer starts at
     /// login. A daemon it started keeps running until `daemon stop`.
     Uninstall,
+    /// Plumbing (PRD #164): what the Windows logon task `install` registers
+    /// runs. Starts `daemon serve` with each `--env NAME=VALUE` set, and
+    /// starts it again after any exit but a requested stop.
+    #[command(hide = true)]
+    Supervise {
+        /// A variable to set on the daemon, `NAME=VALUE`; repeatable.
+        #[arg(long = "env", value_name = "NAME=VALUE", allow_hyphen_values = true)]
+        env: Vec<String>,
+    },
     /// Print the attach endpoint this host's daemon is listening on, and
     /// print it **only** when a live daemon answered there.
     ///
@@ -2726,6 +2737,62 @@ fn is_retired_delivery_id(id: &str) -> bool {
     })
 }
 
+/// What [`before_command`] answers.
+#[derive(Debug)]
+enum BeforeCommand {
+    /// Run the command in this process.
+    Run,
+    /// The program `DOT_AGENT_DECK_BIN` names ran it and ended with this code.
+    HandedOver(ExitCode),
+    /// The command needs a default endpoint this process cannot name.
+    Refused(String),
+}
+
+/// What happens on Windows before `command` runs (PRD #164); nothing does
+/// elsewhere, where `hand_over` and `preflight` both answer at once.
+///
+/// - **The hand-over.** A hook and the inbox waiter run the program
+///   `DOT_AGENT_DECK_BIN` names, when it names another one. It comes first:
+///   this process then resolves no endpoint, and that program checks its own.
+/// - **The preflight.** The default endpoint names carry the current user's
+///   SID. When it cannot be read or used, the user is told so with the remedy
+///   before the command resolves an endpoint, instead of by a panic wherever
+///   the first one does. `docs` reads only the pages embedded in the binary.
+///   `daemon supervise` resolves no endpoint either, but the daemon it starts
+///   does, with the `--env` values set, so those count. An `--env` that is not
+///   `NAME=VALUE` names nothing here and is reported by the command itself.
+fn before_command(
+    command: Option<&Commands>,
+    hand_over: impl FnOnce() -> Option<ExitCode>,
+    preflight: impl FnOnce(&[(String, String)]) -> Result<(), String>,
+) -> BeforeCommand {
+    let carried = match command {
+        Some(Commands::Docs { .. }) => return BeforeCommand::Run,
+        Some(
+            Commands::Hook { .. }
+            | Commands::Inbox {
+                action: InboxAction::Wait { .. },
+            },
+        ) => {
+            if let Some(code) = hand_over() {
+                return BeforeCommand::HandedOver(code);
+            }
+            Vec::new()
+        }
+        Some(Commands::Daemon {
+            cmd: DaemonCmd::Supervise { env },
+        }) => env
+            .iter()
+            .filter_map(|arg| dot_agent_deck::daemon_supervise::parse_env_assignment(arg).ok())
+            .collect(),
+        _ => Vec::new(),
+    };
+    match preflight(&carried) {
+        Ok(()) => BeforeCommand::Run,
+        Err(message) => BeforeCommand::Refused(message),
+    }
+}
+
 fn main() -> ExitCode {
     // Issue #1396 item 1: a prepared start's trampoline on every Unix but
     // Linux. First of all, so nothing the deck does at startup runs in the
@@ -2780,6 +2847,19 @@ fn main() -> ExitCode {
     });
     let cli = Cli::from_arg_matches(&cmd.get_matches())
         .expect("clap arg matches should be valid for Cli struct");
+
+    match before_command(
+        cli.command.as_ref(),
+        dot_agent_deck::hook_override::run_named_binary,
+        dot_agent_deck::platform::paths::default_endpoints_preflight,
+    ) {
+        BeforeCommand::Run => {}
+        BeforeCommand::HandedOver(code) => return code,
+        BeforeCommand::Refused(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    }
 
     match cli.command {
         None => run_dashboard(),
@@ -3782,6 +3862,15 @@ fn main() -> ExitCode {
                 // first so the capture result is recorded; `run_daemon_serve_cli`
                 // therefore no longer initializes it.
                 init_logging_from_env();
+                // Issue #2861: not beside a service systemd is still stopping
+                // or starting. Every client's start runs this subcommand.
+                if dot_agent_deck::service_wait::leave_to_service() {
+                    eprintln!(
+                        "the deck's service ({}) is running its daemon; not starting another",
+                        dot_agent_deck::daemon_service::SYSTEMD_UNIT
+                    );
+                    return ExitCode::SUCCESS;
+                }
                 // PRD #1258: time the pre-bind work, so a lazy-spawn that timed
                 // out says in the daemon's log whether the login-shell capture or
                 // the installers below took the time — the gap before the first
@@ -3858,6 +3947,21 @@ fn main() -> ExitCode {
             DaemonCmd::Status { json } => run_daemon_status_cli(json),
             DaemonCmd::Install => run_daemon_install_cli(),
             DaemonCmd::Uninstall => run_daemon_uninstall_cli(),
+            DaemonCmd::Supervise { env } => {
+                let env = match env
+                    .iter()
+                    .map(|arg| dot_agent_deck::daemon_supervise::parse_env_assignment(arg))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(env) => env,
+                    Err(e) => {
+                        eprintln!("daemon supervise: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let code = dot_agent_deck::daemon_supervise::run(&env);
+                ExitCode::from(u8::try_from(code).unwrap_or(1))
+            }
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
             DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),
@@ -4104,6 +4208,7 @@ fn launch_project_dir() -> std::path::PathBuf {
 #[tokio::main]
 async fn run_dashboard() -> ExitCode {
     init_logging_from_env();
+    dot_agent_deck::self_upgrade::replace_running::sweep_running();
     run_tui_session().await
 }
 
@@ -6152,6 +6257,7 @@ async fn run_daemon_serve_cli(
     // inherits the launching TUI's directory and the two agree on the file by
     // construction.
     dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    dot_agent_deck::self_upgrade::replace_running::sweep_running();
     // PRD #1666 part 3 (Q35-13): the e2e editor-probe assumption is read once,
     // here, before any endpoint is served; a list it refuses is logged now
     // and assumes nothing for this daemon's life. A production build reads no
@@ -6237,6 +6343,16 @@ async fn run_daemon_serve_cli(
     trust_sweep.abort();
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");
+        // Issue #2861: a service manager restarts a failure, and this one lasts
+        // as long as the other daemon does. A clean exit stops the service, in
+        // units and plists already installed too.
+        if e.is_live_daemon() && dot_agent_deck::service_wait::under_service_manager() {
+            eprintln!(
+                "another daemon is serving this deck, so the service stops instead of retrying. \
+                 To switch back to the service: `dot-agent-deck daemon stop`, then start it again"
+            );
+            return ExitCode::SUCCESS;
+        }
         return ExitCode::FAILURE;
     }
     // PRD #1487: a supervised daemon that accepted a restart started no
@@ -7890,5 +8006,98 @@ mod tests {
             assert_eq!(reply["final"], false, "{reply}");
             assert!(reply["reason"].is_string(), "{reply}");
         }
+    }
+
+    /// [`before_command`] for `argv`, with no endpoint in the process's
+    /// environment and a SID that cannot be read. `named` is the exit code of
+    /// the program `DOT_AGENT_DECK_BIN` names, when it names one.
+    fn before_with_an_unreadable_sid(argv: &[&str], named: Option<u8>) -> BeforeCommand {
+        let cli =
+            Cli::try_parse_from(std::iter::once("dot-agent-deck").chain(argv.iter().copied()))
+                .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+        before_command(
+            cli.command.as_ref(),
+            || named.map(ExitCode::from),
+            |carried| {
+                dot_agent_deck::platform::paths::default_endpoints_preflight_with(
+                    carried,
+                    |_| false,
+                    || Err("cannot read the SID".to_owned()),
+                )
+            },
+        )
+    }
+
+    /// PRD #164: `daemon supervise` is not refused for an unreadable SID when
+    /// its own `--env` values name both endpoints, which is how the logon task
+    /// passes them; with one of them missing it still is.
+    #[test]
+    fn supervise_needs_no_sid_when_its_env_names_both_endpoints() {
+        const HOOK: &str = r"DOT_AGENT_DECK_SOCKET=\\.\pipe\mine-hook";
+        const ATTACH: &str = r"DOT_AGENT_DECK_ATTACH_SOCKET=\\.\pipe\mine-attach";
+        let supervise = |env: &[&str]| {
+            let mut argv = vec!["daemon", "supervise"];
+            for value in env {
+                argv.extend(["--env", value]);
+            }
+            before_with_an_unreadable_sid(&argv, None)
+        };
+        assert!(matches!(supervise(&[HOOK, ATTACH]), BeforeCommand::Run));
+        assert!(matches!(
+            supervise(&["not-an-assignment", HOOK, ATTACH]),
+            BeforeCommand::Run
+        ));
+        for env in [&[][..], &[HOOK], &[ATTACH], &["DOT_AGENT_DECK_SOCKET"]] {
+            let before = supervise(env);
+            let BeforeCommand::Refused(message) = before else {
+                panic!("{env:?}: {before:?}");
+            };
+            assert!(message.contains("cannot read the SID"), "{message}");
+        }
+    }
+
+    /// PRD #164: a hook and the inbox waiter hand over to the program
+    /// `DOT_AGENT_DECK_BIN` names although the SID cannot be read. With none
+    /// named they resolve an endpoint themselves and are refused, as is every
+    /// other command that does, which never hands over.
+    #[test]
+    fn a_hook_hands_over_before_the_sid_is_needed() {
+        for argv in [
+            &["hook"][..],
+            &["hook", "--agent", "codex"],
+            &["inbox", "wait", "--agent", "claude-code"],
+        ] {
+            let BeforeCommand::HandedOver(code) = before_with_an_unreadable_sid(argv, Some(2))
+            else {
+                panic!("{argv:?} did not hand over");
+            };
+            assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(2)));
+            assert!(
+                matches!(
+                    before_with_an_unreadable_sid(argv, None),
+                    BeforeCommand::Refused(_)
+                ),
+                "{argv:?} resolves an endpoint itself"
+            );
+        }
+        for argv in [
+            &[][..],
+            &["daemon", "serve"],
+            &["daemon", "status"],
+            &["inbox", "list"],
+            &["hooks", "install"],
+        ] {
+            assert!(
+                matches!(
+                    before_with_an_unreadable_sid(argv, Some(2)),
+                    BeforeCommand::Refused(_)
+                ),
+                "{argv:?}"
+            );
+        }
+        assert!(matches!(
+            before_with_an_unreadable_sid(&["docs"], Some(2)),
+            BeforeCommand::Run
+        ));
     }
 }

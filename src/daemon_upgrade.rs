@@ -39,6 +39,7 @@ use crate::daemon_protocol::{
 };
 use crate::remote::{RemoteEntry, SshError, SshExecutor, SystemSshExecutor};
 use crate::remote_daemon::{RemoteDaemonError, SshDaemonPort};
+use crate::service_wait::{BOUNDS, Phase, ServiceWait};
 use crate::untrusted_text::{
     REMOTE_MESSAGE_MAX_BYTES, REMOTE_NAME_MAX_BYTES, REMOTE_PATH_MAX_BYTES, display_line,
     display_message,
@@ -499,6 +500,12 @@ pub trait DaemonPort {
         &self,
         req: &RestartDaemonRequest,
     ) -> Result<GatedQuery<RestartDaemonReply>, PortError>;
+    /// Issue #2861: what systemd is doing with the daemon's service, asked when
+    /// nothing has answered for the whole verify wait. The default, and every
+    /// remote, does not know.
+    fn service_phase(&self) -> Phase {
+        Phase::Settled
+    }
     /// Told what the installer put in place, before the first probe — a port
     /// that runs the installed binary repoints itself here.
     fn installed(&self, _build: &InstalledBuild) {}
@@ -1119,7 +1126,11 @@ fn wait_for_successor(
     mut endpoint_emptied: bool,
     timing: Timing,
 ) -> Result<(), SuccessorMissing> {
-    let deadline = Instant::now() + timing.timeout;
+    let mut deadline = Instant::now() + timing.timeout;
+    // Issue #2861: a service systemd is still stopping or starting is on its
+    // way; giving up on it would start this client's build beside it.
+    let mut service = ServiceWait::new(BOUNDS);
+    let mut nothing_answers = false;
     let mut matching_since: Option<Instant> = None;
     let mut last_seen: Option<String> = None;
     // Whether the last answer named the old daemon's process: it never
@@ -1132,15 +1143,21 @@ fn wait_for_successor(
         // item 13).
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() || remaining < daemon.min_probe_budget() {
+            if nothing_answers && service.goes_on(daemon.service_phase()) {
+                deadline = Instant::now() + timing.timeout;
+                continue;
+            }
             break;
         }
         match daemon.probe_within(remaining) {
             Ok(None) => {
+                nothing_answers = true;
                 endpoint_emptied = true;
                 matching_since = None;
                 old_still_answering = false;
             }
             Ok(Some(hello)) => {
+                nothing_answers = false;
                 let matches = match expected {
                     Expect::Version(v) => hello.daemon_version.as_deref() == Some(v.as_str()),
                     Expect::Build(b) => hello.build_version.as_deref() == Some(b.as_str()),
@@ -1174,9 +1191,6 @@ fn wait_for_successor(
             Err(_) => {}
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
         std::thread::sleep(timing.poll.min(remaining));
     }
     let seen = match (last_seen, old_still_answering) {
@@ -1624,6 +1638,12 @@ impl DaemonPort for WireDaemonPort {
                 }
                 e => PortError::Other(e.to_string()),
             })
+    }
+
+    fn service_phase(&self) -> Phase {
+        self.local.as_ref().map_or(Phase::Settled, |local| {
+            crate::service_wait::phase_at(local.path())
+        })
     }
 
     fn spawn_successor(&self) -> Result<(), String> {
@@ -3825,6 +3845,59 @@ mod tests {
             self.spawned.set(self.spawned.get() + 1);
             Ok(())
         }
+    }
+
+    /// Issue #2861: a supervised daemon that accepts the hand-back, whose
+    /// service takes `stopping` verify waits to stop before it starts again.
+    struct SlowServicePort {
+        hand_back: HandBackPort,
+        stopping: Cell<usize>,
+    }
+
+    impl DaemonPort for SlowServicePort {
+        fn probe(&self) -> Probe {
+            if self.stopping.get() == 0 && self.hand_back.spawned.get() == 0 {
+                return Ok(Some(hello(CLIENT_VERSION, "the-services-build")));
+            }
+            self.hand_back.probe()
+        }
+        fn restart(&self, req: &RestartDaemonRequest) -> Restart {
+            self.hand_back.restart(req)
+        }
+        fn service_phase(&self) -> Phase {
+            self.stopping.set(self.stopping.get().saturating_sub(1));
+            Phase::Stopping
+        }
+        fn spawn_successor(&self) -> Result<(), String> {
+            self.hand_back.spawn_successor()
+        }
+    }
+
+    /// Issue #2861: the reporter's slow stop, in the local Replace. While
+    /// systemd is still stopping the service nothing answers for longer than
+    /// the verify wait; the Replace waits for the service instead of starting
+    /// this client's build beside it. (A service that has settled with no
+    /// daemon is `a_hand_back_that_leaves_no_usable_daemon_starts_the_clients_build`.)
+    #[test]
+    fn a_hand_back_waits_out_a_service_whose_stop_outlasts_the_verify_wait() {
+        let plan = UpgradePlan {
+            version: CLIENT_VERSION.into(),
+            successor: RestartSuccessor::ClientSpawns,
+        };
+        let port = SlowServicePort {
+            hand_back: HandBackPort::new(None),
+            stopping: Cell::new(2),
+        };
+        let (outcome, _) = run(&NoInstall, &port, &NoDecider, &plan);
+        assert!(
+            matches!(outcome, UpgradeOutcome::Restarted { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            port.hand_back.spawned.get(),
+            0,
+            "the client started a daemon beside a service that was still stopping"
+        );
     }
 
     /// Issue #1760: when the hand-back leaves no daemon this client can use —

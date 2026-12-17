@@ -1066,7 +1066,10 @@ fn probe_command(
     cwd: &Path,
     inherited: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Command {
-    let mut command = Command::new(codex);
+    // PRD #164: npm's `codex` is a `.cmd` on Windows.
+    let mut command = Command::new(crate::platform::exe_lookup::program_to_start(
+        codex.as_os_str(),
+    ));
     for key in inherited {
         if key.to_string_lossy().starts_with("OTEL_") {
             command.env_remove(key);
@@ -1082,6 +1085,7 @@ fn probe_command(
         .arg("app-server")
         .current_dir(cwd)
         .env("CODEX_HOME", home);
+    crate::platform::shell::skip_working_directory(&mut command);
     command
 }
 
@@ -1098,6 +1102,10 @@ fn list_hooks_with(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    // PRD #164: npm's `codex.cmd` runs Node under `cmd.exe`, which the kill
+    // below does not reach. Dropped on every return, which stops them all.
+    #[cfg(windows)]
+    let _tree = crate::platform::proc::ProbeJob::adopt(&child, "codex hooks/list probe");
 
     let requests = format!(
         "{}\n{}\n",
@@ -2429,35 +2437,14 @@ fn upsert_trust_record(state: &mut toml_edit::Table, key: &str, hash: &str) {
 // ONCE at startup, guarded on codex being present, so hook events reach the pane
 // through the inherited `DOT_AGENT_DECK_PANE_ID` regardless of launch method.
 
-/// Whether `codex` is discoverable as an executable regular file on the process
-/// `PATH` — the self-guard for [`auto_install_and_trust_at_startup`], mirroring
+/// Whether `codex` is discoverable as a program on the process `PATH` — the
+/// self-guard for [`auto_install_and_trust_at_startup`], mirroring
 /// `orchestrator_ext::pi_present_for_env`. A non-executable file named `codex`
 /// does not count (it could never run), so a machine without Codex is a cheap
-/// no-op.
+/// no-op. On Windows `codex.exe` or `codex.cmd` (any `PATHEXT` extension) is
+/// Codex; see [`crate::platform::exe_lookup`].
 pub(crate) fn codex_present_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join("codex");
-        // Any error is absence here, not a failed inspection: a `codex` that
-        // cannot be inspected cannot be run from this `PATH` entry either.
-        let Ok(meta) = std::fs::metadata(&candidate) else {
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            meta.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
-    })
+    crate::platform::exe_lookup::executable_on_path(std::env::var_os("PATH").as_deref(), "codex")
 }
 
 /// Startup entry (PRD #20 §4.2.1): install the deck's Codex hooks into the active
@@ -4433,5 +4420,19 @@ mod tests {
             failed.contains("WARN") && failed.contains("could not record scoped hook trust"),
             "a failed trust write still warns: {failed:?}"
         );
+    }
+
+    /// Scenario: an npm-style `codex.cmd` exits at once without answering and
+    /// leaves a child holding its output. The wait ends at its bound, and that
+    /// child is stopped with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_hooks_list_stops_the_child_its_launcher_left_behind() {
+        use crate::platform::proc::lingering_launcher::{BOUND, LingeringLauncher};
+        let launcher = LingeringLauncher::new("codex", false);
+        let error = list_hooks_with(&launcher.program, launcher.dir(), launcher.dir(), BOUND)
+            .expect_err("the launcher never answers hooks/list");
+        assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+        launcher.assert_child_stopped();
     }
 }
