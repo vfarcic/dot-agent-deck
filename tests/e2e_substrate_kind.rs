@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::LinkView;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
+use dot_agent_deck::substrate::repository::RepositorySource;
 use spec::spec;
 use substrate_kind::*;
 
@@ -393,6 +394,7 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.push(cluster.deck_env());
+    env.push(("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"));
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"));
     let daemon = common::spawn_cluster_daemon_serve(&env);
     let events = daemon.subscribe_events();
@@ -530,6 +532,7 @@ fn kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes() {
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.extend([
         cluster.deck_env(),
+        ("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"),
         ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"),
         ("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500"),
         ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
@@ -710,7 +713,10 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
         builder = builder.with_env(key, value);
     }
     let (dir, at) = cluster.deck_env();
-    builder = builder.with_env(dir, at).with_cluster_daemon();
+    builder = builder
+        .with_env(dir, at)
+        .with_env("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1")
+        .with_cluster_daemon();
     let deck = builder.launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     for (key, value) in settings(&image) {
@@ -893,34 +899,6 @@ fn kind_004_fixture(cluster: &KindCluster) -> Result<(String, String), String> {
     Ok((secret, stub))
 }
 
-/// The project `kind/004`'s agent works on, in `dir`: the commit the stub's
-/// git server serves, made here again (the same content, author and dates
-/// give it the same id), and one more that was never pushed.
-fn stub_project(dir: &std::path::Path, nonce: &str) {
-    let git = |args: &[&str]| {
-        let mut command = common::fixture_git(dir, dir.parent().unwrap());
-        for who in ["AUTHOR", "COMMITTER"] {
-            command
-                .env(format!("GIT_{who}_NAME"), "DOT Deck")
-                .env(format!("GIT_{who}_EMAIL"), "dot-deck@example.invalid")
-                .env(format!("GIT_{who}_DATE"), "1700000000 +0000");
-        }
-        let out = command.args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", text(&out));
-    };
-    std::fs::create_dir_all(dir).unwrap();
-    git(&["init", "-q", "-b", "main"]);
-    std::fs::write(dir.join("pushed.txt"), "pushed\n").unwrap();
-    git(&["add", "pushed.txt"]);
-    git(&["commit", "-q", "-m", "fixture"]);
-    let remote = format!("https://github.com/{nonce}/fixture.git");
-    git(&["remote", "add", "origin", &remote]);
-    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    std::fs::write(dir.join("unpushed.txt"), "unpushed\n").unwrap();
-    git(&["add", "unpushed.txt"]);
-    git(&["commit", "-q", "-m", "not pushed"]);
-}
-
 /// The stub's log lines for this run, as JSON.
 fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
     let kubectl = cluster.kubeconfig.parent().unwrap().join("bin/kubectl");
@@ -945,7 +923,7 @@ fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. The agent works on a git project: its pushed commit is cloned in the actor from the stub's git server, which takes the injected git credential only, and its unpushed one comes from the deck. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
+/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. The agent works on a git repository, cloned in the actor from the stub's git server, which takes the injected git credential only. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
 #[spec("substrate/kind/004")]
 #[test]
 fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
@@ -998,10 +976,8 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
     // Each probe prints a marker; the agent then runs each typed line.
     // The stub and the nonce are in the script: a pane's own variables stay
     // on this machine.
-    let project = cwd.join("widgets");
-    stub_project(&project, &nonce);
     let script = format!("S='{stub}'; N='{nonce}'\n")
-        + r#"printf 'kind4-checkout-%s\n' "$(cat pushed.txt unpushed.txt | tr '\n' '-')"
+        + r#"printf 'kind4-checkout-%s\n' "$(tr '\n' '-' < pushed.txt)"
 printf 'kind4-strangers-%s\n' "${KIND4_STRANGER:-none}"
 printf 'kind4-dummies-in-env-%s\n' "$(env | grep -c DUMMY-)"
 for v in "ANTHROPIC_API_KEY=sk-ant-dad-placeholder-" "OPENAI_API_KEY=sk-dad-placeholder-" "GH_TOKEN=dad-placeholder-"; do
@@ -1027,7 +1003,10 @@ while IFS= read -r line; do sh -c "$line"; done
     let started = rt
         .block_on(client.start_form_agent(StartAgentOptions {
             command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
-            cwd: Some(project.to_string_lossy().into()),
+            repository: Some(RepositorySource {
+                url: format!("https://github.com/{nonce}/fixture"),
+                ..Default::default()
+            }),
             agent_type: Some(dot_agent_deck::event::AgentType::OpenCode),
             env: vec![
                 ("DOT_AGENT_DECK_PANE_ID".into(), "kind-004".into()),
@@ -1070,8 +1049,8 @@ while IFS= read -r line; do sh -c "$line"; done
     );
 
     assert!(
-        seen.contains("kind4-checkout-pushed-unpushed-"),
-        "the agent starts in its project: {seen}"
+        seen.contains("kind4-checkout-pushed-"),
+        "the agent starts in its clone: {seen}"
     );
     assert!(
         seen.contains("kind4-strangers-none"),
@@ -1298,6 +1277,7 @@ fn kind_005_claude_code_signs_in_with_a_subscription_token() {
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.push(cluster.deck_env());
+    env.push(("DOT_AGENT_DECK_E2E_CLUSTER_DIRECTORIES", "1"));
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600"));
     env.push((
         dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV,

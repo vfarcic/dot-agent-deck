@@ -218,32 +218,21 @@ impl CliResult {
     }
 }
 
-/// The checkout of the agent in `pane` on its direct host: the one directory
-/// under the host's `work`.
-fn host_checkout(deck: &TuiDeck, pane: &str) -> std::path::PathBuf {
+/// The folder the agent in `pane` works in on its direct host, empty at the
+/// start: this team starts by directory, which sends nothing of it.
+fn host_work(deck: &TuiDeck, pane: &str) -> std::path::PathBuf {
     let pointer = deck.workdir().join(format!("state/sd/{pane}.current"));
     assert!(common::wait_for_path(&pointer, TIMEOUT), "host pointer");
     let host = std::path::PathBuf::from(std::fs::read_to_string(&pointer).unwrap().trim());
-    // The checkout is made under a hidden name and renamed into place.
-    let checkout = || {
-        std::fs::read_dir(host.join("work"))
-            .ok()?
-            .filter_map(Result::ok)
-            .find(|dir| !dir.file_name().to_string_lossy().starts_with('.'))
-            .map(|dir| dir.path())
-    };
-    assert!(
-        common::wait_until(TIMEOUT, || checkout().is_some()),
-        "a checkout under {}",
-        host.display()
-    );
-    checkout().unwrap()
+    let work = host.join("work");
+    assert!(common::wait_for_path(&work, TIMEOUT), "{}", work.display());
+    work
 }
 
 fn cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) -> CliResult {
     let workdir = match actor.placement {
-        // In Substrate the orchestrator's shell reads its own checkout.
-        Some(_) => host_checkout(deck, actor.pane_id_env.as_deref().unwrap()),
+        // In Substrate the orchestrator's shell reads its own folder.
+        Some(_) => host_work(deck, actor.pane_id_env.as_deref().unwrap()),
         None => actor
             .cwd
             .as_deref()
@@ -1950,7 +1939,7 @@ fn on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only() {
     wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
 }
 
-/// Scenario: Open an on_demand orchestration on a cluster deck, on the direct host stand-in, and delegate to reviewer. reviewer-1 must run in Substrate, in its own checkout, with its task in its inbox, as the orchestrator does in its own. `instance close reviewer-1` closes it at once, its sandbox is gone, and nothing of it is in the project's repository.
+/// Scenario: Open an on_demand orchestration on a cluster deck, on the direct host stand-in, and delegate to reviewer. reviewer-1 must run in Substrate, in a folder of its own, with its task in its inbox, as the orchestrator does in its own. `instance close reviewer-1` closes it at once, its sandbox is gone, and nothing of it is in the project's repository.
 #[cfg(target_os = "linux")]
 #[test]
 #[spec("orchestration/on-demand/022")]
@@ -1979,6 +1968,12 @@ fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_
         "command = \"sh -c 'touch made-there; exec cat'\"\nagent = \"pi\"\n",
     );
     assert_ne!(placed, config, "the fixture's reviewer command");
+    let config = placed;
+    let placed = config.replace(
+        "sh ./orchestrator.sh",
+        &format!("sh {}/orchestrator.sh", deck.workdir().display()),
+    );
+    assert_ne!(placed, config, "the fixture's orchestrator command");
     std::fs::write(&config_path, placed).unwrap();
     deck.approve_project_trust(deck.workdir());
 
@@ -1990,11 +1985,11 @@ fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_
     for record in [&instance, &actor] {
         assert!(record.placement.is_some(), "runs in Substrate: {record:?}");
     }
-    let checkout = host_checkout(&deck, &pane);
-    let made = checkout.join("made-there");
+    let work = host_work(&deck, &pane);
+    let made = work.join("made-there");
     assert!(
         common::wait_for_path(&made, TIMEOUT),
-        "the instance runs in its own checkout: {}",
+        "the instance runs in a folder of its own: {}",
         made.display()
     );
     assert!(!deck.workdir().join("made-there").exists());
@@ -2006,7 +2001,7 @@ fn on_demand_022_an_instance_on_a_cluster_deck_runs_there_and_its_close_deletes_
         "the instance is closed"
     );
     assert!(
-        common::wait_until(TIMEOUT, || !checkout.exists()),
+        common::wait_until(TIMEOUT, || !work.exists()),
         "its sandbox is gone"
     );
     assert_eq!(git(&["for-each-ref"]), refs, "nothing of it is kept");
