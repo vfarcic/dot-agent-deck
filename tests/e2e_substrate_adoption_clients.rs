@@ -462,8 +462,9 @@ fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
         }),
         "the new daemon took the agent back"
     );
-    // What the adoption reaches without the host, given time to.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // The adoption without the host leaves the message saved; the pane
+    // naming it after the second replacement below is what shows it was not
+    // let go here.
     assert!(
         kept(),
         "the message stays saved while the pane has not named it"

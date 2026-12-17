@@ -943,6 +943,7 @@ mod tests {
     }
 
     /// Scenario: A deck's state folder is made owner-only, but an actor map or format file left in it before then is a symlink, or one another user can write, or a folder; the deck refuses to start rather than trust it. A map whose unconfirmed message ids include text that is not an inbox id (a terminal escape, a sentence) is read with those dropped and the real id kept, so only real ids reach the agent's pane.
+    #[cfg(unix)]
     #[spec("substrate/restart/030")]
     #[test]
     fn restart_030_a_map_the_deck_cannot_trust_is_refused_and_odd_ids_are_dropped() {
@@ -996,6 +997,7 @@ mod tests {
     }
 
     /// Scenario: A person closes a running agent while the cluster is unreachable and the deck's state volume turns read-only. The deck marks the agent closing before it asks for the deletion; the deletion fails and the reason cannot be written, but this process still names the agent as a problem. The next daemon start finds the mark: it deletes the agent's sandbox again rather than adopting it, names it until that works, and forgets it once it does.
+    #[cfg(unix)]
     #[spec("substrate/restart/031")]
     #[test]
     fn restart_031_a_close_whose_deletion_was_not_confirmed_is_deleted_not_adopted() {
