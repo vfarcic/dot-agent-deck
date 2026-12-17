@@ -22071,7 +22071,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/002 — A team on KinD exchanges mail, and a worker retains its actor and Substrate badge after clear.
 - **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
 - **Agent:** shell stand-ins, an orchestrator and a worker, each in an actor.
-- **Asserts:** each role's own card and focused pane say Substrate, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal, including a fetch after substantial terminal history. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the actor.
+- **Asserts:** each role's own card and focused pane say Substrate, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal, including a fetch after substantial terminal history. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the worker's actor. Fixture teardown closes the remaining orchestrator and deletes its actor too.
 - **Does not assert:** real-agent execution or credentials in the cluster.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
@@ -22108,6 +22108,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** shell stand-in; dummy git credential only.
 - **Asserts:** the terminal reads the stub repository's committed sentinel; Substrate's actor template records one CPU and 2Gi, overriding the deck's 500m/1Gi default; StopAgent deletes the actor.
 - **Does not assert:** provider authentication or a private repository on an actual git host.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is closed.
+- **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start's terminal displays the complete no-room reason within 30 seconds, the deck lists it as a start that failed with that reason within 30 seconds, and closing it removes its record. The shared fixture guard closes every filler and deletes its actors.
+- **Does not assert:** the refusal stream closes (its observed lifetime is reported), a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
 #### substrate/secret
@@ -22485,7 +22492,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/003 — SIGTERM replacement keeps the agent and applies input at most once.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
 - **Agent:** interactive Pi stand-in on the direct provisioner.
-- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the pane explains lost output and uncertain input; a concurrent deck command ends.
+- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the pane explains lost output and uncertain input; a concurrent deck command ends and its own terminal report distinguishes success, a fetch known not to have been sent (no message taken and no delivery-uncertainty claim), and a sent fetch whose delivery is uncertain (may already, check, again). Any other failure text is rejected.
 - **Does not assert:** that a terminal redraw proves execution, or a request held at the precise side-effect/acknowledgement boundary.
 - **Platform coverage:** Linux.
 

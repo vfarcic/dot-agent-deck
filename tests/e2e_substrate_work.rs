@@ -152,7 +152,7 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
     assert_eq!(state(), before);
 }
 
-/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, and says that Start approves this start with the repository's settings and hooks. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
+/// Scenario: Open New agent on a cluster deck: it asks for Repository, Branch, Subdirectory and a size with its source, and says that Start approves this start with the repository's settings and hooks. Type a branch, subdirectory and memory size, and check that all entered values appear completely. Open New agent on a machine deck as a control: it keeps the directory picker and directory form.
 #[spec("substrate/work/004")]
 #[test]
 fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() {
@@ -199,12 +199,11 @@ fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() 
         );
     }
     deck.send_keys(b"https://github.com/acme/widgets\tfeature\tpackages/app\t1\t2Gi");
-    deck.wait_for_string("set here");
-    let edited = deck.snapshot_grid();
-    for value in ["feature", "packages/app", "2Gi"] {
-        assert!(
-            edited.contains(value),
-            "the form must retain {value:?}:\n{edited}"
-        );
-    }
+    // The CPU row already says "set here" before the later memory keys
+    // have been painted. Wait for the complete values the person entered.
+    deck.wait_until_grid("the form retains every complete entered value", |grid| {
+        ["feature", "packages/app", "2Gi", "set here"]
+            .iter()
+            .all(|value| grid.contains(value))
+    });
 }

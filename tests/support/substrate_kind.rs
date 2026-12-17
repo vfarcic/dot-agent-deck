@@ -85,6 +85,46 @@ pub fn settings(image: &str) -> Vec<(&'static str, String)> {
 }
 
 impl KindCluster {
+    /// Close every agent of this test deck before its daemon goes away.
+    /// Keep the returned guard after the daemon binding, so it drops first.
+    /// Its separate process also reaps these actors if nextest kills the test.
+    #[allow(dead_code)]
+    pub fn cleanup_deck(&self, socket: &Path) -> DeckCleanup {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        assert!(socket.starts_with(crate::common::harness_temp_root()));
+        let hello = serde_json::from_value(serde_json::json!({
+            "op": "hello",
+            "client_version": dot_agent_deck::daemon_protocol::PROTOCOL_VERSION,
+        }))
+        .expect("a Hello");
+        let deck_id = crate::common::attach_request_on(socket, &hello)
+            .expect("the test deck answers Hello")
+            .deck_id
+            .expect("the test deck has an id");
+        let log = crate::common::harness_temp_root().join(format!("kind-cleanup-{deck_id}.log"));
+        let output = std::fs::File::create(&log).expect("cleanup log");
+        let child = Command::new("python3")
+            .args(["-c", include_str!("kind_cleanup.py")])
+            .arg(socket)
+            .arg(deck_id)
+            .arg(dot_agent_deck::daemon_protocol::PROTOCOL_VERSION.to_string())
+            .arg(self.kubeconfig.parent().unwrap().join("src"))
+            .arg(&self.kubeconfig)
+            .arg(&self.context)
+            .arg(&self.atespace)
+            .stdin(Stdio::piped())
+            .stderr(output.try_clone().expect("cleanup stderr"))
+            .stdout(output)
+            // nextest signals the test's process group on timeout. This
+            // watcher must outlive it and observe EOF on its lifetime pipe.
+            .process_group(0)
+            .spawn()
+            .expect("start the KinD fixture cleanup watcher");
+        DeckCleanup { child, log }
+    }
+
     /// The files a deck installed in this cluster gets from its pod's mounts,
     /// written by `scripts/substrate-kind.sh cluster-dir` on first use, so each
     /// test's tokens and certificate are its own and fresh.
@@ -114,6 +154,28 @@ impl KindCluster {
             dot_agent_deck::substrate::cluster_deck::CLUSTER_DIR_ENV,
             self.deck_dir().to_str().expect("a UTF-8 temp path"),
         )
+    }
+}
+
+/// Owns the sole writer of the cleanup watcher's close-on-exec lifetime pipe.
+#[allow(dead_code)]
+pub struct DeckCleanup {
+    child: std::process::Child,
+    log: PathBuf,
+}
+
+impl Drop for DeckCleanup {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let status = self.child.wait();
+        if !matches!(status, Ok(status) if status.success()) {
+            let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+            if std::thread::panicking() {
+                eprintln!("KinD fixture cleanup failed: {status:?}\n{log}");
+            } else {
+                panic!("KinD fixture cleanup failed: {status:?}\n{log}");
+            }
+        }
     }
 }
 
