@@ -4304,7 +4304,7 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     next.shutdown_all();
 }
 
-/// Scenario: A cluster deck folds two reports of one agent, Thinking and then Idle, but the save of the first finishes after the second's. The actor map keeps Idle, as the card last showed. After the pane restarts its agent, a save the deck read for the agent before the restart is not kept for the new one.
+/// Scenario: A cluster deck folds two reports of one agent, Thinking and then Idle, but the save of the first finishes after the second's. The actor map keeps Idle, as the card last showed. After the pane restarts its agent, a save the deck read for the agent before the restart is not kept for the new one, whether it looks the agent up after the restart or had already found its launch before it.
 #[spec("substrate/restart/039")]
 #[test]
 fn restart_039_card_status_saves_keep_the_order_the_deck_folded_them() {
@@ -4366,6 +4366,10 @@ fn restart_039_card_status_saves_keep_the_order_the_deck_folded_them() {
         "the older fold is not saved over the newer"
     );
 
+    // A save for the agent that already found its launch, then paused.
+    let resolved = registry
+        .remote_launch_of(&first)
+        .expect("the agent runs on a host");
     // The pane restarts its agent; a save read for the agent before it is dropped.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -4385,6 +4389,16 @@ fn restart_039_card_status_saves_keep_the_order_the_deck_folded_them() {
         Some(("s-1".into(), EventType::Thinking)),
         "the replaced agent's status is not saved"
     );
+    resolved.save_status(
+        next_status_revision(),
+        &first,
+        &status("s-old", EventType::Thinking),
+    );
+    assert_ne!(
+        saved(),
+        Some(("s-old".into(), EventType::Thinking)),
+        "a save that found the launch before the restart is not kept for the next agent"
+    );
     registry.save_card_status(
         &next,
         next_status_revision(),
@@ -4392,6 +4406,108 @@ fn restart_039_card_status_saves_keep_the_order_the_deck_folded_them() {
     );
     assert_eq!(saved(), Some(("s-2".into(), EventType::WaitingForInput)));
     registry.shutdown_all();
+}
+
+/// A launch on a host nobody serves, whose deletions `deleted` counts and
+/// whose step before its cleanup is `first` (recheck of M9a, R1).
+fn kept_back_launch(
+    dir: &std::path::Path,
+    deleted: &Arc<std::sync::atomic::AtomicUsize>,
+    first: super::BeforeCleanup,
+) -> Arc<RemoteLaunch> {
+    let counted = Arc::clone(deleted);
+    let launch = RemoteLaunch::new_checked(
+        Arc::new(DirectTransport::Unix(dir.join("nobody.sock"))),
+        false,
+        None,
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    );
+    launch.before_cleanup(first);
+    Arc::new(launch)
+}
+
+/// Scenario: An agent's session gives up on its host and the deck cannot record that the agent is closing, but a close records it while the session is still deciding to keep the sandbox. The close waits for that decision, finds the held-back deletion and runs it: the sandbox is deleted once, not left behind with nothing to delete it.
+#[spec("substrate/restart/041")]
+#[test]
+fn restart_041_a_close_during_the_hold_back_still_deletes_the_sandbox() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (paused_tx, paused) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let launch = kept_back_launch(
+        dir.path(),
+        &deleted,
+        Box::new(move || {
+            let _ = paused_tx.send(());
+            let _ = released.recv();
+            Err("the deck could not record that it is closing".into())
+        }),
+    );
+    let _pty = launch.start(plain_start("exec cat")).unwrap();
+    paused
+        .recv_timeout(super::FIRST_ATTACH_LIMIT + Duration::from_secs(20))
+        .expect("the session gives up and its cleanup asks to record the close");
+
+    // The close, recorded meanwhile, looks for the held-back deletion.
+    let closer = Arc::clone(&launch);
+    let (ended_tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended_tx.send(closer.end_withheld());
+    });
+    assert!(
+        ended.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the close did not wait for the session's decision"
+    );
+    release.send(()).unwrap();
+    assert!(
+        ended.recv_timeout(Duration::from_secs(20)).unwrap(),
+        "the close found the held-back deletion"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while deleted.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the sandbox was not deleted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
+}
+
+/// Scenario: An agent's session gives up on its host and its deletion is held back because the deck could not record the close. When the close comes and no thread can be started for the deletion, the close runs it itself: the sandbox is deleted once before the close returns.
+#[spec("substrate/restart/042")]
+#[test]
+fn restart_042_a_held_back_deletion_runs_on_the_close_when_no_thread_starts() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let launch = kept_back_launch(
+        dir.path(),
+        &deleted,
+        Box::new(|| Err("the deck could not record that it is closing".into())),
+    );
+    let mut pty = launch.start(plain_start("exec cat")).unwrap();
+    let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(20);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the session never gave up");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    super::REFUSE_CLEANUP_THREAD.store(true, Ordering::SeqCst);
+    let mut ran = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ran {
+        assert!(
+            Instant::now() < deadline,
+            "the deletion was never held back"
+        );
+        ran = launch.end_withheld();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    super::REFUSE_CLEANUP_THREAD.store(false, Ordering::SeqCst);
+    assert_eq!(
+        deleted.load(Ordering::SeqCst),
+        1,
+        "the close ran the deletion itself"
+    );
 }
 
 /// Scenario: A cluster deck starts an agent on a repository's branch in a subdirectory of its clone, over a link that does not pass the deck's folder, as an actor's does. The daemon leaves and the next one adopts the agent from its actor map; restarting the agent's pane then starts it again in the same subdirectory of the clone, not in the host's work directory.

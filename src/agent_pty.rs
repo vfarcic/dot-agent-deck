@@ -2317,12 +2317,15 @@ fn keep_in_map(
             })
     }));
     let (state, key) = (Arc::clone(state), key.to_string());
-    launch.on_status(Arc::new(move |status| {
+    launch.on_status(Arc::new(move |agent, status| {
         let saved = state.update(&key, |kept| {
-            if kept
-                .status
-                .as_ref()
-                .is_none_or(|was| !was.same_standing(status))
+            // Checked under the map's lock (recheck R2): a pane restart may
+            // have given this entry to the next agent since the save began.
+            if kept.agent_id == agent
+                && kept
+                    .status
+                    .as_ref()
+                    .is_none_or(|was| !was.same_standing(status))
             {
                 kept.status = Some(status.clone());
             }
@@ -2365,6 +2368,22 @@ fn settle_in_map(
             why
         })
     }));
+}
+
+/// PRD #2662 M9a (recheck R1): whether `placement`'s host was kept when its
+/// session ended, for a close to end ([`crate::agent_link::remote_pty::RemoteLaunch::holds_back`]).
+fn holds_back_host(placement: &Arc<dyn PlacementSource>) -> bool {
+    #[cfg(unix)]
+    {
+        Arc::clone(placement)
+            .remote_launch()
+            .is_some_and(|launch| launch.holds_back())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = placement;
+        false
+    }
 }
 
 /// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
@@ -21289,7 +21308,7 @@ impl AgentPtyRegistry {
         status: &crate::substrate::cluster_state::SavedStatus,
     ) {
         if let Some(launch) = self.remote_launch_of(agent_id) {
-            launch.save_status(revision, status);
+            launch.save_status(revision, agent_id, status);
         }
     }
 
@@ -23237,6 +23256,10 @@ impl AgentPtyRegistry {
     /// pane's failed state ([`LinkView::StartFailed`]) and can close it,
     /// rather than losing it. Not a role's, which is an ended role
     /// ([`Self::ended_roles`]), nor one whose pane holds a live agent again.
+    ///
+    /// Also an agent that ended on its own whose host was kept because the
+    /// deck could not record its end (recheck of M9a, R1): closing it is
+    /// what ends the host, so its clients must still find it.
     pub fn failed_start_records(&self) -> Vec<AgentRecord> {
         let inner = self.inner.lock();
         let live_panes: std::collections::HashSet<&str> = inner
@@ -23260,15 +23283,14 @@ impl AgentPtyRegistry {
                         .as_deref()
                         .is_none_or(|pane| !live_panes.contains(pane))
             })
+            .filter(|(_, agent)| {
+                agent.placement.as_ref().is_some_and(|placement| {
+                    placement.view().link == LinkView::StartFailed || holds_back_host(placement)
+                })
+            })
             .map(|(id, agent)| AgentRecord {
                 spawned_at_ms: None,
                 ..Self::listed_record(id, agent)
-            })
-            .filter(|record| {
-                record
-                    .placement
-                    .as_ref()
-                    .is_some_and(|p| p.link == LinkView::StartFailed)
             })
             .collect();
         records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));

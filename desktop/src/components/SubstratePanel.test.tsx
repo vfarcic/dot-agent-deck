@@ -57,6 +57,23 @@ describe("Settings → Substrate (PRD #2662)", () => {
     }
   });
 
+  /** Scenario: an agent ended while the deck could not record it, so its sandbox was kept: the section shows the deck's problem line naming the agent, the sandbox, why, and to close the agent, as the TUI's Substrate connection form does. */
+  it("PRD #2662 M9a: shows a kept sandbox's problem line", async () => {
+    const api = fixtureSubstrateApi();
+    const settings = api.settings.bind(api);
+    const kept = "agent 3 ended, but the sandbox deck-1-p-3 was kept: the deck could not record that it is closing (Permission denied (os error 13)). Close the agent to delete it.";
+    const withProblem: SubstrateApi = {
+      ...api,
+      settings: async (deckId) => {
+        const read = await settings(deckId);
+        return read.state === "answered" ? { ...read, answer: { ...read.answer, problems: [kept] } } : read;
+      },
+    };
+    await renderPanel(bridge(withProblem));
+
+    expect(screen.getByText(`Problem: ${kept}`)).toBeVisible();
+  });
+
   /** Scenario: the user edits image, saves it, and the row says set; then an invalid memory size is refused with the deck's reason and nothing changes. */
   it("saves a value and shows the deck's refusal for a bad one", async () => {
     const api = fixtureSubstrateApi();

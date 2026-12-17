@@ -464,9 +464,12 @@ impl RemoteLaunch {
     /// `revision` orders the saves as the deck folded the reports
     /// ([`crate::substrate::cluster_state::next_status_revision`]): one older
     /// than a status already saved is dropped (final review, finding 3).
+    /// `agent_id` is the agent the status was read for: the saver keeps it
+    /// only while the map still names that agent (recheck R2).
     pub fn save_status(
         &self,
         revision: u64,
+        agent_id: &str,
         status: &crate::substrate::cluster_state::SavedStatus,
     ) {
         let mut last = self
@@ -483,7 +486,7 @@ impl RemoteLaunch {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(saver) = saver {
-            saver(status);
+            saver(agent_id, status);
         }
     }
 
@@ -546,23 +549,44 @@ impl RemoteLaunch {
     /// runs after it. When `first` says no (final audit, F1), the cleanup
     /// does not run: the host is left as it is, and the cleanup is kept for
     /// [`Self::end_withheld`].
+    ///
+    /// `first` runs holding the slot the cleanup is kept in (recheck R1), so
+    /// a close that recorded itself meanwhile either finds the cleanup kept,
+    /// once `first` has said no, or has already made `first` say yes.
     pub fn before_cleanup(&self, first: BeforeCleanup) {
         let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(then) = cleanup.take() {
             let withheld = Arc::clone(&self.withheld);
-            *cleanup = Some(Box::new(move || match first() {
-                Ok(()) => then(),
-                Err(why) => {
-                    *withheld.lock().unwrap_or_else(|e| e.into_inner()) = Some(then);
-                    Err(why)
+            *cleanup = Some(Box::new(move || {
+                let mut slot = withheld.lock().unwrap_or_else(|e| e.into_inner());
+                match first() {
+                    Ok(()) => {
+                        drop(slot);
+                        then()
+                    }
+                    Err(why) => {
+                        *slot = Some(then);
+                        Err(why)
+                    }
                 }
             }));
         }
     }
 
+    /// PRD #2662 M9a (recheck R1): whether a cleanup is held back for
+    /// [`Self::end_withheld`]: the host was kept, and a close ends it.
+    pub fn holds_back(&self) -> bool {
+        self.withheld
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     /// PRD #2662 M9a (final audit, F1): run the cleanup a session that ended
     /// on its own held back ([`Self::before_cleanup`]), on a thread of its
-    /// own, as the session's would have. `false` when none was held back.
+    /// own, as the session's would have, or on this one when no thread can
+    /// be started (recheck R1). Waits while the session is deciding whether
+    /// to hold it back. `false` when none was held back.
     pub fn end_withheld(&self) -> bool {
         let Some(cleanup) = self
             .withheld
@@ -573,15 +597,29 @@ impl RemoteLaunch {
             return false;
         };
         *PENDING_CLEANUPS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        let spawned = std::thread::Builder::new()
-            .name("agent-link-cleanup".into())
-            .spawn(move || {
-                // What it says goes to what [`Self::then_after_cleanup`] added.
-                let _ = cleanup();
-                cleanup_finished();
-            });
+        let job = Arc::new(Mutex::new(Some(cleanup)));
+        let theirs = Arc::clone(&job);
+        let spawned = if refuse_cleanup_thread() {
+            Err(std::io::Error::other("refused by the test"))
+        } else {
+            std::thread::Builder::new()
+                .name("agent-link-cleanup".into())
+                .spawn(move || {
+                    let cleanup = theirs.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    // What it says goes to what [`Self::then_after_cleanup`] added.
+                    if let Some(cleanup) = cleanup {
+                        let _ = cleanup();
+                    }
+                    cleanup_finished();
+                })
+                .map(drop)
+        };
         if let Err(e) = spawned {
-            tracing::warn!(error = %e, "agent link: the held-back cleanup could not be started");
+            tracing::warn!(error = %e, "agent link: no thread for the held-back cleanup; it runs here");
+            let cleanup = job.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(cleanup) = cleanup {
+                let _ = cleanup();
+            }
             cleanup_finished();
         }
         true
@@ -1159,6 +1197,22 @@ impl RemoteLaunch {
     }
 }
 
+/// TEST: [`RemoteLaunch::end_withheld`] finds no thread to start
+/// (recheck of M9a, R1).
+#[cfg(test)]
+pub(crate) static REFUSE_CLEANUP_THREAD: AtomicBool = AtomicBool::new(false);
+
+fn refuse_cleanup_thread() -> bool {
+    #[cfg(test)]
+    {
+        REFUSE_CLEANUP_THREAD.load(Ordering::SeqCst)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// Link sessions whose cleanup has not finished yet, across the process:
 /// what [`wait_for_cleanups`] waits on.
 static PENDING_CLEANUPS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
@@ -1354,7 +1408,8 @@ pub type UnconfirmedTold = Box<dyn FnOnce() + Send>;
 
 /// PRD #2662 M9a: told how the agent's card stands each time the deck applies
 /// a report of it (review of M9a part 2, findings 7 and re-review 1).
-pub type StatusSaver = Arc<dyn Fn(&crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
+pub type StatusSaver =
+    Arc<dyn Fn(&str, &crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
 
 /// PRD #2662 M9a: what a session opened to adopt a running host, or to tell
 /// the deck its first attach, starts with ([`LinkSession::open_with`]).
