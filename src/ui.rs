@@ -2800,6 +2800,37 @@ impl RestartNotice {
         self.agents.is_empty()
     }
 
+    /// Issue #2862: daemon process `process` has no notice to show any more:
+    /// the person closed it in some client (`dismissed`), or dealt by hand
+    /// with every agent it named. Its notice goes, with the stopped agents it
+    /// stood in for, as [`Self::dismiss`] does; one that was never shown here
+    /// takes nothing with it unless it was closed. Answers whether nothing is
+    /// left to read.
+    fn end_auto(&mut self, process: &str, covers: Option<Vec<String>>, dismissed: bool) -> bool {
+        let shown = self
+            .auto
+            .iter()
+            .position(|notice| notice.process == process)
+            .map(|at| self.auto.remove(at));
+        if shown.is_none() && !dismissed {
+            return false;
+        }
+        let ended = AutoNotice {
+            process: process.to_string(),
+            text: String::new(),
+            covers: covers.or(shown.and_then(|notice| notice.covers)),
+        };
+        self.agents
+            .retain(|(identity, _)| !Self::superseded(identity, &ended));
+        self.scroll = 0;
+        self.auto.is_empty() && self.agents.is_empty()
+    }
+
+    /// Whether the notice shows daemon process `process`'s automatic restore.
+    fn shows_auto(&self, process: &str) -> bool {
+        self.auto.iter().any(|notice| notice.process == process)
+    }
+
     /// Whether the footer names stopped agents beside automatic results,
     /// the summary that may need a second row
     /// ([`restart_notice_rows`]).
@@ -2868,6 +2899,14 @@ impl RestartNotice {
         {
             self.agents.push((identity, agent));
         }
+    }
+}
+
+/// Take the restart notice down, and its overlay with it.
+fn close_restart_notice(ui: &mut UiState) {
+    ui.restart_notice = None;
+    if ui.mode == UiMode::RestartNotice {
+        ui.mode = UiMode::Normal;
     }
 }
 
@@ -15021,6 +15060,7 @@ fn dispatch_action(
             }
         }
         Action::DismissRestartNotice => {
+            interrupted_work_view::tell_notice_dismissed(ui);
             // Audit B6: dismissing the automatic notices leaves a later
             // restart's stopped agents to be read.
             if ui
@@ -15028,10 +15068,7 @@ fn dispatch_action(
                 .as_mut()
                 .is_none_or(RestartNotice::dismiss)
             {
-                ui.restart_notice = None;
-                if ui.mode == UiMode::RestartNotice {
-                    ui.mode = UiMode::Normal;
-                }
+                close_restart_notice(ui);
             }
         }
         Action::OpenInterruptedWork => {

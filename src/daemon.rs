@@ -759,10 +759,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         if probe_socket_alive(socket_path).await {
             return Err(DaemonError::Io(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!(
+                crate::error::LiveDaemon(format!(
                     "daemon already running at {} — refusing to clobber a live socket",
                     socket_path.display()
-                ),
+                )),
             )));
         }
         std::fs::remove_file(socket_path)?;

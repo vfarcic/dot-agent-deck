@@ -284,6 +284,7 @@ fn journal_restore_287_a_dismissal_leaves_what_the_restart_restore_is_bringing_b
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         };
         registry
             .auto_restore()
@@ -369,6 +370,7 @@ fn journal_restore_287_a_reclaim_leaves_a_worktree_the_restart_restore_starts_an
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         };
         let folders = vec![(claimed.clone(), std::fs::canonicalize(&inside).unwrap())];
         registry
@@ -442,6 +444,7 @@ fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_thr
             held: None,
             reason: None,
             decided_runs: None,
+            dismissed: false,
         };
         let folders = crate::auto_restore::reached_through(&link)
             .into_iter()
@@ -2839,5 +2842,128 @@ fn a_dry_runs_git_facts_show_an_open_pull_request() {
         let facts = item_git_facts_with(&gone, gh.as_os_str()).await;
         assert_eq!(facts.worktree_exists, Some(false));
         assert_eq!(facts.pr, crate::interrupted_work::PrFact::Unknown);
+    });
+}
+
+/// Scenario: Issue #2862. An automatic restore left five agents, and a person
+/// then restores the first, starts the second over, dismisses the third and
+/// reclaims the fourth. The next listing names only the fifth as not brought
+/// back, and still names one that had left the list before the restore came to
+/// it.
+#[spec::spec("journal/restore/291")]
+#[test]
+fn journal_restore_291_an_agent_a_person_dealt_with_is_not_called_not_brought_back() {
+    use crate::interrupted_work::{
+        AUTO_RESTORE_REASON_NO_LONGER_LISTED, AutoRestoreOutcome, AutoRestoreOutcomeKind,
+        AutoRestorePhase, AutoRestoreStatus,
+    };
+    use crate::work_journal::RestoredHow;
+    rt().block_on(async {
+        let state = crate::test_temp::tempdir().unwrap();
+        let registry = registry_with_journal(state.path(), JournalOptions::default());
+        let works: Vec<WorkId> = (1..=6)
+            .map(|agent| interrupted_work(&registry, agent, Launch::Pane, None, None, None))
+            .collect();
+        let attempt = |agent: u64| AttemptId::new(RUN, agent).unwrap();
+        let outcome = |agent: u64| AutoRestoreOutcome {
+            attempt: attempt(agent).to_string(),
+            name: None,
+            outcome: AutoRestoreOutcomeKind::NotRestored,
+            reason: (agent == 6).then(|| AUTO_RESTORE_REASON_NO_LONGER_LISTED.to_string()),
+            message: None,
+            successor_agent: None,
+            saved_task_held: false,
+        };
+        let status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Settled,
+            claimed: (1..=6).map(|agent| attempt(agent).to_string()).collect(),
+            outcomes: (1..=6).map(outcome).collect(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+            dismissed: false,
+        };
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), Vec::new());
+        assert_eq!(listed(&registry).await.auto_restore, Some(status.clone()));
+
+        for (agent, how) in [(1, RestoredHow::Resumed), (2, RestoredHow::StartedOver)] {
+            record(
+                &registry,
+                Event::AttemptRestored {
+                    work: works[agent as usize - 1].clone(),
+                    from: attempt(agent),
+                    to: attempt(agent + 10),
+                    how,
+                    session: None,
+                    auto: false,
+                },
+            );
+        }
+        for (agent, how) in [
+            (3, CloseHow::Dismissed),
+            (4, CloseHow::Reclaimed),
+            (6, CloseHow::Dismissed),
+        ] {
+            let work = works[agent - 1].clone();
+            record(&registry, Event::Closed { work, how });
+        }
+        let left: Vec<String> = listed(&registry)
+            .await
+            .auto_restore
+            .unwrap()
+            .outcomes
+            .into_iter()
+            .map(|outcome| outcome.attempt)
+            .collect();
+        assert_eq!(left, [attempt(5).to_string(), attempt(6).to_string()]);
+        assert_eq!(
+            registry.auto_restore().status(),
+            Some(status),
+            "what the restore itself decided stays whole"
+        );
+    });
+}
+
+/// Scenario: Issue #2862. A person closes the restart notice: the listing says
+/// so from then on, also once the restore has more to report. While the
+/// restore is still planning there is no notice to close, and nothing is.
+#[spec::spec("journal/restore/290")]
+#[test]
+fn journal_restore_290_the_daemon_keeps_a_closed_restart_notice_closed() {
+    use crate::interrupted_work::{AutoRestorePhase, AutoRestoreStatus};
+    rt().block_on(async {
+        let state = crate::test_temp::tempdir().unwrap();
+        let registry = registry_with_journal(state.path(), JournalOptions::default());
+        let mut status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Planning,
+            claimed: Vec::new(),
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+            dismissed: false,
+        };
+        let auto = registry.auto_restore();
+        auto.set_status_for_test(status.clone(), Vec::new());
+        auto.dismiss_notice();
+        let dismissed = async || listed(&registry).await.auto_restore.unwrap().dismissed;
+        assert!(!dismissed().await, "nothing was there to close");
+
+        status.phase = AutoRestorePhase::Held;
+        auto.set_status_for_test(status.clone(), Vec::new());
+        assert!(!dismissed().await);
+        let open = serde_json::to_value(listed(&registry).await).unwrap();
+        assert_eq!(open["auto_restore"].get("dismissed"), None, "{open}");
+        auto.dismiss_notice();
+        assert!(dismissed().await);
+        status.phase = AutoRestorePhase::Running;
+        auto.set_status_for_test(status, Vec::new());
+        assert!(dismissed().await, "a later report does not reopen it");
     });
 }

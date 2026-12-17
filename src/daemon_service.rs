@@ -219,6 +219,13 @@ fn systemd_quoted(value: &str) -> String {
 /// ones with `memory.oom.group=1`, which `continue` does not set), so where
 /// the daemon has made the run cgroups below it picks one leaf — an agent's
 /// run, or the daemon's own leaf — rather than the unit as a whole.
+///
+/// `TimeoutStopSec=10` (issue #2861): after an upgrade's exit systemd starts
+/// the new build only once the unit's cgroup is empty, and one process that
+/// ignores SIGTERM holds that for this long, 90 s by default. The daemon gives
+/// its agents [`crate::agent_pty::AGENT_TERMINATE_GRACE`] and then flushes its
+/// own files, which fits; and with `RestartSec` it ends inside the
+/// [`crate::daemon_upgrade::VERIFY_TIMEOUT`] an upgrade waits.
 pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
     reject_control_chars("the binary path", &spec.binary)?;
     let mut unit = String::from(
@@ -247,6 +254,7 @@ pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
          OOMPolicy=continue\n\
          Restart=on-failure\n\
          RestartSec=2\n\
+         TimeoutStopSec=10\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
@@ -885,6 +893,14 @@ mod tests {
         );
         assert!(unit.contains("Restart=on-failure\n"));
         assert!(!unit.contains("Restart=always"));
+        // Issue #2861: a stop and the restart after it fit in an upgrade's
+        // wait, and leave the daemon's own drain room.
+        assert!(unit.contains("RestartSec=2\nTimeoutStopSec=10\n"), "{unit}");
+        let stop = std::time::Duration::from_secs(10);
+        assert!(stop + std::time::Duration::from_secs(2) < crate::daemon_upgrade::VERIFY_TIMEOUT);
+        assert!(
+            stop > crate::agent_pty::AGENT_TERMINATE_GRACE + crate::work_journal::SHUTDOWN_DRAIN
+        );
         // Issue #1897: the subtree agent cgroups are made in.
         assert!(unit.contains("Delegate=yes\n"), "{unit}");
         // Issue #2665: an OOM kill of one agent's build must not stop the

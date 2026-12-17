@@ -3537,6 +3537,15 @@ fn main() -> ExitCode {
                 // first so the capture result is recorded; `run_daemon_serve_cli`
                 // therefore no longer initializes it.
                 init_logging_from_env();
+                // Issue #2861: not beside a service systemd is still stopping
+                // or starting. Every client's start runs this subcommand.
+                if dot_agent_deck::service_wait::leave_to_service() {
+                    eprintln!(
+                        "the deck's service ({}) is running its daemon; not starting another",
+                        dot_agent_deck::daemon_service::SYSTEMD_UNIT
+                    );
+                    return ExitCode::SUCCESS;
+                }
                 // PRD #1258: time the pre-bind work, so a lazy-spawn that timed
                 // out says in the daemon's log whether the login-shell capture or
                 // the installers below took the time — the gap before the first
@@ -5779,6 +5788,16 @@ async fn run_daemon_serve_cli(
     trust_sweep.abort();
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");
+        // Issue #2861: a service manager restarts a failure, and this one lasts
+        // as long as the other daemon does. A clean exit stops the service, in
+        // units and plists already installed too.
+        if e.is_live_daemon() && dot_agent_deck::service_wait::under_service_manager() {
+            eprintln!(
+                "another daemon is serving this deck, so the service stops instead of retrying. \
+                 To switch back to the service: `dot-agent-deck daemon stop`, then start it again"
+            );
+            return ExitCode::SUCCESS;
+        }
         return ExitCode::FAILURE;
     }
     // PRD #1487: a supervised daemon that accepted a restart started no

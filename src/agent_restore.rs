@@ -867,6 +867,12 @@ struct Target {
     /// A dispatched unit's start over: its saved task is read from the held
     /// folder and posted first ([`start`]).
     wants_task: bool,
+    /// Issue #2863: a start over of a team's worker that owes no task and
+    /// whose command gives it none
+    /// ([`crate::team_restore::start_over_repeats_no_task`]), as this
+    /// request's read found it: it has no task to do again beside an open
+    /// pull request.
+    between_tasks: bool,
 }
 
 /// What the journal checks found for a request.
@@ -1384,10 +1390,17 @@ fn prepare(
         .into_iter()
         .map(|agent| {
             let agent = agent?;
-            check_agent(
+            let mut target = check_agent(
                 &sessions, &markers, &live, &launches, &works, &item, agent, want,
             )
-            .map_err(|reason| RestoreRefused::new(Some(agent.attempt.clone()), reason))
+            .map_err(|reason| RestoreRefused::new(Some(agent.attempt.clone()), reason))?;
+            target.between_tasks = want == Want::StartOver
+                && crate::team_restore::start_over_repeats_no_task(
+                    &snap.read.lines,
+                    &target.record,
+                    target.agent_type.as_ref(),
+                );
+            Ok(target)
         })
         .collect();
     drop(sessions);
@@ -1633,6 +1646,7 @@ fn check_agent(
         old_session: report.map(|report| report.session.to_string()),
         program,
         wants_task: want == Want::StartOver && item.kind == ItemKind::Unit,
+        between_tasks: false,
     })
 }
 
@@ -1960,12 +1974,17 @@ async fn revalidate(
 }
 
 /// Act-time Git facts (review R#3): a refusal of `want` when the worktree is
-/// gone, or, for a start over, when the branch has an open pull request.
-fn git_refusal(git: &GitFacts, want: Want) -> Option<RestoreRefusal> {
+/// gone, or, for a start over, when the branch has an open pull request,
+/// beside which the new agent would do its task again. Issue #2863: not for
+/// a start over that repeats no task (`repeats_no_task`): the automatic
+/// restore's start over of a team's worker between tasks, sent nothing when
+/// it starts.
+fn git_refusal(git: &GitFacts, want: Want, repeats_no_task: bool) -> Option<RestoreRefusal> {
     if git.worktree_exists == Some(false) {
         return Some(RestoreRefusal::FolderMissing);
     }
-    (want == Want::StartOver && git.pr == PrFact::Open).then_some(RestoreRefusal::PrOpen)
+    (want == Want::StartOver && git.pr == PrFact::Open && !repeats_no_task)
+        .then_some(RestoreRefusal::PrOpen)
 }
 
 /// Restore the item `id`'s agents `attempts` (empty: every agent of it a
@@ -2074,7 +2093,7 @@ async fn restore_as(
     // does not carry it.
     let git_refused = if dry_run {
         let git = crate::interrupted_work_daemon::item_git_facts(&item).await;
-        let refused = git_refusal(&git, Want::Resume);
+        let refused = git_refusal(&git, Want::Resume, false);
         outcome.git = Some(git);
         refused
     } else {
@@ -2262,9 +2281,11 @@ async fn start_over_as(
             item_id,
         );
     }
+    // Issue #2863: as `start` reads it.
+    let repeats_no_task = auto && target.between_tasks;
     if let Some(reason) = git
         .as_ref()
-        .and_then(|git| git_refusal(git, Want::StartOver))
+        .and_then(|git| git_refusal(git, Want::StartOver, repeats_no_task))
     {
         return refused(RestoreRefused::new(Some(target.attempt), reason), item_id);
     }
@@ -2611,18 +2632,23 @@ async fn start(
     // Audit S5: Git and GitHub read for the item as this fresh read found
     // it, with the claims held, close to the spawn. A dry run read them
     // before, for the question.
+    // PRD #1790 decision 8: an automatic start over sends nothing, the saved
+    // task included; a person sends it ([`send_saved_task`]).
+    let wants_task = target.wants_task && !auto;
     if !dry_run {
         let git = crate::interrupted_work_daemon::item_git_facts(&fresh_item).await;
-        if let Some(reason) = git_refusal(&git, want) {
+        // Issue #2863: from this fresh read, with the claims held. Only for a
+        // start nobody chose, which sends nothing and whose real arguments
+        // the shim checks for a task the recorded command does not show
+        // (PR #2873 review): a person's Start over has neither guard.
+        let repeats_no_task = auto && target.between_tasks && !wants_task;
+        if let Some(reason) = git_refusal(&git, want, repeats_no_task) {
             return refuse(reason);
         }
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let expected = target.record.cwd_identity;
     let work = target.record.work.clone();
-    // PRD #1790 decision 8: an automatic start over sends nothing, the saved
-    // task included; a person sends it ([`send_saved_task`]).
-    let wants_task = target.wants_task && !auto;
     let folder = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd, expected)?;
         let task = if wants_task {
@@ -4706,21 +4732,37 @@ mod tests {
             ..GitFacts::default()
         };
         for want in [Want::Resume, Want::StartOver] {
-            assert_eq!(
-                git_refusal(&facts(Some(false), PrFact::None), want),
-                Some(RestoreRefusal::FolderMissing)
-            );
-            assert_eq!(git_refusal(&facts(Some(true), PrFact::None), want), None);
-            assert_eq!(git_refusal(&facts(None, PrFact::Unknown), want), None);
+            for between in [false, true] {
+                assert_eq!(
+                    git_refusal(&facts(Some(false), PrFact::None), want, between),
+                    Some(RestoreRefusal::FolderMissing),
+                    "a gone worktree refuses whoever starts"
+                );
+                assert_eq!(
+                    git_refusal(&facts(Some(true), PrFact::None), want, between),
+                    None
+                );
+                assert_eq!(
+                    git_refusal(&facts(None, PrFact::Unknown), want, between),
+                    None
+                );
+            }
         }
         assert_eq!(
-            git_refusal(&facts(Some(true), PrFact::Open), Want::StartOver),
-            Some(RestoreRefusal::PrOpen)
+            git_refusal(&facts(Some(true), PrFact::Open), Want::StartOver, false),
+            Some(RestoreRefusal::PrOpen),
+            "a unit's own agent, or a worker mid-task, would repeat its task"
         );
         assert_eq!(
-            git_refusal(&facts(Some(true), PrFact::Open), Want::Resume),
+            git_refusal(&facts(Some(true), PrFact::Open), Want::Resume, false),
             None,
             "a restore only notes the pull request"
+        );
+        // Issue #2863.
+        assert_eq!(
+            git_refusal(&facts(Some(true), PrFact::Open), Want::StartOver, true),
+            None,
+            "a worker between tasks has no task to repeat beside the pull request"
         );
     }
 
