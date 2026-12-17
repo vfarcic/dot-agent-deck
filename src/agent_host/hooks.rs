@@ -165,6 +165,12 @@ pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> s
         listener,
         "hook",
         |host, stream, admitted| async move {
+            // PRD #2662 M9a: a request made while no daemon is attached (a
+            // deck restarting) waits a little for the next one, to be
+            // carried to it whole; a status report is kept for it at once.
+            if !host.attached() && asks_for_an_answer(&stream).await {
+                wait_for_a_daemon(&host, REQUEST_GAP_WAIT).await;
+            }
             if let Err(super::conns::NotCarried(stream)) =
                 super::conns::serve(&host, stream, ConnKind::Hook, admitted).await
             {
@@ -172,6 +178,74 @@ pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> s
             }
         },
     )
+}
+
+/// PRD #2662 M9a: how long a request on the hook socket waits for a daemon
+/// to attach while none is (a deck restarting) before it is handled as if
+/// the deck were gone. Below the commands' own wait for an answer
+/// ([`crate::inbox_oneshot::RECEIPTS_ANSWER_WAIT`]).
+pub const REQUEST_GAP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long the host looks at a new hook connection's first line.
+const FIRST_LINE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// PRD #2662 M9a: whether the first line on `stream`, looked at without
+/// taking it, is a request that waits for the deck's answer: a JSON object
+/// with a `message_type` other than `question`, which the daemon serves
+/// itself rather than as a status event (the line the remote relay refuses,
+/// [`crate::agent_link::remote_pty::relayable_as`]). Anything else, or no
+/// whole line within [`FIRST_LINE_WAIT`], is not.
+async fn asks_for_an_answer(stream: &tokio::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd as _;
+    let deadline = Instant::now() + FIRST_LINE_WAIT;
+    let mut buf = vec![0u8; 8192];
+    loop {
+        if tokio::time::timeout_at(deadline.into(), stream.readable())
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        // SAFETY: `recv(2)` with `MSG_PEEK` into a buffer of its length, on
+        // the connection's own descriptor: nothing is taken from it.
+        let n = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if n <= 0 {
+            if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                continue;
+            }
+            return false;
+        }
+        let seen = &buf[..n as usize];
+        let Some(end) = seen.iter().position(|b| *b == b'\n') else {
+            if seen.len() == buf.len() || Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            continue;
+        };
+        return serde_json::from_slice::<serde_json::Value>(&seen[..end])
+            .ok()
+            .as_ref()
+            .and_then(|line| line.get("message_type"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind != "question");
+    }
+}
+
+/// Wait until a daemon is attached, or `limit` passed.
+async fn wait_for_a_daemon(host: &Host, limit: std::time::Duration) {
+    let deadline = Instant::now() + limit;
+    while !host.attached() && Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 /// How long a connection waits to be checked while a generation's start is
