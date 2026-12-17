@@ -2371,6 +2371,23 @@ async fn send_saved_task(
     crate::interrupted_work::send_saved_task(&daemon.client, &instance_id, &agent_id).await
 }
 
+/// Issue #2862: the person closed the restart notice of daemon process
+/// `instance_id` on deck `deck_id`; the daemon keeps it closed for both
+/// clients while that process runs. Sent with no pane claim.
+#[tauri::command]
+async fn dismiss_restart_notice(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    instance_id: String,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::interrupted_work::dismiss_restart_notice(&daemon.client, &instance_id).await
+}
+
 /// PRD #2374: invoke action `action_id` of the card of agent `agent_id` in
 /// `pane_id` on deck `deck_id`. `instance_id` is the daemon process that
 /// listed the card and `action_token` the version of the action the user was
@@ -8728,6 +8745,7 @@ pub fn run() {
             interrupted_work_restore,
             interrupted_work_start_over,
             send_saved_task,
+            dismiss_restart_notice,
             desktop_new_agent_options,
             desktop_bootstrap,
             desktop_reconnect_deck,

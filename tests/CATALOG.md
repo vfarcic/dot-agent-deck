@@ -2681,6 +2681,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a dispatcher whose units were all closed before the restart (the unit records do not outlive the daemon, so it is recovered when it next dispatches); the desktop's Fleet view and Dispatchers filter drawing (they read the same `list-fleet-views` and `list-agents` record); a pre-v0.52.2 daemon's own record, which the fixture edits rather than writes with an old build; that the restore leaves a start over, a unit's agent and an orchestration role unmarked (the condition in `src/agent_restore.rs`, which no test here drives).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/290 — A closed restart notice stays closed when the client starts again.
+
+- **Layer:** L2 sandbox daemon and real TUI under a PTY, lane 1 (`tests/e2e_agent_restore.rs`); L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); desktop vitest (`desktop/src/RestartNoticePerDeck.test.tsx`) and the desktop's command against a scripted daemon (`desktop/src-tauri/src/interrupted_work_tests.rs`).
+- **Agent:** a synthetic resumable Claude pane the restart cannot bring back, because `DOT_AGENT_DECK_TEST_BOOT_ID` says the computer restarted; no credentials.
+- **Asserts:** a notice nobody closed is shown again by the next TUI (the control); after `c`, a third TUI against the same daemon process does not show it (issue #2862); another restart raises a notice of its own. The desktop does the same across a remount. The daemon reports `auto_restore.dismissed` from the dismissal on, keeps it when the restore reports more, and ignores one sent while there is no notice. The desktop tells only the process that raised the notice, and nothing to a daemon without `dismiss-restart-notice`.
+- **Does not assert:** the same dismissal seen by the other client live (each applies it when it next reads the list); a dismissal that could not be sent.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/291 — An agent a person dealt with after a restart is no longer listed as not brought back.
+
+- **Layer:** L2 sandbox daemon, CLI and real TUI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over a real work journal (`src/interrupted_work_daemon_tests.rs`); L1 TUI overlay through the interrupted-work seam (`tests/render_interrupted_work.rs`); desktop vitest (`desktop/src/RestartNoticePerDeck.test.tsx`).
+- **Agent:** two synthetic resumable Claude panes left behind by a simulated computer restart; no credentials.
+- **Asserts:** after a person restores one, the notice and `interrupted list` name only the other (issue #2862), and after the other is dismissed there is no notice. In the daemon test an agent restored, started over, dismissed or reclaimed leaves `auto_restore.outcomes`, one that had left the list before the restore came to it stays, and the stored outcomes stay whole. Both clients take down a notice they are showing once the list has nobody left to name or says it was closed elsewhere; a list with no restart status takes nothing down.
+- **Does not assert:** a started-over agent whose successor exited and which is listed again.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

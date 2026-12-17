@@ -10,6 +10,10 @@ vi.mock("./components/TerminalViewport", () => ({
 }));
 
 import { DeckShell } from "./App";
+import { useInterruptedWork } from "./hooks/useInterruptedWork";
+import type { DeckBridge } from "./lib/bridge";
+import type { AutoRestoreStatus, InterruptedTarget } from "./lib/interruptedWork";
+import { AUTO_RESTORE_NOT_RESTORED } from "./lib/agentIdentity";
 
 /**
  * PR #2646 review G2 — the restart notice, per deck: what one deck's daemon
@@ -223,6 +227,69 @@ describe("the restart notice of several decks", () => {
     expect(toasts()[0]).not.toContain(AGENTS_STOPPED_BY_RESTART);
     dismiss(left);
     await act(async () => { view.rerender(<DeckShell runtime={replacement} />); });
+    expect(toasts()).toHaveLength(0);
+  });
+});
+
+/**
+ * Issue #2862 — one daemon process as the app's bridge sees it: it lists its
+ * automatic restore's status, and keeps a closed notice closed for as long as
+ * it runs, whichever app asks.
+ */
+function daemonProcess(process: string, outcomes: AutoRestoreStatus["outcomes"]) {
+  const status: AutoRestoreStatus = { process, phase: "settled", claimed: [], outcomes };
+  const bridge = {
+    interruptedWorkList: vi.fn(async (target: InterruptedTarget) => ({ outcome: "answered", instance: target.instance, answer: { items: [], auto_restore: structuredClone(status) } })),
+    dismissRestartNotice: vi.fn(async (target: InterruptedTarget) => {
+      if (target.instance === process) status.dismissed = true;
+    }),
+  } as unknown as DeckBridge;
+  return { bridge, status };
+}
+
+function App({ decks, bridge }: { decks: DeckSnapshot[]; bridge: DeckBridge }) {
+  const interruptedWork = useInterruptedWork(bridge, decks);
+  return <DeckShell runtime={{ ...runtimeOf(decks), ...(interruptedWork ? { interruptedWork } : {}) }} initialView={{ kind: "overview" }} />;
+}
+
+describe("issue #2862: one restart's notice across starts of the app", () => {
+  beforeEach(() => window.localStorage.clear());
+  const left = [{ attempt: "r/1", name: "dispatcher", outcome: "not_restored", reason: "computer-restarted" }];
+  const started = async (bridge: DeckBridge, process: string) => {
+    const decks = [deckOf("deck-a", process, "unrelated")];
+    const view = render(<App decks={decks} bridge={bridge} />);
+    await act(async () => undefined);
+    return { view, decks };
+  };
+
+  /** Scenario: a restart left an agent behind. The app is closed without closing the notice and started again, and the notice is back; then the notice is closed, the app started again against the same daemon process, and it stays closed. A new daemon process raises its own. */
+  it("journal/restore/290 a closed notice stays closed when the app starts again", async () => {
+    const { bridge } = daemonProcess("a-1", left);
+    const first = await started(bridge, "a-1");
+    expect(toasts().join("\n")).toContain(AUTO_RESTORE_NOT_RESTORED);
+    first.view.unmount();
+    const second = await started(bridge, "a-1");
+    expect(toasts().join("\n"), "nobody closed it, so it comes back").toContain(AUTO_RESTORE_NOT_RESTORED);
+    await act(async () => dismiss(AUTO_RESTORE_NOT_RESTORED));
+    expect(toasts()).toHaveLength(0);
+    second.view.unmount();
+    const third = await started(bridge, "a-1");
+    expect(toasts(), "closed for that restart, whichever start of the app closed it").toHaveLength(0);
+    third.view.unmount();
+    await started(daemonProcess("a-2", left).bridge, "a-2");
+    expect(toasts().join("\n"), "a later restart raises its own").toContain(AUTO_RESTORE_NOT_RESTORED);
+  });
+
+  /** Scenario: the notice names an agent as not brought back while the app runs. The agent is restored by hand, so the daemon's next listing has nothing left to say, and the notice goes without being closed. */
+  it("journal/restore/291 a notice goes once its daemon has nothing left to say", async () => {
+    const { bridge, status } = daemonProcess("a-1", structuredClone(left));
+    const { view, decks } = await started(bridge, "a-1");
+    expect(toasts().join("\n")).toContain("dispatcher");
+    status.outcomes = [];
+    /* Any action on the list asks for it again; here the deck reconnects. */
+    await act(async () => view.rerender(<App decks={[{ ...decks[0], connection: { ...decks[0].connection, status: "disconnected" } }]} bridge={bridge} />));
+    expect(toasts().join("\n"), "a listing that is away says nothing either way").toContain("dispatcher");
+    await act(async () => view.rerender(<App decks={decks} bridge={bridge} />));
     expect(toasts()).toHaveLength(0);
   });
 });

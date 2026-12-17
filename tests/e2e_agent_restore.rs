@@ -5392,6 +5392,116 @@ fn journal_restore_110_another_boot_leaves_the_agent_interrupted() {
     );
 }
 
+/// The sandbox deck restarted after a reboot, with agent `name` left in
+/// Interrupted work and named by the restart notice as not brought back.
+/// Answers the interrupted attempt.
+fn rebooted_with_one_left(decks: &mut Decks, name: &str) -> (Value, String) {
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-before-2862")]);
+    let original = decks.start_pane(name);
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-after-2862")]);
+    let status = decks.auto_status("settled");
+    assert!(
+        notice_of(&status)
+            .is_some_and(|notice| notice.contains(&format!("Not brought back: {name}"))),
+        "premise: the notice names the agent the reboot left: {status}"
+    );
+    (original, attempt)
+}
+
+fn notice_of(status: &Value) -> Option<String> {
+    dot_agent_deck::interrupted_work::auto_restore_notice(
+        &serde_json::from_value(status.clone()).unwrap(),
+    )
+}
+
+fn notice_tui(decks: &Decks) -> common::TuiDeck {
+    let snapshot = decks.root.join("notice-session.toml");
+    let tui = saved_team_tui(decks, &snapshot);
+    // The row of the same list the notice is built from: once it is drawn,
+    // the TUI has read the list.
+    tui.wait_for_in_grid("interrupted item");
+    tui
+}
+
+/// Scenario: Reboot under a sandbox deck so one agent is left in Interrupted work, start the TUI and close the restart notice with `c`, then quit the TUI and start it again against the same daemon: the notice stays closed while the interrupted row is still there. Restart the daemon after another reboot, and the new restart raises its own notice.
+#[spec("journal/restore/290")]
+#[test]
+fn journal_restore_290_a_closed_restart_notice_stays_closed_when_the_tui_starts_again() {
+    const NOTICE: &str = "The deck restarted.";
+    let mut decks = Decks::start();
+    rebooted_with_one_left(&mut decks, "left-290");
+
+    let mut first = notice_tui(&decks);
+    first.wait_for_in_grid(NOTICE);
+    detach_saved_team(&mut first);
+    // Control: a notice nobody closed comes back with the next TUI.
+    let mut second = notice_tui(&decks);
+    second.wait_for_in_grid(NOTICE);
+    second.send_keys(b"c");
+    second.wait_for_absence(NOTICE);
+    detach_saved_team(&mut second);
+
+    let mut third = notice_tui(&decks);
+    assert!(
+        !third
+            .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(3)), |grid| {
+                grid.contains(NOTICE)
+            }),
+        "a closed notice must stay closed for that restart:\n{}",
+        third.snapshot_grid()
+    );
+    detach_saved_team(&mut third);
+
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-later-2862")]);
+    decks.start_pane("later-290");
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-latest-2862")]);
+    decks.auto_status("settled");
+    let fourth = notice_tui(&decks);
+    fourth.wait_for_in_grid(NOTICE);
+}
+
+/// Scenario: Reboot under a sandbox deck so two agents are left in Interrupted work and named as not brought back, then restore one by hand. The daemon's next listing and `interrupted list` no longer say that agent was not brought back, and still say it of the other; dismissing the other's item leaves no such sentence.
+#[spec("journal/restore/291")]
+#[test]
+fn journal_restore_291_an_agent_restored_by_hand_is_no_longer_listed_as_not_brought_back() {
+    let mut decks = Decks::start();
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-before-2862")]);
+    let back = decks.start_pane("back-291");
+    let back_attempt = string(&decks.attempt(&string(&back, "agent")), "attempt");
+    let left = decks.start_pane("left-291");
+    let left_attempt = string(&decks.attempt(&string(&left, "agent")), "attempt");
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_BOOT_ID", "boot-after-2862")]);
+    let said = notice_of(&decks.auto_status("settled")).expect("a notice");
+    assert!(
+        said.contains("Not brought back") && said.contains("back-291") && said.contains("left-291"),
+        "premise: both are named: {said}"
+    );
+
+    decks.restore_member(&back, &back_attempt);
+    let said = notice_of(&decks.list()["auto_restore"]).expect("the other is still left");
+    assert!(
+        !said.contains("back-291"),
+        "an agent restored by hand is running, so nothing may call it not brought back: {said}"
+    );
+    assert!(said.contains("Not brought back: left-291"), "{said}");
+    let listed = decks.person(&["interrupted", "list", "--no-git"]);
+    exit(&listed, 0);
+    assert!(
+        text(&listed).contains(&said),
+        "the CLI prints the same words: {}",
+        text(&listed)
+    );
+
+    let item = string(&decks.item_for(&left_attempt), "id");
+    exit(&decks.person(&["interrupted", "dismiss", &item]), 0);
+    assert_eq!(
+        notice_of(&decks.list()["auto_restore"]),
+        None,
+        "with nothing left to say, there is no notice"
+    );
+}
+
 /// Scenario: Restart the TUI with a saved workspace containing a known Claude conversation and a shell, after its sandbox daemon has stopped. Without pressing a key, the TUI starts its daemon, shows both named panes exactly once, and says the agent is back with its conversation.
 #[spec("journal/restore/112")]
 #[test]

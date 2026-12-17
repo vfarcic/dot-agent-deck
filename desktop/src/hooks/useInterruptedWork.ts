@@ -75,6 +75,13 @@ export interface InterruptedWorkRuntime {
   startOver: (target: InterruptedTarget, id: string, attempt: string) => Promise<InterruptedReply<StartOverOutcome>>;
   /** Whether a real reclaim, a dismissal, a restore or a start-over sent to `target`'s daemon process is still waiting for its answer. */
   busy: (target: InterruptedTarget) => boolean;
+  /**
+   * Issue #2862 — tell `target`'s daemon process that the person closed its
+   * restart notice. Absent where the bridge offers no such call. A failure is
+   * not shown: the notice stays closed in this app, and would come back only
+   * when the app starts again.
+   */
+  dismissRestartNotice?: (target: InterruptedTarget) => void;
   /** The open "Interrupted work" dialog, when one is. */
   dialog?: InterruptedDialog;
   /** Open deck `deckId`'s dialog; `false` when that deck has no daemon process to ask. */
@@ -250,6 +257,12 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
     bridge.interruptedWorkDismiss ? bridge.interruptedWorkDismiss(target, ids) : Promise.resolve<InterruptedReply<DismissOutcome>>({ outcome: "unsupported" })
   )), [bridge, mutate]);
 
+  const dismissRestartNotice = useMemo(() => (typeof bridge.dismissRestartNotice === "function"
+    ? (target: InterruptedTarget) => {
+      if (current.current.get(target.deckId) === target.instance) void bridge.dismissRestartNotice!(target).catch(() => undefined);
+    }
+    : undefined), [bridge]);
+
   /* A restore or start-over answered `unsupported`: that process does not restore agents. */
   const learnUnsupported = useCallback(<T,>(target: InterruptedTarget, reply: InterruptedReply<T>): InterruptedReply<T> => {
     if (reply.outcome === "unsupported") {
@@ -264,5 +277,5 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
     bridge.interruptedWorkStartOver ? bridge.interruptedWorkStartOver(target, id, attempt, false) : Promise.resolve<InterruptedReply<StartOverOutcome>>({ outcome: "unsupported" })
   )).then((reply) => learnUnsupported(target, reply)), [bridge, learnUnsupported, mutate]);
 
-  return useMemo(() => (offered ? { decks, hidden, hide, reveal, refresh, show, reclaim, dismiss, restore, startOver, busy, ...(dialog ? { dialog } : {}), openDialog, closeDialog } : undefined), [busy, closeDialog, decks, dialog, dismiss, hidden, hide, offered, openDialog, reclaim, refresh, restore, reveal, show, startOver]);
+  return useMemo(() => (offered ? { decks, hidden, hide, reveal, refresh, show, reclaim, dismiss, restore, startOver, busy, ...(dismissRestartNotice ? { dismissRestartNotice } : {}), ...(dialog ? { dialog } : {}), openDialog, closeDialog } : undefined), [busy, closeDialog, decks, dialog, dismiss, dismissRestartNotice, hidden, hide, offered, openDialog, reclaim, refresh, restore, reveal, show, startOver]);
 }
