@@ -8,7 +8,17 @@ use crate::common;
 /// A TUI on a deck whose agents run on the direct stand-in for Substrate,
 /// its daemon given `env` as well, with an agent started in it from a
 /// repository, running `script`.
+#[allow(dead_code)]
 pub fn tui_with_agent(env: &[(&str, &str)], script: &str) -> (tempfile::TempDir, common::TuiDeck) {
+    tui_with_agent_on(env, script, "")
+}
+
+/// [`tui_with_agent`], on the repository's `branch` (empty for its own).
+pub fn tui_with_agent_on(
+    env: &[(&str, &str)],
+    script: &str,
+    branch: &str,
+) -> (tempfile::TempDir, common::TuiDeck) {
     let fixture = common::harness_tempdir().unwrap();
     let widgets = fixture.path().join("widgets");
     std::fs::create_dir(&widgets).unwrap();
@@ -40,7 +50,7 @@ pub fn tui_with_agent(env: &[(&str, &str)], script: &str) -> (tempfile::TempDir,
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
     // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t\t\t\t\t\t").as_bytes());
+    deck.send_keys(format!("{URL}\t{branch}\t\t\t\t\t").as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
     (fixture, deck)
