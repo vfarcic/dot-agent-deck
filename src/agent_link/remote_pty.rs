@@ -50,7 +50,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -204,6 +204,10 @@ pub enum LinkState {
     Waking = 5,
     /// PRD #2662 M4: the host could not be woken; a trigger tries again.
     WakeFailed = 6,
+    /// PRD #2662 M9a: the agent never started: its host could not be made,
+    /// reached or greeted before its first attach (the cluster had no room
+    /// for it, say). Ends the session for good, as [`Self::Failed`] does.
+    StartFailed = 7,
 }
 
 impl LinkState {
@@ -217,6 +221,7 @@ impl LinkState {
             LinkState::Asleep => crate::agent_pty::LinkView::Asleep,
             LinkState::Waking => crate::agent_pty::LinkView::Waking,
             LinkState::WakeFailed => crate::agent_pty::LinkView::WakeFailed,
+            LinkState::StartFailed => crate::agent_pty::LinkView::StartFailed,
         }
     }
 
@@ -228,6 +233,7 @@ impl LinkState {
             4 => LinkState::Asleep,
             5 => LinkState::Waking,
             6 => LinkState::WakeFailed,
+            7 => LinkState::StartFailed,
             _ => LinkState::Starting,
         }
     }
@@ -279,7 +285,15 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9a: the messages an agent this launch adopts had not
     /// confirmed ([`Self::with_unconfirmed`]).
     unconfirmed: Vec<String>,
+    /// PRD #2662 M9a: why the agent never started, once its session ended
+    /// for good before its first attach ([`LinkState::StartFailed`]). Kept
+    /// here, past the session, so an ended pane still says it.
+    start_failure: StartFailure,
 }
+
+/// PRD #2662 M9a: where a session records why its agent never started
+/// ([`RemoteLaunch::start_error`]).
+type StartFailure = Arc<Mutex<Option<String>>>;
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
 /// a batch handed to its inbox waiter, an open typed delivery) still needs
@@ -376,6 +390,7 @@ impl RemoteLaunch {
             saved_host: None,
             statuses: StatusSavers::default(),
             unconfirmed: Vec::new(),
+            start_failure: StartFailure::default(),
         }
     }
 
@@ -511,6 +526,7 @@ impl RemoteLaunch {
                 on_attached: None,
                 statuses: Arc::clone(&self.statuses),
                 adopt_unconfirmed: self.unconfirmed.clone(),
+                start_failure: Arc::clone(&self.start_failure),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -823,6 +839,9 @@ impl RemoteLaunch {
     /// Where the link stands: [`LinkState::Starting`] before
     /// [`Self::start`], and after the session ended.
     pub fn link_state(&self) -> LinkState {
+        if self.start_error().is_some() {
+            return LinkState::StartFailed;
+        }
         self.session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -831,11 +850,22 @@ impl RemoteLaunch {
             .unwrap_or(LinkState::Starting)
     }
 
+    /// PRD #2662 M9a: why the agent never started, the words its pane's last
+    /// line says ([`LinkState::StartFailed`]); `None` for an agent that did,
+    /// or has not finished starting.
+    pub fn start_error(&self) -> Option<String> {
+        self.start_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
     pub fn view(&self) -> crate::agent_pty::PlacementView {
         crate::agent_pty::PlacementView {
             link: self.link_state().view(),
             wake_error: self.wake_error(),
+            start_error: self.start_error(),
             blocked: self.blocked(),
             network_note: self.network_note(),
         }
@@ -913,6 +943,7 @@ impl RemoteLaunch {
                     .take(),
                 statuses: Arc::clone(&self.statuses),
                 adopt_unconfirmed: Vec::new(),
+                start_failure: Arc::clone(&self.start_failure),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -1061,6 +1092,10 @@ struct Core {
     /// deck still holds ([`RemoteChild`]) and each restart's
     /// [`SessionHold`]. The last to let go ends the session.
     keepers: Mutex<u32>,
+    /// PRD #2662 M9a: how many generations this session started, so the
+    /// host failing to start its first is told apart from a later one's
+    /// ([`Self::did_not_start`]).
+    starts: AtomicU32,
     /// Whether the host was ever attached: until then it is sent no mail
     /// ([`super::mail::MailLink`]).
     greeted: Arc<AtomicBool>,
@@ -1123,6 +1158,9 @@ struct Core {
     /// PRD #2662 M9a: the messages an adopted agent had not confirmed, named
     /// in its pane after the restart notice.
     adopt_unconfirmed: Vec<String>,
+    /// PRD #2662 M9a: where [`Self::fail_for_good`] records why an agent
+    /// it never greeted did not start, for its launch to keep.
+    start_failure: StartFailure,
 }
 
 /// PRD #2662 M9a: what ends an agent's host once its session ends: stops
@@ -1168,6 +1206,8 @@ struct OpenExtras {
     /// The ids of the messages the agent had not confirmed when the daemon
     /// before this one went.
     adopt_unconfirmed: Vec<String>,
+    /// Where the session records why the agent never started.
+    start_failure: StartFailure,
 }
 
 /// PRD #2662 M9a: what the pane shows once a new daemon process adopted its
@@ -1488,6 +1528,7 @@ impl LinkSession {
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
             keepers: Mutex::new(0),
+            starts: AtomicU32::new(0),
             greeted: Arc::new(AtomicBool::new(false)),
             mails: Mutex::new(HashMap::new()),
             pump_up: AtomicBool::new(false),
@@ -1509,6 +1550,7 @@ impl LinkSession {
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
             statuses: extras.statuses,
+            start_failure: extras.start_failure,
             adopt_unconfirmed: extras.adopt_unconfirmed,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
@@ -1593,6 +1635,7 @@ impl LinkSession {
             self.core.adopt_mail(spec.generation, mail);
         }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
+        self.core.starts.fetch_add(1, Ordering::SeqCst);
         // The generation's identity is published with it, in one insert:
         // what an earlier generation's hook or connection is bound to is
         // that generation's own, never this one's (review SF-R2-1).
@@ -2280,7 +2323,16 @@ impl Core {
     }
 
     fn set_link(&self, state: LinkState) {
-        let before = self.link.swap(state as u8, Ordering::SeqCst);
+        // PRD #2662 M9a: an agent that never started stays so, whatever its
+        // host's link does after.
+        let Ok(before) = self
+            .link
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                (now != LinkState::StartFailed as u8).then_some(state as u8)
+            })
+        else {
+            return;
+        };
         if before != state as u8
             && let Some(watcher) = self
                 .watcher
@@ -2422,9 +2474,30 @@ impl Core {
         )
     }
 
+    /// PRD #2662 M9a: the host could not start a generation's agent: its
+    /// clone failed, say. When that was the first this session started,
+    /// rather than one it adopted, the agent never ran, and its start failed
+    /// for good as one whose host could not be made does
+    /// ([`LinkState::StartFailed`]). Told before the generation ends, so its
+    /// pane's end finds it.
+    fn did_not_start(&self, why: &str) {
+        if self.adopting.load(Ordering::SeqCst) || self.starts.load(Ordering::SeqCst) != 1 {
+            return;
+        }
+        *self.start_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(safe_reason(why));
+        self.set_link(LinkState::StartFailed);
+    }
+
     fn fail_for_good(&self, why: &str) {
         *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
-        self.set_link(LinkState::Failed);
+        // PRD #2662 M9a: a host never greeted, for an agent this session
+        // started rather than adopted, never ran it: its start failed.
+        if !self.greeted.load(Ordering::SeqCst) && !self.adopting.load(Ordering::SeqCst) {
+            *self.start_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(safe_reason(why));
+            self.set_link(LinkState::StartFailed);
+        } else {
+            self.set_link(LinkState::Failed);
+        }
         self.fail_all(why);
     }
 
@@ -2925,6 +2998,9 @@ impl Core {
                         (Some(code), None) => ExitStatus::with_exit_code(code),
                         (None, None) => ExitStatus::with_exit_code(1),
                     };
+                    if let Some(e) = &error {
+                        self.did_not_start(e);
+                    }
                     if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
                         let line = format!(
                             "\r\n[dot-agent-deck] the agent did not start on its host: {e}\r\n"

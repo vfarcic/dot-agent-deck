@@ -937,7 +937,8 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
 /// pane reconnecting for good: after [`super::FIRST_ATTACH_LIMIT`] the
 /// session ends with the last reason it could not connect, the generation
 /// ends with that line, and the launch's cleanup (for Substrate, deleting
-/// the actor) runs.
+/// the actor) runs. The agent never ran, so its start failed (PRD #2662
+/// M9a), with that reason.
 #[test]
 fn a_host_never_reached_ends_the_session_after_the_first_attach_limit() {
     let transport = Arc::new(Unreachable::default());
@@ -967,7 +968,9 @@ fn a_host_never_reached_ends_the_session_after_the_first_attach_limit() {
         assert!(Instant::now() < deadline, "the session never gave up");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(launch.link_state(), super::LinkState::Failed);
+    assert_eq!(launch.link_state(), super::LinkState::StartFailed);
+    let why = launch.view().start_error.expect("the reason is kept");
+    assert!(why.contains("could not be reached"), "{why}");
     let mut rest = Vec::new();
     pty.reader.read_to_end(&mut rest).unwrap();
     let rest = String::from_utf8_lossy(&rest);
@@ -1274,7 +1277,7 @@ fn the_first_attach_limit_holds_against_an_attempt_that_hangs() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(launch.link_state(), super::LinkState::Failed);
+    assert_eq!(launch.link_state(), super::LinkState::StartFailed);
 }
 
 /// A transport whose first dial fails with a reason, and whose later
@@ -4203,4 +4206,125 @@ fn restart_026_the_unconfirmed_line_names_at_most_five_messages() {
     assert!(line.contains("not sent again"), "{line}");
     let one = super::unconfirmed_notice(&ids[..1]);
     assert!(one.contains(": m-1."), "{one}");
+}
+
+/// A transport whose host cannot be made: Substrate refused its actor.
+#[derive(Debug)]
+struct Refused(&'static str);
+
+impl crate::agent_link::transport::LinkTransport for Refused {
+    fn prepare(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { Err(self.0.to_string()) })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(async { Err(std::io::Error::other("never dialled")) })
+    }
+
+    fn describe(&self) -> String {
+        "refused".into()
+    }
+}
+
+/// Scenario: A cluster deck starts an agent, and Substrate refuses its sandbox because no worker has room. The pane's last line gives that reason and the agent ends; its link reads that its start failed, not that the link was lost, and its placement keeps the reason and the card line both clients show, `Did not start:` and the same words.
+#[spec("substrate/start/005")]
+#[test]
+fn start_005_a_start_the_cluster_refuses_reads_start_failed_with_its_reason() {
+    const NO_ROOM: &str = "the cluster has no room for the agent: no worker has room for the actor";
+    let launch = RemoteLaunch::new(Arc::new(Refused(NO_ROOM)), false, None, Box::new(|| {}));
+    let mut pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("true".into()),
+            shell: None,
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+            receipt_spool: None,
+        })
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut pty.reader, &mut seen, NO_ROOM);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the agent never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(launch.link_state(), super::LinkState::StartFailed);
+    let view = launch.view();
+    assert_eq!(view.link, crate::agent_pty::LinkView::StartFailed);
+    assert_eq!(view.badge(), "Substrate · start failed");
+    assert_eq!(view.start_error.as_deref(), Some(NO_ROOM));
+    assert_eq!(
+        view.start_failed_line().as_deref(),
+        Some(format!("Did not start: {NO_ROOM}").as_str())
+    );
+}
+
+/// Scenario: A deck starts an agent from a repository on an in-process agent host, and the host cannot make its checkout. The pane says the agent did not start, its pane's agent is listed to the clients with its start failed and git's reason until it is closed, and an attach stream opened to it, before or after, ends once it has sent what the pane showed; closing it removes it from the list.
+#[spec("substrate/start/006")]
+#[test]
+fn start_006_a_clone_that_fails_ends_the_pane_as_a_start_that_failed() {
+    use crate::agent_link::frame::Checkout;
+    use crate::agent_pty::{AgentPtyRegistry, LinkView, SpawnOptions};
+
+    let served = serve_host();
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.run_next_agent_on(
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        // Not one plain folder name, so the host refuses the checkout before
+        // it runs git: in-process, its git would be this test binary.
+        .with_checkout(Checkout {
+            name: "../widgets".into(),
+            url: "https://example.test/team/widgets.git".into(),
+            branch: None,
+            subdir: None,
+        }),
+    );
+    let id = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "s006".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the pane opens");
+    let before = registry.subscribe(&id).expect("attach while it starts");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let listed = loop {
+        if let Some(record) = registry.failed_start_records().into_iter().next() {
+            break record;
+        }
+        assert!(Instant::now() < deadline, "the start never failed");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(listed.id, id);
+    assert!(registry.agent_records().is_empty(), "no live agent");
+    let placement = listed.placement.expect("its placement");
+    assert_eq!(placement.link, LinkView::StartFailed);
+    let line = placement.start_failed_line().expect("the card line");
+    assert!(line.starts_with("Did not start: "), "{line}");
+    assert!(
+        String::from_utf8_lossy(&registry.snapshot(&id).unwrap())
+            .contains("the agent did not start on its host"),
+        "the pane says so"
+    );
+    let mut ended = before.streams_ended;
+    assert!(*ended.borrow_and_update(), "the open stream ends");
+    let after = registry.subscribe(&id).expect("attach after it failed");
+    assert!(*after.streams_ended.borrow(), "a later stream ends too");
+
+    registry.close_agent(&id).expect("it closes");
+    assert!(registry.failed_start_records().is_empty());
 }

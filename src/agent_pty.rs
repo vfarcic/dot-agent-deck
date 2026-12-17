@@ -2932,6 +2932,10 @@ const GEOMETRY_BROADCAST_CAPACITY: usize = 16;
 /// receiver delivers everything written after — no duplicates, no gaps.
 pub struct AgentBus {
     tx: broadcast::Sender<Arc<Vec<u8>>>,
+    /// PRD #2662 M9a: set once the generation's streams end although its
+    /// entry stays ([`Self::end_streams`]): `tx` lives as long as the entry,
+    /// so its closing cannot say so.
+    ended: tokio::sync::watch::Sender<bool>,
     state: Mutex<AgentBusState>,
     /// The generation the bus carries, for its log lines.
     label: String,
@@ -3136,6 +3140,7 @@ impl AgentBus {
         let composer_bell = output_hook.bell_slot();
         Self {
             tx,
+            ended: tokio::sync::watch::Sender::new(false),
             state: Mutex::new(AgentBusState {
                 scrollback: VecDeque::new(),
                 live_modes: ReplayModes::default(),
@@ -3611,6 +3616,21 @@ impl AgentBus {
         let rx = self.tx.subscribe();
         drop(state);
         (snapshot, rx)
+    }
+
+    /// PRD #2662 M9a: end every attach stream of this generation, those open
+    /// now once they have sent what was published before, and those opened
+    /// later after their snapshot. For a pane whose agent never started
+    /// ([`LinkView::StartFailed`]): its entry stays, for its clients to show
+    /// and close, so the stream would otherwise never end.
+    pub fn end_streams(&self) {
+        self.ended.send_replace(true);
+    }
+
+    /// PRD #2662 M9a: whether [`Self::end_streams`] ended this generation's
+    /// streams, as it changes.
+    pub fn streams_ended(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.ended.subscribe()
     }
 
     /// Take just the scrollback snapshot, no subscription.
@@ -4403,6 +4423,14 @@ fn pump_reader(
     });
     exited.store(true, Ordering::SeqCst);
     change_notify.notify_one();
+    // PRD #2662 M9a: a pane whose agent never started stays, for its clients
+    // to show and close, so its streams end here rather than with its entry.
+    if registry
+        .upgrade()
+        .is_some_and(|registry| registry.start_failed(&agent_id))
+    {
+        bus.end_streams();
+    }
     // PRD #1666 part 3, round 5 (plan D7): a respawned unit terminal's
     // successor waits, holding no lock, until its replacement settled, so its
     // EOF ends the route that names it, or finds the unit already ended.
@@ -4654,6 +4682,9 @@ pub struct AttachHandle {
     /// which is exactly what keeps a client predating this policy from being
     /// sent a frame kind it would treat as end-of-stream.
     pub geometry_rx: Option<broadcast::Receiver<(u16, u16)>>,
+    /// PRD #2662 M9a: `true` once the generation's streams end while its
+    /// entry stays ([`AgentBus::end_streams`]).
+    pub streams_ended: tokio::sync::watch::Receiver<bool>,
 }
 
 /// What [`AgentPtyRegistry::deliver_worker_exited_notice`] did.
@@ -5313,6 +5344,12 @@ pub struct PlacementView {
     /// [`LinkView::WakeFailed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_error: Option<String>,
+    /// PRD #2662 M9a: why the agent never started, while
+    /// [`LinkView::StartFailed`]: the words its pane's last line says. Like
+    /// [`Self::wake_error`], it can quote Substrate, framed; a client shows it
+    /// without the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_error: Option<String>,
     /// PRD #2662 M5a: the hosts the agent's network refused, the most
     /// recent first; `None` when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5360,6 +5397,21 @@ impl PlacementView {
     /// could not put its network change in force ([`Self::network_note`]),
     /// `Network not updated`, after the blocked hosts when there are any;
     /// the Blocked hosts list it opens shows the note. `None` when neither.
+    /// PRD #2662 M9a: the line both clients show on the card of an agent
+    /// whose start failed: [`START_FAILED_LEAD`] and why, as its pane's last
+    /// line says it (Substrate's words without their frame); `None` for any
+    /// other agent.
+    pub fn start_failed_line(&self) -> Option<String> {
+        let why = self
+            .start_error
+            .as_deref()
+            .filter(|_| self.link == LinkView::StartFailed)?;
+        Some(format!(
+            "{START_FAILED_LEAD}{}",
+            crate::untrusted_text::without_substrate_frame(why)
+        ))
+    }
+
     pub fn blocked_line(&self) -> Option<String> {
         let hosts = self
             .blocked
@@ -5378,9 +5430,9 @@ impl PlacementView {
     }
 
     /// The badge both clients show: `Substrate`, `Substrate · starting`,
-    /// `Substrate · reconnecting`, `Substrate · link lost`, and (PRD #2662
+    /// `Substrate · reconnecting`, `Substrate · link lost`, (PRD #2662
     /// M4) `Substrate · asleep`, `Substrate · waking` or
-    /// `Substrate · wake failed`.
+    /// `Substrate · wake failed`, and (M9a) `Substrate · start failed`.
     pub fn badge(&self) -> String {
         match self.link.word() {
             Some(word) => format!("Substrate · {word}"),
@@ -5392,6 +5444,9 @@ impl PlacementView {
         }
     }
 }
+
+/// PRD #2662 M9a: how [`PlacementView::start_failed_line`] begins.
+pub const START_FAILED_LEAD: &str = "Did not start: ";
 
 /// PRD #2662 M2: the state of a remote agent's link, as the clients show it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -5415,6 +5470,10 @@ pub enum LinkView {
     /// ([`PlacementView::wake_error`] says why); typing in its pane or
     /// showing it tries again.
     WakeFailed,
+    /// PRD #2662 M9a: the agent never started, for good
+    /// ([`PlacementView::start_error`] says why, in the words its pane's
+    /// last line says). Its pane stays until it is closed.
+    StartFailed,
     /// A state a later daemon names that this build does not know.
     #[serde(other)]
     Unknown,
@@ -5431,6 +5490,7 @@ impl LinkView {
             LinkView::Starting => Some("starting"),
             LinkView::Reconnecting => Some("reconnecting"),
             LinkView::Failed => Some("link lost"),
+            LinkView::StartFailed => Some("start failed"),
         }
     }
 }
@@ -20892,6 +20952,7 @@ impl AgentPtyRegistry {
             pty_rows: agent.pty_rows,
             pty_cols: agent.pty_cols,
             geometry_rx,
+            streams_ended: agent.bus.streams_ended(),
         };
         // Only commit the token sequence once the agent was found and the
         // insert actually happened, so a failed attach does not burn one.
@@ -22513,6 +22574,9 @@ impl AgentPtyRegistry {
             let wake_error = (link == crate::agent_link::remote_pty::LinkState::WakeFailed)
                 .then(|| weak.upgrade().and_then(|launch| launch.wake_error()))
                 .flatten();
+            let start_error = (link == crate::agent_link::remote_pty::LinkState::StartFailed)
+                .then(|| weak.upgrade().and_then(|launch| launch.start_error()))
+                .flatten();
             // PRD #2662 M5a: the blocked hosts, and what the deck could not
             // put in force, as they stand now.
             let launch = weak.upgrade();
@@ -22524,6 +22588,7 @@ impl AgentPtyRegistry {
                 placement: PlacementView {
                     link: link.view(),
                     wake_error,
+                    start_error,
                     blocked,
                     network_note,
                 },
@@ -23072,45 +23137,107 @@ impl AgentPtyRegistry {
             .agents
             .iter()
             .filter(|(_, agent)| !agent.exited.load(Ordering::SeqCst))
+            .map(|(id, agent)| Self::listed_record(id, agent))
+            .collect();
+        records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
+        records
+    }
+
+    /// PRD #2662 M9a: whether `agent_id`'s agent never started
+    /// ([`LinkView::StartFailed`]).
+    fn start_failed(&self, agent_id: &str) -> bool {
+        self.inner
+            .lock()
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.placement.as_ref())
+            .is_some_and(|placement| placement.view().link == LinkView::StartFailed)
+    }
+
+    /// PRD #2662 M9a: the agents whose start failed for good, with their
+    /// panes still open: exited, so [`Self::agent_records`] leaves them out,
+    /// but listed to the clients until they are closed, so both show the
+    /// pane's failed state ([`LinkView::StartFailed`]) and can close it,
+    /// rather than losing it. Not a role's, which is an ended role
+    /// ([`Self::ended_roles`]), nor one whose pane holds a live agent again.
+    pub fn failed_start_records(&self) -> Vec<AgentRecord> {
+        let inner = self.inner.lock();
+        let live_panes: std::collections::HashSet<&str> = inner
+            .agents
+            .values()
+            .filter(|agent| !agent.exited.load(Ordering::SeqCst))
+            .filter_map(|agent| agent.pane_id_env.as_deref())
+            .collect();
+        let mut records: Vec<AgentRecord> = inner
+            .agents
+            .iter()
+            .filter(|(_, agent)| {
+                agent.exited.load(Ordering::SeqCst)
+                    && !agent.pane_handed_over
+                    && !matches!(
+                        agent.tab_membership,
+                        Some(TabMembership::Orchestration { .. })
+                    )
+                    && agent
+                        .pane_id_env
+                        .as_deref()
+                        .is_none_or(|pane| !live_panes.contains(pane))
+            })
             .map(|(id, agent)| AgentRecord {
-                id: id.clone(),
-                pane_id_env: agent.pane_id_env.clone(),
-                display_name: agent.display_name.clone(),
-                cwd: agent.cwd.clone(),
-                tab_membership: agent.tab_membership.clone(),
-                agent_type: agent.agent_type.clone(),
-                rows: agent.pty_rows,
-                cols: agent.pty_cols,
-                // PRD #162: the registry has no live session state; the
-                // `ListAgents` handler joins `AppState.sessions` in and
-                // overrides this when a matching live session exists.
-                live: None,
-                // PRD #745 M11: absent unless THIS registry forked the child.
-                // Every record this method yields is a LIVE one — the `exited`
-                // filter above is what keeps a spawn instant from outliving the
-                // process it describes and ticking up as a phantom uptime.
-                spawned_at_ms: agent.spawned_at.map(|at| at.timestamp_millis()),
-                // Issue #856: stamped by `attach_cli_names` at the wire
-                // boundary, after the `ListAgents` handler's live join. See
-                // `AgentRecord::cli_name`.
-                cli_name: None,
-                prompt_keys: None,
-                crashed: agent.crashed,
-                // Issue #1395: the registry does not know it; the `ListAgents`
-                // handler stamps it from `AppState`. See
-                // `AgentRecord::orchestrator_context_path`.
-                orchestrator_context_path: None,
-                authoring_kind: agent.authoring_kind,
-                inbox: None,
-                input_held: None,
-                input_discarded: None,
-                project_config_exists: None,
-                restore_warning: agent.launch_check.warning().map(str::to_string),
-                placement: agent.placement.as_ref().map(|p| p.view()),
+                spawned_at_ms: None,
+                ..Self::listed_record(id, agent)
+            })
+            .filter(|record| {
+                record
+                    .placement
+                    .as_ref()
+                    .is_some_and(|p| p.link == LinkView::StartFailed)
             })
             .collect();
         records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
         records
+    }
+
+    /// The record [`Self::agent_records`] lists for `agent`, built under a
+    /// lock the caller already holds.
+    fn listed_record(id: &str, agent: &RunningAgent) -> AgentRecord {
+        AgentRecord {
+            id: id.to_string(),
+            pane_id_env: agent.pane_id_env.clone(),
+            display_name: agent.display_name.clone(),
+            cwd: agent.cwd.clone(),
+            tab_membership: agent.tab_membership.clone(),
+            agent_type: agent.agent_type.clone(),
+            rows: agent.pty_rows,
+            cols: agent.pty_cols,
+            // PRD #162: the registry has no live session state; the
+            // `ListAgents` handler joins `AppState.sessions` in and
+            // overrides this when a matching live session exists.
+            live: None,
+            // PRD #745 M11: absent unless THIS registry forked the child.
+            // `agent_records` lists only live agents, and
+            // `failed_start_records` clears it, so a spawn instant never
+            // outlives the process it describes and ticks up as a phantom
+            // uptime.
+            spawned_at_ms: agent.spawned_at.map(|at| at.timestamp_millis()),
+            // Issue #856: stamped by `attach_cli_names` at the wire
+            // boundary, after the `ListAgents` handler's live join. See
+            // `AgentRecord::cli_name`.
+            cli_name: None,
+            prompt_keys: None,
+            crashed: agent.crashed,
+            // Issue #1395: the registry does not know it; the `ListAgents`
+            // handler stamps it from `AppState`. See
+            // `AgentRecord::orchestrator_context_path`.
+            orchestrator_context_path: None,
+            authoring_kind: agent.authoring_kind,
+            inbox: None,
+            input_held: None,
+            input_discarded: None,
+            project_config_exists: None,
+            restore_warning: agent.launch_check.warning().map(str::to_string),
+            placement: agent.placement.as_ref().map(|p| p.view()),
+        }
     }
 
     /// The live records plus generations whose exits are still unconfirmed, for

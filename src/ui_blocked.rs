@@ -389,6 +389,7 @@ mod tests {
         crate::agent_pty::PlacementView {
             link: crate::agent_pty::LinkView::Connected,
             wake_error: None,
+            start_error: None,
             blocked: Some(
                 hosts
                     .iter()

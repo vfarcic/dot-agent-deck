@@ -83,6 +83,37 @@ pub const NET_HOLD_FILE: &str = "e2e-net-hold";
 /// attach (see the module docs).
 pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH";
 
+/// In the daemon's environment: every direct host's start fails for good
+/// with this value as its reason, as an actor's start does when Substrate
+/// refuses it ("the cluster has no room for the agent: …"). The host is
+/// started and then stopped by the launch's cleanup, as a refused actor is
+/// deleted.
+pub const START_FAIL_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL";
+
+/// The direct transport whose preparation fails with `why`
+/// ([`START_FAIL_ENV`]).
+#[derive(Debug)]
+struct RefusedStart {
+    inner: DirectTransport,
+    why: String,
+}
+
+impl super::transport::LinkTransport for RefusedStart {
+    fn prepare(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { Err(self.why.clone()) })
+    }
+
+    fn dial(
+        &self,
+    ) -> super::transport::BoxFuture<'_, std::io::Result<Box<dyn super::transport::LinkIo>>> {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
 /// In the daemon's environment: `1` gives each direct host the stand-in
 /// sleeper (see the module docs).
 pub const SLEEP_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP";
@@ -266,14 +297,16 @@ pub fn provision(
         // `work` itself: without a checkout that is the caller's `cwd`.
         let _ = std::fs::remove_dir_all(own_work);
     });
-    let launch = RemoteLaunch::new(
-        Arc::new(DirectTransport::Tcp(addr)),
-        true,
-        hook_socket,
-        cleanup,
-    )
-    .with_session_key(session_key)
-    .with_saved_host(saved);
+    let transport: Arc<dyn super::transport::LinkTransport> = match std::env::var(START_FAIL_ENV) {
+        Ok(why) if !why.is_empty() => Arc::new(RefusedStart {
+            inner: DirectTransport::Tcp(addr),
+            why,
+        }),
+        _ => Arc::new(DirectTransport::Tcp(addr)),
+    };
+    let launch = RemoteLaunch::new(transport, true, hook_socket, cleanup)
+        .with_session_key(session_key)
+        .with_saved_host(saved);
     let launch = match checkout {
         Some(checkout) => launch.with_checkout(checkout),
         None => launch,

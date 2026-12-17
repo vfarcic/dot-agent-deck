@@ -24641,6 +24641,12 @@ fn render_card_grid(
                     .as_deref()
                     .and_then(|pane_id| placements.and_then(|p| p.pane_blocked_line(pane_id)))
                     .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .and_then(crate::agent_pty::PlacementView::start_failed_line)
+                    .as_deref(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -31808,6 +31814,10 @@ fn render_session_card(
     // refused a host ([`crate::agent_pty::PlacementView::blocked_line`]), the
     // line the desktop's tile shows. Only the live card grid sets it.
     blocked: Option<&str>,
+    // PRD #2662 M9a: `Did not start: <why>` for an agent whose start failed
+    // ([`crate::agent_pty::PlacementView::start_failed_line`]), the line the
+    // desktop's tile shows. Only the live card grid sets it.
+    start_failed: Option<&str>,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -32233,6 +32243,16 @@ fn render_session_card(
         attention.push((
             crate::launch_mark::restore_warning_text(&reason),
             Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
+    // PRD #2662 M9a: why the agent never started. Shown on a card that
+    // reads "No agent" too, which a start that failed before the agent ran
+    // always does.
+    if let Some(start_failed) = start_failed {
+        attention.push((
+            start_failed.to_string(),
+            Style::default().fg(palette::status_color(&SessionStatus::Error)),
         ));
     }
 
@@ -33559,6 +33579,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 false,
                 None,
                 None,
+                None,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -33634,6 +33655,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    None,
                     None,
                     None,
                 );
@@ -47428,6 +47450,7 @@ mod tests {
                         is_orchestrator,
                         None,
                         None,
+                        None,
                     );
                 })
                 .unwrap();
@@ -47542,6 +47565,7 @@ mod tests {
                         None,
                         now,
                         false,
+                        None,
                         None,
                         None,
                     );
@@ -47702,6 +47726,7 @@ mod tests {
                     is_orchestrator,
                     None,
                     None,
+                    None,
                 );
             })
             .unwrap();
@@ -47739,6 +47764,7 @@ mod tests {
                     Utc::now(),
                     false,
                     Some(placement),
+                    None,
                     None,
                 );
             })
@@ -48189,6 +48215,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    None,
                     None,
                     None,
                 );

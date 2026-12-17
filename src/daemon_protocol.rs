@@ -9265,6 +9265,10 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
+            // PRD #2662 M9a: a person's client also sees the agents whose
+            // start failed, until their panes are closed.
+            records.extend(registry.failed_start_records());
+            records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
             // PRD #162: enrich each registry record with the daemon's live,
             // event-derived session state so a reconnecting TUI restores the
             // real status / agent type / active tool / tool count / prompt
@@ -13770,6 +13774,9 @@ async fn handle_attach_stream(
     // read it as end-of-stream. A legacy attach gets a receiver that is never
     // ready, which parks that arm forever without affecting the others.
     let mut geometry_rx = handle.geometry_rx;
+    // PRD #2662 M9a: `None` once the bus is gone, whose closing the output
+    // arm reports itself.
+    let mut streams_ended = Some(handle.streams_ended);
     #[cfg(any(test, feature = "e2e"))]
     let attach_e2e = AttachE2e::of(client_id.as_deref());
     let output_loop = async move {
@@ -13862,6 +13869,30 @@ async fn handle_attach_stream(
                     // aborted — so unreachable in practice). Break rather than
                     // busy-spin on a permanently-ready closed channel.
                     None => break,
+                },
+                // PRD #2662 M9a: the agent never started, and its entry stays
+                // for its clients to show and close: what was published
+                // before goes out, then the stream ends, as for an agent that
+                // exited.
+                ended = async {
+                    match streams_ended.as_mut() {
+                        Some(ended) => ended.wait_for(|ended| *ended).await.map(|_| ()),
+                        None => std::future::pending().await,
+                    }
+                } => match ended {
+                    Ok(()) => {
+                        let mut written = true;
+                        while let Ok(bytes) = rx.try_recv() {
+                            if !write_or_timeout(&mut wr, KIND_STREAM_OUT, &bytes).await {
+                                written = false;
+                                break;
+                            }
+                        }
+                        let reason: &[u8] = if written { &[] } else { b"timeout" };
+                        let _ = write_or_timeout(&mut wr, KIND_STREAM_END, reason).await;
+                        break;
+                    }
+                    Err(_) => streams_ended = None,
                 },
             }
         }

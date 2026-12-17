@@ -7,11 +7,14 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/repository_start.rs"]
 #[allow(dead_code)]
 mod repository;
+#[path = "support/substrate_tui.rs"]
+mod substrate_tui;
 
 use dot_agent_deck::daemon_client::{DaemonClient, Incarnation};
 use repository::*;
 use serde_json::json;
 use spec::spec;
+use substrate_tui::tui_with_agent;
 
 const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
 
@@ -170,48 +173,12 @@ fn replace_tui_daemon(deck: &common::TuiDeck) -> u32 {
     new
 }
 
-/// A TUI on a deck whose agents run on the direct stand-in for Substrate,
-/// with an agent started in it from a repository, running `script`.
-fn tui_with_agent(script: &str) -> (tempfile::TempDir, common::TuiDeck) {
-    let fixture = common::harness_tempdir().unwrap();
-    let widgets = fixture.path().join("widgets");
-    std::fs::create_dir(&widgets).unwrap();
-    let git = |args: &[&str]| {
-        let out = common::fixture_git(&widgets, fixture.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    };
-    git(&["init", "-q", "-b", "main"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
-    let bin = fixture.path().join("bin");
-    transport_shim(&bin, &widgets, URL);
-    let stand_in = fixture.path().join("pi");
-    executable(&stand_in, script);
-    let deck = common::TuiDeck::builder()
-        .with_pty_size(160, 45)
-        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .with_env(
-            "PATH",
-            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-        )
-        .launch_with_fixture("minimal");
-    deck.wait_for_string("No active agents");
-    deck.send_keys(b"\x0e");
-    deck.wait_for_string("Repository:");
-    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t\t\t\t\t\t").as_bytes());
-    deck.send_keys(stand_in.to_string_lossy().as_bytes());
-    deck.send_keys(b"\r");
-    (fixture, deck)
-}
-
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
 #[spec("substrate/restart/027")]
 #[test]
 fn restart_027_a_tui_pane_stays_open_while_the_deck_is_replaced() {
     let (_fixture, deck) = tui_with_agent(
+        &[],
         "#!/bin/sh\nstty -echo\necho TUI-ADOPT-READY\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done\n",
     );
     deck.wait_for_string("TUI-ADOPT-READY");
@@ -247,6 +214,7 @@ fn restart_027_a_tui_pane_stays_open_while_the_deck_is_replaced() {
 #[test]
 fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
     let (_fixture, deck) = tui_with_agent(
+        &[],
         "#!/bin/sh\nstty -echo\n\"$DOT_AGENT_DECK_EXE\" agent-event --type waiting\necho TUI-STATUS-READY\nexec cat >/dev/null\n",
     );
     deck.wait_for_string("TUI-STATUS-READY");
@@ -284,8 +252,10 @@ fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
 #[spec("substrate/restart/025")]
 #[test]
 fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
-    let (_fixture, deck) =
-        tui_with_agent("#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n");
+    let (_fixture, deck) = tui_with_agent(
+        &[],
+        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
+    );
     deck.wait_for_string("TUI-INBOX-READY");
     let records = common::agent_records_on(deck.attach_socket_path());
     let pane = records[0].pane_id_env.clone().expect("pane id");
