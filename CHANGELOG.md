@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.52.4] - 2026-12-17
+
+### Added
+
+- **On-demand orchestrators know when they can run instances in parallel**
+  In an orchestration with `on_demand = true`, the deck now tells the orchestrator that several instances of one role, such as `coder-1` and `coder-2`, can work at the same time when their tasks do not depend on each other, and that a busy instance does not stop it from starting another of the same role. It also tells the orchestrator what is safe in a shared directory: instances that edit in parallel usually want a git worktree each, even when they edit different files, and instances that only read can share one while nobody is editing it.
+  There is nothing to configure. Orchestrations without `on_demand = true` get the same instructions as before, and how your team divides its work stays in the orchestrator's `prompt_template`.
+  See [On-demand workers → Instances sharing one working tree](https://deck.devopstoolkit.ai/docs/orchestration-on-demand.md#instances-sharing-one-working-tree).
+
+### Fixed
+
+- **The deck's own git commands ignore hooks defined in configuration**
+  The git commands the deck runs for itself, such as creating a dispatched agent's worktree or checking whether one has uncommitted changes, already skipped the scripts in a repository's hooks folder. With Git 2.55 or later they now also skip hooks defined in git configuration (`hook.<name>.command`). Git commands that you or your agents run in a pane still run all of your hooks. If you rely on a configured `post-checkout` hook to prepare a new worktree, run that step in the worktree yourself.
+- **The daemon stays quiet when agents' status reports cannot get in**
+  When the daemon cannot accept the connections agents report their status over, for example because it has run out of open files, it now waits up to a second between attempts and carries on by itself once it can accept them again. Before, it retried without a pause, which kept a CPU core busy and filled `daemon.log`.
+- **An agent that checks on its own work no longer reads Idle while it waits**
+  A Claude Code agent that leaves a build, a CI watch or a subagent running often schedules a wake-up to check on it. Once that wake-up had run, the agent's card read **Idle** although the work it was waiting for was still running, so it looked finished.
+  The card now stays on **Waiting**, in both the TUI and the desktop app, through the turns an agent schedules for itself (wake-ups, scheduled prompts and `/loop`), and turns **Idle** when the last command or subagent it waits for ends. A prompt you send still starts a new piece of work, as before. This needs a Claude Code version that tells the deck what it has scheduled, such as 2.1.348.
+  See [Session Management → Work left running after a turn](https://deck.devopstoolkit.ai/docs/session-management.md#work-left-running-after-a-turn).
+- **An upgrade no longer leaves the service restarting forever**
+  On Linux, when the deck runs as the service `dot-agent-deck daemon install` sets up, upgrading it could end with a separate daemon in use and the service failing every two seconds without end. It happened when something an agent left running was slow to stop: opening the TUI or pressing **Start daemon** in the desktop app meanwhile started a daemon beside the service.
+  Starting the deck now waits for the service while systemd is still stopping or starting it, for about two minutes at most, and the service's own daemon takes over. If the service ever does find another daemon running, on Linux or macOS, it stops and says so in its log instead of retrying.
+  Run `dot-agent-deck daemon install` once after upgrading to also shorten that wait, from up to 90 seconds to 10. It does not stop running agents.
+  See [Run the Daemon as a Service](https://deck.devopstoolkit.ai/docs/daemon-service.md#when-it-goes-wrong).
+- **The restart notice stays closed, and stops naming agents you restored**
+  Closing the notice that says what came back after a restart now keeps it closed for that restart, in both the desktop app and the TUI, also after you start either again. The next restart shows a notice of its own.
+  An agent you restore, start over, dismiss or reclaim is no longer named under `Not brought back`, in the notice or in `dot-agent-deck interrupted list`, and the notice goes by itself once it has nobody left to name.
+  See [What you see after the restart](https://deck.devopstoolkit.ai/docs/interrupted-work.md#what-you-see-after-the-restart).
+- **A team waiting on its pull request comes back whole after a restart**
+  After the daemon restarted, a team's `clear = true` workers that were between tasks were not brought back while the team's branch had an open pull request, and were listed under `Not brought back` with `Refused: its branch has an open pull request`. They now come back in their seats, started over and sent nothing, as they do without a pull request. A worker that was mid-task, and a unit's own agent, are still not started over beside an open pull request, and **Start over** in Interrupted work is still refused while the pull request is open.
+  A dispatched unit that had reported back before the restart, and was not closed, is now reachable by its name again once it is back: its dispatcher can follow it up with `inbox send --unit <name>` and close it with `dot-agent-deck close <name>`, which before answered `no live unit has that name`.
+  See [Teams after a restart](https://deck.devopstoolkit.ai/docs/interrupted-work.md#teams-after-a-restart).
+
+
+
 ## [0.52.3] - 2026-12-16
 
 ### Added
