@@ -150,6 +150,78 @@ fn kind_036_repository_clone_uses_the_chosen_size_and_close_deletes_actor() {
     wait_deleted(&cluster, &actor, DELETED);
 }
 
+/// Scenario: Fill both KinD workers with shell agents started by this test, then start a third agent of the same size. Its attached terminal must show Substrate's no-room reason promptly and its agent record must disappear; the fixture closes the two filler agents afterward.
+#[spec("substrate/kind/037")]
+#[test]
+fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
+    let Some((_cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    // The script's WorkerPool has two workers, each with a 3Gi ceiling.
+    // Each 2Gi actor therefore occupies one worker; both belong to this test.
+    let mut fillers = Vec::new();
+    for pane in ["kind-037-fill-one", "kind-037-fill-two"] {
+        let id = start_repository_actor(
+            &deck,
+            pane,
+            "stty -echo; printf 'KIND037-FILLER-READY\\n'; exec cat",
+        );
+        let mut attached = rt.block_on(client.attach(&id)).unwrap();
+        rt.block_on(repository_output(
+            &mut attached,
+            &mut String::new(),
+            "KIND037-FILLER-READY",
+        ));
+        fillers.push(attached);
+    }
+    let rejected = start_repository_actor(&deck, "kind-037-rejected", "exec cat");
+    let mut pane = rt.block_on(client.attach(&rejected)).unwrap();
+    let reason = "the cluster has no room for the agent: no worker has room for the actor";
+    let mut seen = String::new();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !seen.contains(reason) {
+                let bytes = pane
+                    .next_output()
+                    .await
+                    .expect("read the rejected agent's terminal")
+                    .unwrap_or_else(|| {
+                        panic!("the pane ended without its no-room reason:\n{seen}")
+                    });
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no placement refusal in the pane within 30s:\n{seen}"));
+    });
+    assert!(
+        common::wait_until(Duration::from_secs(30), || rt
+            .block_on(client.list_agents())
+            .unwrap()
+            .iter()
+            .all(|record| record.id != rejected)),
+        "a rejected start must end rather than leave an agent pending"
+    );
+    // Observe the separate stream-lifetime question without weakening the
+    // placement/error assertions above or requiring a product change here.
+    let stream_ended = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match pane.next_output().await {
+                    Ok(Some(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                    Ok(None) => return true,
+                    Err(error) => panic!("reading the refusal stream: {error}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    });
+    eprintln!("KIND037 refusal={seen:?}; record_removed=true; stream_ended={stream_ended}");
+}
+
 fn kind_replacement(signal: i32) {
     use dot_agent_deck::substrate::ateapi_v1::ActorState;
     {

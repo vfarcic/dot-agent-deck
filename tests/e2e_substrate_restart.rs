@@ -12,6 +12,37 @@ use repository::*;
 use serde_json::json;
 use spec::spec;
 
+/// Emit timing evidence even if an existing restart assertion panics.
+struct ReplacementTiming {
+    started: std::time::Instant,
+    socket_ready: Option<std::time::Duration>,
+    attached: Option<std::time::Duration>,
+    notice: Option<std::time::Duration>,
+}
+
+impl ReplacementTiming {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            socket_ready: None,
+            attached: None,
+            notice: None,
+        }
+    }
+}
+
+impl Drop for ReplacementTiming {
+    fn drop(&mut self) {
+        eprintln!(
+            "RESTART_TIMING socket_ready_ms={:?} attach_response_ms={:?} restart_notice_ms={:?} observed_ms={}",
+            self.socket_ready.map(|time| time.as_millis()),
+            self.attached.map(|time| time.as_millis()),
+            self.notice.map(|time| time.as_millis()),
+            self.started.elapsed().as_millis(),
+        );
+    }
+}
+
 // A synthetic interactive agent: SIGWINCH redraws the authoritative received
 // lines. The command runs concurrently with typing, and its visible outcome
 // must survive replacement. This does not claim to emulate an LLM.
@@ -93,7 +124,9 @@ fn replacement(signal: i32, hold_input_done: bool) {
             "the host must apply the held-completion input before replacement"
         );
     }
+    let mut timing = ReplacementTiming::new();
     deck.replace(signal, false);
+    timing.socket_ready = Some(timing.started.elapsed());
     if hold_input_done {
         std::fs::remove_file(hold).unwrap();
     }
@@ -110,8 +143,10 @@ fn replacement(signal: i32, hold_input_done: bool) {
     let mut resumed = rt
         .block_on(client.attach(&id))
         .expect("reattach to the same agent");
+    timing.attached = Some(timing.started.elapsed());
     let mut after = String::new();
     rt.block_on(until(&mut resumed, &mut after, RESTART_NOTICE));
+    timing.notice = Some(timing.started.elapsed());
     let notice = after.to_lowercase();
     assert!(
         notice.contains("earlier output") && notice.contains("check") && notice.contains("repeat"),

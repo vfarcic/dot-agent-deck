@@ -22110,6 +22110,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** provider authentication or a private repository on an actual git host.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/037 — A full cluster refuses another agent visibly and removes its pending record.
+- **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start's terminal displays the complete no-room reason within 30 seconds, and its record disappears within 30 seconds. The shared fixture guard closes every filler and deletes its actors.
+- **Does not assert:** the refusal stream closes (its observed lifetime is reported), a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
+- **Platform coverage:** Linux with KinD.
+
 #### substrate/secret
 
 ##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
