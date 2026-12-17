@@ -1908,8 +1908,7 @@ pub(crate) async fn snapshot_with(
                 records,
                 view.schedule_revision(),
                 host,
-                view.incarnation().cloned(),
-                view.process().cloned(),
+                (view.incarnation().cloned(), view.process().cloned()),
                 view.ended_roles().to_vec(),
                 crate::dto::next_snapshot_seq(),
             );
@@ -1937,8 +1936,7 @@ pub(crate) async fn snapshot_with(
                     view.records(),
                     view.schedule_revision(),
                     host,
-                    view.incarnation().cloned(),
-                    view.process().cloned(),
+                    (view.incarnation().cloned(), view.process().cloned()),
                     view.ended_roles().to_vec(),
                     seq,
                 );
@@ -1968,8 +1966,7 @@ pub(crate) async fn snapshot_with(
                 listing.records,
                 listing.schedule_revision,
                 host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
-                listing.incarnation,
-                listing.process,
+                (listing.incarnation, listing.process),
                 listing.ended_roles,
                 seq,
             );
@@ -2063,7 +2060,8 @@ fn held_host_metrics(view: &AgentView) -> Option<HostMetricsReportDto> {
 
 ///
 /// PRD #1666 part 2 (G-fix4): every row is stamped with `incarnation`, the
-/// daemon process whose reply `records` is, so an action the webview sends
+/// daemon process whose reply `records` is (PRD #2662 M9a: on a deck whose
+/// agent ids outlive its process, the deck's id, with the process beside it), so an action the webview sends
 /// back for one of them is bound to that process. `None` — a listing over an
 /// unbound, ungated handle, which the held client never is — stamps a daemon
 /// that named no process, and an action bound to that is refused outright
@@ -2073,8 +2071,10 @@ fn connected_snapshot(
     records: Vec<dot_agent_deck::daemon_client::AgentRecord>,
     schedule_revision: Option<u64>,
     host_metrics: Option<HostMetricsReportDto>,
-    incarnation: Option<dot_agent_deck::daemon_client::Incarnation>,
-    process: Option<dot_agent_deck::daemon_client::Incarnation>,
+    (incarnation, process): (
+        Option<dot_agent_deck::daemon_client::Incarnation>,
+        Option<dot_agent_deck::daemon_client::Incarnation>,
+    ),
     ended_roles: Vec<dot_agent_deck::ended_role::EndedRole>,
     snapshot_seq: u64,
 ) -> DesktopSnapshot {
