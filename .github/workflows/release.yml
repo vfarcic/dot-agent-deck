@@ -541,9 +541,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # `repo-token` because the action resolves `3.x` through GitHub's API and
+      # has no default token, so without it the job fails when the runner IP's
+      # unauthenticated limit is used up (release run 49793035391, attempt 1).
       - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
         with:
           version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
       # PRD #740: `pattern` is load-bearing, not tidiness. `merge-multiple`
       # flattens every artifact of the run into one directory, and the
       # `desktop-bundle` job uploads into the same run — so without a pattern,

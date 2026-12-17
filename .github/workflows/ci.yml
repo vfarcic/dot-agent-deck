@@ -720,7 +720,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
+          .github/scripts/apt-update-ubuntu.sh
           # Read whole rather than with `grep -q`, whose early exit can fail
           # the pipeline under pipefail and pick the wrong name.
           driver=webkitgtk-webdriver
@@ -1462,7 +1462,7 @@ jobs:
       # throwaway VM, so lifting that confinement for the job is the setting it
       # is meant to change.
       - run: |
-          sudo apt-get update
+          .github/scripts/apt-update-ubuntu.sh
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # A short, disk-backed runs root. Each sandbox's sockets live under

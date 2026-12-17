@@ -610,3 +610,48 @@ async fn a_person_can_send_the_saved_task_through_the_desktop_bridge() {
     drop(client);
     server.await.unwrap();
 }
+
+/// Scenario: Issue #2862. A person closes the restart notice in the desktop app. The daemon process that raised it is told, with its id; an older daemon that does not advertise the request, and another process, are sent nothing, and neither is reported as a failure.
+#[tokio::test]
+async fn closing_the_restart_notice_tells_only_the_daemon_process_that_raised_it() {
+    let capable = vec![
+        CAP_HELLO_FOLLOW_ON,
+        CAP_INTERRUPTED_WORK,
+        dot_agent_deck::daemon_protocol::CAP_DISMISS_RESTART_NOTICE,
+    ];
+    for (capabilities, process, told) in [
+        (capable.clone(), INSTANCE, true),
+        (
+            vec![CAP_HELLO_FOLLOW_ON, CAP_INTERRUPTED_WORK],
+            INSTANCE,
+            false,
+        ),
+        (capable, "daemon-process-b", false),
+    ] {
+        let (_dir, socket) = scratch();
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let server = tokio::spawn(daemon(listener, capabilities, process, |_| {
+            AttachResponse::ok()
+        }));
+        let client = DaemonClient::new(socket);
+        assert_eq!(dismiss_restart_notice(&client, INSTANCE).await, Ok(()));
+        drop(client);
+        let sent: Vec<AttachRequest> = server
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| !matches!(request, AttachRequest::Hello { .. }))
+            .collect();
+        if told {
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [AttachRequest::DismissRestartNotice { instance }] if instance == INSTANCE
+                ),
+                "{sent:?}"
+            );
+        } else {
+            assert!(sent.is_empty(), "{process}: {sent:?}");
+        }
+    }
+}

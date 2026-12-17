@@ -116,10 +116,9 @@ pub fn unit_cgroup(path: &str) -> Option<UnitCgroup> {
     })
 }
 
-/// Whether `systemctl show -p Delegate --value`'s output says the unit is
-/// delegated.
+/// Whether `systemctl show -p Delegate`'s output says the unit is delegated.
 pub fn delegated(show_output: &str) -> bool {
-    show_output.trim() == "yes"
+    show_output.trim() == "Delegate=yes"
 }
 
 /// The `cgroup.subtree_control` line enabling those of `memory` and `pids`
@@ -200,6 +199,8 @@ pub fn belongs_to(pid: u32, child: u32, stat_of: impl Fn(u32) -> Option<(u32, u3
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use linux::systemctl_show;
+#[cfg(target_os = "linux")]
 pub use linux::{init, place};
 
 /// No cgroups here: every agent starts as it always did.
@@ -275,7 +276,7 @@ mod linux {
         let unit = unit_cgroup(path).ok_or_else(|| {
             format!("the daemon's cgroup {path} is not a systemd service or scope")
         })?;
-        let show = systemctl_show_delegate(&unit)?;
+        let show = systemctl_show(unit.manager, &unit.unit, &["Delegate"])?;
         if !delegated(&show) {
             return Err(format!(
                 "systemd has not delegated {} (Delegate=no)",
@@ -348,21 +349,43 @@ mod linux {
         })
     }
 
-    /// `systemctl [--user] show -p Delegate --value <unit>`, bounded by
-    /// [`SHOW_TIMEOUT`].
-    fn systemctl_show_delegate(unit: &UnitCgroup) -> Result<String, String> {
+    /// `systemctl [--user] show -p <property>… <unit>`, one `name=value` line
+    /// per property, bounded by [`SHOW_TIMEOUT`].
+    pub(crate) fn systemctl_show(
+        manager: Manager,
+        unit: &str,
+        properties: &[&str],
+    ) -> Result<String, String> {
         let mut cmd = Command::new("systemctl");
-        if unit.manager == Manager::User {
+        if manager == Manager::User {
             cmd.arg("--user");
         }
-        cmd.args(["show", "-p", "Delegate", "--value", "--", &unit.unit])
-            .stdin(Stdio::null())
+        cmd.arg("show");
+        for property in properties {
+            cmd.args(["-p", property]);
+        }
+        cmd.args(["--", unit]);
+        output_within(cmd, SHOW_TIMEOUT)
+    }
+
+    /// What `cmd`, a `systemctl show`, prints, if it succeeds within `timeout`.
+    fn output_within(mut cmd: Command, timeout: Duration) -> Result<String, String> {
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot run systemctl ({e})"))?;
-        let deadline = Instant::now() + SHOW_TIMEOUT;
+        // Read while it runs: an answer larger than the pipe blocks it.
+        let stdout = child.stdout.take();
+        let answer = std::thread::spawn(move || {
+            let mut out = String::new();
+            match stdout {
+                Some(mut stdout) => stdout.read_to_string(&mut out).map(|_| out),
+                None => Ok(out),
+            }
+        });
+        let deadline = Instant::now() + timeout;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
@@ -378,13 +401,10 @@ mod linux {
                 Err(e) => return Err(format!("cannot wait for systemctl ({e})")),
             }
         }
-        let mut out = String::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            stdout
-                .read_to_string(&mut out)
-                .map_err(|e| format!("cannot read systemctl's answer ({e})"))?;
-        }
-        Ok(out)
+        answer
+            .join()
+            .map_err(|_| "cannot read systemctl's answer".to_string())?
+            .map_err(|e| format!("cannot read systemctl's answer ({e})"))
     }
 
     /// Move the agent `child_pid` just started into a cgroup of its own:
@@ -522,6 +542,15 @@ mod linux {
 
         use super::*;
 
+        /// Issue #2861: a unit with a long `Environment=` is still read.
+        #[test]
+        fn an_answer_larger_than_a_pipe_is_read_whole() {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "head -c 300000 /dev/zero | tr '\\0' x"]);
+            let out = output_within(cmd, Duration::from_secs(60)).expect("the answer");
+            assert_eq!(out.len(), 300_000);
+        }
+
         #[test]
         fn run_cgroups_001_a_sweep_removes_only_what_two_sweeps_found_empty() {
             // Plain directories stand in for cgroups, each with the
@@ -625,10 +654,10 @@ mod tests {
 
     #[test]
     fn run_cgroups_004_delegation_is_systemds_yes_alone() {
-        assert!(delegated("yes\n"));
-        assert!(!delegated("no\n"));
+        assert!(delegated("Delegate=yes\n"));
+        assert!(!delegated("Delegate=no\n"));
         assert!(!delegated(""));
-        assert!(!delegated("yes no\n"));
+        assert!(!delegated("Delegate=yes no\n"));
     }
 
     #[test]

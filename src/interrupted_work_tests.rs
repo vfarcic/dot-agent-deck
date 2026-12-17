@@ -2171,6 +2171,7 @@ fn settled(outcomes: Vec<AutoRestoreOutcome>) -> AutoRestoreStatus {
         held: None,
         reason: None,
         decided_runs: None,
+        dismissed: false,
     }
 }
 

@@ -242,6 +242,13 @@ fn systemd_quoted(value: &str) -> String {
 /// ones with `memory.oom.group=1`, which `continue` does not set), so where
 /// the daemon has made the run cgroups below it picks one leaf — an agent's
 /// run, or the daemon's own leaf — rather than the unit as a whole.
+///
+/// `TimeoutStopSec=10` (issue #2861): after an upgrade's exit systemd starts
+/// the new build only once the unit's cgroup is empty, and one process that
+/// ignores SIGTERM holds that for this long, 90 s by default. The daemon gives
+/// its agents [`crate::agent_pty::AGENT_TERMINATE_GRACE`] and then flushes its
+/// own files, which fits; and with `RestartSec` it ends inside the
+/// [`crate::daemon_upgrade::VERIFY_TIMEOUT`] an upgrade waits.
 pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
     reject_control_chars("the binary path", &spec.binary)?;
     let mut unit = String::from(
@@ -270,6 +277,7 @@ pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
          OOMPolicy=continue\n\
          Restart=on-failure\n\
          RestartSec=2\n\
+         TimeoutStopSec=10\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
@@ -978,7 +986,7 @@ fn task_removal_advice(name: &str) -> String {
 /// Refuse to update or delete the task `name` when someone else could edit it.
 ///
 /// Replacing a task's definition leaves its owner and permissions as they
-/// were (`service_009` measures it), so the account that registered it first
+/// were (`service_012` measures it), so the account that registered it first
 /// would keep full rights over the task that starts this user's daemon. In that
 /// test it could not register a definition that runs as this user again; the
 /// check does not rest on that holding for every route.
@@ -1399,6 +1407,14 @@ mod tests {
         );
         assert!(unit.contains("Restart=on-failure\n"));
         assert!(!unit.contains("Restart=always"));
+        // Issue #2861: a stop and the restart after it fit in an upgrade's
+        // wait, and leave the daemon's own drain room.
+        assert!(unit.contains("RestartSec=2\nTimeoutStopSec=10\n"), "{unit}");
+        let stop = std::time::Duration::from_secs(10);
+        assert!(stop + std::time::Duration::from_secs(2) < crate::daemon_upgrade::VERIFY_TIMEOUT);
+        assert!(
+            stop > crate::agent_pty::AGENT_TERMINATE_GRACE + crate::work_journal::SHUTDOWN_DRAIN
+        );
         // Issue #1897: the subtree agent cgroups are made in.
         assert!(unit.contains("Delegate=yes\n"), "{unit}");
         // Issue #2665: an OOM kill of one agent's build must not stop the
@@ -1802,9 +1818,9 @@ mod tests {
     /// `schtasks /Query /XML`, then delete it the way `daemon uninstall` does
     /// and confirm Task Scheduler no longer knows it.
     #[cfg(windows)]
-    #[spec("daemon/service/006")]
+    #[spec("daemon/service/009")]
     #[test]
-    fn service_006_windows_task_scheduler_accepts_the_task_and_deletes_it() {
+    fn service_009_windows_task_scheduler_accepts_the_task_and_deletes_it() {
         struct Delete(String);
         impl Drop for Delete {
             fn drop(&mut self) {
@@ -1946,9 +1962,9 @@ mod tests {
 
     /// Scenario: On the Windows CI runner, create two ordinary accounts and have one register a task under a name, with permissions that let everyone change it. The check `daemon install` and `daemon uninstall` make before touching a task must refuse it and name that account. Then have the other account replace the task as `schtasks /Create /F` does, and print whether the first one can still change what it runs.
     #[cfg(windows)]
-    #[spec("daemon/service/009")]
+    #[spec("daemon/service/012")]
     #[test]
-    fn service_009_a_task_another_account_registered_is_refused_second_account() {
+    fn service_012_a_task_another_account_registered_is_refused_second_account() {
         use crate::platform::second_account::SecondAccount;
         use crate::platform::task_scheduler::{
             disable_then_delete_here, register_here, security_descriptor, security_descriptor_here,

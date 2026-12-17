@@ -2681,6 +2681,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a dispatcher whose units were all closed before the restart (the unit records do not outlive the daemon, so it is recovered when it next dispatches); the desktop's Fleet view and Dispatchers filter drawing (they read the same `list-fleet-views` and `list-agents` record); a pre-v0.52.2 daemon's own record, which the fixture edits rather than writes with an old build; that the restore leaves a start over, a unit's agent and an orchestration role unmarked (the condition in `src/agent_restore.rs`, which no test here drives).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/290 — A closed restart notice stays closed when the client starts again.
+
+- **Layer:** L2 sandbox daemon and real TUI under a PTY, lane 1 (`tests/e2e_agent_restore.rs`); L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); desktop vitest (`desktop/src/RestartNoticePerDeck.test.tsx`) and the desktop's command against a scripted daemon (`desktop/src-tauri/src/interrupted_work_tests.rs`).
+- **Agent:** a synthetic resumable Claude pane the restart cannot bring back, because `DOT_AGENT_DECK_TEST_BOOT_ID` says the computer restarted; no credentials.
+- **Asserts:** a notice nobody closed is shown again by the next TUI (the control); after `c`, a third TUI against the same daemon process does not show it (issue #2862); another restart raises a notice of its own. The desktop does the same across a remount. The daemon reports `auto_restore.dismissed` from the dismissal on, keeps it when the restore reports more, and ignores one sent while there is no notice. The desktop tells only the process that raised the notice, and nothing to a daemon without `dismiss-restart-notice`.
+- **Does not assert:** the same dismissal seen by the other client live (each applies it when it next reads the list); a dismissal that could not be sent.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/291 — An agent a person dealt with after a restart is no longer listed as not brought back.
+
+- **Layer:** L2 sandbox daemon, CLI and real TUI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over a real work journal (`src/interrupted_work_daemon_tests.rs`); L1 TUI overlay through the interrupted-work seam (`tests/render_interrupted_work.rs`); desktop vitest (`desktop/src/RestartNoticePerDeck.test.tsx`).
+- **Agent:** two synthetic resumable Claude panes left behind by a simulated computer restart; no credentials.
+- **Asserts:** after a person restores one, the notice and `interrupted list` name only the other (issue #2862), and after the other is dismissed there is no notice. In the daemon test an agent restored, started over, dismissed or reclaimed leaves `auto_restore.outcomes`, one that had left the list before the restore came to it stays, and the stored outcomes stay whole. Both clients take down a notice they are showing once the list has nobody left to name or says it was closed elsewhere; a list with no restart status takes nothing down.
+- **Does not assert:** a started-over agent whose successor exited and which is listed again.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/292 — An idle worker comes back beside an open pull request; a mid-task one is not started over.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), automatic restore after SIGTERM (and a person's Start over with it off), with a `gh` stand-in on `PATH` that answers an open pull request for every branch and a GitHub `origin`; L1 `act_time_git_facts_refuse_a_gone_worktree_and_an_open_pr_start_over` (`src/agent_restore.rs`) over the act-time Git check.
+- **Agent:** synthetic resumable Claude orchestrator and `clear = true` worker; the mid-task worker's launch rewritten to the non-resumable Devin fixture.
+- **Asserts:** in a dispatched team, a `clear = true` worker that reported its task comes back `started_over` with reason `clear-worker`, is not sent the finished task, and the dispatcher reaches the team by its unit name afterwards (issue #2863); a worker that still owes a task and cannot resume is `not_restored` with reason `pr-open` and stays listed; with automatic restore off, a person's Start over of the idle worker is refused `pr-open` and starts nothing. The L1 tests pin that an open pull request refuses a start over that would repeat a task, and which team members start over without one (`only_a_worker_between_tasks_with_no_prompt_starts_over_without_a_task`, `src/team_restore_tests.rs`).
+- **Does not assert:** a worker launched through a wrapper that hides a prompt (the shim's check of the real arguments), or a dispatched unit's own agent started over beside a pull request (`journal/restore/029`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/293 — A unit that reported before a restart keeps its name.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), automatic restore after SIGTERM.
+- **Agent:** synthetic resumable Claude dispatcher and single unit; no credentials.
+- **Asserts:** after the unit's `work-done --done` and a restart, its restored dispatcher closes it by name without `--force` (a dry run naming the unit's id), and `inbox send --unit <name>` is accepted (issue #2863).
+- **Does not assert:** a dispatched team (the relink treats a team's orchestrator as the unit's terminal agent the same way), or the follow-up's answer reaching the dispatcher.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -4698,6 +4730,14 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Verified load-bearing:** the L2 test read Waiting (`awaited` 1, `since_ms` equal to the conversation's start) before the fix.
 - **Platform coverage:** mac+linux (L2); mac+linux+windows (L1).
 
+##### status/waiting/030 — A turn the agent scheduled for itself keeps the card Waiting while the work it waits for still runs (issue #2846).
+- **Layer:** L1 unit (`src/state.rs`, fast tier), L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1) and L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2).
+- **Agent:** L1 and L2 synthetic: none; payloads shaped as Claude Code 2.1.348 sends them, through the hook builder (L1) or the real hook CLI (L2). Lane 2: real interactive Claude Haiku.
+- **Asserts:** L1: with a command and a subagent running from a typed turn whose `Stop` lists a scheduled prompt in `session_crons`, two turns opened by that prompt each end with the card on Waiting (`awaited` 2), and it turns Idle with no background once both end, for a plain prompt, one longer than the hook reports, one longer than Claude Code lists, a `/loop` command and both of Claude Code's `<<autonomous-loop…>>` prompts with the text it replaces them by; a scheduled turn with nothing left running ends Idle; a different typed prompt, the same text with nothing scheduled, a longer prompt that opens as a scheduled one does, the loop text with no loop scheduled, a heading that only resembles it, and a one-shot's text after the turn it opened each start a new chain, so the card reads Idle with its background line; a new conversation drops the schedule of the one before it. L2 synthetic: the rendered card and the daemon's snapshot stay on Waiting with `Background: 1 command` across the scheduled turn, read Idle once the command exits, and read Idle with the line after a typed prompt. Lane 2: a real `ScheduleWakeup` opens a turn while a real background command runs, and the card holds Waiting after it, then settles on Idle.
+- **Does not assert:** a real `CronCreate` or `/loop` (their payloads were recorded by hand on 2.1.348, 2026-12-16), the desktop's rendering (it shows the daemon's status, `status/waiting/002`), the card's prompt line; "Needs you" across such a turn is the unit test `a_turn_the_agent_scheduled_does_not_deal_with_its_card_report`.
+- **Verified load-bearing:** all three red (Idle where Waiting is expected, after the scheduled turn) before the fix.
+- **Platform coverage:** mac+linux+windows (L1); mac+linux (L2 synthetic); linux (lane 2).
+
 ### Agent protocol
 
 #### agent/readiness
@@ -4940,28 +4980,49 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** boot or login start (systemd's own behaviour, not run here); restart after a crash or an upgrade (the PRD's recorded real-systemd verification); launchd.
 - **Platform coverage:** linux.
 
-##### daemon/service/006 — Windows Task Scheduler accepts the logon task `daemon install` renders, and `daemon uninstall`'s step deletes it.
+##### daemon/service/006 — A client's `daemon serve` leaves the sockets to the deck's service while systemd is still stopping or starting it (issue #2861).
+- **Layer:** L2 headless, lane 1 (deterministic): the REAL `daemon serve` as a subprocess, with a stand-in `systemctl` that reports the unit state the test writes, so the slow stop lasts as long as the test wants and nothing waits in real time; no PTY, no LLM.
+- **Agent:** none.
+- **Asserts:** while the unit is `deactivating`, `activating` and then `active` with nothing listening, the client's start asks for the state again and nothing takes the hook socket; once the service's daemon starts, it is the one serving and the client's process exits 0. Control: with the unit `inactive`, or `deactivating` but serving other sockets, the client's daemon serves at once and asks at most once.
+- **Does not assert:** the two bounds that end the wait for a stuck or failing service (unit-tested in `service_wait::tests` with injected times); how long a local client keeps waiting for that start (008 for the TUI's launch; also unit-tested in `daemon_attach`, `build_version_handshake` and `daemon_upgrade`); a real systemd (measured by hand with a uniquely named transient unit, recorded in the PR).
+- **Platform coverage:** linux.
+
+##### daemon/service/007 — A service whose sockets another daemon holds stops instead of being restarted forever (issue #2861).
+- **Layer:** L2 headless, lane 1 (deterministic): two REAL `daemon serve` subprocesses at one endpoint, the second with the `INVOCATION_ID` and `SYSTEMD_EXEC_PID` systemd gives a unit's main process; no PTY, no LLM.
+- **Agent:** none.
+- **Asserts:** the supervised one says `daemon already running` and exits 0, which `Restart=on-failure` does not restart; the first daemon keeps serving; a conflict at the attach endpoint alone exits 0 too. Controls: the same conflict with no service manager exits non-zero, and so does a supervised daemon whose own endpoints collide, which names no other daemon.
+- **Does not assert:** launchd's `KeepAlive` (the same exit status, through the same supervisor check, not run on a Mac).
+- **Platform coverage:** linux.
+
+##### daemon/service/008 — The TUI opens on the deck's service although the service's stop outlasts the TUI's own start wait (issue #2861).
+- **Layer:** L2, PTY-attached, lane 1 (deterministic): the REAL TUI in a vt100 terminal, with the stand-in `systemctl` of 006 and the TUI's start wait at its 15 s floor, so this one holds the stop for about 16 s of real time; no LLM.
+- **Agent:** none.
+- **Asserts:** while the unit is `deactivating` for longer than the start wait, nothing takes the sockets; once the service's daemon starts, the dashboard appears and that daemon is the one serving.
+- **Does not assert:** any sign of the wait on the screen (there is none); a real systemd (see 006).
+- **Platform coverage:** linux.
+
+##### daemon/service/009 — Windows Task Scheduler accepts the logon task `daemon install` renders, and `daemon uninstall`'s step deletes it.
 - **Layer:** L1 unit (src/daemon_service.rs) against the REAL `schtasks`: the task XML `render_task_xml` produces, written as UTF-16 and registered under a test-unique name with the `schtasks /Create /XML … /F` argv `task_install_steps` builds; no daemon, no PTY, no LLM.
 - **Agent:** none.
 - **Asserts:** `schtasks /Create` accepts the definition for a binary and a state directory whose paths hold spaces and an ampersand; `schtasks /Query /XML` reads back a logon trigger, an `InteractiveToken` principal that is not elevated (no `HighestAvailable`; Task Scheduler leaves out the default `LeastPrivilege` when it writes the definition back), no execution time limit, no battery stops, the escaped paths and the `daemon supervise --env …` arguments; after the `task_uninstall_steps` argv runs, `schtasks /Query` no longer finds the task. A drop guard deletes the task if an assertion fails first.
 - **Does not assert:** that the task starts at a real logon or that `schtasks /Run` starts `daemon supervise` (the CI runner has no interactive logon; the PRD's VM checklist covers it); the `daemon install` CLI end to end; the render and plan details pinned by `daemon_service::tests` on every host.
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
 
-##### daemon/service/007 — `daemon supervise` starts the daemon again after a kill and after an upgrade restart, and ends for good on `daemon stop`.
+##### daemon/service/010 — `daemon supervise` starts the daemon again after a kill and after an upgrade restart, and ends for good on `daemon stop`.
 - **Layer:** fast synthetic real-binary-subprocess integration (`tests/daemon_supervise.rs`: the REAL `daemon supervise`, which starts the REAL `daemon serve`, on endpoints and a state directory passed the way the Windows task passes them; no PTY, no LLM, no `e2e` feature gate).
 - **Agent:** none.
 - **Asserts:** the daemon answers at the endpoint given with `--env` and reports itself supervised; after a kill from outside (`SIGKILL`, or `taskkill /F` on Windows) and after an accepted `restart-daemon` onto the installed build, a daemon with a new pid answers there; after the real `daemon stop` the supervisor exits 0 and no daemon answers for longer than `RESTART_DELAY`.
-- **Does not assert:** a stop that has to terminate the daemon (`daemon/service/008`); that Task Scheduler starts the command at logon.
+- **Does not assert:** a stop that has to terminate the daemon (`daemon/service/011`); that Task Scheduler starts the command at logon.
 - **Platform coverage:** mac+linux+windows. Only Windows registers this command with a service manager.
 
-##### daemon/service/008 — A forced stop that has to terminate the daemon keeps it stopped under `daemon supervise`.
-- **Layer:** as `/007`, with every thread of the daemon suspended so that it cannot answer, and the stop made by the `terminate_daemon_graceful` call `daemon stop --force` makes, with a shorter grace window.
+##### daemon/service/011 — A forced stop that has to terminate the daemon keeps it stopped under `daemon supervise`.
+- **Layer:** as `/010`, with every thread of the daemon suspended so that it cannot answer, and the stop made by the `terminate_daemon_graceful` call `daemon stop --force` makes, with a shorter grace window.
 - **Agent:** none.
 - **Asserts:** the stop reports that it terminated the daemon; the supervisor exits 0 and no daemon answers for longer than `RESTART_DELAY`.
-- **Does not assert:** the checks `daemon stop --force` makes before this call (a frozen daemon fails its first one, by design); a kill from outside, which `/007` shows is answered with a restart.
+- **Does not assert:** the checks `daemon stop --force` makes before this call (a frozen daemon fails its first one, by design); a kill from outside, which `/010` shows is answered with a restart.
 - **Platform coverage:** windows only: the exit code is what carries the difference, and a Unix `SIGKILL` leaves none.
 
-##### daemon/service/009 — `daemon install` and `daemon uninstall` leave alone a Task Scheduler task another account registered under their name.
+##### daemon/service/012 — `daemon install` and `daemon uninstall` leave alone a Task Scheduler task another account registered under their name.
 - **Layer:** L1 unit (src/daemon_service.rs) against the REAL Task Scheduler and two REAL ordinary local accounts, which the test creates, impersonates and deletes (`src/platform/second_account.rs`).
 - **Agent:** none.
 - **Asserts:** an ordinary account can register a task of a name of its choosing in the shared root folder; `refuse_foreign_task`, which both commands call before they touch a task, refuses it, naming that account and the command that deletes it; where the second account is allowed to replace the task as `schtasks /Create /F` does, the first still owns it afterwards and it is still refused. The test also prints the task's owner and permissions at each step, and whether the first account can then register, disable and delete it.
@@ -7701,7 +7762,7 @@ without depending on the config struct API.
 
 - **Layer:** fast pure composer (`tests/on_demand_workers.rs`) and L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and shell reviewer instances; no credential. Synthetic compaction/clear hooks use the harness's explicit provenance-warning mode.
-- **Asserts:** on-demand context explains fresh `<role>-N` instances, named follow-ups, list/close commands, orchestrator-owned closing and separate worktrees when shared-file edits would collide; flag-off context retains ordinary delegation. Both TUI-owned and daemon-owned re-arm paths say when no instances are open after compaction; after clear, the instructions received list reviewer-1 as reviewer/idle and reviewer-2 as reviewer/busy. Flag-off daemon re-arm carries no instance guidance.
+- **Asserts:** on-demand context explains fresh `<role>-N` instances, named follow-ups, list/close commands, orchestrator-owned closing and separate worktrees for instances that edit in parallel; flag-off context retains ordinary delegation. Both TUI-owned and daemon-owned re-arm paths say when no instances are open after compaction; after clear, the instructions received list reviewer-1 as reviewer/idle and reviewer-2 as reviewer/busy. Flag-off daemon re-arm carries no instance guidance.
 - **Tests:** `on_demand_009_context_explains_instances_and_shared_worktrees`, `on_demand_009_rearm_lists_current_instances_including_idle_ones`, `on_demand_009_flag_off_rearm_keeps_ordinary_instructions`.
 - **Does not assert:** real-agent compaction, agent compliance with the instructions or worktree creation (which the deck does not manage for instances).
 - **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).

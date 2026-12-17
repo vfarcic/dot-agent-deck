@@ -192,8 +192,7 @@ struct InstanceNumbersFile {
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct RememberedNumbers {
     /// When a number of it was last written, in ms since the Unix epoch, or
-    /// just after the file's latest other write where the clock does not say
-    /// later: what orchestrations are forgotten oldest first by.
+    /// just after the latest write kept when the clock says no later.
     touched_ms: u64,
     /// The last number handed out, by declared role.
     roles: HashMap<String, u32>,
@@ -324,16 +323,19 @@ fn remember_number_within(
     let mut file =
         read_instance_numbers_within(state_dir, budget.bytes).map_err(std::io::Error::other)?;
     file.v = INSTANCE_NUMBERS_VERSION;
-    // Later than every write the file holds: two writes in one millisecond, or
-    // a clock set back, would otherwise leave which is oldest to map order.
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
-    let latest = file.orchestrations.values().map(|r| r.touched_ms).max();
-    let now = latest.map_or(now, |latest| now.max(latest.saturating_add(1)));
+    // Later than every write kept, so the order holds for two writes in one
+    // millisecond and after the clock was set back.
+    let touched_ms = file
+        .orchestrations
+        .values()
+        .map(|remembered| remembered.touched_ms.saturating_add(1))
+        .fold(now, u64::max);
     let remembered = file
         .orchestrations
         .entry(orchestration_id.to_string())
         .or_default();
-    remembered.touched_ms = now;
+    remembered.touched_ms = touched_ms;
     let kept = remembered.roles.entry(role.to_string()).or_insert(0);
     *kept = (*kept).max(number);
     while let Some(open) = open
@@ -2080,29 +2082,27 @@ mod tests {
         );
     }
 
-    /// The order orchestrations are forgotten in is the order they were
-    /// written in, not what the clock read: an earlier write stamped later
-    /// than the clock reads now (the clock was set back) still goes first.
+    /// The orchestration written longest ago is the one forgotten even when the
+    /// clock does not tell the writes apart, because they fell in one
+    /// millisecond or it was set back: a later write is always kept as later.
     #[test]
-    fn the_pruning_forgets_by_write_order_when_the_clock_does_not_advance() {
+    fn the_write_order_is_kept_when_the_clock_does_not_advance() {
         let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let write = |tab: &str| {
-            remember_number_within(dir, tab, "reviewer", 1, no_open(), by_count(2)).unwrap()
-        };
-        write("tab-first");
-        let mut file = read_instance_numbers(dir).unwrap();
-        file.orchestrations.get_mut("tab-first").unwrap().touched_ms += 3_600_000;
+        let ahead = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 3_600_000;
         std::fs::write(
-            dir.join(INSTANCE_NUMBERS_FILE),
-            serde_json::to_vec(&file).unwrap(),
+            dir.path().join(INSTANCE_NUMBERS_FILE),
+            format!(
+                r#"{{"v":1,"orchestrations":{{"tab-0":{{"touched_ms":{ahead},"roles":{{}}}}}}}}"#
+            ),
         )
         .unwrap();
-        write("tab-second");
-        write("tab-third");
-        assert_eq!(remembered_number(dir, "tab-first", "reviewer"), Ok(0));
-        assert_eq!(remembered_number(dir, "tab-second", "reviewer"), Ok(1));
-        assert_eq!(remembered_number(dir, "tab-third", "reviewer"), Ok(1));
+        for id in ["tab-1", "tab-2", "tab-3"] {
+            remember_number_within(dir.path(), id, "reviewer", 1, no_open(), by_count(2)).unwrap();
+        }
+        let file = read_instance_numbers(dir.path()).unwrap();
+        let mut kept: Vec<_> = file.orchestrations.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["tab-2", "tab-3"]);
     }
 
     /// Audit A2: writers running at once lose no number and never lower

@@ -39,8 +39,8 @@
 //! `post-checkout` hook it planted runs on the deck's next `git worktree add`,
 //! and a `core.fsmonitor` command it configured runs on the deck's next `git
 //! status`, both in the daemon's process and environment.
-//! [`no_hooks_or_fsmonitor`] is the list, with what it does not cover, and
-//! every builder below puts it on the command line. The production calls are
+//! [`no_hooks_or_fsmonitor`] is the list, and every builder below puts it on
+//! the command line. The production calls are
 //! reads plus `fetch`, `pull --ff-only`, `worktree add`/`remove`/`prune` and
 //! `branch -D`, and none of them needs a hook: what they can fire is
 //! `post-checkout`, `post-merge` and `reference-transaction`, and Git LFS's
@@ -109,10 +109,9 @@ pub(crate) const GIT: &str = "git";
 /// own included, so neither `core.hooksPath` in `.git/config` nor a script in
 /// `.git/hooks/` brings one back.
 ///
-/// **A hook written in configuration still runs.** From Git 2.54 a repository's
-/// `.git/config` can carry `hook.<name>.command` beside `hook.<name>.event`,
-/// which no hooks folder is involved in; measured on 2.56.1, the deck's
-/// `worktree add` runs one.
+/// Hooks a configuration file defines for an event (`hook.<name>.command`)
+/// are switched off by [`hardened`], one `hook.<event>.enabled=false` per
+/// event in [`HOOK_EVENTS`].
 ///
 /// The telemetry probe (`crate::telemetry::run_context`) builds on these
 /// builders and adds its own list on top, so this list is not repeated there.
@@ -155,6 +154,9 @@ fn hardened() -> Command {
     for config in no_hooks_or_fsmonitor() {
         cmd.arg("-c").arg(config);
     }
+    for event in HOOK_EVENTS {
+        cmd.arg("-c").arg(format!("hook.{event}.enabled=false"));
+    }
     cmd
 }
 
@@ -166,6 +168,44 @@ fn scrubbed() -> Command {
     }
     cmd
 }
+
+/// The hook events `githooks(5)` lists in Git 2.56. [`hardened`] passes
+/// `-c hook.<event>.enabled=false` for each, git's own switch for the hooks a
+/// configuration file defines for that event (`hook.<name>.command` with
+/// `hook.<name>.event`), which `core.hooksPath` does not cover. Git has the
+/// switch from 2.55 and an older one ignores the key. The list names every
+/// event rather than the few today's commands fire, so a command added later
+/// needs no change here; an event a newer Git adds does.
+const HOOK_EVENTS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
 
 /// `git`, to be run from inside `dir`, with the ambient location environment
 /// switched off so the answer depends on `dir` and nothing else, and with

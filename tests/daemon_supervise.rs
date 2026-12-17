@@ -244,9 +244,9 @@ fn end_from_outside(pid: u32) {
 }
 
 /// Scenario: Start the real `daemon supervise` and wait for the daemon it starts. Kill that daemon from outside, then ask its successor to restart onto the installed build as an upgrade does; each time a new daemon answers at the same endpoint. Then run the real `daemon stop`: the supervisor ends and no daemon comes back.
-#[spec("daemon/service/007")]
+#[spec("daemon/service/010")]
 #[test]
-fn service_007_supervise_restarts_after_a_kill_and_an_upgrade_and_stops_on_daemon_stop() {
+fn service_010_supervise_restarts_after_a_kill_and_an_upgrade_and_stops_on_daemon_stop() {
     let mut supervised = Supervised::start();
 
     let first = supervised.serving_pid().expect("a daemon is serving");
@@ -285,9 +285,9 @@ fn service_007_supervise_restarts_after_a_kill_and_an_upgrade_and_stops_on_daemo
 
 /// Scenario: On Windows, start the real `daemon supervise` and freeze the daemon it starts, so it cannot answer a stop. Run the stop `daemon stop --force` makes once it has asked the daemon, with a short grace window: it has to terminate the daemon. The supervisor must end and no daemon may come back after the restart delay.
 #[cfg(windows)]
-#[spec("daemon/service/008")]
+#[spec("daemon/service/011")]
 #[test]
-fn service_008_a_forced_stop_that_terminates_the_daemon_stays_stopped() {
+fn service_011_a_forced_stop_that_terminates_the_daemon_stays_stopped() {
     use dot_agent_deck::build_version_handshake::{TerminateOutcome, terminate_daemon_graceful};
     use dot_agent_deck::daemon_client::LocalEndpoint;
 
