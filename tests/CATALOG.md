@@ -7734,7 +7734,7 @@ without depending on the config struct API.
 
 - **Layer:** fast pure composer (`tests/on_demand_workers.rs`) and L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and shell reviewer instances; no credential. Synthetic compaction/clear hooks use the harness's explicit provenance-warning mode.
-- **Asserts:** on-demand context explains fresh `<role>-N` instances, named follow-ups, list/close commands, orchestrator-owned closing and separate worktrees when shared-file edits would collide; flag-off context retains ordinary delegation. Both TUI-owned and daemon-owned re-arm paths say when no instances are open after compaction; after clear, the instructions received list reviewer-1 as reviewer/idle and reviewer-2 as reviewer/busy. Flag-off daemon re-arm carries no instance guidance.
+- **Asserts:** on-demand context explains fresh `<role>-N` instances, named follow-ups, list/close commands, orchestrator-owned closing and separate worktrees for instances that edit in parallel; flag-off context retains ordinary delegation. Both TUI-owned and daemon-owned re-arm paths say when no instances are open after compaction; after clear, the instructions received list reviewer-1 as reviewer/idle and reviewer-2 as reviewer/busy. Flag-off daemon re-arm carries no instance guidance.
 - **Tests:** `on_demand_009_context_explains_instances_and_shared_worktrees`, `on_demand_009_rearm_lists_current_instances_including_idle_ones`, `on_demand_009_flag_off_rearm_keeps_ordinary_instructions`.
 - **Does not assert:** real-agent compaction, agent compliance with the instructions or worktree creation (which the deck does not manage for instances).
 - **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).
