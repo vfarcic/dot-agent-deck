@@ -202,9 +202,9 @@ fn tui_with_agent(script: &str) -> (tempfile::TempDir, common::TuiDeck) {
 }
 
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
-#[spec("substrate/restart/013")]
+#[spec("substrate/restart/027")]
 #[test]
-fn restart_013_a_tui_pane_stays_open_while_the_deck_is_replaced() {
+fn restart_027_a_tui_pane_stays_open_while_the_deck_is_replaced() {
     let (_fixture, deck) = tui_with_agent(
         "#!/bin/sh\nstty -echo\necho TUI-ADOPT-READY\nwhile IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done\n",
     );

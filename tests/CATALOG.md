@@ -22519,16 +22519,128 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/012 — Agent ids outlive the daemon process.
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none: the registry's id reservation.
-- **Asserts:** the next daemon process of a cluster deck names its agents with the first process's id, and hands out no agent id an earlier process gave, though no saved agent holds the highest one.
+- **Asserts:** the next daemon process of a cluster deck keeps the id the first process chose for the deck's agent ids, and hands out no agent id an earlier process gave, though no saved agent holds the highest one.
 - **Does not assert:** a client keeping a pane across a restart (`substrate/restart/003` reattaches to the same pane).
 - **Platform coverage:** every platform the unit tier runs on.
 
 ##### substrate/restart/013 — A client finds the same agents under the same ids after a restart.
 - **Layer:** L2 e2e, headless daemon (`tests/e2e_substrate_adoption_clients.rs`).
 - **Agent:** `cat` on a direct agent host (`DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT`).
-- **Asserts:** after the test's daemon is replaced with `SIGTERM`, `Hello` names the same process the agent ids belong to, the agent is listed under its id, and the next agent gets another id.
-- **Does not assert:** a client's rendering across the restart; the TUI and the desktop app keep the panes of a process they reconnect to (their own tests of a reconnect to the same process).
+- **Asserts:** after the test's daemon is replaced with `SIGTERM`, `Hello` names a new process in `instance_id` and the same `agent_ids`, a client's incarnation for the deck is the same, the agent is listed under its id, and the next agent gets another id.
+- **Does not assert:** a client's rendering across the restart (`substrate/restart/027`).
 - **Platform coverage:** Linux.
+
+##### substrate/restart/014 — The saved state is kept private.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a state directory that is a symlink is refused with nothing written where it points; a directory others may enter is made owner-only; a map readable by others becomes owner-only on the next write; a symlink planted at the old fixed temporary name, or at the lock's name, is never written through.
+- **Does not assert:** another user's view on a shared volume.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/015 — The format is checked again once the lock is held.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a format file a newer build wrote while this process waited for the lock stops the open before anything is written.
+- **Does not assert:** the daemon's exit message (`substrate/restart/001`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/016 — The actor map keeps no value the sandbox does not get.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** `cat` in an in-process agent host.
+- **Asserts:** the saved environment holds the deck's own variables and nothing else of the pane's environment: no session key, password or unrelated variable reaches the file.
+- **Does not assert:** what the agent's own environment holds on the host.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/017 — A host running another generation is not adopted.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in in an in-process agent host, restarted once in its pane.
+- **Asserts:** adopting with a saved generation behind the host and one ahead of it each ends the pane saying the agent cannot be taken back, cleans the launch up and delivers nothing typed; adopting with the generation the host runs works, typing reaches the agent, and a pane restart afterwards starts it again.
+- **Does not assert:** hooks after the control adoption.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/018 — A host older than adoption is not adopted.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** `cat` in an in-process agent host behind the before-adoption seam.
+- **Asserts:** a host that sends no input counts is refused at adoption with the reason to rebuild the image, and nothing typed reaches the agent.
+- **Does not assert:** a real older agent image.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/019 — A pane restart the map cannot keep fails.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in in an in-process agent host.
+- **Asserts:** with the state directory read-only, restarting the pane fails saying the actor map could not be written, the saved entry is unchanged, and nothing new starts on the host.
+- **Does not assert:** a first start the map cannot keep (`substrate/restart/029` for the id half).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/020 — A sandbox that could not be deleted is kept and deleted again.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** `cat` in an in-process agent host, whose cleanup fails.
+- **Asserts:** a closed agent whose deletion failed stays in the map with the reason and shows as a problem; the next start deletes it again rather than adopting it, keeps it with the newer reason while that fails, and forgets it once it works.
+- **Does not assert:** a client rendering the problem line.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/021 — A frame the old connection holds does not take effect after adoption.
+- **Layer:** L0 unit (`src/agent_host/link_tests.rs`).
+- **Agent:** `cat` in an in-process agent host.
+- **Asserts:** with the host holding keystrokes before the terminal and the old daemon still connected, a frame the old connection's reader holds never takes effect after a new daemon's adopting greeting, so the new daemon's line reaches the agent rather than being taken for one already applied.
+- **Does not assert:** the race deterministically: the test passed before the fence too, since nothing in it holds the old connection's read at the moment of the attach.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/022 — A pane restart after adoption starts in the clone.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in in an in-process agent host, over a link that does not pass the deck's folder, as an actor's does.
+- **Asserts:** an agent started on a repository's branch in a subdirectory, adopted by a second registry from the actor map, restarts in its pane in that subdirectory of the clone, not in the host's work directory.
+- **Does not assert:** a real actor (`substrate/kind/*`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/023 — Sites allowed for one agent stay allowed after a restart.
+- **Layer:** L0 unit (`src/agent_pty.rs`).
+- **Agent:** none: a policy recorder for the actor's egress policy.
+- **Asserts:** a site allowed for the agent alone is kept in the actor map, and after adoption by a second registry the next policy written for the still-running actor holds it with the newly allowed one.
+- **Does not assert:** Substrate applying the policy.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/024 — The last status is shown after the deck is replaced.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host, started from a repository in the TUI.
+- **Asserts:** an agent that reported Needs Input and nothing since is listed by the new daemon as needing input, and its card reads Needs Input, after its daemon is replaced.
+- **Does not assert:** the desktop app's card (it renders the same daemon record).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/025 — The pane names messages the agent had not confirmed.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host that never fetches its mail.
+- **Asserts:** a deck message posted to the agent is kept in the actor map, and after the daemon is replaced the pane says that messages sent before the restart may not have reached the agent and are not sent again, naming its id.
+- **Does not assert:** a message taken and not confirmed.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/026 — The unconfirmed line names at most five messages.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** with seven ids the line names five and says two more; with one it names that one.
+- **Does not assert:** where the line is shown (`substrate/restart/025`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/027 — A TUI pane stays open while the deck is replaced.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host, started from a repository in the TUI.
+- **Asserts:** after the TUI's daemon is replaced with `SIGTERM` and a new process on the same socket, the same pane shows the restart notice, a line typed afterwards is answered by the agent, the pane does not say the agent is gone, and the agent keeps its id.
+- **Does not assert:** the desktop app (its reconnect is covered by `TerminalIncarnation.test.tsx`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/028 — Ids are bound to the deck whose agent ids outlive its process.
+- **Layer:** L0 unit (`src/daemon_client.rs`).
+- **Agent:** none: `Hello` answers.
+- **Asserts:** a client binds the ids it learns to `agent_ids` when the capability is advertised, so the next process of the deck admits a handle bound to it, while a handle bound to the process (a card list's) is admitted by that process alone; a deck without the capability is bound by its process, whatever else its `Hello` carries.
+- **Does not assert:** a real restart (`substrate/restart/013`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/029 — An agent id the map cannot keep is not used.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** with the state directory read-only, handing out an agent id fails and leaves the saved high-water mark as it was, and changing a saved agent fails and leaves its entry as it was; once the directory takes writes again, the same id is handed out, not one past it.
+- **Does not assert:** the start that asked for it (`substrate/restart/019` for a pane restart).
+- **Platform coverage:** Unix.
 
 #### substrate/live
 

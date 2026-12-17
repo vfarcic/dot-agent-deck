@@ -13954,9 +13954,9 @@ mod incarnation_binding_tests {
     }
 
     /// Scenario: a cluster deck's Hello names its process and, advertised by a capability, the id its agent ids belong to. A client binds the ids it learns to the latter, so a handle bound to it is admitted by the next process of the deck as well, and a handle bound to the process (a card list's) by that process alone; a deck that does not advertise the capability is bound by its process, whatever else its Hello carries.
-    #[spec("substrate/restart/013")]
+    #[spec("substrate/restart/028")]
     #[test]
-    fn restart_013_ids_are_bound_to_the_deck_whose_agent_ids_outlive_its_process() {
+    fn restart_028_ids_are_bound_to_the_deck_whose_agent_ids_outlive_its_process() {
         let hello = |process: &str, advertised: bool| {
             let mut resp = AttachResponse::hello(crate::daemon_protocol::PROTOCOL_VERSION);
             resp.instance_id = Some(process.to_string());

@@ -708,9 +708,9 @@ mod tests {
 
     /// Scenario: A cluster deck's state directory stops taking writes. Handing out an agent id fails and leaves the saved high-water mark where it was, and changing a saved agent fails and leaves its entry as it was; once the directory takes writes again, the same id is handed out, not one past it.
     #[cfg(unix)]
-    #[spec("substrate/restart/019")]
+    #[spec("substrate/restart/029")]
     #[test]
-    fn restart_019_an_agent_id_the_map_cannot_keep_is_not_used() {
+    fn restart_029_an_agent_id_the_map_cannot_keep_is_not_used() {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_temp::tempdir().unwrap();
         let state = ClusterState::open_as(dir.path(), || Ok("p".into())).unwrap();
