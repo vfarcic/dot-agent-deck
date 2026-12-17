@@ -497,11 +497,19 @@ pub fn address_key(entry: &RemoteEntry) -> (String, Option<String>, u16) {
 /// Applied in [`DeckDocument::replace`], which every edit of an existing row
 /// goes through — the CLI's [`update`] and the desktop's saves and migration
 /// alike — so no writer can move a row and keep its install.
+///
+/// The host's recorded `platform` goes with it for the same reason: a row
+/// moved to another machine may have moved to another operating system, and
+/// `remote test` learns it again.
 pub fn forget_install_if_moved(before: &RemoteEntry, after: &mut RemoteEntry) {
+    let moved = address_key(before) != address_key(after);
     let records_new_install = after.install != before.install || after.binary != before.binary;
-    if address_key(before) != address_key(after) && !records_new_install {
+    if moved && !records_new_install {
         after.install = None;
         after.binary = None;
+    }
+    if moved && after.platform == before.platform {
+        after.platform = None;
     }
 }
 
@@ -1459,6 +1467,7 @@ mod tests {
             user: None,
             jump_host: None,
             socket: None,
+            platform: None,
         }
     }
 
@@ -1525,6 +1534,60 @@ mod tests {
         assert_eq!(old.remotes[1].kind, "ssh");
         assert_eq!(old.remotes[1].version, UNMANAGED_VERSION);
         assert_eq!(old.remotes[1].key.as_deref(), Some("~/.ssh/id_ed25519"));
+    }
+
+    /// PRD #164: a row recording its host's platform still loads in a build
+    /// that predates the key, which ignores it.
+    #[test]
+    fn a_row_with_a_platform_parses_under_the_pre_1350_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        add(
+            &path,
+            RemoteEntry {
+                platform: Some("windows-amd64".to_string()),
+                ..entry("win-box", "me@win.example.com")
+            },
+        )
+        .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("platform = \"windows-amd64\""),
+            "{written}"
+        );
+        let old: pre_1350::RemotesFile = toml::from_str(&written).expect("old CLI parses");
+        assert_eq!(old.remotes[0].name, "win-box");
+    }
+
+    /// A row moved to another machine forgets the platform recorded for the
+    /// old one, unless the same edit records a new one.
+    #[test]
+    fn a_moved_row_forgets_its_platform() {
+        let before = RemoteEntry {
+            platform: Some("windows-amd64".to_string()),
+            ..entry("box", "me@one.example.com")
+        };
+        let mut moved = RemoteEntry {
+            host: "me@two.example.com".to_string(),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut moved);
+        assert_eq!(moved.platform, None);
+
+        let mut relearned = RemoteEntry {
+            host: "me@two.example.com".to_string(),
+            platform: Some("linux-amd64".to_string()),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut relearned);
+        assert_eq!(relearned.platform.as_deref(), Some("linux-amd64"));
+
+        let mut renamed = RemoteEntry {
+            name: "other".to_string(),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut renamed);
+        assert_eq!(renamed.platform.as_deref(), Some("windows-amd64"));
     }
 
     #[test]

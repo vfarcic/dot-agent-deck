@@ -1836,9 +1836,48 @@ pub struct RemoteEntry {
     /// connection` discovered it. `connect` does not need it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<String>,
+    /// The host's platform tag (`linux-amd64`, `darwin-arm64`, `windows-amd64`,
+    /// …) as a probe of the host found it (PRD #164). Read through
+    /// [`Self::host_platform`].
+    ///
+    /// A `String` rather than an enum on purpose: a strict enum would make a
+    /// build that does not know a later tag refuse the whole deck list. A row
+    /// without it, or with a tag this build does not know, reads as
+    /// [`HostPlatform::Unknown`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+}
+
+/// What kind of machine a deck-list row's host is, as far as this build
+/// knows. It decides how `remote test` reaches the deck (PRD #164).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostPlatform {
+    /// Linux or macOS.
+    Unix,
+    /// Windows, reached through its ssh server's `cmd.exe`.
+    Windows,
+    /// Not recorded, or recorded with a tag this build does not know. Treated
+    /// as [`Self::Unix`], which is what every row was before the field.
+    Unknown,
+}
+
+impl HostPlatform {
+    /// The platform a recorded tag names.
+    pub fn from_tag(tag: Option<&str>) -> Self {
+        match tag {
+            Some("linux-amd64" | "linux-arm64" | "darwin-amd64" | "darwin-arm64") => Self::Unix,
+            Some("windows-amd64" | "windows-arm64") => Self::Windows,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 impl RemoteEntry {
+    /// The host's platform, from [`Self::platform`].
+    pub fn host_platform(&self) -> HostPlatform {
+        HostPlatform::from_tag(self.platform.as_deref())
+    }
+
     /// Reconstruct an [`SshTarget`] from this entry's stored host/port/key. The
     /// `host` field carries the original `[user@]host` string the user typed
     /// at `remote add` time; we re-parse it the same way `add` does. An
@@ -2258,7 +2297,7 @@ fn build_install_command(
 }
 
 /// Convert a `uname -s -m` line to one of our four supported platform tags.
-fn detect_platform(uname_stdout: &str) -> Option<&'static str> {
+pub(crate) fn detect_platform(uname_stdout: &str) -> Option<&'static str> {
     let trimmed = uname_stdout.trim();
     let mut parts = trimmed.split_whitespace();
     let os = parts.next()?;
@@ -2270,6 +2309,56 @@ fn detect_platform(uname_stdout: &str) -> Option<&'static str> {
         ("Darwin", "arm64") => Some("darwin-arm64"),
         _ => None,
     }
+}
+
+/// The probe a host gets when `uname -s -m` did not name a Unix platform: one
+/// line that each shell answers differently (PRD #164).
+///
+/// * `cmd.exe` expands `%…%` and leaves `$PSEdition` alone:
+///   `Windows_NT:AMD64:$PSEdition:`.
+/// * PowerShell expands a `$name` inside a bare argument and leaves `%…%`
+///   alone: `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop:` (or `Core`).
+/// * A POSIX shell expands neither `%…%` nor an unset `$PSEdition`:
+///   `%OS%:%PROCESSOR_ARCHITECTURE%::`.
+pub const WINDOWS_PLATFORM_PROBE: &str = "echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition:";
+
+/// What [`WINDOWS_PLATFORM_PROBE`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsProbe {
+    /// A Windows host whose ssh shell is `cmd.exe`, with its platform tag.
+    /// An x64 shell under emulation on ARM64 reports `AMD64`, and the x64
+    /// deck runs there.
+    Cmd(&'static str),
+    /// A Windows host whose ssh shell is PowerShell, which the deck's command
+    /// lines are not written for.
+    PowerShell,
+    /// Neither: not a Windows host, or one this build does not recognise.
+    Other,
+}
+
+/// Read [`WINDOWS_PLATFORM_PROBE`]'s output: its first non-empty line, with
+/// the `\r` `cmd.exe` ends it with trimmed.
+pub fn detect_windows_platform(stdout: &str) -> WindowsProbe {
+    let Some(line) = stdout.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return WindowsProbe::Other;
+    };
+    let fields: Vec<&str> = line.split(':').collect();
+    match fields.as_slice() {
+        ["Windows_NT", "AMD64", ..] => WindowsProbe::Cmd("windows-amd64"),
+        ["Windows_NT", "ARM64", ..] => WindowsProbe::Cmd("windows-arm64"),
+        ["%OS%", "%PROCESSOR_ARCHITECTURE%", "Desktop" | "Core", ..] => WindowsProbe::PowerShell,
+        _ => WindowsProbe::Other,
+    }
+}
+
+/// Whether a `uname -s -m` line names a Windows host: Git for Windows, MSYS2
+/// and Cygwin each put a `uname` on a Windows host's `PATH`, and their answer
+/// is not a platform the deck runs on as Unix.
+pub fn uname_names_windows(uname_stdout: &str) -> bool {
+    let os = uname_stdout.split_whitespace().next().unwrap_or_default();
+    ["MINGW", "MSYS", "CYGWIN"]
+        .iter()
+        .any(|prefix| os.starts_with(prefix))
 }
 
 /// Install (or version-check, with `no_install`) the remote binary and assert
@@ -2899,6 +2988,7 @@ pub fn add_reporting_to(
         user: None,
         jump_host: None,
         socket: None,
+        platform: Some(platform.to_string()),
     };
     // Against a fresh read (issue #1350): the install above took seconds, and
     // the desktop may have saved a deck meanwhile.
@@ -3705,6 +3795,7 @@ mod tests {
             user: None,
             jump_host: None,
             socket: None,
+            platform: None,
         }
     }
 
@@ -3757,6 +3848,71 @@ mod tests {
         assert_eq!(detect_platform("Linux riscv64"), None);
         assert_eq!(detect_platform("FreeBSD amd64"), None);
         assert_eq!(detect_platform(""), None);
+    }
+
+    /// PRD #164: the one-line Windows probe, as each shell answers it.
+    #[test]
+    fn detect_windows_platform_tells_cmd_powershell_and_posix_apart() {
+        assert_eq!(
+            detect_windows_platform("Windows_NT:AMD64:$PSEdition:\r\n"),
+            WindowsProbe::Cmd("windows-amd64")
+        );
+        assert_eq!(
+            detect_windows_platform("\r\nWindows_NT:ARM64:$PSEdition:\r\n"),
+            WindowsProbe::Cmd("windows-arm64")
+        );
+        assert_eq!(
+            detect_windows_platform("Windows_NT:x86:$PSEdition:"),
+            WindowsProbe::Other,
+            "a 32-bit Windows is not a platform the deck ships"
+        );
+        for edition in ["Desktop", "Core"] {
+            assert_eq!(
+                detect_windows_platform(&format!("%OS%:%PROCESSOR_ARCHITECTURE%:{edition}:\r\n")),
+                WindowsProbe::PowerShell
+            );
+        }
+        assert_eq!(
+            detect_windows_platform("%OS%:%PROCESSOR_ARCHITECTURE%::\n"),
+            WindowsProbe::Other,
+            "a POSIX shell expands neither"
+        );
+        assert_eq!(detect_windows_platform(""), WindowsProbe::Other);
+        assert_eq!(detect_windows_platform("garbage"), WindowsProbe::Other);
+    }
+
+    #[test]
+    fn a_windows_uname_is_not_read_as_unix() {
+        assert!(uname_names_windows("MINGW64_NT-10.0-19045 x86_64\n"));
+        assert!(uname_names_windows("MSYS_NT-10.0-22631 x86_64"));
+        assert!(uname_names_windows("CYGWIN_NT-10.0 x86_64"));
+        assert!(!uname_names_windows("Linux x86_64"));
+        assert!(!uname_names_windows("Darwin arm64"));
+        assert!(!uname_names_windows(""));
+    }
+
+    /// A recorded tag this build does not know, or none, reads as Unknown
+    /// rather than refusing the row.
+    #[test]
+    fn host_platform_reads_known_tags_and_degrades_on_the_rest() {
+        for tag in ["linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"] {
+            assert_eq!(HostPlatform::from_tag(Some(tag)), HostPlatform::Unix);
+        }
+        for tag in ["windows-amd64", "windows-arm64"] {
+            assert_eq!(HostPlatform::from_tag(Some(tag)), HostPlatform::Windows);
+        }
+        for tag in [None, Some(""), Some("windows-riscv64"), Some("plan9")] {
+            assert_eq!(
+                HostPlatform::from_tag(tag),
+                HostPlatform::Unknown,
+                "{tag:?}"
+            );
+        }
+        let file: RemotesFile = toml::from_str(
+            "[[remotes]]\nname = \"a\"\ntype = \"ssh\"\nhost = \"h\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"x\"\nplatform = \"beos-ppc\"\n",
+        )
+        .expect("a platform this build does not know still loads");
+        assert_eq!(file.remotes[0].host_platform(), HostPlatform::Unknown);
     }
 
     #[test]
@@ -4896,6 +5052,7 @@ pub(crate) mod homebrew_remote_tests {
                     user: None,
                     jump_host: None,
                     socket: None,
+                    platform: None,
                 }],
             }
             .save(&self.registry)

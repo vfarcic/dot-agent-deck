@@ -918,6 +918,52 @@ pub enum TunnelError {
 // The tunnel
 // ---------------------------------------------------------------------------
 
+/// The address half of an `ssh` argv: port, identity and jump host, then
+/// `--` and the destination.
+///
+/// Factored out so [`tunnel_args`] and the one-shot probes
+/// ([`resolved_config_args`], [`remote_command_args`]) cannot end up
+/// describing different endpoints — which is the same class of defect M5's
+/// audit A5 found in the host-key remedy, where a `SshTarget` with no jump
+/// field named a host the tunnel never reached. `--` immediately precedes
+/// the destination so no value a user stored can be read as an option
+/// however it begins.
+pub(crate) fn destination_args(destination: &SshDestination) -> Vec<String> {
+    let mut args = vec!["-p".to_string(), destination.port().to_string()];
+    if let Some(key) = destination.key() {
+        args.push("-i".to_string());
+        args.push(key.as_str().to_string());
+    }
+    if let Some(jump) = destination.jump() {
+        args.push("-J".to_string());
+        args.push(jump.as_str().to_string());
+    }
+    args.push("--".to_string());
+    args.push(destination.user_host());
+    args
+}
+
+/// The argv for a one-shot `ssh` that runs `command` on the far host, from a
+/// machine with no tunnel module (Windows, PRD #164): `BatchMode` and the
+/// host-key check forced, then the same destination half the tunnel uses.
+///
+/// What it lacks against the Unix [`remote_command_args`] is the generated
+/// `-F` config, which on Unix lives beside the tunnel's sockets; so on Windows
+/// the user's own ssh configuration applies as written, `ForwardAgent`
+/// included.
+#[cfg(not(unix))]
+pub fn remote_command_args(destination: &SshDestination, command: &str) -> Vec<String> {
+    let mut args = vec![
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "StrictHostKeyChecking=yes".to_string(),
+    ];
+    args.extend(destination_args(destination));
+    args.push(command.to_string());
+    args
+}
+
 #[cfg(unix)]
 mod tunnel {
     use std::io::Read;
@@ -928,6 +974,7 @@ mod tunnel {
 
     use super::{
         MAX_UNIX_SOCKET_PATH_BYTES, SHELL_METACHARACTERS, SshDestination, SshProgram, TunnelError,
+        destination_args,
     };
     use crate::daemon_client::{Endpoint, LocalEndpoint, RemoteEndpoint};
     use crate::remote::SshError;
@@ -1556,31 +1603,6 @@ mod tunnel {
             endpoint.socket()
         ));
         args.extend(destination_args(&endpoint.destination()));
-        args
-    }
-
-    /// The address half of an `ssh` argv: port, identity and jump host, then
-    /// `--` and the destination.
-    ///
-    /// Factored out so [`tunnel_args`] and the one-shot probes
-    /// ([`resolved_config_args`], [`remote_command_args`]) cannot end up
-    /// describing different endpoints — which is the same class of defect M5's
-    /// audit A5 found in the host-key remedy, where a `SshTarget` with no jump
-    /// field named a host the tunnel never reached. `--` immediately precedes
-    /// the destination so no value a user stored can be read as an option
-    /// however it begins.
-    fn destination_args(destination: &SshDestination) -> Vec<String> {
-        let mut args = vec!["-p".to_string(), destination.port().to_string()];
-        if let Some(key) = destination.key() {
-            args.push("-i".to_string());
-            args.push(key.as_str().to_string());
-        }
-        if let Some(jump) = destination.jump() {
-            args.push("-J".to_string());
-            args.push(jump.as_str().to_string());
-        }
-        args.push("--".to_string());
-        args.push(destination.user_host());
         args
     }
 

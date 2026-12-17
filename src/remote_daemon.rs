@@ -675,6 +675,7 @@ mod tests {
             user: None,
             jump_host: None,
             socket: Some("/run/deck dir/it's.sock".into()),
+            platform: None,
         };
         let scripted = || Scripted {
             commands: RefCell::new(Vec::new()),

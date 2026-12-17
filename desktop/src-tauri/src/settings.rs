@@ -11654,6 +11654,7 @@ level = 1.0
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
             },
         )
         .unwrap();

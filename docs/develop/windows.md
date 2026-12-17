@@ -137,9 +137,9 @@ setx PI_CODING_AGENT_DIR "$env:USERPROFILE\.pi\agent"
 
 From native Windows you can work with a deck on a Linux or macOS machine. `dot-agent-deck connect` and `dot-agent-deck remote add`, `remote upgrade` and `remote doctor` use the `ssh` on your `Path`, such as the OpenSSH client that comes with Windows. They are not tried yet.
 
-- **`dot-agent-deck remote test` does not work on Windows.** It answers `Remote daemons are not supported on this platform yet.` Check the remote with `dot-agent-deck connect <name>` instead.
-- **`dot-agent-deck remote setup`** starts an agent that adds the machine for you, but its last step is that same test, which fails. Add the machine with `dot-agent-deck remote add` ([Remote Environments](../remote-environments.md)).
-- **A native Windows machine cannot be the remote.** Use WSL or a Linux or macOS machine as the host.
+- **`dot-agent-deck remote test` reaches the deck through `dot-agent-deck daemon proxy-stdio` on the remote machine** rather than the ssh tunnel it uses between two Linux or macOS machines, so the remote deck needs a release that has that command. An older one is reported with `Run: dot-agent-deck remote upgrade <name>`. It is not tried yet.
+- **`dot-agent-deck remote setup`** starts an agent that adds the machine for you; its last step is that same test.
+- **A native Windows machine as the remote is half done.** `remote test` reaches one whose ssh shell is `cmd.exe`, the Windows OpenSSH server's default. Run from Linux or macOS against a deck the list does not mark as Windows, it finds the machine is Windows when the tunnel fails, records that in the deck list, and says how to switch a PowerShell `DefaultShell` back to `cmd.exe`. Its success line points at `dot-agent-deck connect` and says the desktop app cannot reach a Windows deck yet ([#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829)). `remote add` cannot add a Windows machine yet, and `connect` does not yet build its command for `cmd.exe`: those, and the deck's other command lines for a Windows host, are PRD #164's next item. Until then, use WSL or a Linux or macOS machine as the host.
 
 ### Run the daemon as a service
 

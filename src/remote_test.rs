@@ -220,7 +220,6 @@ pub fn state_from_hello(resp: &AttachResponse) -> EndpointTestState {
 /// both protocol numbers, the declared breaks that differ, and both build
 /// stamps. Every byte the daemon sent is scrubbed of control and bidi
 /// characters.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn hello_detail(resp: &AttachResponse) -> String {
     let scrub = |text: &str| strip_control_and_bidi(text, false);
     let mut parts = Vec::new();
@@ -274,7 +273,6 @@ fn hello_detail(resp: &AttachResponse) -> String {
 /// Pure over the TYPED error, so every arm is reachable from a test without an
 /// ssh binary, and so a verdict is never re-derived from the flattened,
 /// scrubbed string (PRD #741 final audit **F3**).
-#[cfg(unix)]
 pub fn state_from_tunnel_error(
     error: &crate::remote_tunnel::TunnelError,
 ) -> (EndpointTestState, Option<String>) {
@@ -508,7 +506,6 @@ impl RemoteTestOutcome {
 
 /// How long `remote test` waits for the daemon's `Hello` reply, the desktop's
 /// own bound for a deck's reply.
-#[cfg(unix)]
 const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The `ssh` program `remote test` runs: the app's fixed-path resolution
@@ -516,7 +513,6 @@ const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// takes an absolute stand-in from `DOT_AGENT_DECK_E2E_SSH_PROGRAM`, so a
 /// lane-1 test can play the remote without a real sshd; a release build has
 /// no such override.
-#[cfg(unix)]
 fn resolve_ssh() -> Result<crate::remote_tunnel::SshProgram, crate::remote_tunnel::TunnelError> {
     #[cfg(feature = "e2e")]
     if let Some(path) = std::env::var_os("DOT_AGENT_DECK_E2E_SSH_PROGRAM") {
@@ -533,6 +529,11 @@ struct Probe {
     detail: Option<String>,
     /// The socket discovery learned this run, when the row had none.
     discovered: Option<crate::remote_tunnel::RemoteSocketPath>,
+    /// The deck was reached, or tried, as a Windows host.
+    windows_host: bool,
+    /// A platform tag this run's probe of the host learned, for a row that
+    /// recorded none: today only a Windows host's.
+    learned_platform: Option<&'static str>,
 }
 
 /// Run `remote test <name>` against the deck list at `remotes_path`, printing
@@ -555,7 +556,7 @@ pub fn run(
         .transpose()
         .map_err(|error| unusable(format!("its socket is {error}")))?;
     let deck = destination.describe();
-    let probe = probe(&destination, stored);
+    let probe = probe(name, &entry, &destination, stored);
     Ok(report(name, &entry, &deck, remotes_path, probe, out))
 }
 
@@ -618,19 +619,73 @@ fn report(
             }
         }
     }
+    if let Some(platform) = probe.learned_platform {
+        match record_platform(remotes_path, entry, platform) {
+            Ok(SocketRecord::Recorded) => {
+                let _ = writeln!(out, "Recorded that {name} is a Windows host.");
+            }
+            Ok(SocketRecord::RouteChanged | SocketRecord::Gone) => {}
+            Err(error) => {
+                let _ = writeln!(
+                    out,
+                    "Could not record that {name} is a Windows host: {error}"
+                );
+            }
+        }
+    }
     if outcome.exit_code() == 0 {
-        let _ = writeln!(
-            out,
-            "{name} is on the desktop app's Dashboard and in Settings → Daemons, and `dot-agent-deck connect {name}` reaches it from a terminal."
-        );
+        if probe.windows_host {
+            let _ = writeln!(
+                out,
+                "`dot-agent-deck connect {name}` reaches it from a terminal; the desktop app cannot reach a Windows deck yet (#2829)."
+            );
+        } else if cfg!(windows) {
+            let _ = writeln!(
+                out,
+                "`dot-agent-deck connect {name}` reaches it from a terminal."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{name} is on the desktop app's Dashboard and in Settings → Daemons, and `dot-agent-deck connect {name}` reaches it from a terminal."
+            );
+        }
     }
     outcome
+}
+
+/// Write the host platform a probe learned into the row `started` names,
+/// through the same locked editor as the socket, and only while the row still
+/// has the route `started` had and records no platform.
+fn record_platform(
+    remotes_path: &Path,
+    started: &RemoteEntry,
+    platform: &str,
+) -> Result<SocketRecord, crate::remote::RemoteConfigError> {
+    let written = crate::deck_list::update_if(
+        remotes_path,
+        crate::deck_list::DeckRef::Name(&started.name),
+        |entry| {
+            if entry.same_route(started) && entry.platform.is_none() {
+                Ok(())
+            } else {
+                Err(RecordRefusal::RouteChanged)
+            }
+        },
+        |entry| entry.platform = Some(platform.to_string()),
+    );
+    match written {
+        Ok(Some(_)) => Ok(SocketRecord::Recorded),
+        Ok(None) => Ok(SocketRecord::Gone),
+        Err(RecordRefusal::RouteChanged) => Ok(SocketRecord::RouteChanged),
+        Err(RecordRefusal::Config(error)) => Err(error),
+    }
 }
 
 /// Discover (when `stored` is `None`), tunnel and handshake, as the desktop's
 /// remote Test connection does.
 #[cfg(unix)]
-fn probe(
+fn tunnel_probe(
     destination: &crate::remote_tunnel::SshDestination,
     stored: Option<crate::remote_tunnel::RemoteSocketPath>,
 ) -> Probe {
@@ -719,18 +774,440 @@ fn probe(
     probe
 }
 
-/// The tunnel is Unix-only, so on another platform a remote deck is reported
-/// as exactly that.
-#[cfg(not(unix))]
-fn probe(
-    _destination: &crate::remote_tunnel::SshDestination,
-    _stored: Option<crate::remote_tunnel::RemoteSocketPath>,
-) -> Probe {
-    Probe {
-        state: Some(EndpointTestState::SshUnavailable),
-        detail: Some("Remote daemons are not supported on this platform yet.".to_string()),
-        ..Probe::default()
+// ---------------------------------------------------------------------------
+// Which transport, and `daemon proxy-stdio` (PRD #164)
+// ---------------------------------------------------------------------------
+
+/// How `remote test` reaches a deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// The desktop's own `ssh -N -L` tunnel to the remote socket, so the
+    /// verdict is the one the desktop's Test connection reaches.
+    Tunnel,
+    /// `ssh <host> dot-agent-deck daemon proxy-stdio`: the ssh child's stdin
+    /// and stdout carry the attach connection, and nothing is forwarded.
+    ProxyStdio,
+}
+
+/// The transport for a client on Windows (`client_windows`) or not, and a
+/// host of `host`'s platform: `daemon proxy-stdio` when either end is Windows,
+/// because a Windows end has no Unix socket to forward; the tunnel between two
+/// Unix machines, so `remote test` still agrees with the desktop there.
+pub fn transport_for(client_windows: bool, host: crate::remote::HostPlatform) -> Transport {
+    if client_windows || host == crate::remote::HostPlatform::Windows {
+        Transport::ProxyStdio
+    } else {
+        Transport::Tunnel
     }
+}
+
+/// What a `daemon proxy-stdio` run that sent no reply back exited with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyExit {
+    /// Exit 3, nothing listening at the host's attach endpoint, or exit 0, a
+    /// daemon that closed the connection without answering.
+    NotAnswering,
+    /// Exit 1: something the host's deck does not trust is at its endpoint.
+    Untrusted,
+    /// Exit 2 with clap's `unrecognized subcommand`: the host's deck predates
+    /// `daemon proxy-stdio`.
+    TooOld,
+    /// The host's shell found no `dot-agent-deck` to run (`cmd.exe`'s "is not
+    /// recognized", a POSIX shell's 127).
+    NoDeck,
+    /// Exit 4: the host's deck connected and the relay failed.
+    RelayFailed,
+    /// Exit 255: ssh itself failed, classified from its stderr.
+    Ssh,
+    /// Anything else.
+    Other,
+}
+
+/// Classify a `daemon proxy-stdio` exit status and its stderr.
+pub fn classify_proxy_exit(code: Option<i32>, stderr: &str) -> ProxyExit {
+    if stderr.contains("is not recognized as an internal or external command")
+        || matches!(code, Some(127 | 9009))
+    {
+        return ProxyExit::NoDeck;
+    }
+    match code {
+        Some(255) => ProxyExit::Ssh,
+        Some(0 | 3) => ProxyExit::NotAnswering,
+        Some(1) => ProxyExit::Untrusted,
+        Some(2) if stderr.contains("unrecognized subcommand") => ProxyExit::TooOld,
+        Some(4) => ProxyExit::RelayFailed,
+        _ => ProxyExit::Other,
+    }
+}
+
+/// The state, the remedy and a short note for a [`ProxyExit`] other than
+/// [`ProxyExit::Ssh`], which is ssh's own failure and classified as the
+/// tunnel's is. `name` is the deck-list name a remedy names.
+pub fn state_from_proxy_exit(
+    exit: ProxyExit,
+    name: &str,
+) -> (EndpointTestState, Option<String>, Option<&'static str>) {
+    match exit {
+        ProxyExit::NotAnswering => (EndpointTestState::DeckNotAnswering, None, None),
+        ProxyExit::Untrusted => (
+            EndpointTestState::TransportFailed,
+            None,
+            Some("the remote deck refused its own attach endpoint"),
+        ),
+        ProxyExit::TooOld => (
+            EndpointTestState::TransportFailed,
+            Some(format!("dot-agent-deck remote upgrade {name}")),
+            Some("the remote deck is older than `daemon proxy-stdio`"),
+        ),
+        ProxyExit::NoDeck => (
+            EndpointTestState::TransportFailed,
+            None,
+            Some("no dot-agent-deck was found on the remote host"),
+        ),
+        ProxyExit::RelayFailed => (
+            EndpointTestState::TransportFailed,
+            None,
+            Some("the remote deck could not relay its daemon's connection"),
+        ),
+        ProxyExit::Ssh | ProxyExit::Other => (EndpointTestState::TransportFailed, None, None),
+    }
+}
+
+/// The remote command `remote test` runs for `daemon proxy-stdio` on a host
+/// of `host`'s platform.
+fn proxy_stdio_command(host: crate::remote::HostPlatform, entry: &RemoteEntry) -> String {
+    match host {
+        // `cmd.exe` finds `dot-agent-deck.exe`, a Scoop shim or an install on
+        // the user's `Path`, by name. A Windows binary path recorded in the
+        // deck list is PRD #164's next item.
+        crate::remote::HostPlatform::Windows => "dot-agent-deck daemon proxy-stdio".to_string(),
+        crate::remote::HostPlatform::Unix | crate::remote::HostPlatform::Unknown => {
+            let env = entry
+                .socket
+                .as_deref()
+                .map(|socket| {
+                    format!(
+                        "env DOT_AGENT_DECK_ATTACH_SOCKET={} ",
+                        crate::remote::shell_word(socket)
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "{env}{} daemon proxy-stdio",
+                entry.deck_binary().as_shell_word()
+            )
+        }
+    }
+}
+
+/// How long a `daemon proxy-stdio` child may take to exit once its stdin is
+/// closed, before it is killed.
+const PROXY_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The most of a `daemon proxy-stdio` child's stderr kept.
+const PROXY_STDERR_CAP: u64 = 64 * 1024;
+
+/// What one `daemon proxy-stdio` exchange produced.
+#[derive(Debug, Default)]
+struct ProxyRun {
+    /// The daemon's reply to the `Hello`, when one came back.
+    reply: Option<AttachResponse>,
+    /// Why no reply came back, when the exchange failed rather than timed out.
+    error: Option<String>,
+    /// No reply within the exchange's deadline ([`HELLO_TIMEOUT`] in `remote test`).
+    timed_out: bool,
+    /// The child's exit status; `None` when it had to be killed.
+    status: Option<i32>,
+    /// The child's stderr, raw and lossily decoded, capped.
+    stderr: String,
+}
+
+/// Run `ssh <args>` (the last of `args` being the remote `daemon proxy-stdio`
+/// command), send a `Hello` down its stdin and read the reply from its stdout:
+/// the client half of the proxy-stdio transport.
+///
+/// The child is waited on, and killed when it outlives the exchange by more
+/// than [`PROXY_EXIT_WAIT`], so no ssh outlives `remote test`. No
+/// `HalfCloseOnDrop` is claimed for the child's stdin
+/// ([`crate::platform::transport`] says why): closing it is a half-close of the
+/// ssh hop, and what the daemon sees depends on the far host's platform.
+fn run_proxy_hello(
+    ssh: &std::path::Path,
+    args: &[String],
+    hello_timeout: std::time::Duration,
+) -> std::io::Result<ProxyRun> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        use tokio::io::AsyncReadExt as _;
+        let mut child = tokio::process::Command::new(ssh)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let (Some(mut stdin), Some(mut stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(std::io::Error::other("the ssh child has no piped stdio"));
+        };
+        let stderr = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            let _ = stderr
+                .take(PROXY_STDERR_CAP)
+                .read_to_end(&mut captured)
+                .await;
+            captured
+        });
+        let hello = crate::daemon_protocol::AttachRequest::Hello {
+            client_version: PROTOCOL_VERSION,
+            client_build_version: Some(crate::build_id::local_build_id()),
+            follow_on: false,
+        };
+        let exchange = tokio::time::timeout(
+            hello_timeout,
+            crate::daemon_client::issue_command(&mut stdout, &mut stdin, &hello),
+        )
+        .await;
+        drop(stdin);
+        let mut run = ProxyRun::default();
+        match exchange {
+            Ok(Ok(reply)) => run.reply = Some(reply),
+            Ok(Err(error)) => run.error = Some(error.to_string()),
+            Err(_) => {
+                run.timed_out = true;
+                let _ = child.start_kill();
+            }
+        }
+        run.status = match tokio::time::timeout(PROXY_EXIT_WAIT, child.wait()).await {
+            Ok(Ok(status)) => status.code(),
+            _ => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                None
+            }
+        };
+        drop(stdout);
+        if let Ok(Ok(captured)) = tokio::time::timeout(PROXY_EXIT_WAIT, stderr).await {
+            run.stderr = String::from_utf8_lossy(&captured).into_owned();
+        }
+        Ok(run)
+    })
+}
+
+/// Reach the deck over `daemon proxy-stdio` and classify what came back.
+fn proxy_probe(
+    name: &str,
+    entry: &RemoteEntry,
+    destination: &crate::remote_tunnel::SshDestination,
+    host: crate::remote::HostPlatform,
+) -> Probe {
+    let mut probe = Probe {
+        windows_host: host == crate::remote::HostPlatform::Windows,
+        ..Probe::default()
+    };
+    let ssh = match resolve_ssh() {
+        Ok(ssh) => ssh,
+        Err(error) => {
+            probe.state = Some(EndpointTestState::SshUnavailable);
+            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            return probe;
+        }
+    };
+    let command = proxy_stdio_command(host, entry);
+    #[cfg(unix)]
+    let config = match crate::remote_tunnel::ProbeConfig::create() {
+        Ok(config) => config,
+        Err(error) => {
+            let (state, remedy) = state_from_tunnel_error(&error);
+            probe.state = Some(state);
+            probe.remedy = remedy;
+            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            return probe;
+        }
+    };
+    #[cfg(unix)]
+    let args = crate::remote_tunnel::remote_command_args(destination, config.path(), &command);
+    #[cfg(not(unix))]
+    let args = crate::remote_tunnel::remote_command_args(destination, &command);
+
+    let run = match run_proxy_hello(ssh.path(), &args, HELLO_TIMEOUT) {
+        Ok(run) => run,
+        Err(source) => {
+            let error = crate::remote_tunnel::TunnelError::Spawn {
+                program: ssh.path().to_string_lossy().into_owned(),
+                source,
+            };
+            let (state, remedy) = state_from_tunnel_error(&error);
+            probe.state = Some(state);
+            probe.remedy = remedy;
+            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            return probe;
+        }
+    };
+    #[cfg(unix)]
+    drop(config);
+
+    if let Some(reply) = run.reply {
+        probe.state = Some(state_from_hello(&reply));
+        probe.detail = Some(hello_detail(&reply));
+        return probe;
+    }
+    let stderr = strip_control_and_bidi(&run.stderr, true).trim().to_string();
+    let exit = classify_proxy_exit(run.status, &run.stderr);
+    if exit == ProxyExit::Ssh {
+        let source = crate::remote::classify_ssh_error_with_remedy(
+            &destination.ssh_target(),
+            &run.stderr,
+            &destination.host_key_remedy(),
+        );
+        let (state, remedy) = state_from_tunnel_error(&crate::remote_tunnel::TunnelError::Ssh {
+            deck: destination.describe(),
+            source,
+        });
+        probe.state = Some(state);
+        probe.remedy = remedy;
+        probe.detail = (!stderr.is_empty()).then_some(stderr);
+        return probe;
+    }
+    if run.timed_out && run.status.is_none() {
+        probe.state = Some(EndpointTestState::DeckNotAnswering);
+        probe.detail = Some(format!(
+            "the daemon did not answer within {} seconds",
+            HELLO_TIMEOUT.as_secs()
+        ));
+        return probe;
+    }
+    let (state, remedy, note) = state_from_proxy_exit(exit, name);
+    probe.state = Some(state);
+    probe.remedy = remedy;
+    let said = if stderr.is_empty() {
+        run.error
+            .map(|error| strip_control_and_bidi(&error, false))
+            .unwrap_or_default()
+    } else {
+        stderr
+    };
+    probe.detail = match (note, said.is_empty()) {
+        (Some(note), true) => Some(note.to_string()),
+        (Some(note), false) => Some(format!("{note}: {said}")),
+        (None, false) => Some(said),
+        (None, true) => None,
+    };
+    probe
+}
+
+/// What [`probe_host_platform`] learned about a host.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostProbe {
+    /// `uname -s -m` named a platform the deck runs on as Unix.
+    Unix,
+    /// A Windows host whose ssh shell is `cmd.exe`, with its platform tag.
+    Windows(&'static str),
+    /// A Windows host whose ssh shell is PowerShell.
+    PowerShell,
+    /// Neither probe said.
+    Unknown,
+}
+
+/// Ask the host what it is: `uname -s -m` first, so a Unix host costs one
+/// round trip as it always has, then, when that names no Unix platform,
+/// [`crate::remote::WINDOWS_PLATFORM_PROBE`]. Each is one bounded ssh exec
+/// through the same generated config as discovery.
+#[cfg(unix)]
+fn probe_host_platform(
+    ssh: &crate::remote_tunnel::SshProgram,
+    destination: &crate::remote_tunnel::SshDestination,
+) -> HostProbe {
+    use crate::remote_tunnel::{ProbeConfig, remote_command_args, run_probe};
+    let run = |command: &str| {
+        ProbeConfig::create().and_then(|config| {
+            run_probe(
+                ssh,
+                &remote_command_args(destination, config.path(), command),
+            )
+        })
+    };
+    match run("uname -s -m") {
+        Ok(output)
+            if output.status == Some(0) && !crate::remote::uname_names_windows(&output.stdout) =>
+        {
+            return if crate::remote::detect_platform(&output.stdout).is_some() {
+                HostProbe::Unix
+            } else {
+                HostProbe::Unknown
+            };
+        }
+        // ssh itself failed: the second probe would fail the same way.
+        Ok(output) if output.status == Some(255) || output.timed_out => {
+            return HostProbe::Unknown;
+        }
+        Ok(_) => {}
+        Err(_) => return HostProbe::Unknown,
+    }
+    match run(crate::remote::WINDOWS_PLATFORM_PROBE) {
+        Ok(output) if output.status == Some(0) => {
+            match crate::remote::detect_windows_platform(&output.stdout) {
+                crate::remote::WindowsProbe::Cmd(tag) => HostProbe::Windows(tag),
+                crate::remote::WindowsProbe::PowerShell => HostProbe::PowerShell,
+                crate::remote::WindowsProbe::Other => HostProbe::Unknown,
+            }
+        }
+        _ => HostProbe::Unknown,
+    }
+}
+
+/// What `remote test` says about a Windows host whose ssh shell is PowerShell.
+pub const POWERSHELL_HOST_NOTE: &str = "the host is Windows with PowerShell as its ssh shell, and DOT Deck needs cmd.exe there: remove the DefaultShell value under HKLM\\SOFTWARE\\OpenSSH on the host, or set it to C:\\Windows\\System32\\cmd.exe";
+
+/// Reach the deck the way its row and this client call for
+/// ([`transport_for`]). A row recording no platform is tried as a Unix host;
+/// when that fails at the transport, the host is probed, and a Windows host
+/// is tried again over `daemon proxy-stdio` and its platform recorded.
+fn probe(
+    name: &str,
+    entry: &RemoteEntry,
+    destination: &crate::remote_tunnel::SshDestination,
+    stored: Option<crate::remote_tunnel::RemoteSocketPath>,
+) -> Probe {
+    let host = entry.host_platform();
+    #[cfg(unix)]
+    if transport_for(cfg!(windows), host) == Transport::Tunnel {
+        let mut tunnel = tunnel_probe(destination, stored);
+        let worth_probing = host == crate::remote::HostPlatform::Unknown
+            && matches!(
+                tunnel.state,
+                Some(EndpointTestState::TransportFailed | EndpointTestState::NoRemoteSocket)
+            );
+        if worth_probing && let Ok(ssh) = resolve_ssh() {
+            match probe_host_platform(&ssh, destination) {
+                HostProbe::Windows(tag) => {
+                    let mut retried = proxy_probe(
+                        name,
+                        entry,
+                        destination,
+                        crate::remote::HostPlatform::Windows,
+                    );
+                    retried.learned_platform = Some(tag);
+                    return retried;
+                }
+                HostProbe::PowerShell => {
+                    tunnel.detail = Some(match tunnel.detail.take() {
+                        Some(detail) => format!("{POWERSHELL_HOST_NOTE} ({detail})"),
+                        None => POWERSHELL_HOST_NOTE.to_string(),
+                    });
+                }
+                HostProbe::Unix | HostProbe::Unknown => {}
+            }
+        }
+        return tunnel;
+    }
+    #[cfg(not(unix))]
+    let _ = stored;
+    proxy_probe(name, entry, destination, host)
 }
 
 #[cfg(test)]
@@ -959,6 +1436,165 @@ mod tests {
         );
     }
 
+    /// PRD #164: `daemon proxy-stdio` when either end is Windows, the tunnel
+    /// between two Unix machines, and a row recording no platform tried as Unix.
+    #[test]
+    fn transport_for_picks_proxy_stdio_when_either_end_is_windows() {
+        use crate::remote::HostPlatform::{Unix, Unknown, Windows};
+        assert_eq!(transport_for(false, Unix), Transport::Tunnel);
+        assert_eq!(transport_for(false, Unknown), Transport::Tunnel);
+        assert_eq!(transport_for(false, Windows), Transport::ProxyStdio);
+        for host in [Unix, Unknown, Windows] {
+            assert_eq!(transport_for(true, host), Transport::ProxyStdio, "{host:?}");
+        }
+    }
+
+    /// PRD #164: what a `daemon proxy-stdio` exit says when no reply came.
+    #[test]
+    fn a_proxy_stdio_exit_maps_onto_the_shared_states() {
+        let unrecognized = "error: unrecognized subcommand 'proxy-stdio'\n\nUsage: dot-agent-deck daemon <COMMAND>\n";
+        let cmd_missing = "'dot-agent-deck' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n";
+        let cases = [
+            (
+                Some(3),
+                "daemon proxy-stdio: no daemon",
+                ProxyExit::NotAnswering,
+            ),
+            (Some(0), "", ProxyExit::NotAnswering),
+            (Some(1), "untrusted", ProxyExit::Untrusted),
+            (Some(2), unrecognized, ProxyExit::TooOld),
+            (Some(2), "error: unexpected argument", ProxyExit::Other),
+            (Some(4), "", ProxyExit::RelayFailed),
+            (Some(255), "Permission denied (publickey).", ProxyExit::Ssh),
+            (Some(1), cmd_missing, ProxyExit::NoDeck),
+            (Some(9009), "", ProxyExit::NoDeck),
+            (
+                Some(127),
+                "sh: dot-agent-deck: not found",
+                ProxyExit::NoDeck,
+            ),
+            (None, "", ProxyExit::Other),
+        ];
+        for (code, stderr, expected) in cases {
+            assert_eq!(
+                classify_proxy_exit(code, stderr),
+                expected,
+                "{code:?} {stderr:?}"
+            );
+        }
+
+        let (state, remedy, _) = state_from_proxy_exit(ProxyExit::TooOld, "sandbox");
+        assert_eq!(state, EndpointTestState::TransportFailed);
+        assert_eq!(
+            remedy.as_deref(),
+            Some("dot-agent-deck remote upgrade sandbox")
+        );
+        assert_eq!(
+            state_from_proxy_exit(ProxyExit::NotAnswering, "sandbox").0,
+            EndpointTestState::DeckNotAnswering
+        );
+        for exit in [
+            ProxyExit::Untrusted,
+            ProxyExit::NoDeck,
+            ProxyExit::RelayFailed,
+            ProxyExit::Other,
+        ] {
+            let (state, remedy, _) = state_from_proxy_exit(exit, "sandbox");
+            assert_eq!(state, EndpointTestState::TransportFailed, "{exit:?}");
+            assert_eq!(remedy, None, "{exit:?}");
+        }
+    }
+
+    /// The remote command: by name in `cmd.exe` on a Windows host, and on a
+    /// Unix host the recorded binary with the recorded socket, as `connect`
+    /// and the daemon verbs run it.
+    #[test]
+    fn the_proxy_stdio_command_is_spelled_for_the_hosts_shell() {
+        use crate::remote::HostPlatform;
+        let plain = entry("box", None);
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Windows, &plain),
+            "dot-agent-deck daemon proxy-stdio"
+        );
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Unix, &plain),
+            "~/.local/bin/dot-agent-deck daemon proxy-stdio"
+        );
+        let mut recorded = entry("box", Some("/run/user/1000/dot-agent-deck/attach.sock"));
+        recorded.binary = Some(
+            crate::remote::RemoteBinaryPath::try_from(
+                "/opt/homebrew/bin/dot-agent-deck".to_string(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Unknown, &recorded),
+            "env DOT_AGENT_DECK_ATTACH_SOCKET=/run/user/1000/dot-agent-deck/attach.sock /opt/homebrew/bin/dot-agent-deck daemon proxy-stdio"
+        );
+    }
+
+    /// A shell standing in for the ssh child, and the arguments that make it
+    /// run `script`: `/bin/sh -c` on Unix, `cmd.exe /c` on Windows.
+    fn shell(script: &str) -> (std::path::PathBuf, Vec<String>) {
+        #[cfg(windows)]
+        {
+            let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            (
+                std::path::Path::new(&system)
+                    .join("System32")
+                    .join("cmd.exe"),
+                vec!["/c".to_string(), script.to_string()],
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            ("/bin/sh".into(), vec!["-c".to_string(), script.to_string()])
+        }
+    }
+
+    /// The client half against a child that is not a deck at all: it exits
+    /// without answering, and the run reports its status and stderr, with the
+    /// child reaped, on both platforms (`cmd.exe` on Windows).
+    #[test]
+    fn a_proxy_child_that_exits_without_answering_is_reaped_and_classified() {
+        let (program, args) = shell("exit 3");
+        let run = run_proxy_hello(&program, &args, HELLO_TIMEOUT).unwrap();
+        assert!(run.reply.is_none());
+        assert!(!run.timed_out);
+        assert_eq!(run.status, Some(3));
+        assert_eq!(
+            classify_proxy_exit(run.status, &run.stderr),
+            ProxyExit::NotAnswering
+        );
+
+        #[cfg(windows)]
+        let script = "echo error: unrecognized subcommand 'proxy-stdio' 1>&2 & exit 2";
+        #[cfg(not(windows))]
+        let script = "echo \"error: unrecognized subcommand 'proxy-stdio'\" >&2; exit 2";
+        let (program, args) = shell(script);
+        let run = run_proxy_hello(&program, &args, HELLO_TIMEOUT).unwrap();
+        assert_eq!(run.status, Some(2), "{run:?}");
+        assert!(run.stderr.contains("unrecognized subcommand"), "{run:?}");
+        assert_eq!(
+            classify_proxy_exit(run.status, &run.stderr),
+            ProxyExit::TooOld
+        );
+    }
+
+    /// A child that never answers and never exits is killed once the `Hello`
+    /// deadline passes, so no ssh outlives `remote test`.
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_child_that_never_answers_is_killed() {
+        let (program, args) = shell("exec sleep 600");
+        let deadline = std::time::Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let run = run_proxy_hello(&program, &args, deadline).unwrap();
+        assert!(run.timed_out, "{run:?}");
+        assert_eq!(run.status, None, "killed, not exited: {run:?}");
+        assert!(started.elapsed() < deadline + PROXY_EXIT_WAIT + PROXY_EXIT_WAIT);
+    }
+
     fn entry(name: &str, socket: Option<&str>) -> RemoteEntry {
         RemoteEntry {
             name: name.to_string(),
@@ -976,6 +1612,7 @@ mod tests {
             user: None,
             jump_host: None,
             socket: socket.map(str::to_string),
+            platform: None,
         }
     }
 

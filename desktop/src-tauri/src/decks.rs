@@ -141,6 +141,7 @@ fn new_entry(row: &RemoteEndpointSettings, taken: &[RemoteEntry]) -> RemoteEntry
             .map(|socket| socket.as_str().to_string()),
         install: None,
         binary: None,
+        platform: None,
     }
 }
 
@@ -764,6 +765,7 @@ mod tests {
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
             },
         )
         .unwrap();
@@ -813,6 +815,7 @@ mod tests {
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
             },
         )
         .unwrap();
@@ -949,6 +952,7 @@ mod tests {
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
             },
         )
         .unwrap();
@@ -1284,6 +1288,7 @@ mod tests {
                     socket: None,
                     install: None,
                     binary: None,
+                    platform: None,
                 })
                 .collect()
         };

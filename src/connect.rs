@@ -2633,6 +2633,7 @@ mod tests {
             user: None,
             jump_host: None,
             socket: None,
+            platform: None,
         }
     }
 
