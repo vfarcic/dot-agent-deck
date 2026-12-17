@@ -150,7 +150,7 @@ fn kind_036_repository_clone_uses_the_chosen_size_and_close_deletes_actor() {
     wait_deleted(&cluster, &actor, DELETED);
 }
 
-/// Scenario: Fill both KinD workers with shell agents started by this test, then start a third agent of the same size. Its attached terminal must show Substrate's no-room reason promptly, the deck lists it as a start that failed with that reason, and closing it removes its record; the fixture closes the two filler agents afterward.
+/// Scenario: Fill both KinD workers with shell agents started by this test, then start a third agent of the same size. Its attached terminal must show Substrate's plain no-room reason promptly, the deck lists it as a start that failed with that reason framed as Substrate's text, its attach stream ends, and closing it removes its record; the fixture closes the two filler agents afterward.
 #[spec("substrate/kind/037")]
 #[test]
 fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
@@ -197,24 +197,38 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
         .unwrap_or_else(|_| panic!("no placement refusal in the pane within 30s:\n{seen}"));
     });
     // A start that failed stays listed as failed, with its reason, until the
-    // person closes its pane; it is never left pending.
+    // person closes its pane; it is never left pending. The pane shows a
+    // person Substrate's plain words, while the record, which an agent can
+    // read, keeps them framed as text from outside the deck.
+    let listed = "the cluster has no room for the agent: \
+                  [UNTRUSTED-SUBSTRATE-TEXT: no worker has room for the actor \
+                  :END-UNTRUSTED-SUBSTRATE-TEXT]";
+    let last = std::cell::RefCell::new(None);
     assert!(
-        common::wait_until(Duration::from_secs(30), || rt
-            .block_on(client.list_agents())
-            .unwrap()
-            .iter()
-            .any(|record| record.id == rejected
-                && record.placement.as_ref().is_some_and(|p| p.link
-                    == LinkView::StartFailed
-                    && p.start_error
-                        .as_deref()
-                        .is_some_and(|why| why.contains(reason))))),
-        "a rejected start must end as failed with its reason rather than stay pending"
+        common::wait_until(Duration::from_secs(30), || {
+            let records = rt.block_on(client.list_agents()).unwrap();
+            *last.borrow_mut() = Some(
+                records
+                    .iter()
+                    .find(|record| record.id == rejected)
+                    .map(|record| format!("{:?}", record.placement)),
+            );
+            records.iter().any(|record| {
+                record.id == rejected
+                    && record.placement.as_ref().is_some_and(|p| {
+                        p.link == LinkView::StartFailed
+                            && p.start_error.as_deref().is_some_and(|why| why == listed)
+                    })
+            })
+        }),
+        "a rejected start must end as failed with its framed reason rather than stay \
+         pending; its last listed placement: {:?}",
+        last.borrow()
     );
-    // Observe the separate stream-lifetime question without weakening the
-    // placement/error assertions above or requiring a product change here.
+    // The deck ends the failed agent's attach stream, as it does for a start
+    // the direct host refused (substrate/start/007).
     let stream_ended = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 match pane.next_output().await {
                     Ok(Some(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
@@ -226,6 +240,14 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
         .await
         .unwrap_or(false)
     });
+    assert!(
+        stream_ended,
+        "the failed agent's attach stream must end within 20s:\n{seen}"
+    );
+    assert!(
+        !seen.contains("UNTRUSTED-SUBSTRATE-TEXT"),
+        "the pane shows a person the plain reason, without the frame:\n{seen}"
+    );
     rt.block_on(client.stop_agent(&rejected)).unwrap();
     assert!(
         common::wait_until(Duration::from_secs(30), || rt
@@ -235,7 +257,7 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
             .all(|record| record.id != rejected)),
         "closing the failed agent must remove its record"
     );
-    eprintln!("KIND037 refusal={seen:?}; record_removed=true; stream_ended={stream_ended}");
+    eprintln!("KIND037 refusal={seen:?}; record_removed=true; stream_ended=true");
 }
 
 fn kind_replacement(signal: i32) {

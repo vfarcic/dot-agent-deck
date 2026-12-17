@@ -15902,7 +15902,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/boundary/058 — A once batch superseded before its release is not handed.
 - **Layer:** Fast (`src/inbox_engine_tests.rs`), `serve_waiter` over in-memory duplexes, a real spool, the caps write held by the test.
 - **Agent:** none.
-- **Asserts:** while a once-waiter's caps file is being written, a newer waiter supersedes it and fences its attempt, and a prompt hook's fetch naming the task gets an empty batch; once the write finishes the batch is not sent, the attempt is `NotHanded` with its receiver gone (R2-R01), and the newer waiter is handed the task at once as attempt 1.2 without the possible-repeat line.
+- **Asserts:** while a once-waiter's caps file is being written, a newer waiter supersedes it and fences its attempt, and a prompt hook's fetch naming the task gets an empty batch; once the write finishes the batch is not sent, the older waiter is told it was superseded (a line that can follow the write, since the older waiter's own task may be the one writing), the attempt is `NotHanded` with its receiver gone (R2-R01), and the newer waiter is handed the task at once as attempt 1.2 without the possible-repeat line.
 - **Does not assert:** a real waiter process (inbox/claude/006).
 - **Platform coverage:** all.
 
@@ -22113,8 +22113,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is closed.
 - **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell stand-ins, dummy git credentials only.
-- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start's terminal displays the complete no-room reason within 30 seconds, the deck lists it as a start that failed with that reason within 30 seconds, and closing it removes its record. The shared fixture guard closes every filler and deletes its actors.
-- **Does not assert:** the refusal stream closes (its observed lifetime is reported), a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start's terminal displays the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and closing it removes its record. The shared fixture guard closes every filler and deletes its actors.
+- **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
 #### substrate/secret
