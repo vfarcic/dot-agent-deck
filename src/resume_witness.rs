@@ -182,6 +182,64 @@ impl WitnessWatch {
     }
 }
 
+/// Issue #2879: the file an agent writes when it opens a conversation for
+/// writing ([`StoreWitness::writer_lock`]), watched for a write after the
+/// restored agent started: Codex 0.169.0 and later reopen a conversation
+/// without writing a line to its rollout file before a prompt, but create
+/// or rewrite its writer lock. A blank Codex locks the new conversation it
+/// opens, under that one's id, never this one.
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
+#[derive(Debug, Clone)]
+pub(crate) struct WriterLock {
+    path: std::path::PathBuf,
+    /// When the restored agent started, in whole seconds since the Unix
+    /// epoch: a file modification time is compared at that granularity, so
+    /// a filesystem that keeps whole seconds does not miss a write in the
+    /// second the agent started.
+    since_secs: u64,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
+impl WriterLock {
+    /// The writer lock `witness` names for conversation `id` from `file`,
+    /// the witness file the shim named, to be written at `since` or later.
+    pub(crate) fn of(
+        witness: &StoreWitness,
+        file: &Path,
+        id: &str,
+        since: std::time::SystemTime,
+    ) -> Option<WriterLock> {
+        let path = witness.writer_lock(file, id)?;
+        let since_secs = since.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        path.is_absolute()
+            .then_some(WriterLock { path, since_secs })
+    }
+
+    /// Whether the lock was written at or after the agent started: a
+    /// regular file, not reached through a link at its last component,
+    /// owned by the daemon's user, modified in the second the agent started
+    /// or later.
+    pub(crate) fn taken(&self) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(&self.path) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            // SAFETY: `getuid` has no preconditions and cannot fail.
+            if meta.uid() != unsafe { libc::getuid() } {
+                return false;
+            }
+        }
+        meta.is_file()
+            && meta
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|at| at.as_secs() >= self.since_secs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +262,45 @@ mod tests {
     /// #2492: only a complete line appended past the shim's mark confirms;
     /// one before the mark, a partial line, or a line naming another thread
     /// does not.
+    /// Issue #2879: Codex's writer lock confirms only when it was written in
+    /// the second the agent started or later, as a regular file of this
+    /// user, never through a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_lock_confirms_only_when_written_since_the_start() {
+        use std::time::{Duration, SystemTime};
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/11/30");
+        std::fs::create_dir_all(&day).unwrap();
+        let locks = home.path().join("thread-writer-locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let lock_path = locks.join(format!("{ID}.lock"));
+        let file = rollout(&day);
+        let now = SystemTime::now();
+        let lock = WriterLock::of(&CODEX_ROLLOUT_WITNESS, &file, ID, now).expect("a lock");
+        assert!(!lock.taken(), "no lock file yet");
+        std::fs::write(&lock_path, "").unwrap();
+        assert!(lock.taken(), "a lock written since the start confirms");
+        let old = std::fs::File::options()
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        old.set_modified(now - Duration::from_secs(3600)).unwrap();
+        assert!(!lock.taken(), "a lock left from before the start does not");
+        std::fs::remove_file(&lock_path).unwrap();
+        let elsewhere = home.path().join("elsewhere.lock");
+        std::fs::write(&elsewhere, "").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &lock_path).unwrap();
+        assert!(!lock.taken(), "a link is not the lock");
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::create_dir(&lock_path).unwrap();
+        assert!(!lock.taken(), "a folder is not the lock");
+        assert!(
+            WriterLock::of(&crate::agent_registry::AGY_LOG_WITNESS, &file, ID, now).is_none(),
+            "an agent that keeps no lock has none"
+        );
+    }
+
     #[test]
     fn a_watch_reads_only_complete_lines_past_the_mark() {
         let dir = tempfile::tempdir().unwrap();
