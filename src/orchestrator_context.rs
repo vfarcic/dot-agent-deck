@@ -3411,27 +3411,16 @@ pub enum GitExcludeOutcome {
 /// through a link the daemon did not place is a write to somewhere it never
 /// decided to write.
 ///
+/// **A `.git` counts only when git would accept it**: `HEAD` in the git
+/// directory, `objects` and `refs` in the common one. A `.git` directory
+/// without them, such as an empty one left in a temp directory, is walked
+/// past, as git walks past it.
+///
 /// This is the **non-Unix** arm, and it works by pathname: the walk is over
 /// the path's lexical ancestors. On Unix [`git_common_dir_at`] makes the same
 /// decisions relative to a held project descriptor (issue #1395 item 4).
 #[cfg(not(unix))]
 pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let (dot_git, project_dir) =
-        project_dir
-            .ancestors()
-            .take(MAX_DISCOVERY_DEPTH)
-            .find_map(|dir| {
-                let candidate = dir.join(".git");
-                candidate
-                    .symlink_metadata()
-                    .is_ok()
-                    .then_some((candidate, dir))
-            })?;
-    let metadata = std::fs::symlink_metadata(&dot_git).ok()?;
-    let file_type = metadata.file_type();
-    if file_type.is_symlink() {
-        return None;
-    }
     let absolute = |raw: &str, base: &std::path::Path| -> std::path::PathBuf {
         let candidate = std::path::Path::new(raw);
         if candidate.is_absolute() {
@@ -3440,35 +3429,66 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
             base.join(candidate)
         }
     };
-
-    let git_dir = if file_type.is_dir() {
-        dot_git
-    } else if file_type.is_file() {
-        if metadata.len() > MAX_GITDIR_FILE_BYTES {
-            return None;
-        }
-        let pointer = std::fs::read_to_string(&dot_git).ok()?;
-        let target = pointer
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("gitdir:"))?
-            .trim();
-        if target.is_empty() {
-            return None;
-        }
-        absolute(target, project_dir)
-    } else {
-        return None;
+    // Whether git would accept `git_dir` (with `common` as its common
+    // directory): see the Unix arm's `is_git_directory_at`.
+    let is_git_directory = |git_dir: &std::path::Path, common: &std::path::Path| {
+        std::fs::symlink_metadata(git_dir.join("HEAD"))
+            .is_ok_and(|m| m.file_type().is_file() || m.file_type().is_symlink())
+            && common.join("objects").is_dir()
+            && common.join("refs").is_dir()
     };
-
-    // `commondir` is present in a linked worktree's gitdir and absent in an
-    // ordinary clone, so its absence is the answer rather than a failure.
-    match std::fs::read_to_string(git_dir.join("commondir")) {
-        Ok(raw) => {
-            let common = raw.trim();
-            (!common.is_empty()).then(|| absolute(common, &git_dir))
+    for dir in project_dir.ancestors().take(MAX_DISCOVERY_DEPTH) {
+        let dot_git = dir.join(".git");
+        let Ok(metadata) = std::fs::symlink_metadata(&dot_git) else {
+            continue;
+        };
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            return None;
         }
-        Err(_) => Some(git_dir),
+        let git_dir = if file_type.is_dir() {
+            dot_git
+        } else if file_type.is_file() {
+            if metadata.len() > MAX_GITDIR_FILE_BYTES {
+                return None;
+            }
+            let pointer = std::fs::read_to_string(&dot_git).ok()?;
+            let target = pointer
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+                .trim();
+            if target.is_empty() {
+                return None;
+            }
+            absolute(target, dir)
+        } else {
+            return None;
+        };
+        // `commondir` is present in a linked worktree's gitdir and absent in
+        // an ordinary clone, so its absence is the answer rather than a
+        // failure.
+        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+            Ok(raw) => {
+                let common = raw.trim();
+                if common.is_empty() {
+                    return None;
+                }
+                absolute(common, &git_dir)
+            }
+            Err(_) => git_dir.clone(),
+        };
+        if is_git_directory(&git_dir, &common) {
+            return Some(common);
+        }
+        if !file_type.is_dir() {
+            // Git refuses a `gitdir:` file naming something that is not a
+            // repository rather than walking past it.
+            return None;
+        }
+        // A `.git` directory git would not accept: keep walking up, as git
+        // does.
     }
+    None
 }
 
 /// Read the whole of `file`, refusing one longer than `max` bytes.
@@ -3530,15 +3550,19 @@ fn open_pointed_dir(base: &std::fs::File, target: &str) -> Option<std::fs::File>
 ///   that cannot be read for any other reason answers `None` rather than
 ///   guessing that the per-worktree directory is the common one.
 /// * **Pointer targets are followed by name** — see [`open_pointed_dir`].
+/// * **A `.git` counts only when git would accept it** ([`is_git_directory_at`]).
+///   A `.git` directory without `HEAD`, `objects` and `refs`, such as an empty
+///   one left in `/tmp`, is walked past, as git walks past it; without this the
+///   deck created `info/exclude` inside it and took a non-repository for a
+///   checkout that git itself denied.
 #[cfg(unix)]
 fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
-    let dot_git = c".git";
     let mut current = project.try_clone().ok()?;
-    let mut found = None;
     for _ in 0..MAX_DISCOVERY_DEPTH {
-        if let Ok(st) = fstatat_nofollow(&current, dot_git) {
-            found = Some(st);
-            break;
+        match dot_git_at(&current) {
+            DotGit::Absent | DotGit::NotARepository => {}
+            DotGit::Repository(common) => return Some(common),
+            DotGit::Refused => return None,
         }
         let parent = openat_file(&current, c"..", libc::O_RDONLY | libc::O_DIRECTORY, 0).ok()?;
         let (here, up) = (current.metadata().ok()?, parent.metadata().ok()?);
@@ -3550,19 +3574,45 @@ fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
         }
         current = parent;
     }
-    let st = found?;
+    None
+}
 
+/// What one directory's `.git` entry is, for [`git_common_dir_at`]'s walk.
+#[cfg(unix)]
+enum DotGit {
+    /// No `.git` here: keep walking up.
+    Absent,
+    /// A `.git` *directory* git would not accept — no `HEAD`, or no `objects`
+    /// or `refs` — such as an empty one somebody left above the project. Git
+    /// skips it and keeps walking up, and so does this.
+    NotARepository,
+    /// A repository: the open common git directory.
+    Repository(std::fs::File),
+    /// A `.git` this refuses to follow or could not read: a symlink, a FIFO, a
+    /// `gitdir:` file that names no usable repository, an unreadable
+    /// `commondir`. The walk ends with no repository.
+    Refused,
+}
+
+/// Resolve the `.git` entry of the held directory `dir` (see [`DotGit`]).
+#[cfg(unix)]
+fn dot_git_at(dir: &std::fs::File) -> DotGit {
+    let dot_git = c".git";
+    let Ok(st) = fstatat_nofollow(dir, dot_git) else {
+        return DotGit::Absent;
+    };
+    let is_dir = file_type_bits(&st) == libc::S_IFDIR;
     let git_dir = match file_type_bits(&st) {
         libc::S_IFDIR => openat_file(
-            &current,
+            dir,
             dot_git,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
             0,
         )
-        .ok()?,
-        libc::S_IFREG => {
+        .ok(),
+        libc::S_IFREG => (|| {
             let pointer = openat_file(
-                &current,
+                dir,
                 dot_git,
                 libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
                 0,
@@ -3576,16 +3626,37 @@ fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
             if target.is_empty() {
                 return None;
             }
-            open_pointed_dir(&current, target)?
-        }
+            open_pointed_dir(dir, target)
+        })(),
         // A symlink, a FIFO, a device: not a `.git` this follows.
-        _ => return None,
+        _ => None,
     };
+    let Some(git_dir) = git_dir else {
+        return DotGit::Refused;
+    };
+    let Some(common) = common_dir_of(&git_dir) else {
+        return DotGit::Refused;
+    };
+    if is_git_directory_at(&git_dir, &common) {
+        DotGit::Repository(common)
+    } else if is_dir {
+        DotGit::NotARepository
+    } else {
+        // Git refuses a `gitdir:` file naming something that is not a
+        // repository rather than walking past it.
+        DotGit::Refused
+    }
+}
 
+/// The common git directory of the held git directory `git_dir`: the one its
+/// `commondir` names in a linked worktree, `git_dir` itself in an ordinary
+/// clone.
+#[cfg(unix)]
+fn common_dir_of(git_dir: &std::fs::File) -> Option<std::fs::File> {
     // `commondir` is present in a linked worktree's gitdir and absent in an
     // ordinary clone, so its absence is the answer rather than a failure.
     match openat_file(
-        &git_dir,
+        git_dir,
         c"commondir",
         libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         0,
@@ -3596,11 +3667,31 @@ fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
             if common.is_empty() {
                 return None;
             }
-            open_pointed_dir(&git_dir, common)
+            open_pointed_dir(git_dir, common)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(git_dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.try_clone().ok(),
         Err(_) => None,
     }
+}
+
+/// Whether git would accept `git_dir` as a git directory, as its own
+/// `is_git_directory` decides: a `HEAD` in the (per-worktree) git directory,
+/// and `objects` and `refs` directories in the common one. Only looked at,
+/// never written through; `objects` and `refs` are followed as git follows
+/// them.
+#[cfg(unix)]
+fn is_git_directory_at(git_dir: &std::fs::File, common: &std::fs::File) -> bool {
+    let head = fstatat_nofollow(git_dir, c"HEAD")
+        .is_ok_and(|st| matches!(file_type_bits(&st), libc::S_IFREG | libc::S_IFLNK));
+    let is_dir = |name: &std::ffi::CStr| {
+        use std::os::fd::AsRawFd as _;
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `st` is written by a successful `fstatat` and read only then.
+        let rc = unsafe { libc::fstatat(common.as_raw_fd(), name.as_ptr(), st.as_mut_ptr(), 0) };
+        // SAFETY: `fstatat` returned 0, so it filled `st`.
+        rc == 0 && file_type_bits(&unsafe { st.assume_init() }) == libc::S_IFDIR
+    };
+    head && is_dir(c"objects") && is_dir(c"refs")
 }
 
 /// Put `.dot-agent-deck/` in the clone-local `.git/info/exclude` (issue #329 §2).
@@ -5933,6 +6024,46 @@ mod ended_context_removal_tests {
     }
 }
 
+/// A git directory at `git_dir` that git itself would accept: `HEAD`,
+/// `objects` and `refs`, and nothing else. Discovery ignores a `.git` without
+/// them, so a fixture that wants a repository needs this rather than a bare
+/// `create_dir(".git")`.
+#[cfg(test)]
+pub(crate) fn fake_git_dir(git_dir: &std::path::Path) {
+    std::fs::create_dir_all(git_dir.join("objects")).unwrap();
+    std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+    std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+/// Panic with a diagnosis when `path` sits inside a git repository, for a test
+/// whose subject is a project that is not in one.
+///
+/// Discovery walks up from the project, as git does, so a repository above the
+/// test's temp directory genuinely changes the answer. Saying so beats the
+/// confusing mismatch the test would otherwise report.
+#[cfg(test)]
+pub(crate) fn assert_outside_any_repo(path: &std::path::Path) {
+    #[cfg(unix)]
+    let found = open_project_dir(path)
+        .ok()
+        .and_then(|held| git_common_dir_at(&held))
+        .map(|common| {
+            std::fs::read_link(format!("/proc/self/fd/{}", {
+                use std::os::fd::AsRawFd as _;
+                common.as_raw_fd()
+            }))
+            .map_or_else(|_| "an ancestor".to_string(), |p| p.display().to_string())
+        });
+    #[cfg(not(unix))]
+    let found = git_common_dir(path).map(|common| common.display().to_string());
+    if let Some(common) = found {
+        panic!(
+            "{} is inside the git repository at {common}; this test needs a temp directory outside any repository (set TMPDIR elsewhere, or remove that repository if it is a stray)",
+            path.display()
+        );
+    }
+}
+
 #[cfg(test)]
 mod hygiene_tests {
     use std::time::{Duration, SystemTime};
@@ -6488,7 +6619,7 @@ mod hygiene_tests {
     fn the_git_exclude_is_written_once_into_an_ordinary_clone() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path();
-        std::fs::create_dir(project.join(".git")).unwrap();
+        fake_git_dir(&project.join(".git"));
 
         assert_eq!(
             ensure_git_excludes_context_dir(project).unwrap(),
@@ -6521,6 +6652,7 @@ mod hygiene_tests {
         for existing in ["*.log\n# a comment", "*.log\n"] {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path();
+            fake_git_dir(&project.join(".git"));
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
             std::fs::write(project.join(".git/info/exclude"), existing).unwrap();
 
@@ -6542,6 +6674,7 @@ mod hygiene_tests {
         for spelling in [".dot-agent-deck", ".dot-agent-deck/", "/.dot-agent-deck/"] {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path();
+            fake_git_dir(&project.join(".git"));
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
             std::fs::write(
                 project.join(".git/info/exclude"),
@@ -6569,6 +6702,8 @@ mod hygiene_tests {
         let common = tmp.path().join("main/.git");
         let worktree_gitdir = common.join("worktrees/unit");
         std::fs::create_dir_all(&worktree_gitdir).unwrap();
+        fake_git_dir(&common);
+        std::fs::write(worktree_gitdir.join("HEAD"), "ref: refs/heads/unit\n").unwrap();
         // git writes `commondir` relative to the worktree gitdir.
         std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
 
@@ -6608,7 +6743,7 @@ mod hygiene_tests {
     fn a_project_nested_inside_a_repository_excludes_through_the_repository_root() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::create_dir(root.join(".git")).unwrap();
+        fake_git_dir(&root.join(".git"));
         let nested = root.join("packages/worker");
         std::fs::create_dir_all(&nested).unwrap();
 
@@ -6634,6 +6769,94 @@ mod hygiene_tests {
         );
     }
 
+    /// An empty `.git` directory above a project, such as one somebody left in
+    /// `/tmp`, is not a repository: git walks past it, and so does the deck, so
+    /// nothing is created inside it.
+    #[test]
+    fn an_empty_git_directory_above_a_project_is_not_a_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_outside_any_repo(tmp.path());
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::NotAGitRepo
+        );
+        assert!(
+            !tmp.path().join(".git/info").exists(),
+            "no info/exclude is invented inside a .git git would not accept"
+        );
+        let entries: Vec<_> = std::fs::read_dir(tmp.path().join(".git"))
+            .unwrap()
+            .collect();
+        assert!(entries.is_empty(), "the stray .git is left as it was");
+
+        // The mirror: once it is a git directory git accepts, it is the
+        // repository, and the rule goes into it.
+        fake_git_dir(&tmp.path().join(".git"));
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::Added
+        );
+    }
+
+    /// A `.git` without one of `HEAD`, `objects` and `refs` is walked past, so
+    /// a real repository above it is the one found.
+    #[test]
+    fn an_incomplete_git_directory_is_walked_past_to_the_repository_above() {
+        for missing in ["HEAD", "objects", "refs"] {
+            let tmp = tempfile::tempdir().unwrap();
+            fake_git_dir(&tmp.path().join(".git"));
+            let inner = tmp.path().join("inner");
+            fake_git_dir(&inner.join(".git"));
+            let gone = inner.join(".git").join(missing);
+            if missing == "HEAD" {
+                std::fs::remove_file(&gone).unwrap();
+            } else {
+                std::fs::remove_dir(&gone).unwrap();
+            }
+
+            assert_eq!(
+                ensure_git_excludes_context_dir(&inner).unwrap(),
+                GitExcludeOutcome::Added,
+                "without {missing}"
+            );
+            assert!(
+                tmp.path().join(".git/info/exclude").exists(),
+                "without {missing}, the rule goes to the repository above"
+            );
+            assert!(
+                !inner.join(".git/info").exists(),
+                "and nothing into the incomplete .git"
+            );
+        }
+    }
+
+    /// A linked worktree's `.git` file that names a directory git would not
+    /// accept is refused, as git refuses it, rather than walked past.
+    #[test]
+    fn a_gitdir_file_naming_no_repository_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_git_dir(&tmp.path().join(".git"));
+        let empty = tmp.path().join("empty-gitdir");
+        std::fs::create_dir(&empty).unwrap();
+        let project = tmp.path().join("linked");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(
+            project.join(".git"),
+            format!("gitdir: {}\n", empty.display()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::NotAGitRepo
+        );
+        assert!(!tmp.path().join(".git/info").exists());
+    }
+
     /// Everything this refuses to touch, in one place: a directory that is not a
     /// git repository at all, and a symlinked `exclude` or `.git`.
     ///
@@ -6644,6 +6867,7 @@ mod hygiene_tests {
     #[test]
     fn the_git_exclude_refuses_a_non_repo_and_never_follows_a_symlink() {
         let tmp = tempfile::tempdir().unwrap();
+        assert_outside_any_repo(tmp.path());
         assert_eq!(
             ensure_git_excludes_context_dir(tmp.path()).unwrap(),
             GitExcludeOutcome::NotAGitRepo,
@@ -6654,6 +6878,7 @@ mod hygiene_tests {
         {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path().join("proj");
+            fake_git_dir(&project.join(".git"));
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
             let elsewhere = tmp.path().join("elsewhere");
             std::fs::write(&elsewhere, "not ours\n").unwrap();
@@ -6823,13 +7048,13 @@ mod hygiene_tests {
     fn the_publish_git_exclude_follows_the_held_project_not_the_swapped_path() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
-        std::fs::create_dir_all(project.join(".git")).unwrap();
+        fake_git_dir(&project.join(".git"));
         let guard = open_project_dir(&project).unwrap();
 
         let moved = tmp.path().join("moved");
         std::fs::rename(&project, &moved).unwrap();
         let other = tmp.path().join("other");
-        std::fs::create_dir_all(other.join(".git")).unwrap();
+        fake_git_dir(&other.join(".git"));
         std::os::unix::fs::symlink(&other, &project).unwrap();
 
         assert_eq!(
@@ -6862,7 +7087,7 @@ mod hygiene_tests {
     fn a_symlinked_git_info_directory_is_refused_and_never_written_through() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
-        std::fs::create_dir_all(project.join(".git")).unwrap();
+        fake_git_dir(&project.join(".git"));
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, project.join(".git/info")).unwrap();
