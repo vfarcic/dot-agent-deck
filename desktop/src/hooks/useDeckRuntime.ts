@@ -834,10 +834,6 @@ export function useDeckRuntime(): DeckRuntimeState {
   const allowSubstrateHost = useMemo(() => (typeof bridge.allowSubstrateHost === "function"
     ? (target: BlockedHostTarget & { host: string }, deck: boolean): Promise<string | undefined> => bridge.allowSubstrateHost!(target.deckId, target.host, deck ? undefined : { agentId: target.agentId, incarnation: target.incarnation })
     : undefined), [bridge]);
-  /* PRD #2662 M5b — what an agent in Substrate does not get of a directory. */
-  const projectNote = useMemo(() => (typeof bridge.projectNote === "function"
-    ? (deckId: string, path: string) => bridge.projectNote!(deckId, path)
-    : undefined), [bridge]);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
     ? (target: AgentCardTarget, actionId: string, options: CardActionOptions) => bridge.invokeCardAction!(target, actionId, options)
     : undefined), [bridge]);
@@ -891,7 +887,6 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(interruptedWork ? { interruptedWork } : {}),
     ...(sendSavedTask ? { sendSavedTask } : {}),
     ...(allowSubstrateHost ? { allowSubstrateHost } : {}),
-    ...(projectNote ? { projectNote } : {}),
     sendTerminalInput,
     resizeTerminal,
     previewWorktreeClose,

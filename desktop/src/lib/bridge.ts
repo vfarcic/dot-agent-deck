@@ -2803,8 +2803,6 @@ export interface DeckBridge {
    * allowed, else the sentence saying why not.
    */
   allowSubstrateHost?(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined>;
-  /** PRD #2662 M5b — what an agent in Substrate does not get of directory `path` (`substrate_project_note`). */
-  projectNote?(deckId: string, path: string): Promise<string | undefined>;
   dispose(): Promise<void>;
 }
 
@@ -4022,10 +4020,6 @@ class FixtureDeckBridge implements DeckBridge {
   }
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     return this.interrupted.startOver(target, id, agent, dryRun);
-  }
-  /** PRD #2662 M5b — `project-note=<text>` in the preview's URL is what the deck says of every directory. */
-  async projectNote(): Promise<string | undefined> {
-    return (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("project-note")) ?? undefined;
   }
   /**
    * PRD #2662 M5a — the preview's allow: the host leaves the agent's blocked
@@ -7286,12 +7280,6 @@ export class TauriDeckBridge implements DeckBridge {
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
-  }
-
-  async projectNote(deckId: string, path: string): Promise<string | undefined> {
-    const invoke = await this.getInvoke();
-    const note = await invoke<unknown>("substrate_project_note", { deckId, path });
-    return typeof note === "string" && note.trim() !== "" ? displayText(note, DISPLAY_LIMITS.prompt) : undefined;
   }
 
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {

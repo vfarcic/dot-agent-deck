@@ -1499,8 +1499,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         clearError: runtime.clearError,
         listDirectories: runtime.listDirectories,
         newAgentOptions: runtime.newAgentOptions,
-        // PRD #2662 M5b — optional: a runtime without it shows no note under the directory.
-        ...(runtime.projectNote ? { projectNote: runtime.projectNote } : {}),
         // PRD #1223 M6 — optional: a runtime without it offers no orchestration chips.
         ...(runtime.newAgentOrchestrations ? { newAgentOrchestrations: runtime.newAgentOrchestrations } : {}),
         // PRD #1885 — the review before an orchestration starts. A runtime
@@ -1509,7 +1507,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         ...(runtime.approveProjectTrust ? { approveProjectTrust: runtime.approveProjectTrust } : {}),
       }
       : undefined
-  ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectNote, runtime.projectTrustState, runtime.runAction]);
+  ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectTrustState, runtime.runAction]);
   /** The open flow and the deck it preselects; `undefined` while it is closed. */
   const [newAgent, setNewAgent] = useState<{ deckId?: string }>();
   /** The open dialog's own close — every route it has, blocked while a start is in flight — published by the dialog (PRD #1223 U5). */

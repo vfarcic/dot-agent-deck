@@ -2658,27 +2658,3 @@ describe("approve_project_commands — the voice row (PRD #1885)", () => {
     expect(reportRefused).toHaveBeenCalledWith(NO_REVIEW_OPEN);
   });
 });
-
-describe("the project note (PRD #2662 M5b)", () => {
-  /** Scenario: on a deck installed in a cluster, open New agent on a project with uncommitted changes. The form asks the deck about that directory once and says that they stay on its machine; with the schedule mode chosen, whose agent such a deck refuses, it does not. */
-  it("substrate/work/004: says what an agent in Substrate does not get of the project", async () => {
-    const note = "Uncommitted changes stay on this machine (2 files)";
-    const projectNote = vi.fn(async (_deckId: string, _path: string): Promise<string | undefined> => note);
-    const newAgentOptions = vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), authoringKinds: ["schedule"] }));
-    renderDialog({ ...fakeRuntime({ newAgentOptions }), projectNote });
-    await reachForm();
-    expect(await screen.findByTestId("new-agent-project-note")).toHaveTextContent(note);
-    expect(projectNote).toHaveBeenCalledExactlyOnceWith(LOCAL, expect.stringMatching(/^\//));
-    fireEvent.click(await screen.findByTestId("new-agent-mode-schedule"));
-    expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
-  });
-
-  /** Scenario: on any other deck, which has nothing to say about the directory, the form shows no note. */
-  it("shows nothing for a deck whose agents run on its own machine", async () => {
-    const projectNote = vi.fn(async (): Promise<string | undefined> => undefined);
-    renderDialog({ ...fakeRuntime(), projectNote });
-    await reachForm();
-    await waitFor(() => expect(projectNote).toHaveBeenCalled());
-    expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
-  });
-});

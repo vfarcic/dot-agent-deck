@@ -373,7 +373,6 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-allow-deck-missed",
     "substrate-network-not-updated",
     "substrate-network-note",
-    "substrate-project-note",
     "substrate-close",
 ];
 
@@ -4307,11 +4306,6 @@ const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
 /// direct test host, with the stand-in typed as its command; nothing started
 /// yet.
 fn substrate_form() -> TuiDeck {
-    substrate_form_with(|_| {})
-}
-
-/// [`substrate_form`], in a project `prepare` was given first.
-fn substrate_form_with(prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     let deck = launch_fixture_with("docs-screenshots", |builder| {
         builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
@@ -4320,7 +4314,6 @@ fn substrate_form_with(prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     deck.wait_for_string("No active agents");
     let project = deck.workdir().join(DOCS_PROJECT_DIR);
     std::fs::write(project.join("agent.sh"), SUBSTRATE_STAND_IN).expect("write the stand-in");
-    prepare(&project);
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
@@ -4329,39 +4322,6 @@ fn substrate_form_with(prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     deck.send_keys(b"\t\t");
     deck.send_keys(b"sh agent.sh");
     deck
-}
-
-/// Commit everything in the docs project, so its agent gets a checkout.
-fn substrate_commit_project(project: &std::path::Path) {
-    let run = |args: &[&str]| {
-        let out = common::fixture_git(project, project.parent().expect("the work directory"))
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    };
-    run(&["init", "-q", "-b", "main"]);
-    run(&["add", "-A"]);
-    run(&["commit", "-q", "-m", "The checkout service"]);
-}
-
-/// Scenario: Open the New agent form on a committed project in which two
-/// files changed since. Capture the form saying that the uncommitted changes
-/// stay on this machine.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_project_note() {
-    html_dir();
-    let deck = substrate_form_with(|project| {
-        substrate_commit_project(project);
-        for file in ["notes.md", "retry-plan.md"] {
-            std::fs::write(project.join(file), "draft\n").expect("change the project");
-        }
-    });
-    capture(&deck, "substrate-project-note", |grid| {
-        grid.contains("sh agent.sh")
-            && grid.contains("Uncommitted changes stay on this machine (2 files)")
-    });
 }
 
 /// Scenario: Start an agent in Substrate and give it a task, leave its pane

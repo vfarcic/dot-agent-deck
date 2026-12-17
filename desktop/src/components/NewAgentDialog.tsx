@@ -47,7 +47,7 @@ import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
  * although they are optional on `DeckRuntimeState`: the overview renders no
  * entry point into this dialog for a runtime without them.
  */
-export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust" | "projectNote">;
+export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust">;
 
 export interface NewAgentDialogProps {
   runtime: NewAgentRuntime;
@@ -1359,23 +1359,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const orchestrationEnd = 1 + orchestrationChips.length;
   /** The chip in force — `No mode` whenever the chosen one is not (or no longer) offered. */
   const mode: ModeId = modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : NO_MODE.id;
-  /* PRD #2662 M5b — what an agent on a deck installed in a cluster would not
-     get of this directory, in the TUI form's words; any other deck says
-     nothing, and such a deck starts no mode's agent. */
-  const noteDeck = AUTHORING_MODES.some((candidate) => candidate.kind === mode) ? undefined : deck?.deckId;
-  const notePath = target?.path;
-  const [note, setNote] = useState<{ deckId: string; path: string; text?: string }>(); // voice-registry-exempt: the deck's own note on the directory, shown and not acted on
-  const askNote = runtime.projectNote;
-  useEffect(() => {
-    if (!askNote || noteDeck === undefined || notePath === undefined) return;
-    let active = true;
-    // The form works without it, so a deck that cannot say shows nothing.
-    void askNote(noteDeck, notePath).catch(() => undefined).then((text) => {
-      if (active) setNote({ deckId: noteDeck, path: notePath, text });
-    });
-    return () => { active = false; };
-  }, [askNote, noteDeck, notePath]);
-  const projectNote = note && note.deckId === noteDeck && note.path === notePath ? note.text : undefined;
   const selectedOrchestration: DaemonOrchestration | undefined = orchestrationChips.find((chip) => chip.id === mode)?.orchestration;
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
   const defaultCommand = options?.kind === "deck" ? options.defaultCommand : undefined;
@@ -2245,7 +2228,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
-      {projectNote && <p className="new-agent-hint" role="status" data-testid="new-agent-project-note">{projectNote}</p>}
       {formCleanup && formCleanup.length > 0 && <CleanupWarning stops={formCleanup} testId="new-agent-cleanup-warning" className="new-agent-error new-agent-cleanup" />}
       {formError && <p className="new-agent-error" role="alert" data-testid="new-agent-error">{displayText(formError, DISPLAY_LIMITS.message)}</p>}
       {formError && displayText(formError, DISPLAY_LIMITS.detail) !== displayText(formError, DISPLAY_LIMITS.message) && (

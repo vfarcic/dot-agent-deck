@@ -1229,11 +1229,6 @@ struct NewPaneFormState {
     /// [`Self::name_touched`] is `false`, so it can never overwrite a human
     /// edit.
     name_prefill: String,
-    /// PRD #2662 M5b: on a cluster deck, what an agent does not get of the
-    /// form's directory, once the daemon has said. The form keeps the note's
-    /// space from its first frame, so it does not move when the note arrives.
-    /// `None` on a deck on a machine, which has no note and no space for one.
-    project_note: Option<Arc<std::sync::OnceLock<String>>>,
 }
 
 impl NewPaneFormState {
@@ -1280,7 +1275,6 @@ impl NewPaneFormState {
             // pre-fill below is not one.
             name_touched: false,
             name_prefill,
-            project_note: None,
         }
     }
 
@@ -1458,7 +1452,6 @@ impl NewPaneFormState {
             // No cycler and no orchestration on this form, so nothing ever
             // reverts to it.
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
-            project_note: None,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -12405,11 +12398,9 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             } else {
                 live_orchestration_cwds_and_titles()
             };
-            let mut form = NewPaneFormState::new(dir, name, command, orchestrations)
+            NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
-                .with_live_orchestration_names(live_orch_names);
-            ask_project_note(ui, &mut form);
-            form
+                .with_live_orchestration_names(live_orch_names)
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
@@ -12427,33 +12418,6 @@ fn transition_after_dir_pick(ui: &mut UiState) {
     ui.new_pane_form = Some(form);
     ui.mode = UiMode::NewPaneForm;
 }
-
-/// PRD #2662 M5b: on a cluster deck, ask the attached daemon, off the TUI
-/// thread, what an agent in Substrate would not get of the form's directory.
-/// Whether it is one is asked first, for at most [`FORM_SEED_TIMEOUT`], so the
-/// form opens with the note's space or without it. The form works without the
-/// note, so a failure shows nothing.
-fn ask_project_note(ui: &UiState, form: &mut NewPaneFormState) {
-    let (Some(link), Some(dir)) = (ui.substrate.link.as_ref(), form.dir.to_str()) else {
-        return;
-    };
-    if !link.advertises(crate::daemon_protocol::CAP_CLUSTER_DECK, FORM_SEED_TIMEOUT) {
-        return;
-    }
-    let note = form.project_note.insert(Arc::default());
-    let (client, dir, note) = (link.client.clone(), dir.to_string(), Arc::clone(note));
-    link.runtime.spawn(async move {
-        let preview = tokio::time::timeout(PROJECT_NOTE_TIMEOUT, client.project_preview(&dir));
-        if let Ok(Ok(crate::daemon_client::GatedQuery::Answered(Some(preview)))) = preview.await
-            && let Some(text) = preview.note()
-        {
-            let _ = note.set(text);
-        }
-    });
-}
-
-/// How long the note may take to arrive: git may be slow in a big repository.
-const PROJECT_NOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Issue #1540: the `Ctrl+n` form's Command pre-fill, read from the attached
 /// daemon when it keeps the deck's last command. Skips the daemon entirely when
@@ -30974,20 +30938,7 @@ fn render_new_pane_form(
     // PRD #140 M4.0: the warning block widens the modal when its copy is wider
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
-    // PRD #2662 M5b: what an agent on a cluster deck does not get of the
-    // directory, for a form that starts one there (a mode's agent is refused).
-    // Its space is the same before and after the note arrives.
-    let project_note = form
-        .project_note
-        .as_ref()
-        .filter(|_| form.selected_builtin().is_none());
-    let note_w = project_note.map_or(0, |_| crate::substrate::work::NOTE_WIDTH as u16 + 2);
-    let note_rows: u16 = if project_note.is_some() { 2 } else { 0 };
-    let desired_w = chip_row_w
-        .max(warning_w)
-        .max(note_w)
-        .saturating_add(4)
-        .max(56);
+    let desired_w = chip_row_w.max(warning_w).saturating_add(4).max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
     // settled before the height — the chip rows, and with them the Mode block's
     // height, depend on it.
@@ -31020,8 +30971,7 @@ fn render_new_pane_form(
     } else {
         mode_lines + 1
     };
-    let desired_h =
-        9 + name_rows + mode_extra + cmd_rows + schedule_rows + note_rows + warning_rows;
+    let desired_h = 9 + name_rows + mode_extra + cmd_rows + schedule_rows + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
 
     frame.render_widget(Clear, popup_area);
@@ -31132,14 +31082,6 @@ fn render_new_pane_form(
                 },
             ),
         ]));
-    }
-    if let Some(note) = project_note {
-        let note = note.get().map_or("", String::as_str);
-        lines.push(Line::from(""));
-        lines.push(Line::styled(
-            format!("  {note}"),
-            Style::default().fg(Color::Yellow),
-        ));
     }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
@@ -50850,74 +50792,6 @@ mod tests {
 
         f.focused = f.prev_field();
         assert_eq!(f.focused, FormField::Command);
-    }
-
-    /// Scenario: The New agent form is open on a project with uncommitted changes, on a deck installed in a cluster, which has answered that they stay on its machine. The form says so above its buttons, for a plain agent; with a mode chosen, whose agent such a deck refuses, it does not.
-    #[spec::spec("substrate/work/004")]
-    #[test]
-    fn work_004_the_form_notes_what_an_agent_in_substrate_does_not_get() {
-        let note = "Uncommitted changes stay on this machine (12 files)";
-        let mut form = NewPaneFormState::new(
-            PathBuf::from("/tmp/project"),
-            "name".into(),
-            "sh".into(),
-            vec![],
-        );
-        let render = |form: &NewPaneFormState| {
-            buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
-                let area = frame.area();
-                render_new_pane_form(frame, area, form);
-            }))
-        };
-        let slot = form.project_note.insert(Arc::default()).clone();
-        assert!(!render(&form).contains("Uncommitted"));
-        slot.set(note.to_string()).unwrap();
-        let text = render(&form);
-        assert!(text.contains(note), "{text}");
-        assert!(text.contains("Submit"), "the buttons still fit: {text}");
-        form.select_next_mode();
-        assert!(!render(&form).contains("Uncommitted"));
-    }
-
-    /// Scenario: the New agent form is open on a deck installed in a cluster, before the deck has said what an agent would not get of the project. When the note arrives, long or short, the form, its fields, chips and buttons stay where they were, and the whole note is readable at 80 columns. On a deck on a machine the form has no space for a note.
-    #[spec("substrate/work/007")]
-    #[test]
-    fn work_007_a_late_project_note_does_not_move_the_new_agent_form() {
-        let open = || {
-            NewPaneFormState::new(
-                PathBuf::from("/tmp/project"),
-                "name".into(),
-                "sh".into(),
-                vec![],
-            )
-        };
-        let draw = |form: &NewPaneFormState, width: u16| {
-            let mut targets = None;
-            let text = buffer_to_string(&render_overlay_to_buffer(width, 24, |frame| {
-                let area = frame.area();
-                targets = Some(render_new_pane_form(frame, area, form));
-            }));
-            let (fields, chips, buttons) = targets.unwrap();
-            let buttons: Vec<Rect> = buttons.into_iter().map(|(_, rect)| rect).collect();
-            let rows = text.lines().filter(|l| l.contains('\u{2502}')).count();
-            (text, (fields, chips, buttons, rows))
-        };
-        let machine = draw(&open(), 120).1;
-        for note in [
-            "No git commit in this directory: the agent starts in an empty folder",
-            "Uncommitted changes stay on this machine (1 file)",
-        ] {
-            for width in [80, 120] {
-                let mut form = open();
-                let slot = form.project_note.insert(Arc::default()).clone();
-                let (_, before) = draw(&form, width);
-                slot.set(note.to_string()).unwrap();
-                let (text, after) = draw(&form, width);
-                assert_eq!(before, after, "the form moved at {width}:\n{text}");
-                assert!(text.contains(note), "{text}");
-                assert_eq!(after.3, machine.3 + 2, "the note's rows:\n{text}");
-            }
-        }
     }
 
     /// PRD #2662: the Substrate form owns the keyboard: no global shortcut

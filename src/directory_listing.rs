@@ -170,12 +170,6 @@ pub struct DirectoryListing {
     /// rather than passing an unfiltered listing off as a filtered one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub options_applied: bool,
-    /// PRD #2662 M5b: what an agent started in Substrate for [`Self::path`]
-    /// gets of it, when the request asked
-    /// ([`crate::daemon_client::DaemonClient::project_preview`]). Additive:
-    /// omitted otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<crate::substrate::work::ProjectPreview>,
 }
 
 /// One subdirectory in a [`DirectoryListing`].
@@ -436,7 +430,6 @@ fn list_canonical_dir_between(
     }
 
     Ok(DirectoryListing {
-        project: None,
         // `canonicalize_project_dir` refused a non-UTF-8 canonical form, and a
         // parent of a UTF-8 path is UTF-8, so neither conversion can lose bytes.
         // Neither is filtered by `is_safe_authoring_path` as the children are
@@ -825,7 +818,6 @@ mod tests {
     #[test]
     fn the_wire_shape_is_the_one_the_desktop_reads() {
         let listing = DirectoryListing {
-            project: None,
             path: "/a".into(),
             parent: Some("/".into()),
             entries: vec![
@@ -861,7 +853,6 @@ mod tests {
             })
         );
         let root = DirectoryListing {
-            project: None,
             path: "/".into(),
             parent: None,
             entries: Vec::new(),

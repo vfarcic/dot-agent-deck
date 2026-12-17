@@ -2294,8 +2294,6 @@ export interface DeckRuntimeState {
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
   /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
   allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
-  /** PRD #2662 M5b — what an agent started in Substrate for directory `path` of the deck does not get of it; `undefined` when that is nothing, or the deck cannot say. */
-  projectNote?: (deckId: string, path: string) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**

@@ -2005,17 +2005,6 @@ desktopScenario("substrate-check-router-fail", async (page) => {
   await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
 });
 
-// PRD #2662 M5b — the New agent form of a deck installed in a cluster
-// (`substrate=1`), on a project with uncommitted changes (`project-note`, what
-// the deck says of the directory).
-desktopScenario("substrate-project-note", async (page) => {
-  const note = "Uncommitted changes stay on this machine (2 files)";
-  await projectInNewAgent(page, `&substrate=1&project-note=${encodeURIComponent(note)}`);
-  await expect(page.getByTestId("new-agent-project-note")).toHaveText(note);
-  await page.getByTestId("new-agent-project-note").scrollIntoViewIfNeeded();
-  await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
-});
-
 // Start the dialog's agent on a deck in a cluster, whose fixture
 // reports its link as `state` (`1` for connected), and wait for its pane.
 async function startInSubstrate(page: Page, state: string): Promise<void> {

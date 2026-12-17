@@ -22386,20 +22386,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the actor being deleted (`substrate/kind/001`).
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
-##### substrate/work/004 — The New agent form says what an agent in Substrate does not get of its project.
-- **Layer:** fast unit (`src/substrate/work.rs`), L1 TUI render (`src/ui.rs`), Vitest (`desktop/src/components/NewAgentDialog.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
-- **Agent:** none; a shell and a local git repository.
-- **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; both clients' forms show it uncut for a plain agent on a deck installed in a cluster, and not with a mode chosen; an agent started from the form has the committed file and not the uncommitted one; the form of a deck outside a cluster shows no note.
-- **Does not assert:** a repository whose files take longer than the limit to count.
-- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
-
-##### substrate/work/007 — The New agent form does not move when its project note arrives.
-- **Layer:** L1 TUI render (`src/ui.rs`).
-- **Agent:** none.
-- **Asserts:** on a deck in a cluster, the form's box and each of its controls are in the same place before and after the note arrives, at the widths tried; on a deck on a machine, which has no note, the form keeps no room for one.
-- **Does not assert:** the daemon's answer, or the form of a deck that did not say in time what kind it is, which shows no note.
-- **Platform coverage:** mac+linux+windows.
-
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

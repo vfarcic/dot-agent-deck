@@ -2279,24 +2279,6 @@ async fn substrate_allow(
     }
 }
 
-/// PRD #2662 M5b: what an agent started in Substrate for directory `path` of
-/// deck `deck_id` does not get of it, for the New agent form, in the TUI
-/// form's words; `None` when that is nothing, or the deck cannot say.
-#[tauri::command]
-async fn substrate_project_note(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    path: String,
-) -> Result<Option<String>, String> {
-    ensure_main_webview(&webview)?;
-    validate_pasted_project_path(&path)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    Ok(crate::substrate::project_note(&daemon.client, &path).await)
-}
-
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
 #[tauri::command]
 async fn substrate_test(
@@ -8845,7 +8827,6 @@ pub fn run() {
             substrate_settings,
             substrate_set,
             substrate_allow,
-            substrate_project_note,
             substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,

@@ -457,11 +457,6 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-project-note",
-        description: "The New agent form of a deck in a cluster on a project with uncommitted changes: the line saying they stay on this machine.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
         name: "substrate-close",
         description: "Closing an agent in Substrate: the question says that its sandbox and everything in it will be deleted.",
         clients: &[Client::Tui, Client::Desktop],
