@@ -349,7 +349,7 @@ pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
 /// Whether `text` is, as a whole, a token of a kind [`CREDENTIAL_TOKENS`]
 /// knows: it begins with one of its prefixes, is at least that prefix's
 /// minimum length, and holds only the letters, digits, `-` and `_` tokens are made of.
-fn is_credential_token(text: &str) -> bool {
+pub(crate) fn is_credential_token(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         && CREDENTIAL_TOKENS

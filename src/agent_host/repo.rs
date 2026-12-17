@@ -61,7 +61,7 @@ pub const HIDDEN: &str = "(a value that looks like a credential)";
 /// is sent, and the host checks again what it prints.
 pub fn guarded(text: &str) -> String {
     let token =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | ':' | '@' | '.');
+        |c: char| c.is_ascii_graphic() && !matches!(c, '\'' | '"' | '`' | '(' | ')' | '<' | '>');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find(token) {
@@ -330,6 +330,23 @@ mod tests {
             guarded("fatal: 'https://github.com/acme/ghp_tools' and feature/x"),
             "fatal: 'https://github.com/acme/ghp_tools' and feature/x"
         );
+    }
+
+    /// Scenario: What the host prints about a clone, and git's own error, hide a token followed by `.git`, a slash or `.git/`, or written with percent-escapes, as they hide a bare one.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_the_host_hides_a_token_with_a_suffix_or_an_escape() {
+        let token = format!("ghp_{}", "C".repeat(40));
+        for line in [
+            format!("cloning https://github.com/acme/{token}.git"),
+            format!("fatal: repository 'https://github.com/acme/{token}.git/' not found"),
+            format!("fatal: Remote branch feature/{token}/ not found"),
+            format!("cloning https://github.com/acme/ghp%5F{}.git", "C".repeat(40)),
+        ] {
+            let shown = guarded(&line);
+            assert!(!shown.contains(&"C".repeat(40)), "{shown}");
+            assert!(shown.contains(HIDDEN), "{shown}");
+        }
     }
 
     /// Scenario: A repository with no commit yet is cloned all the same, for an agent that makes its first one.

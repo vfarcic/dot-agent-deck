@@ -60,13 +60,61 @@ const LOOKS_LIKE_A_CREDENTIAL: &str = "the repository, branch or subdirectory lo
      reaches the repository through git_token_secret in the Substrate settings. Nothing was \
      started.";
 
-/// PRD #2662 M9a audit 1: whether `value`, or a part of it between the
-/// `/`, `:` and `@` that separate a URL's parts, is a known token
-/// ([`super::settings::looks_like_credential`]).
+/// PRD #2662 M9a audit 1, part-2 audit 1: whether `value` holds a known
+/// token ([`super::settings::is_credential_token`]) as one of its runs of the
+/// letters, digits, `-` and `_` tokens are made of. Every other character
+/// ends a run, so a token followed by `.git`, `/`, `.git/` or anything else a
+/// token cannot hold is found as a bare one is. Percent-escapes are decoded
+/// and the value read again, up to [`ESCAPE_ROUNDS`] times, and a value
+/// still holding escapes after that counts as one. Wider than the settings'
+/// check ([`super::settings::looks_like_credential`]), which takes a token
+/// only as a whole `/`-separated part: a repository field is sent to a git
+/// host and printed in a pane, so a token with any suffix is one too much.
 pub(crate) fn holds_credential(value: &str) -> bool {
-    value
-        .split(['/', ':', '@'])
-        .any(super::settings::looks_like_credential)
+    let mut text = std::borrow::Cow::Borrowed(value);
+    for _ in 0..=ESCAPE_ROUNDS {
+        if text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(super::settings::is_credential_token)
+        {
+            return true;
+        }
+        match percent_decoded(&text) {
+            Some(decoded) => text = std::borrow::Cow::Owned(decoded),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// How many times [`holds_credential`] decodes a value's percent-escapes
+/// before it counts the value as a credential.
+const ESCAPE_ROUNDS: usize = 3;
+
+/// `text` with each `%` and two hex digits replaced by the byte they name,
+/// read as UTF-8; `None` when it holds no such escape.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            )
+        {
+            out.push(hi << 4 | lo);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    changed.then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 /// `e2e` builds only: `1` lets a cluster deck start an agent by directory, so
@@ -489,6 +537,47 @@ mod tests {
         }
         // A name that only begins like one is a name.
         assert!(prepared(&start(Some(source("https://github.com/acme/ghp_tools")))).is_ok());
+    }
+
+    /// Scenario: A token followed by `.git`, a slash, `.git/` or any other character a token cannot hold, or written with percent-escapes, in the URL, the branch or the subdirectory, is refused before anything is named or sent, as a bare token is, and the refusal does not repeat it.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_a_token_with_a_suffix_or_an_escape_is_refused() {
+        let token = format!("ghp_{}", "A".repeat(40));
+        let escaped = format!("ghp%5F{}", "A".repeat(40));
+        let field = |url: String, branch: Option<String>, dir: Option<String>| RepositorySource {
+            url,
+            branch,
+            subdirectory: dir,
+        };
+        let widgets = || "https://github.com/acme/widgets".to_string();
+        let mut repositories = Vec::new();
+        for suffix in [".git", "/", ".git/", ".lock", "~1", "?x"] {
+            repositories.push(field(format!("https://github.com/acme/{token}{suffix}"), None, None));
+            repositories.push(field(format!("git@github.com:acme/{token}{suffix}"), None, None));
+            repositories.push(field(widgets(), Some(format!("feature/{token}{suffix}")), None));
+            repositories.push(field(widgets(), None, Some(format!("packages/{token}{suffix}"))));
+        }
+        repositories.push(field(format!("https://github.com/acme/{escaped}.git"), None, None));
+        repositories.push(field(widgets(), Some(format!("feature/{escaped}")), None));
+        repositories.push(field(widgets(), None, Some(format!("packages/{escaped}"))));
+        repositories.push(field(
+            widgets(),
+            None,
+            Some(format!("packages/ghp%255F{}", "A".repeat(40))),
+        ));
+        for repository in repositories {
+            assert_eq!(repository.name(), None, "{repository:?}");
+            let refused = prepared(&start(Some(repository.clone()))).unwrap_err();
+            assert_eq!(refused, LOOKS_LIKE_A_CREDENTIAL, "{repository:?}");
+        }
+        // Names that only begin like one, with a suffix, are still names.
+        for url in [
+            "https://github.com/acme/ghp_tools.git",
+            "https://github.com/acme/sk-ant-sdk.git",
+        ] {
+            assert!(prepared(&start(Some(source(url)))).is_ok(), "{url}");
+        }
     }
 
     /// Scenario: A clone's folder is named after the repository, and never becomes hidden, an option or a path.
