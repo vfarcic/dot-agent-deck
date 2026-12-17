@@ -13,6 +13,9 @@
 //! [`crate::submitted_prompt`] reads it to confirm that a prompt the deck typed
 //! was delivered.
 //!
+//! Claude Code also submits, with no wrapper at all, a prompt the agent
+//! scheduled for itself ([`opens_scheduled_turn`], issue #2846).
+//!
 //! The list is kept to wrappers seen arriving through a prompt hook. A slash
 //! command the user typed is a typed prompt and matches none of them. A deck
 //! message is labelled before it gets here ([`crate::inbox_prompt`]), so its
@@ -78,6 +81,68 @@ pub fn opens_harness_turn(event: &crate::event::AgentEvent) -> bool {
             || event
                 .metadata
                 .contains_key(crate::event::HARNESS_TURN_METADATA_KEY))
+}
+
+/// Issue #2846: the headings of the text Claude Code submits in place of its own
+/// `<<autonomous-loop…>>` prompts, which are all a `Stop` lists for them
+/// (2.1.348).
+const AUTONOMOUS_LOOP_HEADINGS: [&str; 2] = [
+    "# Autonomous loop check",
+    "# Autonomous loop tick (dynamic pacing)",
+];
+
+/// The key of every `<<autonomous-loop…>>` prompt.
+const AUTONOMOUS_LOOP_KEY: &str = "autonomous-loop";
+
+/// How much of a scheduled prompt Claude Code lists, in UTF-16 units: past it
+/// comes `… [+<rest> chars]` (measured on 2.1.348).
+const LISTED_PROMPT_UNITS: usize = 1000;
+
+/// Issue #2846: what stands for a scheduled prompt, as a `Stop` lists it, in
+/// [`crate::event::SCHEDULED_PROMPTS_METADATA_KEY`]: the start of its digest,
+/// so the event repeats no prompt text and stays small.
+pub fn scheduled_prompt_key(listed: &str) -> String {
+    if listed.starts_with("<<autonomous-loop") {
+        return AUTONOMOUS_LOOP_KEY.to_string();
+    }
+    let mut digest = crate::event::tool_input_digest(&listed.into());
+    digest.truncate(16);
+    digest
+}
+
+/// Issue #2846: the [`scheduled_prompt_key`] a submitted prompt would have had
+/// while it was scheduled. Taken from the whole prompt, not from the start of
+/// it the hook reports, so two prompts that open alike stay apart.
+pub fn submitted_prompt_key(prompt: &str) -> String {
+    let heading = prompt.lines().next().unwrap_or_default();
+    if AUTONOMOUS_LOOP_HEADINGS.contains(&heading) {
+        return AUTONOMOUS_LOOP_KEY.to_string();
+    }
+    let units: Vec<u16> = prompt.encode_utf16().collect();
+    match units.len().checked_sub(LISTED_PROMPT_UNITS) {
+        Some(rest) if rest > 0 => {
+            let shown = String::from_utf16_lossy(&units[..LISTED_PROMPT_UNITS]);
+            scheduled_prompt_key(&format!("{shown}… [+{rest} chars]"))
+        }
+        _ => scheduled_prompt_key(prompt),
+    }
+}
+
+/// Issue #2846: whether `event` opens a turn with one of the prompts the agent
+/// scheduled for itself, `scheduled` being the keys its last `Stop` listed.
+///
+/// Such a turn is the agent's own, as an [`opens_harness_turn`] one is, so it
+/// continues the chain of turns before it: the agent wakes itself to look at
+/// work it is still waiting for. Claude Code fires a scheduled prompt only
+/// between turns, so the last `Stop` still lists it. A person who types exactly
+/// the text of a prompt that is still scheduled is read as the schedule.
+pub fn opens_scheduled_turn(event: &crate::event::AgentEvent, scheduled: &str) -> bool {
+    event.event_type == crate::event::EventType::Thinking
+        && !crate::inbox_prompt::is_deck_message(event)
+        && event
+            .metadata
+            .get(crate::event::PROMPT_KEY_METADATA_KEY)
+            .is_some_and(|key| scheduled.split(',').any(|listed| listed == key))
 }
 
 #[cfg(test)]

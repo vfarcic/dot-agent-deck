@@ -100,8 +100,19 @@ fn command_lines_of(pids: &[i32]) -> std::collections::HashMap<i32, String> {
 const HAIKU_MODEL: &str = "claude-haiku-4-5-20251001";
 
 fn background_live_fixture(suffix: &str) -> (TuiDeck, common::EventSub, String) {
+    background_live_fixture_allowing(suffix, "Bash Agent")
+}
+
+/// [`background_live_fixture`] with Claude Code's `--allowedTools` as `tools`.
+fn background_live_fixture_allowing(
+    suffix: &str,
+    tools: &str,
+) -> (TuiDeck, common::EventSub, String) {
     let deck = TuiDeck::builder()
         .with_imported_claude_credentials()
+        // The longest of these cases has an 8-minute nextest window
+        // (`.config/nextest.toml`); the daemon has to outlive it.
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600")
         .launch_with_fixture("minimal");
     assert!(deck.wait_for_grid_string_within("No active agents", Duration::from_secs(30)));
     let cwd = deck.workdir().to_path_buf();
@@ -118,7 +129,7 @@ fn background_live_fixture(suffix: &str) -> (TuiDeck, common::EventSub, String) 
     deck.send_keys(b"\t");
     deck.send_keys(suffix.as_bytes());
     deck.send_keys(b"\t");
-    deck.send_keys(format!("claude --model {HAIKU_MODEL} --allowedTools Bash Agent").as_bytes());
+    deck.send_keys(format!("claude --model {HAIKU_MODEL} --allowedTools {tools}").as_bytes());
     let (col, row) = deck.wait_for_in_grid("[Submit]");
     deck.click(col, row);
     assert!(
@@ -1403,6 +1414,95 @@ fn status_waiting_008_real_claude_task_notification_turn_keeps_waiting() {
         "status-waiting-008-wake",
         wake_ended,
     );
+}
+
+/// Scenario: Start real interactive Haiku Claude through Ctrl+N with trust/onboarding seeded and ask for one long Bash run_in_background command that touches a uniquely named sentinel, then a ScheduleWakeup in 60 seconds, ending the turn without waiting. After its native Stop the card reads Waiting with `Background: 1 command`; about a minute later Claude Code opens a turn with the scheduled prompt and ends it, and the card still reads Waiting while the command runs; once the command exits the card settles on Idle (issue #2846).
+#[spec("status/waiting/030")]
+#[test]
+fn status_waiting_030_real_claude_scheduled_wakeup_turn_keeps_waiting() {
+    skip_unless!(common::check_claude_available());
+    const SENTINEL: &str = "waiting-030-done-c41f7e90.txt";
+    const WAKE: &str = "WAKE-030 reply NOTED";
+    let (deck, events, agent_id) =
+        background_live_fixture_allowing("waiting-030-haiku", "Bash ScheduleWakeup ToolSearch");
+    let sentinel_path = deck
+        .workdir()
+        .canonicalize()
+        .expect("absolute fixture directory")
+        .join(SENTINEL);
+    // The shortest wake-up Claude Code takes is 60 seconds, and it fires on a
+    // whole minute, so up to about two minutes after the call; 170 pings leave
+    // the wake-up's turn and the checks after it room.
+    let prompt = format!(
+        "First use Bash once with run_in_background=true to execute exactly: ping -c 170 127.0.0.1 > /dev/null && touch {SENTINEL} . Then call ScheduleWakeup once with delaySeconds=60, noop=false, reason='probe' and prompt='{WAKE}' (if it is not loaded, load it with ToolSearch query select:ScheduleWakeup). Do not wait for, inspect or stop the command. Then end your turn with the word STARTED. On any later prompt reply only NOTED and use no tools."
+    );
+    let submitted = deck.submit_claude_prompt(&events, &agent_id, &prompt, SENTINEL);
+    let reads_waiting =
+        |grid: &str| grid.contains("● Waiting") && grid.contains("Background: 1 command");
+    let turn_ended_after = |since: chrono::DateTime<chrono::Utc>| {
+        events.wait_for(
+            |event| {
+                event.agent_id.as_deref() == Some(&agent_id)
+                    && event.event_type == EventType::Idle
+                    && event.timestamp >= since
+            },
+            Duration::from_secs(120),
+        );
+    };
+    turn_ended_after(submitted.timestamp);
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("Dir:");
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), reads_waiting),
+        "the turn that started the command ended while it runs, so the card must read Waiting; \
+         events: {:#?}\n{}",
+        describe_events_since(&events, &agent_id, submitted.timestamp),
+        deck.snapshot_grid()
+    );
+
+    // The wake-up fires: Claude Code opens a turn with exactly that prompt.
+    let wake = events
+        .try_wait_for(
+            |event| {
+                event.agent_id.as_deref() == Some(&agent_id)
+                    && event.event_type == EventType::Thinking
+                    && event.user_prompt.as_deref() == Some(WAKE)
+            },
+            Duration::from_secs(150),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "PRECONDITION NOT MET: the scheduled wake-up opened no turn; events: {:#?}\n{}",
+                describe_events_since(&events, &agent_id, submitted.timestamp),
+                deck.snapshot_grid()
+            )
+        });
+    turn_ended_after(wake.timestamp);
+    let wake_ended = chrono::Utc::now();
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(10), reads_waiting),
+        "the scheduled turn ended while the command the agent waits for still runs, so the card \
+         must still read Waiting; events: {:#?}\n{}",
+        describe_events_since(&events, &agent_id, submitted.timestamp),
+        deck.snapshot_grid()
+    );
+    // Held, not a passing glimpse: past the sampling grace after the turn's end.
+    deck.wait_until_grid_then_hold(
+        "Waiting held after the scheduled turn, while the command still runs",
+        Duration::from_secs(3),
+        reads_waiting,
+    );
+    assert!(
+        !sentinel_path.exists(),
+        "the command finished before the post-wake Waiting check; the run proves nothing"
+    );
+
+    assert!(
+        common::wait_for_path(&sentinel_path, Duration::from_secs(200)),
+        "the background command never finished:\n{}",
+        deck.snapshot_grid()
+    );
+    settle_after_exit(&deck, &events, &agent_id, "status-waiting-030", wake_ended);
 }
 
 /// Launch real interactive OpenCode on the harness's cheap test model through
