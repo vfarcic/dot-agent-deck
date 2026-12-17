@@ -22713,6 +22713,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real cluster's unreachable router.
 - **Platform coverage:** linux.
 
+##### substrate/restart/036 — An allow the deck could not keep says so.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/net.rs`), with no policy writer and with one that accepts the write.
+- **Agent:** none.
+- **Asserts:** while the saver fails, an allow for the agent alone puts the site in force and answers that it is allowed now and will not be after the deck restarts, with the reason; once saving works, the next allow answers done.
+- **Does not assert:** how each client shows the answer, which is the allow's error path both already show.
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

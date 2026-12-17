@@ -160,8 +160,18 @@ pub type Notifier = Arc<dyn Fn(Option<NetAllow>) + Send + Sync>;
 
 /// PRD #2662 M9a: told the hosts allowed for the agent alone each time
 /// that list changes in force, so the deck's actor map keeps it for the
-/// next daemon process (review of M9a part 2, finding 7).
-pub type OwnSaver = Arc<dyn Fn(&[String]) + Send + Sync>;
+/// next daemon process (review of M9a part 2, finding 7). `Err` says why it
+/// could not be kept.
+pub type OwnSaver = Arc<dyn Fn(&[String]) -> Result<(), String> + Send + Sync>;
+
+/// PRD #2662 M9a (re-review of M9a part 2, finding 6): what an allow for the
+/// agent alone answers when it is in force but the deck could not keep it.
+fn not_kept(why: &str) -> String {
+    format!(
+        "the site is allowed now, but the deck could not save that, so it will not be allowed \
+         after the deck restarts: {why}"
+    )
+}
 
 /// Why a change was not written: its pane closed first.
 pub const CLOSED: &str = "the agent's pane closed before its network was written";
@@ -511,18 +521,19 @@ impl NetState {
     }
 
     /// Tell the [`OwnSaver`] of `own`, the agent's own hosts now in force,
-    /// when they are not `before`.
-    fn save_own(&self, before: &[String], own: Vec<String>) {
+    /// when they are not `before`; `Err` when it could not keep them.
+    fn save_own(&self, before: &[String], own: Vec<String>) -> Result<(), String> {
         if before == own.as_slice() {
-            return;
+            return Ok(());
         }
         let saver = self
             .own_saver
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(saver) = saver {
-            saver(&own);
+        match saver {
+            Some(saver) => saver(&own),
+            None => Ok(()),
         }
     }
 
@@ -1040,9 +1051,12 @@ impl NetState {
             let list = Self::list_for_host(&inner);
             let own = inner.agent.clone();
             drop(inner);
-            self.save_own(&before, own);
+            let kept = self.save_own(&before, own);
             self.notify(list);
-            return Ok(Pending::settled(Ok(())));
+            return Ok(Pending::settled(match (&op, kept) {
+                (Op::Agent(_), Err(why)) => Err(not_kept(&why)),
+                _ => Ok(()),
+            }));
         };
         if let Some(in_flight) = in_flight {
             Self::fits(&inner, policy.as_ref(), &op, in_flight().as_ref())?;
@@ -1272,15 +1286,15 @@ impl NetState {
                 }
             }
         };
-        // Kept before anyone is answered: an allow is reported done once the
-        // next daemon process would keep it too.
-        if let Some((before, now)) = own {
-            self.save_own(&before, now);
-        }
+        // Kept before anyone is answered: an allow for the agent alone that
+        // the deck could not keep answers so, though it is in force, since
+        // the next daemon process would not keep it.
+        let kept = own.map_or(Ok(()), |(before, now)| self.save_own(&before, now));
         for queued in batch {
             if let Some(reply) = queued.reply {
-                let outcome = match (&passed, &queued.op) {
-                    (Some(why), Op::Deck { .. }) => Err(why.clone()),
+                let outcome = match (&passed, &queued.op, &kept) {
+                    (Some(why), Op::Deck { .. }, _) => Err(why.clone()),
+                    (_, Op::Agent(_), Err(why)) if outcome.is_ok() => Err(not_kept(why)),
                     _ => outcome.clone(),
                 };
                 let _ = reply.send(outcome);
@@ -2827,6 +2841,41 @@ mod writer_tests {
                 }
             }
             agent.net.close();
+        }
+    }
+
+    /// Scenario: A person allows a site for an agent on a cluster deck while the deck cannot write its saved state, once with no policy writer and once through one that accepts the write. The site is allowed each time (the agent's own list holds it), but the allow does not answer done: it says the site is allowed now and will not be after the deck restarts, with the reason. Once saving works again, the next allow answers done.
+    #[spec("substrate/restart/036")]
+    #[tokio::test]
+    async fn restart_036_an_allow_the_deck_could_not_keep_says_so() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let saver = |failing: &Arc<AtomicBool>| -> OwnSaver {
+            let failing = Arc::clone(failing);
+            Arc::new(move |_hosts| {
+                if failing.load(Ordering::SeqCst) {
+                    Err("the actor map could not be written: read-only file system".into())
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        for written in [false, true] {
+            let net = if written {
+                writer(&Arc::new(Recorder::new(&[], &[], None)))
+            } else {
+                let net = Arc::new(NetState::default());
+                net.set(Vec::new(), None);
+                net
+            };
+            let failing = Arc::new(AtomicBool::new(true));
+            net.set_own_saver(saver(&failing));
+            let why = net.allow("pypi.org", None).await.unwrap_err();
+            assert!(why.contains("allowed now"), "{why}");
+            assert!(why.contains("read-only file system"), "{why}");
+            assert_eq!(net.lock().agent, ["pypi.org"], "it is in force");
+
+            failing.store(false, Ordering::SeqCst);
+            net.allow("docs.rs", None).await.unwrap();
         }
     }
 }

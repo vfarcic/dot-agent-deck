@@ -2294,8 +2294,9 @@ impl SavedStart<'_> {
 
 /// PRD #2662 M9a: what the actor map keeps up to date for the agent of
 /// `launch`, saved under `key`, while it runs (review of M9a part 2, finding
-/// 7): the sites allowed for it alone, and how it last said it stands. A
-/// write that fails is logged; the map then holds what it held before.
+/// 7): the sites allowed for it alone, and how its card stands. A write that
+/// fails is logged, and the map then holds what it held before; an allow
+/// whose sites could not be kept answers so (re-review finding 6).
 #[cfg(unix)]
 fn keep_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
@@ -2304,9 +2305,11 @@ fn keep_in_map(
 ) {
     let (own, own_key) = (Arc::clone(state), key.to_string());
     launch.on_own_hosts(Arc::new(move |hosts| {
-        if let Err(e) = own.update(&own_key, |kept| kept.allowed = hosts.to_vec()) {
-            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-        }
+        own.update(&own_key, |kept| kept.allowed = hosts.to_vec())
+            .map_err(|e| {
+                tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                format!("the deck's actor map could not be written: {e}")
+            })
     }));
     let (state, key) = (Arc::clone(state), key.to_string());
     launch.on_status(Arc::new(move |status| {
