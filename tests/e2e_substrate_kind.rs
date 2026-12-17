@@ -691,7 +691,7 @@ done"#;
     );
 }
 
-/// Scenario: Attach the TUI to a team of two shells on a cluster deck on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, fetch its report with substantial history already in the orchestrator's terminal; the report must still appear, and the worker's fresh pane and card still say Substrate and use the same actor. Stopping the worker deletes that actor; prints SKIP without the cluster or image.
+/// Scenario: Attach the TUI to two shells on KinD, delegate tasks, and fetch the worker's reports, including after substantial terminal history. Clearing the worker preserves its actor and Substrate badge; stopping it deletes its actor, and fixture teardown also deletes the orchestrator's actor.
 #[spec("substrate/kind/002")]
 #[test]
 fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
@@ -729,6 +729,8 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
     team::wait_output(&deck, &orchestrator, "TEAM-READY:", remaining(FIRST_START));
     let worker = team::start(&deck, "worker", &command);
     team::wait_output(&deck, &worker, "TEAM-READY:", remaining(FIRST_START));
+    let orchestrator_actor = actor_of(&cluster, deck.attach_socket_path(), "orchestrator")
+        .expect("the orchestrator's actor");
     let actor = actor_of(&cluster, deck.attach_socket_path(), "worker").expect("its actor");
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
@@ -848,6 +850,8 @@ fn kind_002_team_mail_badges_clear_and_actor_cleanup() {
     rt.block_on(DaemonClient::new(deck.attach_socket_path().into()).stop_agent(&current))
         .unwrap();
     wait_deleted(&cluster, &actor, remaining(DELETED));
+    drop(deck);
+    wait_deleted(&cluster, &orchestrator_actor, Duration::from_secs(5));
 }
 
 /// Stops the fixture agent when the test fails, discarding its synthetic
