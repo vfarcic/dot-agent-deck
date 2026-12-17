@@ -11,6 +11,13 @@
 //! - [`LOCK_FILE`] is held while the daemon runs, so two processes never
 //!   adopt the same agents.
 //!
+//! The map also keeps the id the deck's agent ids belong to, and the next
+//! agent id: every daemon process of the deck names its agents with that id
+//! in place of its own process id ([`ClusterState::agent_ids`]), and never
+//! hands out an agent id an earlier process gave. So a client that
+//! reconnects finds each agent id still naming the agent it named, as after
+//! any reconnect to the same process, and keeps the agent's pane.
+//!
 //! On start ([`ClusterState::open`]), an entry whose agent never reported
 //! starting is a failed start, whose actor is deleted; every other entry is
 //! adopted: registered again under its own id and pane, its link attached
@@ -19,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -76,6 +84,10 @@ pub struct SavedAgent {
     pub tab_membership: Option<crate::agent_pty::TabMembership>,
     #[serde(default)]
     pub agent_type: Option<crate::event::AgentType>,
+    /// The work it serves, which its adoption goes on serving: the new
+    /// daemon's work journal marks the attempt before it interrupted.
+    #[serde(default)]
+    pub work_id: Option<crate::work_journal::WorkId>,
     /// Where its host is, and the key its link attaches with.
     pub host: SavedHost,
     pub session_key: String,
@@ -96,6 +108,13 @@ pub struct SavedAgent {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Map {
     format: u32,
+    /// The id the deck's agent ids belong to: the first daemon process's
+    /// own id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_ids: Option<String>,
+    /// The lowest agent id no process of the deck has handed out.
+    #[serde(default)]
+    next_agent_id: u64,
     agents: Vec<SavedAgent>,
 }
 
@@ -164,6 +183,8 @@ fn read_map(dir: &Path) -> Result<Map, String> {
 #[derive(Debug)]
 pub struct ClusterState {
     dir: PathBuf,
+    agent_ids: String,
+    next_agent_id: AtomicU64,
     agents: Mutex<BTreeMap<String, SavedAgent>>,
     /// Held for the daemon's life.
     _lock: std::fs::File,
@@ -171,8 +192,19 @@ pub struct ClusterState {
 
 impl ClusterState {
     /// Check the state in `dir` ([`check`]), take its lock, write the format
-    /// number when there is none yet, and read the map.
+    /// number when there is none yet, and read the map. A deck with no
+    /// [`Self::agent_ids`] yet takes this process's own id for it.
     pub fn open(dir: &Path) -> Result<Arc<Self>, String> {
+        Self::open_as(dir, || {
+            crate::daemon_protocol::try_daemon_instance_id().map(str::to_string)
+        })
+    }
+
+    /// [`Self::open`], with `own_id` for this process's id.
+    pub fn open_as(
+        dir: &Path,
+        own_id: impl FnOnce() -> Result<String, &'static str>,
+    ) -> Result<Arc<Self>, String> {
         check(dir)?;
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
@@ -185,8 +217,21 @@ impl ClusterState {
             .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
         }
         let map = read_map(dir)?;
-        Ok(Arc::new(Self {
+        let next_agent_id = map
+            .agents
+            .iter()
+            .filter_map(|agent| agent.agent_id.parse::<u64>().ok())
+            .map(|n| n.saturating_add(1))
+            .fold(map.next_agent_id.max(1), u64::max);
+        let fresh = map.agent_ids.is_none();
+        let agent_ids = match map.agent_ids {
+            Some(id) => id,
+            None => own_id().map_err(|why| format!("{why}. It was not started."))?,
+        };
+        let state = Arc::new(Self {
             dir: dir.to_path_buf(),
+            agent_ids,
+            next_agent_id: AtomicU64::new(next_agent_id),
             agents: Mutex::new(
                 map.agents
                     .into_iter()
@@ -194,7 +239,40 @@ impl ClusterState {
                     .collect(),
             ),
             _lock: lock,
-        }))
+        });
+        if fresh {
+            let agents = state.lock_agents();
+            state
+                .write(&agents)
+                .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
+        }
+        Ok(state)
+    }
+
+    /// The id this deck's agent ids belong to, which every daemon process of
+    /// the deck names its agents with: the first process's own id.
+    pub fn agent_ids(&self) -> &str {
+        &self.agent_ids
+    }
+
+    /// The lowest agent id no process of this deck has handed out.
+    pub fn next_agent_id(&self) -> u64 {
+        self.next_agent_id.load(Ordering::SeqCst)
+    }
+
+    /// Note that agent id `id` was handed out, on disk before this returns
+    /// when it moves [`Self::next_agent_id`].
+    pub fn note_agent_id(&self, id: &str) {
+        let Some(next) = id.parse::<u64>().ok().map(|n| n.saturating_add(1)) else {
+            return;
+        };
+        let agents = self.lock_agents();
+        if self.next_agent_id.fetch_max(next, Ordering::SeqCst) >= next {
+            return;
+        }
+        if let Err(e) = self.write(&agents) {
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+        }
     }
 
     fn lock_agents(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, SavedAgent>> {
@@ -245,6 +323,8 @@ impl ClusterState {
     fn write(&self, agents: &BTreeMap<String, SavedAgent>) -> std::io::Result<()> {
         let map = Map {
             format: FORMAT,
+            agent_ids: Some(self.agent_ids.clone()),
+            next_agent_id: self.next_agent_id(),
             agents: agents.values().cloned().collect(),
         };
         let bytes = serde_json::to_vec_pretty(&map).map_err(std::io::Error::other)?;
@@ -315,6 +395,7 @@ mod tests {
             env: Vec::new(),
             tab_membership: None,
             agent_type: None,
+            work_id: None,
             host: SavedHost::Actor {
                 name: format!("d1-p{id}-c"),
             },
@@ -380,5 +461,30 @@ mod tests {
         let refused = check(dir.path()).unwrap_err();
         assert!(refused.contains("actor map"), "{refused}");
         assert!(!dir.path().join(LOCK_FILE).exists());
+    }
+
+    /// Scenario: A cluster deck's first daemon process opens its saved state, names its agents with its own id and hands out agent ids 1 to 3; the next process, opening the same state, names its agents with the first process's id and hands out 4 next, even though no saved agent holds an id past 1. Agent ids a client holds so keep naming the agents they named.
+    #[spec::spec("substrate/restart/012")]
+    #[test]
+    fn restart_012_agent_ids_outlive_the_daemon_process() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let first = ClusterState::open_as(dir.path(), || Ok("first-process".into())).unwrap();
+        assert_eq!(first.agent_ids(), "first-process");
+        let registry = crate::agent_pty::AgentPtyRegistry::new();
+        registry.set_cluster_state(Arc::clone(&first));
+        let ids: Vec<String> = (0..3)
+            .map(|_| registry.reserve_spawn_for_test(None).0)
+            .collect();
+        assert_eq!(ids, ["1", "2", "3"]);
+        first.save(agent("1")).unwrap();
+        drop(registry);
+        drop(first);
+
+        let next = ClusterState::open_as(dir.path(), || Ok("next-process".into())).unwrap();
+        assert_eq!(next.agent_ids(), "first-process", "the first process's id is kept");
+        assert_eq!(next.next_agent_id(), 4);
+        let registry = crate::agent_pty::AgentPtyRegistry::new();
+        registry.set_cluster_state(Arc::clone(&next));
+        assert_eq!(registry.reserve_spawn_for_test(None).0, "4");
     }
 }

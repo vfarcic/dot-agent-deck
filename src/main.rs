@@ -3755,7 +3755,14 @@ fn main() -> ExitCode {
                     match dot_agent_deck::substrate::cluster_state::ClusterState::open(
                         &dot_agent_deck::config::state_dir(),
                     ) {
-                        Ok(state) => Some(state),
+                        Ok(state) => {
+                            // PRD #2662 M9a: this deck's agent ids, which a
+                            // client keeps across a restart.
+                            dot_agent_deck::daemon_protocol::keep_agent_ids_of(
+                                state.agent_ids().to_string(),
+                            );
+                            Some(state)
+                        }
                         Err(why) => {
                             eprintln!("Daemon error: {why}");
                             return ExitCode::FAILURE;

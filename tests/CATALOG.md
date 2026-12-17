@@ -22516,6 +22516,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** Substrate's Control API deleting the actor (`substrate/kind/030` reaches a real one); the remover here is the test's.
 - **Platform coverage:** Unix.
 
+##### substrate/restart/012 — Agent ids outlive the daemon process.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none: the registry's id reservation.
+- **Asserts:** the next daemon process of a cluster deck names its agents with the first process's id, and hands out no agent id an earlier process gave, though no saved agent holds the highest one.
+- **Does not assert:** a client keeping a pane across a restart (`substrate/restart/003` reattaches to the same pane).
+- **Platform coverage:** every platform the unit tier runs on.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

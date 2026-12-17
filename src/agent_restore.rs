@@ -2024,6 +2024,9 @@ async fn restore_as(
         outcome.refused.push(RestoreRefused::new(None, reason));
         outcome
     };
+    // PRD #2662 M9a: a cluster deck's agents outlive a restart of the deck
+    // and the next daemon process adopts them, so none is restored from the
+    // journal; their hosts keep no launch record to restore one from.
     if !cfg!(unix) || daemon.registry.deck_kind().is_cluster() {
         return whole(outcome, RestoreRefusal::Unsupported);
     }
@@ -6789,7 +6792,7 @@ mod tests {
         .collect()
     }
 
-    /// PRD #2662. Scenario: On a cluster deck, whose agents run in sandboxes a restart of the deck does not keep, the deck's own restore after its start and a person's start over of a listed agent are each refused as something this deck cannot do, before its journal is read, and no agent starts on the deck's own machine.
+    /// PRD #2662. Scenario: On a cluster deck, whose agents outlive a restart of the deck and are adopted by the next daemon process instead of restored, the deck's own restore after its start and a person's start over of a listed agent are each refused as something this deck does not do, before its journal is read, and no agent starts on the deck's own machine.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cluster_deck_restores_no_agent() {

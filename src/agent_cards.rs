@@ -3595,7 +3595,7 @@ struct Doorbell {
 }
 
 fn own_instance_id() -> String {
-    crate::daemon_protocol::try_daemon_instance_id()
+    crate::daemon_protocol::try_agent_ids_instance_id()
         .unwrap_or_default()
         .to_string()
 }

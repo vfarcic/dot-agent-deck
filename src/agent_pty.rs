@@ -2274,6 +2274,7 @@ impl SavedStart<'_> {
             env: self.opts.env.clone(),
             tab_membership: self.membership.cloned(),
             agent_type: self.opts.agent_type.clone(),
+            work_id: self.opts.work_id.clone(),
             host,
             session_key,
             boot_id: None,
@@ -16714,6 +16715,12 @@ impl AgentPtyRegistry {
     /// PRD #2662 M9a: keep this cluster deck's agents in `state`, and adopt
     /// the ones it holds ([`Self::adopt_saved_agents`]).
     pub fn set_cluster_state(&self, state: Arc<crate::substrate::cluster_state::ClusterState>) {
+        {
+            // No agent id an earlier process of the deck handed out is
+            // handed out again.
+            let mut inner = self.inner.lock();
+            inner.next_id = inner.next_id.max(state.next_agent_id());
+        }
         *self.cluster_state.lock().unwrap() = Some(state);
     }
 
@@ -16752,6 +16759,7 @@ impl AgentPtyRegistry {
                 kept.capability = entry.capability;
                 kept.command = entry.command;
                 kept.env = entry.env;
+                kept.work_id = entry.work_id;
                 kept.generation = generation;
             });
             return Ok(pty);
@@ -16864,7 +16872,7 @@ impl AgentPtyRegistry {
             tab_membership: saved.tab_membership.clone(),
             agent_type: saved.agent_type.clone(),
             origin: None,
-            work_id: None,
+            work_id: saved.work_id.clone(),
             pane_kind: None,
             authoring_kind: None,
         };
@@ -18403,9 +18411,9 @@ impl AgentPtyRegistry {
             self.watch_placement(launch, &id, pane_id_for_watch.clone());
         }
         // PRD #1790: how this attempt was launched, kept across a restart
-        // (file I/O, so after the registry lock is released). PRD #2662 M2:
-        // not for an agent in Substrate, which the deck does not bring back
-        // after a restart yet (its actor is deleted with the daemon).
+        // (file I/O, so after the registry lock is released). PRD #2662: not
+        // for an agent in Substrate, which outlives a restart of the deck and
+        // is adopted from the actor map instead (M9a).
         #[cfg(unix)]
         let launch_record = if host.is_some() { None } else { launch_record };
         if let (
@@ -23951,6 +23959,10 @@ impl AgentPtyRegistry {
                 id
             }
         };
+        // PRD #2662 M9a: on a cluster deck, on disk before the id is used.
+        if let Some(state) = self.cluster_state() {
+            state.note_agent_id(&id);
+        }
         inner.pending_spawns.insert(id.clone(), pane_id_env.clone());
         inner
             .pending_hook_tokens

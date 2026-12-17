@@ -5598,6 +5598,38 @@ pub(crate) fn send_saved_task_refusal(
     }
 }
 
+/// PRD #2662 M9a: on a cluster deck, the id its agent ids belong to, which an
+/// earlier daemon process of the deck chose ([`keep_agent_ids_of`]).
+static AGENT_IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// PRD #2662 M9a: name this process's agents with `id` in place of its own
+/// id wherever a client is told which process its agent ids belong to
+/// ([`try_agent_ids_instance_id`]). For a cluster deck, whose next daemon
+/// process adopts its running agents under the same ids and never hands an
+/// id out again
+/// ([`crate::substrate::cluster_state::ClusterState::agent_ids`]): a client
+/// then finds every agent id naming the agent it named, as after a
+/// reconnect to the same process, and keeps its panes. The work journal
+/// keeps this process's own id. The first call wins.
+pub fn keep_agent_ids_of(id: String) {
+    let _ = AGENT_IDS.set(id);
+}
+
+/// The id a client is told this process's agent ids belong to, the
+/// [`AttachResponse::instance_id`] of its `Hello` reply: the one
+/// [`keep_agent_ids_of`] kept, and otherwise [`try_daemon_instance_id`].
+pub fn try_agent_ids_instance_id() -> Result<&'static str, &'static str> {
+    agent_ids_instance_id(AGENT_IDS.get().map(String::as_str), try_daemon_instance_id)
+}
+
+/// [`try_agent_ids_instance_id`]'s choice: `kept` when there is one.
+fn agent_ids_instance_id(
+    kept: Option<&'static str>,
+    own: impl FnOnce() -> Result<&'static str, &'static str>,
+) -> Result<&'static str, &'static str> {
+    kept.map_or_else(own, Ok)
+}
+
 /// PRD #1666 part 2 (G-fix6): [`daemon_instance_id`], or why this process
 /// cannot have one — OS randomness failed, and so did the platform's process
 /// identity. Minted once; every call answers the same.
@@ -5903,12 +5935,14 @@ impl AttachResponse {
     }
 
     /// PRD #1487: name this daemon process on a handshake reply
-    /// ([`Self::instance_id`]). Only the live daemon's `Hello` handler calls
+    /// ([`Self::instance_id`]); PRD #2662 M9a: on a cluster deck, the id its
+    /// agent ids belong to, which outlives the process
+    /// ([`keep_agent_ids_of`]). Only the live daemon's `Hello` handler calls
     /// it. A process with no identity, which the daemon refuses to start as
     /// ([`try_daemon_instance_id`]), names none, and a client then sends no
     /// action aimed at an agent it listed.
     pub fn with_instance_id(mut self) -> Self {
-        self.instance_id = try_daemon_instance_id().ok().map(str::to_string);
+        self.instance_id = try_agent_ids_instance_id().ok().map(str::to_string);
         self
     }
 }
@@ -10509,7 +10543,7 @@ async fn handle_connection(
             let resp = if let Some(refused) = send_saved_task_refusal(
                 from_agent_or_pane(&conn.caller, caller.as_ref(), &stream, &registry).await,
                 instance.as_deref(),
-                try_daemon_instance_id().ok(),
+                try_agent_ids_instance_id().ok(),
             ) {
                 AttachResponse::err(refused.to_string())
             } else {
@@ -19527,6 +19561,19 @@ mod tests {
                 .contains(&format!("-pid-{}-start-", std::process::id())),
             "this process reads its own identity"
         );
+    }
+
+    #[test]
+    fn a_kept_agent_id_owner_is_named_in_place_of_this_process() {
+        assert_eq!(
+            agent_ids_instance_id(Some("first-process"), || Ok("this-process")),
+            Ok("first-process")
+        );
+        assert_eq!(
+            agent_ids_instance_id(None, || Ok("this-process")),
+            Ok("this-process")
+        );
+        assert_eq!(agent_ids_instance_id(None, || Err("no id")), Err("no id"));
     }
 
     #[test]

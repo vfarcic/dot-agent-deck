@@ -122,8 +122,9 @@ The agent's commits and files are in its sandbox and nowhere else until it pushe
 After any of these, expect the agent's sandbox to be gone, with everything in it that was not pushed:
 
 - **Closing the agent** or its pane, from either client or with `dot-agent-deck close`. The TUI and the desktop app ask first and say so: `The agent's sandbox and everything in it will be deleted.` The deck does not check for work that was not pushed.
-- **Stopping or restarting the deck's daemon**, upgrades included.
 - **Losing the sandbox**: the agent's pane then ends at `Substrate · link lost`, for example because the cluster removed the sandbox.
+
+Restarting or upgrading the deck does not delete them: the agents keep running ([When the deck restarts](#when-the-deck-restarts)).
 
 The deletion can fail, for example while the cluster cannot be reached, and the deck does not tell you. If a sandbox must be gone, [check for it with `kubectl`](#sleeping-agents).
 
@@ -135,7 +136,7 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 | --- | --- |
 | `Substrate · starting` | The deck is creating the agent's sandbox and waiting for it to come up. The first agent from a new image or size takes longest, up to a few minutes; later ones start faster. |
 | `Substrate` | The agent is running in Substrate and the deck is connected to it. |
-| `Substrate · reconnecting` | The deck lost its connection to the sandbox and is reconnecting. The agent keeps working; what you type waits and is delivered once, and its output arrives when the connection is back. If the deck was away long enough for the agent to write a lot, the pane says that part of the output was cut. |
+| `Substrate · reconnecting` | The deck lost its connection to the sandbox, or restarted, and is reconnecting. The agent keeps working; what you type waits and is delivered once, and its output arrives when the connection is back. If the deck was away long enough for the agent to write a lot, the pane says that part of the output was cut. |
 | `Substrate · asleep` | The agent is idle and asleep, freeing the cluster (see [Sleeping agents](#sleeping-agents)). Opening its pane, typing to it or sending it mail wakes it. |
 | `Substrate · waking` | The deck is waking the agent. What you type waits and is delivered once it is awake. |
 | `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
@@ -171,9 +172,24 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
 - Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Keep the agent's work](#keep-the-agents-work)). The deck does not tell you when the cluster refused the deletion or could not be reached, and the sandbox then stays.
-- Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. A sandbox the daemon could not delete within a few seconds, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster.
+- Stopping, restarting or upgrading the deck's daemon, even killing it, leaves its Substrate agents running in their sandboxes, and the deck takes them back when it starts again ([When the deck restarts](#when-the-deck-restarts)). While the deck is stopped they keep running, and the ones that are awake keep their CPU and memory: close the agents you no longer need before you stop the deck for good.
 
 To find sandboxes that stayed, list them with `kubectl ate get actors -a <atespace>`, and delete one with `kubectl ate delete actor <name> -a <atespace>`.
+
+## When the deck restarts
+
+A deck in a cluster keeps its agents across a restart of the deck, an upgrade or a restart of its pod included: each agent keeps running in its sandbox while the deck is away, and the deck takes it back when it starts again. Nothing is started again: the agent keeps its conversation, its files and whatever it was doing.
+
+What you see, in the TUI and in the desktop app alike:
+
+- While the deck is away, the clients lose it as they lose any deck, and reconnect once it is back. The agent is listed as before, with the same name and pane, and its badge reads `Substrate · reconnecting` until the deck reaches it, then `Substrate`. An agent that was asleep stays asleep.
+- Its pane starts with `[dot-agent-deck] DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.` The output from before the restart is not in the pane: the deck asks the agent to redraw its screen, and some of its last output may show twice.
+- What you typed just before the restart may or may not have reached the agent; what you type after it arrives once.
+- A `dot-agent-deck` command the agent was running against the deck can fail. Its message says that the deck may already have done it, so the agent should check before it runs it again. A command the agent starts while the deck is coming back waits a few seconds for it.
+- Statuses the agent reported while the deck was away reach the deck when it is back. After a long time away, only the latest ones do.
+- An agent whose sandbox restarted while the deck was away cannot be taken back: its pane ends at `Substrate · link lost` and the deck deletes the sandbox.
+
+The deck keeps what it needs for this in its state directory, on the deck's volume. If it finds state written by a newer DOT Deck, it does not start and says `This deck's saved state was written by a newer DOT Deck. Upgrade the deck again.`; if the list of its agents cannot be read, it does not start and names the file. Moving that file away lets the deck start without those agents, whose sandboxes you then delete with `kubectl`, as above.
 
 **What does not work in Substrate yet:**
 
