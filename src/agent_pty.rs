@@ -2246,6 +2246,74 @@ pub const REMOTE_RESPAWN_REFUSED: &str = "the agent host this agent ran on in Su
 
 /// PRD #2662 M2: what the agent host needs of a spawn.
 #[cfg(unix)]
+/// PRD #2662 M9a: what a remote start keeps in the actor map
+/// ([`AgentPtyRegistry::start_saved`]).
+#[cfg(unix)]
+struct SavedStart<'a> {
+    agent_id: &'a str,
+    capability: &'a str,
+    opts: &'a SpawnOptions<'a>,
+    membership: Option<&'a TabMembership>,
+}
+
+#[cfg(unix)]
+impl SavedStart<'_> {
+    fn entry(
+        &self,
+        host: crate::substrate::cluster_state::SavedHost,
+        session_key: String,
+    ) -> crate::substrate::cluster_state::SavedAgent {
+        crate::substrate::cluster_state::SavedAgent {
+            agent_id: self.agent_id.to_string(),
+            capability: self.capability.to_string(),
+            command: self.opts.command.map(str::to_string),
+            cwd: self.opts.cwd.map(str::to_string),
+            display_name: self.opts.display_name.map(str::to_string),
+            rows: self.opts.rows,
+            cols: self.opts.cols,
+            env: self.opts.env.clone(),
+            tab_membership: self.membership.cloned(),
+            agent_type: self.opts.agent_type.clone(),
+            host,
+            session_key,
+            boot_id: None,
+            generation: 1,
+            started: false,
+        }
+    }
+}
+
+/// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
+/// started is handed to `remove` and forgotten once that succeeds (kept for
+/// the next start to try again otherwise); every other one to `adopt`. An
+/// agent that cannot be adopted stays in the map, its reason logged.
+pub(crate) fn adopt_or_remove(
+    state: &crate::substrate::cluster_state::ClusterState,
+    mut remove: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<(), String>,
+    mut adopt: impl FnMut(&crate::substrate::cluster_state::SavedAgent) -> Result<String, String>,
+) {
+    for saved in state.agents() {
+        if !saved.started {
+            match remove(&saved) {
+                Ok(()) => {
+                    tracing::info!(agent_id = %saved.agent_id, "cluster state: removed what an unfinished start left");
+                    state.forget(&saved.session_key);
+                }
+                Err(why) => {
+                    tracing::warn!(agent_id = %saved.agent_id, why, "cluster state: what an unfinished start left could not be removed; the next start tries again");
+                }
+            }
+            continue;
+        }
+        match adopt(&saved) {
+            Ok(id) => tracing::info!(agent_id = %id, "cluster state: adopted a running agent"),
+            Err(why) => {
+                tracing::warn!(agent_id = %saved.agent_id, why, "cluster state: a running agent could not be adopted");
+            }
+        }
+    }
+}
+
 fn remote_start(
     opts: &SpawnOptions<'_>,
     membership: Option<&TabMembership>,
@@ -8866,9 +8934,23 @@ enum Admission<'a> {
         /// next generation starts on too.
         host: &'a HostLaunch,
     },
+    /// PRD #2662 M9a: an agent a daemon process before this one started on
+    /// `host` and left running, registered again under its own id and
+    /// capability ([`AgentPtyRegistry::adopt_saved_agents`]).
+    Adopt {
+        saved: &'a crate::substrate::cluster_state::SavedAgent,
+        host: &'a HostLaunch,
+    },
 }
 
 impl<'a> Admission<'a> {
+    fn adopted(&self) -> Option<&'a crate::substrate::cluster_state::SavedAgent> {
+        match self {
+            Self::Adopt { saved, .. } => Some(*saved),
+            _ => None,
+        }
+    }
+
     fn is_admitted_respawn(&self) -> bool {
         matches!(self, Self::Respawn { .. })
     }
@@ -8876,14 +8958,14 @@ impl<'a> Admission<'a> {
     fn respawn_ticket(&self) -> Option<&'a RespawnTicket<'a>> {
         match self {
             Self::Respawn { ticket, .. } => Some(*ticket),
-            Self::Fresh => None,
+            Self::Fresh | Self::Adopt { .. } => None,
         }
     }
 
     fn replacement(&self) -> Option<&'a ReplacementTicket> {
         match self {
             Self::Respawn { replacement, .. } => *replacement,
-            Self::Fresh => None,
+            Self::Fresh | Self::Adopt { .. } => None,
         }
     }
 }
@@ -9978,6 +10060,11 @@ pub struct AgentPtyRegistry {
     /// PRD #2662 M9a: a cluster deck's actor map, once its daemon opened it
     /// ([`crate::substrate::cluster_state`]).
     cluster_state: Mutex<Option<Arc<crate::substrate::cluster_state::ClusterState>>>,
+    /// PRD #2662 M9a: the remote agents' launches, which a cluster deck's
+    /// shutdown leaves running for the next daemon process
+    /// ([`Self::leave_remote_agents`]).
+    #[cfg(unix)]
+    remote_launches: Mutex<Vec<std::sync::Weak<crate::agent_link::remote_pty::RemoteLaunch>>>,
     /// PRD #1790 stage 3: the panes a restore is waiting on, each with the
     /// first attested session its agent reported: `(agent id, session)`.
     /// Keyed by the pane id the restore mints before it spawns, so a hook
@@ -12831,6 +12918,8 @@ impl AgentPtyRegistry {
             #[cfg(all(test, unix))]
             next_launch: Mutex::new(None),
             cluster_state: Mutex::new(None),
+            #[cfg(unix)]
+            remote_launches: Mutex::new(Vec::new()),
             #[cfg(test)]
             respawn_settle: Mutex::new(None),
             #[cfg(test)]
@@ -13276,7 +13365,18 @@ impl AgentPtyRegistry {
         &self,
         service: crate::agent_link::remote_pty::AgentAttachService,
     ) {
-        *self.agent_attach_service.lock().unwrap() = Some(service);
+        *self.agent_attach_service.lock().unwrap() = Some(Arc::clone(&service));
+        // PRD #2662 M9a: the agents adopted before the endpoint was served.
+        let launches: Vec<_> = self
+            .remote_launches
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|kept| kept.upgrade())
+            .collect();
+        for launch in launches {
+            launch.serve_attach_with(Arc::clone(&service));
+        }
     }
 
     /// The hook-ingestion socket set by [`Self::set_hook_socket`], if any.
@@ -16622,6 +16722,164 @@ impl AgentPtyRegistry {
         self.cluster_state.lock().unwrap().clone()
     }
 
+    /// PRD #2662 M9a: start the agent on `launch`, keeping it in the actor
+    /// map. A first start is written there before anything is asked of its
+    /// host or of Substrate, marked started once the host is reached, and
+    /// forgotten once its host is stopped or its actor deleted; a restart of
+    /// the pane on the same host updates its entry once started.
+    #[cfg(unix)]
+    fn start_saved(
+        &self,
+        launch: &Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+        start: crate::agent_link::remote_pty::RemoteStart,
+        saved: SavedStart<'_>,
+    ) -> Result<AgentPty, AgentPtyError> {
+        let state = self.cluster_state();
+        let entry = match (&state, launch.saved_host()) {
+            (Some(_), Some((host, key))) => Some(saved.entry(host.clone(), key.to_string())),
+            _ => None,
+        };
+        let (Some(state), Some(mut entry)) = (state, entry) else {
+            return launch.start(start);
+        };
+        let key = entry.session_key.clone();
+        if launch.last_generation().is_some() {
+            // A restart of the pane on the session the launch already has.
+            let pty = launch.start(start)?;
+            let generation = launch.last_generation().unwrap_or(entry.generation);
+            state.update(&key, |kept| {
+                kept.agent_id = entry.agent_id;
+                kept.capability = entry.capability;
+                kept.command = entry.command;
+                kept.env = entry.env;
+                kept.generation = generation;
+            });
+            return Ok(pty);
+        }
+        entry.generation = 1;
+        state.save(entry).map_err(|e| {
+            AgentPtyError::Spawn(format!(
+                "the deck's actor map could not be written: {e}. Nothing was started."
+            ))
+        })?;
+        let told = Arc::clone(&state);
+        let told_key = key.clone();
+        launch.on_first_attach(Box::new(move |boot_id| {
+            told.update(&told_key, |kept| {
+                kept.started = true;
+                kept.boot_id = Some(boot_id.to_string());
+            });
+        }));
+        let forget = Arc::clone(&state);
+        let forget_key = key.clone();
+        launch.then_after_cleanup(Box::new(move || forget.forget(&forget_key)));
+        launch.start(start).inspect_err(|_| {
+            // A session never opened asked nothing of the host, nor of
+            // Substrate; one that was opened forgets the entry in its cleanup.
+            if !launch.opened() {
+                state.forget(&key);
+            }
+        })
+    }
+
+    /// PRD #2662 M9a: keep `launch` for [`Self::leave_remote_agents`].
+    #[cfg(unix)]
+    fn remember_launch(&self, launch: &Arc<crate::agent_link::remote_pty::RemoteLaunch>) {
+        let mut launches = self.remote_launches.lock().unwrap();
+        launches.retain(|kept| kept.strong_count() > 0);
+        if !launches
+            .iter()
+            .any(|kept| std::ptr::eq(kept.as_ptr(), Arc::as_ptr(launch)))
+        {
+            launches.push(Arc::downgrade(launch));
+        }
+    }
+
+    /// PRD #2662 M9a: on a cluster deck, a daemon that stops leaves its
+    /// agents running, for the next daemon process to adopt: no signal of
+    /// the teardown reaches them, and neither their hosts nor their actors
+    /// are removed. A machine deck stops its agents as before.
+    fn leave_remote_agents(&self) {
+        #[cfg(unix)]
+        {
+            if self.cluster_state().is_none() {
+                return;
+            }
+            let launches: Vec<_> = self
+                .remote_launches
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter_map(|kept| kept.upgrade())
+                .collect();
+            for launch in launches {
+                launch.leave();
+            }
+        }
+    }
+
+    /// PRD #2662 M9a: the agents of this cluster deck's actor map, as the
+    /// daemon process before this one left them. One whose host was never
+    /// reached is a failed start: its actor, which Substrate may have made
+    /// after that daemon went, is deleted. Every other one is registered
+    /// again under its own id, pane and capability, and its link attaches
+    /// to the running agent; nothing is started. Run before the daemon
+    /// serves clients, so the first answer already lists them. Blocking.
+    #[cfg(unix)]
+    pub fn adopt_saved_agents(self: &Arc<Self>) {
+        let Some(state) = self.cluster_state() else {
+            return;
+        };
+        let registry = Arc::clone(self);
+        adopt_or_remove(
+            &state,
+            |saved| crate::substrate::launch::remove_failed_start(&registry, saved),
+            |saved| self.adopt_one(saved),
+        );
+    }
+
+    #[cfg(unix)]
+    fn adopt_one(
+        self: &Arc<Self>,
+        saved: &crate::substrate::cluster_state::SavedAgent,
+    ) -> Result<String, String> {
+        let launch = Arc::new(crate::substrate::launch::adopt(self, saved)?);
+        let forget = self.cluster_state();
+        let key = saved.session_key.clone();
+        launch.then_after_cleanup(Box::new(move || {
+            if let Some(state) = forget {
+                state.forget(&key);
+            }
+        }));
+        let host: HostLaunch = Some(launch);
+        let opts = SpawnOptions {
+            command: saved.command.as_deref(),
+            cwd: saved.cwd.as_deref(),
+            repository: None,
+            size: None,
+            display_name: saved.display_name.as_deref(),
+            rows: saved.rows,
+            cols: saved.cols,
+            env: saved.env.clone(),
+            tab_membership: saved.tab_membership.clone(),
+            agent_type: saved.agent_type.clone(),
+            origin: None,
+            work_id: None,
+            pane_kind: None,
+            authoring_kind: None,
+        };
+        self.spawn_agent_tracking_fork(
+            opts,
+            None,
+            Admission::Adopt {
+                saved,
+                host: &host,
+            },
+            &std::cell::Cell::new(false),
+        )
+        .map_err(|e| e.to_string())
+    }
+
     /// TEST: the next fresh spawn runs its agent on `launch`'s host.
     #[cfg(all(test, unix))]
     pub(crate) fn run_next_agent_on(&self, launch: crate::agent_link::remote_pty::RemoteLaunch) {
@@ -16792,7 +17050,10 @@ impl AgentPtyRegistry {
         // its remove→replace window is the one exception: the reservation
         // waits for it to publish (re-check R2), so refusing it here would
         // strand the pane it already emptied.
-        if self.is_admission_frozen() && !admission.is_admitted_respawn() {
+        if self.is_admission_frozen()
+            && !admission.is_admitted_respawn()
+            && admission.adopted().is_none()
+        {
             return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
         }
         // PRD #1666 part 3, round 5 test seam: a spawn that fails before its
@@ -16867,7 +17128,7 @@ impl AgentPtyRegistry {
         }
         // PRD #2662: where the agent runs, decided here for every start.
         let host = match &admission {
-            Admission::Respawn { host, .. } => (*host).clone(),
+            Admission::Respawn { host, .. } | Admission::Adopt { host, .. } => (*host).clone(),
             Admission::Fresh => self.place(&mut opts)?,
         };
         // PRD #2662 M2: an agent on an agent host skips what only a local
@@ -17102,7 +17363,11 @@ impl AgentPtyRegistry {
         // its very first act can be a `SessionStart` carrying it; resolving the
         // token only against published records refused that report as
         // `UnknownToken`. See `RegistryInner::pending_hook_tokens`.
-        let hook_token_for_record = crate::hook_provenance::mint();
+        let hook_token_for_record = match admission.adopted() {
+            // PRD #2662 M9a: the capability the adopted agent already holds.
+            Some(saved) => saved.capability.clone(),
+            None => crate::hook_provenance::mint(),
+        };
         //
         // Issue #1396 item 3: `reserve_spawn` also binds the pane to the
         // directory its prepared start verified, in that same acquisition, and
@@ -17163,6 +17428,7 @@ impl AgentPtyRegistry {
             _ => None,
         };
         let (preallocated_id, reservation) = self.reserve_spawn(
+            admission.adopted().map(|saved| saved.agent_id.as_str()),
             &pane_id_env,
             &hook_token_for_record,
             dir,
@@ -17558,7 +17824,25 @@ impl AgentPtyRegistry {
                 if let Some(service) = self.agent_attach_service.lock().unwrap().clone() {
                     launch.serve_attach_with(service);
                 }
-                let pty = launch.start(start)?;
+                let pty = match admission.adopted() {
+                    // PRD #2662 M9a: the agent is running; nothing starts.
+                    Some(saved) => launch.adopt(
+                        saved.generation,
+                        saved.boot_id.clone().unwrap_or_default(),
+                        start,
+                    )?,
+                    None => self.start_saved(
+                        &launch,
+                        start,
+                        SavedStart {
+                            agent_id: &preallocated_id,
+                            capability: &hook_token_for_record,
+                            opts: &opts,
+                            membership: tab_membership.as_ref(),
+                        },
+                    )?,
+                };
+                self.remember_launch(&launch);
                 remote_terminal = launch.terminal();
                 // From here the host may run the command.
                 forked.set(true);
@@ -23597,6 +23881,7 @@ impl AgentPtyRegistry {
     #[allow(clippy::too_many_arguments)]
     fn reserve_spawn(
         &self,
+        adopted_id: Option<&str>,
         pane_id_env: &Option<String>,
         hook_token: &str,
         dir: SpawnDir<'_>,
@@ -23646,8 +23931,26 @@ impl AgentPtyRegistry {
             // out from under it. See [`Self::hold_pane_for_cleanup`].
             return Err(AgentPtyError::DuplicatePaneId(candidate.clone()));
         }
-        let id = inner.next_id.to_string();
-        inner.next_id += 1;
+        // PRD #2662 M9a: an adopted agent keeps its id, and later ones are
+        // numbered past it.
+        let id = match adopted_id {
+            Some(id) => {
+                if inner.agents.contains_key(id) || inner.pending_spawns.contains_key(id) {
+                    return Err(AgentPtyError::Spawn(format!(
+                        "an agent with the id {id} is already running"
+                    )));
+                }
+                if let Ok(n) = id.parse::<u64>() {
+                    inner.next_id = inner.next_id.max(n + 1);
+                }
+                id.to_string()
+            }
+            None => {
+                let id = inner.next_id.to_string();
+                inner.next_id += 1;
+                id
+            }
+        };
         inner.pending_spawns.insert(id.clone(), pane_id_env.clone());
         inner
             .pending_hook_tokens
@@ -23856,6 +24159,7 @@ impl AgentPtyRegistry {
         let token = crate::hook_provenance::mint();
         let (id, mut reservation) = self
             .reserve_spawn(
+                None,
                 &pane_id.map(str::to_string),
                 &token,
                 None,
@@ -23885,6 +24189,7 @@ impl AgentPtyRegistry {
     ) -> Result<String, AgentPtyError> {
         let token = crate::hook_provenance::mint();
         let (id, mut reservation) = self.reserve_spawn(
+            None,
             &None,
             &token,
             None,
@@ -25237,6 +25542,7 @@ impl AgentPtyRegistry {
     /// SIGKILL every agent and drain the registry. Idempotent.
     pub fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.leave_remote_agents();
         let agents = self.drain_children_for_shutdown();
         Self::force_kill_and_reap_all(agents);
         // Wake the idle monitor if it's parked on `change_notify` — the
@@ -25267,6 +25573,7 @@ impl AgentPtyRegistry {
         // is stopped, so the next start does not take it for a crash after
         // an automatic restore.
         self.auto_restore.record_stopped();
+        self.leave_remote_agents();
         let mut agents = self.drain_children_for_shutdown();
         // PRD #2662 M2: the bound phase 4 waits within, the same one the
         // phases below already promise their stop clients.

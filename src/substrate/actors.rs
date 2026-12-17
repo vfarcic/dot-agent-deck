@@ -677,6 +677,27 @@ impl SubstrateTransport {
         })
     }
 
+    /// PRD #2662 M9a: the transport to `actor`, which a daemon process
+    /// before this one made for the session key `session_key`: nothing is
+    /// made, and closing the agent deletes it.
+    pub fn adopted(plan: Plan, session_key: String, actor: String) -> Self {
+        Self {
+            conn: Arc::new(Connection::new(&plan)),
+            actor,
+            made: tokio::sync::OnceCell::new_with(Some(Ok(()))),
+            next_dial: Mutex::new(None),
+            attempted: Arc::new(AtomicBool::new(true)),
+            session_key,
+            delete_limit: DELETE_LIMIT,
+            network: Mutex::new(plan.settings.network.clone()),
+            access: Mutex::new(super::credentials::Access::with(
+                plan.credentials.clone(),
+                &plan.settings,
+            )),
+            plan,
+        }
+    }
+
     /// The session key the actor's host admits: the daemon's session
     /// attaches with it ([`crate::agent_link::remote_pty::RemoteLaunch::with_session_key`]).
     pub fn session_key(&self) -> &str {

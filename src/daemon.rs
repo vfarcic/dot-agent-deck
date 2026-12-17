@@ -1099,6 +1099,17 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             })
         });
 
+    // PRD #2662 M9a: a cluster deck's agents that the daemon process before
+    // this one left running are registered again before any client can
+    // connect, so the first answer lists them.
+    #[cfg(unix)]
+    if pty_registry.cluster_state().is_some() {
+        let registry = Arc::clone(&pty_registry);
+        if let Err(e) = tokio::task::spawn_blocking(move || registry.adopt_saved_agents()).await {
+            warn!(error = %e, "the agents a previous daemon left running could not be adopted");
+        }
+    }
+
     // Optionally start the M1.2 streaming attach server with the shared
     // client counter. We hold its JoinHandle and abort it on exit so it
     // doesn't outlive the daemon.

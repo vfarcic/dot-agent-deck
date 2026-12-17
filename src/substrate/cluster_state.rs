@@ -46,12 +46,13 @@ pub enum SavedHost {
     /// A Substrate actor, by its name in the deck's atespace.
     Actor { name: String },
     /// In an `e2e` build: a direct agent host on this machine
-    /// ([`crate::agent_link::direct`]), by its directory and the address it
-    /// listens on.
-    Direct { dir: PathBuf, addr: String },
+    /// ([`crate::agent_link::direct`]), by its directory, the address it
+    /// listens on and its process.
+    Direct { dir: PathBuf, addr: String, pid: u32 },
 }
 
-/// One agent of the deck, as the actor map keeps it.
+/// One agent of the deck, as the actor map keeps it, by its session key: a
+/// restart of its pane gives the agent on the same host a new id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedAgent {
     /// The agent's id in the registry, which it keeps.
@@ -64,9 +65,7 @@ pub struct SavedAgent {
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
-    pub repository: Option<super::repository::RepositorySource>,
-    #[serde(default)]
-    pub size: Option<super::settings::SizeSettings>,
+    pub cwd: Option<String>,
     #[serde(default)]
     pub display_name: Option<String>,
     pub rows: u16,
@@ -191,7 +190,7 @@ impl ClusterState {
             agents: Mutex::new(
                 map.agents
                     .into_iter()
-                    .map(|agent| (agent.agent_id.clone(), agent))
+                    .map(|agent| (agent.session_key.clone(), agent))
                     .collect(),
             ),
             _lock: lock,
@@ -207,18 +206,18 @@ impl ClusterState {
         self.lock_agents().values().cloned().collect()
     }
 
-    /// Keep `agent`, replacing any entry of its id, on disk before this
-    /// returns.
+    /// Keep `agent`, replacing any entry of its session key, on disk before
+    /// this returns.
     pub fn save(&self, agent: SavedAgent) -> std::io::Result<()> {
         let mut agents = self.lock_agents();
-        agents.insert(agent.agent_id.clone(), agent);
+        agents.insert(agent.session_key.clone(), agent);
         self.write(&agents)
     }
 
-    /// Change the entry of `agent_id`, if there is one.
-    pub fn update(&self, agent_id: &str, change: impl FnOnce(&mut SavedAgent)) {
+    /// Change the entry of `session_key`, if there is one.
+    pub fn update(&self, session_key: &str, change: impl FnOnce(&mut SavedAgent)) {
         let mut agents = self.lock_agents();
-        let Some(agent) = agents.get_mut(agent_id) else {
+        let Some(agent) = agents.get_mut(session_key) else {
             return;
         };
         let before = agent.clone();
@@ -227,18 +226,19 @@ impl ClusterState {
             return;
         }
         if let Err(e) = self.write(&agents) {
-            tracing::warn!(agent_id, error = %e, "cluster state: the actor map could not be written");
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
     }
 
-    /// Forget `agent_id`: its agent was closed and its actor deleted.
-    pub fn forget(&self, agent_id: &str) {
+    /// Forget the agent of `session_key`: it was closed and its actor
+    /// deleted.
+    pub fn forget(&self, session_key: &str) {
         let mut agents = self.lock_agents();
-        if agents.remove(agent_id).is_none() {
+        if agents.remove(session_key).is_none() {
             return;
         }
         if let Err(e) = self.write(&agents) {
-            tracing::warn!(agent_id, error = %e, "cluster state: the actor map could not be written");
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }
     }
 
@@ -308,8 +308,7 @@ mod tests {
             agent_id: id.into(),
             capability: "cap".into(),
             command: Some("widget-agent".into()),
-            repository: None,
-            size: None,
+            cwd: None,
             display_name: None,
             rows: 24,
             cols: 80,
@@ -319,7 +318,7 @@ mod tests {
             host: SavedHost::Actor {
                 name: format!("d1-p{id}-c"),
             },
-            session_key: "k".repeat(64),
+            session_key: id.repeat(64),
             boot_id: None,
             generation: 1,
             started: false,
@@ -335,8 +334,8 @@ mod tests {
             let state = ClusterState::open(dir.path()).unwrap();
             state.save(agent("1")).unwrap();
             state.save(agent("2")).unwrap();
-            state.update("1", |a| a.started = true);
-            state.forget("2");
+            state.update(&"1".repeat(64), |a| a.started = true);
+            state.forget(&"2".repeat(64));
         }
         let state = ClusterState::open(dir.path()).unwrap();
         let mut want = agent("1");

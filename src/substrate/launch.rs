@@ -95,8 +95,12 @@ pub(crate) fn build(
     // PRD #2662 M4: the agent sleeps as its suspended actor.
     let sleeper = Arc::clone(&transport) as Arc<dyn Sleeper>;
     let policy = Arc::clone(&transport) as Arc<dyn NetworkPolicy>;
+    let saved = super::cluster_state::SavedHost::Actor {
+        name: transport.actor().to_string(),
+    };
     let launch = RemoteLaunch::new(transport, false, registry.hook_socket(), cleanup)
         .with_session_key(session_key)
+        .with_saved_host(saved)
         .with_sleeper(sleeper)
         .with_network(allow, Some(policy))
         .with_deck_revision(deck_revision);
@@ -104,4 +108,105 @@ pub(crate) fn build(
         Some(checkout) => launch.with_checkout(checkout),
         None => launch,
     })
+}
+
+/// PRD #2662 M9a: the launch over the host of `saved`, an agent a daemon
+/// process before this one started: nothing is made in the cluster, nor
+/// started on the host. Blocking: it reads the settings.
+pub(crate) fn adopt(
+    registry: &Arc<AgentPtyRegistry>,
+    saved: &super::cluster_state::SavedAgent,
+) -> Result<RemoteLaunch, String> {
+    use super::cluster_state::SavedHost;
+    let pane = saved_pane(saved);
+    match (&saved.host, registry.deck_kind()) {
+        #[cfg(feature = "e2e")]
+        (SavedHost::Direct { dir, addr, pid }, DeckKind::Direct) => {
+            use crate::agent_link::direct;
+            let launch = direct::adopt(
+                dir,
+                addr,
+                *pid,
+                saved.session_key.clone(),
+                registry.hook_socket(),
+            )?;
+            Ok(direct::with_network(launch, &pane))
+        }
+        (SavedHost::Actor { name }, DeckKind::Cluster(_)) => {
+            let (plan, deck_revision) = adoption_plan(registry, saved, pane)?;
+            let allow = plan.allow_list(&[]);
+            let transport = Arc::new(actors::SubstrateTransport::adopted(
+                plan,
+                saved.session_key.clone(),
+                name.clone(),
+            ));
+            let cleanup = transport.cleanup();
+            let sleeper = Arc::clone(&transport) as Arc<dyn Sleeper>;
+            let policy = Arc::clone(&transport) as Arc<dyn NetworkPolicy>;
+            Ok(
+                RemoteLaunch::new(transport, false, registry.hook_socket(), cleanup)
+                    .with_session_key(saved.session_key.clone())
+                    .with_saved_host(saved.host.clone())
+                    .with_sleeper(sleeper)
+                    .with_network(allow, Some(policy))
+                    .with_deck_revision(deck_revision),
+            )
+        }
+        _ => Err("this deck is not the kind that started the agent".to_string()),
+    }
+}
+
+/// PRD #2662 M9a: delete what a start that never reached its host may have
+/// made: the actor of `saved`, whose daemon went before Substrate answered
+/// for it, or the direct host it started. Blocking.
+pub(crate) fn remove_failed_start(
+    registry: &Arc<AgentPtyRegistry>,
+    saved: &super::cluster_state::SavedAgent,
+) -> Result<(), String> {
+    let launch = adopt(registry, saved)?;
+    launch.remove_host();
+    Ok(())
+}
+
+/// The pane `saved` ran in, as its start named it.
+fn saved_pane(saved: &super::cluster_state::SavedAgent) -> String {
+    saved
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == DOT_AGENT_DECK_PANE_ID)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| "agent".to_string())
+}
+
+/// The plan an adopted actor is reached and deleted with, from the deck's
+/// settings as they are now.
+fn adoption_plan(
+    registry: &Arc<AgentPtyRegistry>,
+    saved: &super::cluster_state::SavedAgent,
+    pane: String,
+) -> Result<(actors::Plan, u64), String> {
+    let DeckKind::Cluster(deck) = registry.deck_kind() else {
+        return Err(ONLY_IN_A_CLUSTER.to_string());
+    };
+    let deck_revision = registry.deck_network().revision();
+    let settings = super::settings::load_from(&registry.deck_network().settings_path())
+        .map_err(|reason| format!("the Substrate settings could not be read: {reason}"))?;
+    let deck_revision = registry
+        .deck_network()
+        .observe(deck_revision, &settings.network);
+    let agent_type = saved
+        .agent_type
+        .clone()
+        .or_else(|| crate::event::AgentType::from_command(saved.command.as_deref()));
+    Ok((
+        actors::Plan {
+            credentials: credentials::granted(agent_type.as_ref(), &settings),
+            settings,
+            deck_id: registry.inbox().deck().to_string(),
+            deck: Arc::clone(deck),
+            pane,
+        },
+        deck_revision,
+    ))
 }

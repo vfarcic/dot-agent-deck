@@ -559,7 +559,7 @@ pub const CLI_RECEIPTS_TIMED_OUT: &str = "Could not fetch messages: the deck dae
 /// What `inbox fetch` says when the connection was lost before the deck
 /// answered whether it serves this command: nothing was asked that could take
 /// mail.
-pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered, so no message was taken. Check that it is running with `dot-agent-deck daemon status`.";
+pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered (the deck may have restarted), so no message was taken. Check that it is running with `dot-agent-deck daemon status`, then run the command again.";
 
 /// What `inbox fetch` says when the fetch was sent and its answer did not
 /// come in time. Unlike [`CLI_RECEIPTS_TIMED_OUT`], it does not say nothing
@@ -567,8 +567,9 @@ pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the co
 pub const CLI_FETCH_TIMED_OUT: &str = "Could not fetch messages: the deck daemon did not answer this fetch in time. It may have set messages aside for it; the deck offers any it did again later, marked as a possible repeat.";
 
 /// What `inbox fetch` says when the connection was lost after the fetch was
-/// sent and before its answer.
-pub const CLI_FETCH_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost after this fetch was sent. It may have set messages aside for it; the deck offers any it did again later, marked as a possible repeat.";
+/// sent and before its answer: a restart of the deck ends it this way too
+/// (PRD #2662 M9a).
+pub const CLI_FETCH_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost after this fetch was sent (the deck may have restarted). The deck may already have set messages aside for it, and offers any it did again later, marked as a possible repeat: check whether you already acted on such a message before acting on it again, then run the command again.";
 
 /// What `inbox fetch` says when the deck socket refused it access
 /// ([`crate::inbox_oneshot::Opened::Foreign`]): nothing was asked.

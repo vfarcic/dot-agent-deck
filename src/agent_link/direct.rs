@@ -230,7 +230,7 @@ pub fn provision(
         .map_err(|e| fail("cannot start", &e))?;
     let addr_file = dir.join(crate::agent_host::LISTEN_ADDR_FILE);
     let deadline = Instant::now() + LISTEN_LIMIT;
-    let addr = loop {
+    let addr: std::net::SocketAddr = loop {
         if let Ok(text) = std::fs::read_to_string(&addr_file)
             && let Some(addr) = text.strip_prefix("tcp:").and_then(|a| a.parse().ok())
         {
@@ -250,6 +250,11 @@ pub fn provision(
         std::thread::sleep(Duration::from_millis(20));
     };
     tracing::info!(dir = %dir.display(), %addr, "direct agent host started");
+    let saved = crate::substrate::cluster_state::SavedHost::Direct {
+        dir: dir.clone(),
+        addr: addr.to_string(),
+        pid: child.id(),
+    };
     let sleeper = Arc::new(DirectSleeper::new(child.id(), dir));
     let thaw = Arc::clone(&sleeper);
     let cleanup = Box::new(move || {
@@ -267,7 +272,8 @@ pub fn provision(
         hook_socket,
         cleanup,
     )
-    .with_session_key(session_key);
+    .with_session_key(session_key)
+    .with_saved_host(saved);
     let launch = match checkout {
         Some(checkout) => launch.with_checkout(checkout),
         None => launch,
@@ -277,6 +283,77 @@ pub fn provision(
     } else {
         launch
     })
+}
+
+/// PRD #2662 M9a: the launch over the direct host in `dir`, listening on
+/// `addr`, which a daemon process before this one started as process `pid`
+/// and left running. Closing the agent stops that process, while it is
+/// still the host of `dir`.
+pub fn adopt(
+    dir: &Path,
+    addr: &str,
+    pid: u32,
+    session_key: String,
+    hook_socket: Option<PathBuf>,
+) -> Result<RemoteLaunch, String> {
+    let socket: std::net::SocketAddr = addr
+        .parse()
+        .map_err(|e| format!("the direct agent host's address {addr}: {e}"))?;
+    let sleeper = Arc::new(DirectSleeper::new(pid, dir.to_path_buf()));
+    let thaw = Arc::clone(&sleeper);
+    let host_dir = dir.to_path_buf();
+    let cleanup = Box::new(move || {
+        thaw.thaw();
+        stop_adopted_host(pid, &host_dir);
+        let _ = std::fs::remove_dir_all(host_dir.join("work"));
+    });
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Tcp(socket)),
+        true,
+        hook_socket,
+        cleanup,
+    )
+    .with_session_key(session_key)
+    .with_saved_host(crate::substrate::cluster_state::SavedHost::Direct {
+        dir: dir.to_path_buf(),
+        addr: addr.to_string(),
+        pid,
+    });
+    Ok(if std::env::var(SLEEP_ENV).as_deref() == Ok("1") {
+        launch.with_sleeper(sleeper)
+    } else {
+        launch
+    })
+}
+
+/// Whether process `pid` is the agent host of `dir`, by its command line, so
+/// a pid the system has since given to another process is never signalled.
+fn is_host_of(pid: u32, dir: &Path) -> bool {
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let dir = dir.as_os_str().as_encoded_bytes();
+    let mut args = cmdline.split(|b| *b == 0);
+    args.any(|arg| arg == b"agent-host") && cmdline.split(|b| *b == 0).any(|arg| arg == dir)
+}
+
+/// Stop the adopted host `pid` of `dir`: `SIGTERM`, then `SIGKILL` after
+/// three seconds, each only while the process is still that host.
+fn stop_adopted_host(pid: u32, dir: &Path) {
+    let signal = |signo| {
+        if is_host_of(pid, dir) {
+            // SAFETY: `kill(2)` on a pid just read back as the host of `dir`.
+            unsafe {
+                libc::kill(pid as libc::pid_t, signo);
+            }
+        }
+    };
+    signal(libc::SIGTERM);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && is_host_of(pid, dir) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    signal(libc::SIGKILL);
 }
 
 /// `launch`, the direct host started for the pane `key`, with, under

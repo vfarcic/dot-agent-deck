@@ -270,6 +270,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9a: told the host's boot id at the session's first attach
     /// ([`Self::on_first_attach`]).
     on_attached: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
+    /// PRD #2662 M9a: where the host is, as the deck's actor map keeps it
+    /// ([`Self::with_saved_host`]).
+    saved_host: Option<crate::substrate::cluster_state::SavedHost>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -345,7 +348,28 @@ impl RemoteLaunch {
             net: Arc::new(NetState::default()),
             checkout: None,
             on_attached: Mutex::new(None),
+            saved_host: None,
         }
+    }
+
+    /// PRD #2662 M9a: the host is `host`, which the deck's actor map keeps so
+    /// that a new daemon process can adopt the agent.
+    pub fn with_saved_host(mut self, host: crate::substrate::cluster_state::SavedHost) -> Self {
+        self.saved_host = Some(host);
+        self
+    }
+
+    /// PRD #2662 M9a: where the host is, for the actor map, with the session
+    /// key it admits; `None` for a launch the map cannot keep.
+    pub fn saved_host(&self) -> Option<(&crate::substrate::cluster_state::SavedHost, &str)> {
+        Some((self.saved_host.as_ref()?, self.session_key.as_deref()?))
+    }
+
+    /// PRD #2662 M9a: the newest generation started on this launch's
+    /// session, while it is open.
+    pub fn last_generation(&self) -> Option<u32> {
+        self.live_session()
+            .map(|s| s.core.next_generation().saturating_sub(1))
     }
 
     /// PRD #2662 M9a: tell `told` the host's boot id when the session
@@ -364,6 +388,20 @@ impl RemoteLaunch {
                 first();
                 then();
             }));
+        }
+    }
+
+    /// PRD #2662 M9a: run the cleanup now, without a session: stop the host
+    /// or delete its actor. For a start the daemon before this one left
+    /// unfinished.
+    pub fn remove_host(&self) {
+        let cleanup = self
+            .cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(cleanup) = cleanup {
+            cleanup();
         }
     }
 
@@ -686,6 +724,15 @@ impl RemoteLaunch {
     /// attach endpoint. Without it they are refused. Set before
     /// [`Self::start`].
     pub fn serve_attach_with(&self, service: AgentAttachService) {
+        // PRD #2662 M9a: a session already open (an agent adopted before the
+        // daemon served its endpoints) takes it from now on too.
+        if let Some(session) = self.live_session() {
+            *session
+                .core
+                .attach_service
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&service));
+        }
         *self
             .attach_service
             .lock()
