@@ -355,6 +355,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Ve
 mod tests {
     use super::*;
     use crate::substrate::settings::{SettingEntry, SettingSource};
+    use spec::spec;
 
     fn settings() -> SubstrateSettingsView {
         let entry = |key: &str, value: &str| SettingEntry {
@@ -427,7 +428,7 @@ mod tests {
     }
 
     /// Scenario: open New agent on a deck in a cluster whose agents get 2 CPUs and 4Gi. The form asks for the repository, says what an empty branch and folder mean and that both numbers are the deck's, and what Start approves. A typed memory reads "set here".
-    #[spec::spec("substrate/start/003")]
+    #[spec("substrate/start/003")]
     #[test]
     fn start_003_the_form_says_where_a_size_comes_from_and_what_start_approves() {
         let mut ui = opened();
@@ -442,7 +443,7 @@ mod tests {
     }
 
     /// Scenario: fill the form by typing, Tab and a paste, and press Enter on the last field. The start carries the repository, its branch and folder and the one number typed, and is called by its repository when no name was typed.
-    #[spec::spec("substrate/start/003")]
+    #[spec("substrate/start/003")]
     #[test]
     fn start_003_start_sends_what_was_typed() {
         let mut ui = opened();
@@ -469,7 +470,7 @@ mod tests {
     }
 
     /// Scenario: press Start with no repository, then with no command. Nothing is sent, and the form says what is missing.
-    #[spec::spec("substrate/start/003")]
+    #[spec("substrate/start/003")]
     #[test]
     fn start_003_nothing_is_sent_without_a_repository_or_a_command() {
         let mut ui = opened();
@@ -485,7 +486,7 @@ mod tests {
     }
 
     /// Scenario: the deck refuses a start. The form comes back with everything typed and the deck's reason, ready to be corrected; a refusal of some other start leaves it closed.
-    #[spec::spec("substrate/start/003")]
+    #[spec("substrate/start/003")]
     #[test]
     fn start_003_a_refused_start_comes_back_to_the_form() {
         let mut ui = opened();

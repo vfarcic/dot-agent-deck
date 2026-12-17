@@ -8,6 +8,10 @@
 //! checks what the person typed and tells the host what to clone
 //! ([`prepare`]).
 
+// The deck places agents in a sandbox only on Unix; on Windows the checks
+// are compiled for their tests alone.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use serde::{Deserialize, Serialize};
 
 use super::settings::{SubstrateSettings, hidden_characters_refused, validate_value};
@@ -302,7 +306,7 @@ mod tests {
 
     fn start(repository: Option<RepositorySource>) -> SpawnOptions<'static> {
         SpawnOptions {
-            command: Some("claude"),
+            command: Some("widget-agent"),
             repository,
             ..Default::default()
         }

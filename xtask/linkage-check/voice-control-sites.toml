@@ -663,6 +663,12 @@ handler = "onClick"
 code = "requestDiscard"
 reason = "New agent Discard; voice does the same with `discard_new_agent`."
 
+[[site]]
+file = "desktop/src/components/NewAgentDialog.tsx"
+handler = "onChange"
+code = "setRepository"
+reason = "Hands what is typed into the repository fields of New agent on a cluster deck to the form; the fields themselves are listed under RepositoryStartFields.tsx, kept off voice on purpose (PRD #2662)."
+
 # --- desktop/src/components/NotificationsPanel.tsx ---
 
 [[site]]
