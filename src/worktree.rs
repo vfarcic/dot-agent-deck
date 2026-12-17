@@ -3329,6 +3329,88 @@ mod tests {
         assert_eq!(take_worktree(&reg, Path::new("/not/dispatched")), None);
     }
 
+    /// A hook defined in a repository's configuration (`hook.<name>.command`)
+    /// runs for plain git, which the control shows, and not for the deck's own
+    /// `worktree add`, `status --porcelain` and `branch -D`, which still
+    /// answer. Needs the per-event switch Git has from 2.55.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_decks_git_ignores_hooks_defined_in_configuration() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let marker = tmp.path().join("MARKER");
+        // The fixture is synchronous git and file work, so it runs off the
+        // runtime's thread.
+        let supported = tokio::task::spawn_blocking({
+            let (sandbox, repo, marker) = (tmp.path().to_path_buf(), repo.clone(), marker.clone());
+            move || configure_hook(&sandbox, &repo, &marker)
+        })
+        .await
+        .unwrap();
+        if !supported {
+            eprintln!("SKIP: this git has no per-event hook switch (Git 2.55)");
+            return;
+        }
+
+        let created = tmp.path().join("repo-dispatch-y");
+        let outcome =
+            create_worktree_from(&repo, &created, "agent/y", Creator::dispatch("unit"), None).await;
+        assert_eq!(outcome, Ok(WorktreeCreation::Created));
+        assert_eq!(worktree_is_dirty(&created).await, Ok(false));
+        let repo_arg = repo.to_string_lossy();
+        assert_eq!(
+            run_git_status(&["-C", &repo_arg, "branch", "-D", "control"]).await,
+            Ok(())
+        );
+        assert!(
+            !tokio::fs::try_exists(&marker).await.unwrap(),
+            "the deck's git ran a configured hook: {}",
+            tokio::fs::read_to_string(&marker).await.unwrap_or_default()
+        );
+    }
+
+    /// The fixture for [`the_decks_git_ignores_hooks_defined_in_configuration`]:
+    /// a repository whose configuration defines one hook that appends to
+    /// `marker`, for the events the test's commands fire, and a control showing
+    /// that plain git runs it. Leaves `marker` absent. `false` when the
+    /// installed git is older than 2.55.
+    #[cfg(unix)]
+    fn configure_hook(sandbox: &Path, repo: &Path, marker: &Path) -> bool {
+        init_repo_with_worktree(sandbox, repo, &sandbox.join("repo-dispatch-x"));
+        let git = |args: &[&str]| {
+            let out = crate::git_env::fixture_git_with_hooks(repo, sandbox)
+                .args(args)
+                .output()
+                .expect("git available");
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let version = git(&["version"]);
+        let mut numbers = version
+            .trim_start_matches("git version ")
+            .split('.')
+            .map(|n| n.parse::<u32>().unwrap_or(0));
+        if (numbers.next(), numbers.next()) < (Some(2), Some(55)) {
+            return false;
+        }
+        for event in [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ] {
+            git(&["config", "--add", "hook.example.event", event]);
+        }
+        // A shell command, so a quote in the temp dir's path is escaped.
+        let quoted = marker.display().to_string().replace('\'', r"'\''");
+        let command = format!("echo ran >> '{quoted}'; true");
+        git(&["config", "hook.example.command", &command]);
+
+        git(&["branch", "control"]);
+        assert!(marker.exists(), "plain git runs the configured hook");
+        std::fs::remove_file(marker).unwrap();
+        true
+    }
+
     /// Minimal [`AgentRecord`] for the cwd-derivation test (the struct has no
     /// `Default`); only `cwd` + `tab_membership` matter to `worktree_of_record`.
     fn record(cwd: Option<&str>, membership: Option<TabMembership>) -> AgentRecord {

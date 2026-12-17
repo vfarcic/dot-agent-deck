@@ -128,6 +128,9 @@ fn hardened() -> Command {
     for config in NO_HOOKS_OR_FSMONITOR {
         cmd.arg("-c").arg(config);
     }
+    for event in HOOK_EVENTS {
+        cmd.arg("-c").arg(format!("hook.{event}.enabled=false"));
+    }
     cmd
 }
 
@@ -139,6 +142,44 @@ fn scrubbed() -> Command {
     }
     cmd
 }
+
+/// The hook events `githooks(5)` lists in Git 2.56. [`hardened`] passes
+/// `-c hook.<event>.enabled=false` for each, git's own switch for the hooks a
+/// configuration file defines for that event (`hook.<name>.command` with
+/// `hook.<name>.event`), which `core.hooksPath` does not cover. Git has the
+/// switch from 2.55 and an older one ignores the key. The list names every
+/// event rather than the few today's commands fire, so a command added later
+/// needs no change here; an event a newer Git adds does.
+const HOOK_EVENTS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
 
 /// `git`, to be run from inside `dir`, with the ambient location environment
 /// switched off so the answer depends on `dir` and nothing else, and with
