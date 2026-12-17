@@ -212,8 +212,12 @@ impl ClusterState {
         // written: the map holds link session keys and pane capabilities.
         crate::platform::fsperm::ensure_owner_only_dir(dir)
             .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
+        // Early, so a newer deck's state is refused without waiting for the
+        // lock; and again once it is held, which is the check that counts:
+        // another process may have moved the format while this one waited.
         check(dir)?;
         let lock = lock(&dir.join(LOCK_FILE))?;
+        check(dir)?;
         if !dir.join(FORMAT_FILE).exists() {
             write_owner_only(
                 dir,
@@ -537,5 +541,24 @@ mod tests {
         symlink(&target, locked.join(LOCK_FILE)).unwrap();
         assert!(ClusterState::open_as(&locked, own).is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    }
+
+    /// Scenario: One daemon process holds the deck's saved state while another waits for it, having found the format it reads. Before the first lets go, the volume's format number moves past this build's. The waiting process, once it holds the lock, reads the number again and stops with the newer-state message instead of writing or adopting.
+    #[spec("substrate/restart/015")]
+    #[test]
+    fn restart_015_the_format_is_checked_again_once_the_lock_is_held() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let first = ClusterState::open_as(dir.path(), || Ok("first".into())).unwrap();
+        let path = dir.path().to_path_buf();
+        let waiting =
+            std::thread::spawn(move || ClusterState::open_as(&path, || Ok("next".into())).map(drop));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::fs::write(
+            dir.path().join(FORMAT_FILE),
+            serde_json::json!({ "format": FORMAT + 1 }).to_string(),
+        )
+        .unwrap();
+        drop(first);
+        assert_eq!(waiting.join().unwrap(), Err(NEWER.to_string()));
     }
 }
