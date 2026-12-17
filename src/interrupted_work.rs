@@ -1965,6 +1965,21 @@ pub struct AutoRestoreStatus {
 }
 
 impl AutoRestoreStatus {
+    /// Issue #2862: the attempts this start left in Interrupted work, which a
+    /// person may have dealt with since ([`handled_by_person`]). Not one that
+    /// had left the list before the restore came to it: its notice says what
+    /// the person may not know.
+    pub(crate) fn left_attempts(&self) -> Vec<String> {
+        self.outcomes
+            .iter()
+            .filter(|outcome| {
+                outcome.outcome == AutoRestoreOutcomeKind::NotRestored
+                    && outcome.reason.as_deref() != Some(AUTO_RESTORE_REASON_NO_LONGER_LISTED)
+            })
+            .map(|outcome| outcome.attempt.clone())
+            .collect()
+    }
+
     /// The outcome whose successor is agent `agent_id`, when it is a
     /// started-over unit whose saved task is still held.
     pub fn saved_task_held(&self, agent_id: &str) -> bool {
@@ -2555,9 +2570,6 @@ pub(crate) fn handled_by_person(
     attempts: &[String],
     is_live: impl Fn(&str) -> bool,
 ) -> HashSet<String> {
-    if attempts.is_empty() {
-        return HashSet::new();
-    }
     let no_records = LaunchRead::default();
     let index = Index::build(read, &no_records, is_live);
     let roots = index.roots();

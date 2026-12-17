@@ -457,24 +457,6 @@ impl AutoRestore {
         }
     }
 
-    /// Issue #2862: the attempts this start left in Interrupted work, which a
-    /// person may have dealt with since
-    /// ([`crate::interrupted_work::handled_by_person`]). Not one that had left
-    /// the list before the restore came to it: its notice does not point at
-    /// the list, and says what the person may not know.
-    pub(crate) fn left_attempts(&self) -> Vec<String> {
-        let inner = self.lock();
-        let outcomes = inner.status.iter().flat_map(|status| &status.outcomes);
-        outcomes
-            .filter(|outcome| {
-                outcome.outcome == AutoRestoreOutcomeKind::NotRestored
-                    && outcome.reason.as_deref()
-                        != Some(crate::interrupted_work::AUTO_RESTORE_REASON_NO_LONGER_LISTED)
-            })
-            .map(|outcome| outcome.attempt.clone())
-            .collect()
-    }
-
     /// This run stopped on purpose: written into its run file before any
     /// agent is stopped, by the teardown a graceful stop runs. Blocking.
     ///

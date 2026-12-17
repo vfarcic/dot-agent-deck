@@ -189,7 +189,7 @@ fn journal_restore_111_a_long_automatic_notice_scrolls_to_its_last_outcome() {
     );
 }
 
-/// Scenario: the attached daemon brought "alpha-coder" back on its own and the restart notice is open; before the person dismisses it, a replacement daemon brings "bravo-coder" back. The notice shows both daemons' outcomes, keeps both when the replacement's list no longer reports its restore, and once closed with Esc and dismissed with `c` it is not raised again by the same daemon's list.
+/// Scenario: the attached daemon brought "alpha-coder" back on its own and the restart notice is open; before the person dismisses it, a replacement daemon brings "bravo-coder" back. The notice shows both daemons' outcomes, keeps both when the replacement's list no longer reports its restore, and once closed with Esc and dismissed with `c` it is not raised again by the same daemon's list. A third daemon's restore then raises a notice of its own in the same TUI.
 #[spec("journal/restore/111")]
 #[test]
 fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
@@ -211,6 +211,8 @@ fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
         key(KeyCode::Esc),
         ch('c'),
         InterruptedSeamStep::Listed(with_auto(replacement, "bravo-coder")),
+        InterruptedSeamStep::Attach("seam-daemon-3".to_string()),
+        InterruptedSeamStep::Listed(with_auto("seam-daemon-3", "charlie-coder")),
     ];
     let frames: Vec<String> =
         render_interrupted_work_to_buffers(&first, &[], UiMode::RestartNotice, &steps, 110, 32)
@@ -243,6 +245,11 @@ fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
             "a dismissed notice stays dismissed:\n{frame}"
         );
     }
+    let last = frames.last().unwrap();
+    assert!(
+        last.contains("charlie-coder"),
+        "a later restart still raises its own notice (issue #2862):\n{last}"
+    );
 }
 
 /// Scenario: The restart notice names two agents the deck did not bring back, and the person opens and closes the Interrupted work list three times. One agent is then dealt with by hand, so the next list names only the other, and the notice does too; once the list names neither, or says the person closed the notice in another client, the notice goes by itself. A list that says nothing of the restart takes nothing down.
