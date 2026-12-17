@@ -3547,6 +3547,43 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
   });
 
   /**
+   * Scenario: a deck lists agent-1 as an agent whose start failed for good
+   * (PRD #2662 M9a). Its shown terminal attaches once and the deck ends that
+   * stream after sending the pane; the next snapshots attach it no more,
+   * where any other ended terminal is attached again, so its pane keeps what
+   * it showed and nothing replays it over and over.
+   */
+  it("does not re-attach the terminal of an agent whose start failed once the deck ended it", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    const failed = () => {
+      const dto = fleetSnapshot();
+      dto.agents[0].startFailedLine = "Did not start: the cluster has no room for the agent";
+      return dto;
+    };
+    listeners.get("desktop://snapshot")?.({ payload: failed() });
+    await settle();
+
+    await bridge.setShownTerminals([on("agent-1")]);
+    await settle();
+    const firstGeneration = attachCalls().length;
+    expect(attachedAgentIds()).toEqual(["agent-1"]);
+
+    listeners.get("desktop://terminal-state")?.({
+      payload: { agentId: "agent-1", sessionId: `session-agent-1-${firstGeneration}`, generation: firstGeneration, state: "end" },
+    });
+    listeners.get("desktop://snapshot")?.({ payload: failed() });
+    await settle();
+    await bridge.setShownTerminals([on("agent-1")]);
+    await settle();
+
+    expect(attachedAgentIds()).toEqual(["agent-1"]);
+    await bridge.dispose();
+  });
+
+  /**
    * Scenario: a keyboard write and guarded Escape are queued behind an unresolved
    * old-session write when the daemon ends that session and the pane reattaches.
    * Fresh keyboard input invokes through the new session without waiting for the

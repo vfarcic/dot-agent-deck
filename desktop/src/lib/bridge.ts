@@ -490,6 +490,8 @@ export interface DesktopAgentDto {
   blockedLine?: string | null;
   /** PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force for the agent's network. */
   networkNote?: string | null;
+  /** PRD #2662 M9a — the card's line for a start that failed for good, in the crate's words. */
+  startFailedLine?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -3483,6 +3485,10 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
+    // PRD #2662 M9a — a start that failed for good, the TUI card's line.
+    ...(typeof agent.startFailedLine === "string" && agent.startFailedLine.trim() !== ""
+      ? { startFailedLine: displayText(agent.startFailedLine, DISPLAY_LIMITS.prompt) }
+      : {}),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -5273,6 +5279,13 @@ export class TauriDeckBridge implements DeckBridge {
    * beside the key rather than being reassembled from it.
    */
   private attached = new Set<string>();
+  /**
+   * PRD #2662 M9a — the terminals whose stream the deck ended because their
+   * agent's start failed for good. The deck ends every attach to such an
+   * agent once it has sent the pane, so re-declaring the shown set must not
+   * attach one again; closing or evicting it forgets it.
+   */
+  private startFailedEnded = new Set<string>();
   private sessions = new Map<string, InstalledTerminalSession>();
   /**
    * PRD #2662 M4 (Qodo findings 11 and 12) — per desktop terminal session,
@@ -5807,6 +5820,7 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private async evictTerminal(key: string): Promise<void> {
     const session = this.sessions.get(key);
+    this.startFailedEnded.delete(key);
     this.shown.delete(key);
     this.warm.delete(key);
     this.sessions.delete(key);
@@ -5892,6 +5906,7 @@ export class TauriDeckBridge implements DeckBridge {
     await Promise.allSettled(targets.filter((target) => {
       const key = boundAgentKey(target);
       if (this.attached.has(key) || !(this.shown.has(key) || this.warm.has(key))) return false;
+      if (this.startFailedEnded.has(key)) return false;
       // One outstanding invocation per agent, whatever the frontend has since
       // forgotten about it. Queue the declaration instead of starting a second
       // command — the settling invocation replays it.
@@ -6118,6 +6133,12 @@ export class TauriDeckBridge implements DeckBridge {
     this.pendingTerminal.set(key, pending);
   }
 
+  /** PRD #2662 M9a — whether `target`'s agent, as last listed, never started. */
+  private startFailed(target: AgentTarget): boolean {
+    const agent = this.fleet.get(target.deckId)?.agents.find((one) => one.id === target.agentId && one.incarnation === target.incarnation);
+    return Boolean(agent?.startFailedLine);
+  }
+
   /**
    * Resolved through the SESSION ID, not the bare agent id the event also
    * carries: the id is minted per attach by the desktop crate, so it names one
@@ -6140,6 +6161,7 @@ export class TauriDeckBridge implements DeckBridge {
     this.stopShownUpdates(event.sessionId);
     this.attached.delete(key);
     this.terminalChannels.delete(key);
+    if (event.state === "end" && this.startFailed(session.target)) this.startFailedEnded.add(key);
     this.deliverTerminal(session.target, {
       agentId: session.target.agentId,
       data: new Uint8Array(),

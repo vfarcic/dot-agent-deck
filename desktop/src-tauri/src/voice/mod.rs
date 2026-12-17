@@ -729,6 +729,7 @@ pub mod test_support {
             blocked_hosts: None,
             blocked_line: None,
             network_note: None,
+            start_failed_line: None,
             id: id.to_string(),
             pane_id: None,
             display_name: display_name.map(str::to_string),

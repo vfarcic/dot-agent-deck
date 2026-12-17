@@ -1672,6 +1672,14 @@ export interface AgentSession {
    */
   networkNote?: string;
   /**
+   * HONEST. PRD #2662 M9a — the card's line for an agent whose start failed
+   * for good, `Did not start: <why>`, in the crate's words, the same the
+   * TUI's card shows. Present only while the agent reads that way; its
+   * terminal then takes no input ({@link terminalInputState}) and the person
+   * closes it to start over.
+   */
+  startFailedLine?: string;
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as

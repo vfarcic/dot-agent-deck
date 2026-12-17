@@ -1085,6 +1085,12 @@ pub struct DesktopAgent {
     /// absent when nothing, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
+    /// PRD #2662 M9a: the card's line for an agent whose start failed for
+    /// good, `Did not start: <why>`, in the TUI card's words
+    /// ([`dot_agent_deck::agent_pty::PlacementView::start_failed_line`]);
+    /// absent otherwise, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_failed_line: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2884,6 +2890,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .and_then(|p| p.network_note.as_deref())
             .map(dot_agent_deck::untrusted_text::without_substrate_frame),
+        start_failed_line: record
+            .placement
+            .as_ref()
+            .and_then(|p| p.start_failed_line())
+            .map(safe_message),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).

@@ -22437,6 +22437,35 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the clients' views of a withheld capability, which read the advertised set (`daemon_bridge`'s New agent and project reasons), or `stop-daemon` and `restart-daemon`, which stay advertised until M9b.
 - **Platform coverage:** mac+linux+windows for the capability walk; mac+linux for the raw frames.
 
+##### substrate/start/005 — A start the cluster refuses reads start failed, with its reason.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), with a transport whose host cannot be made.
+- **Agent:** none.
+- **Asserts:** the pane's last line gives Substrate's reason and the agent ends; the link reads start failed, not failed; the placement keeps the reason, its badge reads `Substrate · start failed` and its card line is `Did not start:` with the reason.
+- **Does not assert:** the clients' rendering (`substrate/start/007` and the desktop's `AgentTilePlacement.test.tsx`), or a real cluster's refusal.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/006 — A checkout the host cannot make ends the pane as a start that failed.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over an in-process agent host.
+- **Agent:** none.
+- **Asserts:** the pane says the agent did not start on its host; the agent is listed to the clients with its start failed and a `Did not start:` line, and not among live agents; an attach stream opened before and one opened after both end; closing it removes it from the list.
+- **Does not assert:** git's own reason, since the checkout is refused before git runs (`substrate/start/008` covers a clone git refuses).
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/007 — A start the cluster has no room for ends as failed in the TUI.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with its start refused.
+- **Agent:** none.
+- **Asserts:** after a start from the TUI's New agent form, the pane gives the reason; the pane's border and the card read `Substrate · start failed`, the card with `Did not start:`, never `link lost`, and the pane reads disconnected; `ListAgents` lists the agent with the reason; an attach stream to it ends with `STREAM_END` after showing the reason; closing it removes it and the agent never ran.
+- **Does not assert:** the desktop app (its vitests: `AgentTilePlacement.test.tsx`, `terminalInput.test.ts`, `bridge.test.ts`), or a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/start/008 — A clone that fails ends as a failed start in the TUI.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with a branch the repository does not have.
+- **Agent:** none.
+- **Asserts:** the pane says the agent did not start on its host, then the same failed state as `substrate/start/007`, with git's reason listed.
+- **Does not assert:** a private repository's credential refusal.
+- **Platform coverage:** linux.
+
+
 #### substrate/restart
 
 ##### substrate/restart/001 — A newer saved format stops startup before writing.
