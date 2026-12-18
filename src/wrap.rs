@@ -365,9 +365,7 @@ impl Emitter {
     /// observation that may upgrade it — and the send is bounded so neither can
     /// linger either.
     ///
-    /// Off Unix nothing calls it yet: a Windows port of the runtime
-    /// (PRD #164 item 6) announces [`InterfaceFact::OutputSettled`] only.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The Windows runtime announces [`InterfaceFact::OutputSettled`] only.
     fn emit_interface_ready(&self, fact: InterfaceFact) {
         let mut metadata = HashMap::new();
         metadata.insert(
@@ -999,10 +997,6 @@ pub(crate) fn opens_with_codex_embedded_args<S: AsRef<std::ffi::OsStr>>(args: &[
 /// carries the pair itself is not given a second one. Every other program —
 /// a launcher declared as Codex included, where the pair would reach
 /// `devbox` or a shell rather than Codex — gets `args` unchanged.
-///
-/// Shared with a Windows port of the runtime (PRD #164 item 6); off Unix
-/// nothing calls it yet.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn launch_args<'a>(program: &str, args: &'a [String]) -> std::borrow::Cow<'a, [String]> {
     if !program_is_codex(program) || opens_with_codex_embedded_args(args) {
         return std::borrow::Cow::Borrowed(args);
@@ -1915,7 +1909,6 @@ unsafe fn close_all_descriptors(ceiling: libc::c_int) {
 /// indistinguishable from "no deadline" in practice while staying total.
 ///
 /// Async-signal-safe: pure arithmetic, no allocation, no libc call.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn millis_saturating(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
@@ -2254,7 +2247,6 @@ fn set_pty_size(fd: RawFd, rows: u16, cols: u16) {
 /// longer than the gap between two frames of a TUI painting itself and far
 /// shorter than the 30 s fallback it replaces; a settle this long followed by an
 /// injected prompt is exactly the sequence a human performs by hand.
-#[cfg_attr(not(unix), allow(dead_code))]
 const INTERFACE_SETTLE_WINDOW: Duration = Duration::from_millis(750);
 
 /// Issue #243 audit F3: how long the interface-ready send may spend on the daemon
@@ -2275,7 +2267,6 @@ const INTERFACE_SETTLE_WINDOW: Duration = Duration::from_millis(750);
 /// fresh Codex whose announcement was lost stays pending until a native event
 /// or someone typing into the pane starts a turn. Nothing bounds that wait: no
 /// readiness fallback stands behind this event (PRD #1666).
-#[cfg_attr(not(unix), allow(dead_code))]
 const INTERFACE_READY_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Issue #243 (review finding 1): WHICH of [`InterfaceWatch`]'s two facts fired.
@@ -2297,7 +2288,6 @@ enum InterfaceFact {
     OutputSettled,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl InterfaceFact {
     /// The `session_start_origin` value this fact rides to the daemon. Distinct
     /// per fact so the event records which one fired; see [`InterfaceWatch`].
@@ -2397,7 +2387,6 @@ impl InterfaceFact {
 ///
 /// Off Unix there is no termios to read, so the watch reports only fact 2
 /// ([`Self::claim_settled`]); [`Self::claim`] and fact 1 are Unix-only.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct InterfaceWatch {
     /// [`InterfaceFact::RawInputMode`] has been announced. Latching this ends
     /// the watch outright: nothing the child does afterwards can produce a
@@ -2421,7 +2410,6 @@ struct InterfaceWatch {
     cooked_lflag: Option<libc::tcflag_t>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl InterfaceWatch {
     #[cfg(unix)]
     fn new(cooked_lflag: Option<libc::tcflag_t>) -> Self {
@@ -2604,7 +2592,6 @@ fn pty_lflag(fd: RawFd) -> Option<libc::tcflag_t> {
 /// per chunk. The store happens whether or not the downstream write succeeds —
 /// the child wrote those bytes either way, and whether the wrapper could forward
 /// them is a different question.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct ActivityWriter<W: Write> {
     inner: W,
     watch: Arc<InterfaceWatch>,
@@ -3595,9 +3582,8 @@ fn child_exit_metadata(status: Option<&std::process::ExitStatus>) -> HashMap<Str
 /// every REDIRECTED descriptor on both wrap paths (the non-interactive pipe
 /// path's stdout/stderr, and a PTY-path descriptor that was redirected) so each
 /// stays separate on its own outer stream. On Unix `out` is an unbuffered
-/// [`FdWriter`] on the outer descriptor; it is any [`Write`] so a port without
-/// raw descriptors can hand it its own stdout and stderr.
-#[cfg_attr(not(unix), allow(dead_code))]
+/// [`FdWriter`] on the outer descriptor; on Windows it is the wrapper's own
+/// stdout or stderr.
 fn spawn_pipe_tee<R: Read + Send + 'static, W: Write + Send + 'static>(
     reader: R,
     out: W,

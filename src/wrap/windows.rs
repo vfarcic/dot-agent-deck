@@ -13,6 +13,22 @@
 //!   a status such as `0xC000013A` is not cut to a byte.
 //! - **No stream is a console:** the child gets three pipes, copied to the
 //!   wrapper's own streams unchanged.
+//! - **Any stream is a console:** the child gets a console of its own, a
+//!   pseudoconsole `portable-pty` opens at the size of the wrapper's, for all
+//!   three streams. Unlike Unix, where each stream is routed on its own, a
+//!   pseudoconsole cannot take one stream and leave the others, so a redirected
+//!   stream of the wrapper's does not stay apart from the child's console. The
+//!   wrapper's own console is switched to raw keys
+//!   ([`crate::platform::console::ConsoleModes`]), so Ctrl-C reaches it as byte
+//!   `0x03`, which it writes into the child's console, where it becomes the
+//!   child's Ctrl-C; the wrapper itself also outlives a Ctrl-C that reaches its
+//!   console ([`crate::platform::console::survive_ctrl_c_and_break`]). A resize
+//!   of the wrapper's console is passed on within 50 ms, and once the child has
+//!   exited its console is closed before the output is drained, because a
+//!   pseudoconsole hands over what the child wrote last only when it closes.
+//!   Off Unix there is no line discipline to read, so the wrapper announces
+//!   the child's interface only from its output settling
+//!   ([`InterfaceFact::OutputSettled`]), and it reports no input mode.
 //! - **How the child is started** ([`Launch`]): a program name is looked up the
 //!   way `cmd.exe` would, through `PATHEXT`, so npm's `codex.cmd` starts rather
 //!   than the `sh` script beside it; a batch file and a `cmd /C <line>` run
@@ -122,6 +138,10 @@ fn run(agent_override: Option<&str>, command: &[String]) -> i32 {
         ),
     }
 
+    if let Err(error) = crate::platform::console::survive_ctrl_c_and_break() {
+        tracing::warn!(%error, "wrap: could not keep the wrapper running through a Ctrl-C");
+    }
+
     let (emitter, pinned_home) = start_session(agent_override, program, args);
     let args = launch_args(program, args);
     let launch = match Launch::resolve(program, &args) {
@@ -131,7 +151,16 @@ fn run(agent_override: Option<&str>, command: &[String]) -> i32 {
             return 1;
         }
     };
-    run_pipe(program, launch, &emitter, pinned_home.as_deref())
+    let consoles = [
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+        std::io::stderr().is_terminal(),
+    ];
+    if consoles.contains(&true) {
+        run_console(program, launch, &emitter, pinned_home.as_deref())
+    } else {
+        run_pipe(program, launch, &emitter, pinned_home.as_deref())
+    }
 }
 
 /// The wrapper's own stdout or stderr, as the tee writes to it: every write is
@@ -289,4 +318,184 @@ fn run_pipe(
     };
     join_within(tees, DRAIN_LIMIT);
     report_exit(emitter, status.and_then(|status| status.code()))
+}
+
+/// At least one stream is a console: the child runs on a pseudoconsole of its
+/// own (see the module docs for what that does and does not keep).
+fn run_console(
+    program: &str,
+    launch: Launch,
+    emitter: &Arc<Emitter>,
+    pinned_codex_home: Option<&std::path::Path>,
+) -> i32 {
+    use crate::platform::console::{ConsoleModes, window_size};
+    use portable_pty::{CommandBuilder, PtyPair, PtySize, native_pty_system};
+
+    // The child's console is drawn on the wrapper's stdout when that is a
+    // console, else on its stderr when that is one, else on stdout.
+    let on_stderr = !std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    let outer_size = move || {
+        if on_stderr {
+            window_size(&std::io::stderr())
+        } else {
+            window_size(&std::io::stdout())
+        }
+    };
+    let pty_size = |(rows, cols): (u16, u16)| PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let mut last_size = outer_size().unwrap_or((24, 80));
+    let pair = match native_pty_system().openpty(pty_size(last_size)) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("Error: failed to open a console for `{program}`: {e}");
+            return 1;
+        }
+    };
+    let mut cmd = CommandBuilder::new(&launch.program);
+    cmd.args(&launch.args);
+    for (name, value) in &launch.env {
+        cmd.env(name, value);
+    }
+    if let Some(home) = pinned_codex_home {
+        cmd.env("CODEX_HOME", home);
+    }
+    // Given explicitly: without one, `portable-pty` starts the child in the
+    // user's profile folder rather than the wrapper's.
+    if let Ok(dir) = std::env::current_dir() {
+        cmd.cwd(dir);
+    }
+    let mut child = match pair.slave.spawn_command(cmd) {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!("Error: failed to spawn `{program}`: {e}");
+            return 1;
+        }
+    };
+    let streams = pair
+        .master
+        .try_clone_reader()
+        .and_then(|reader| Ok((reader, pair.master.take_writer()?)));
+    let (reader, writer) = match streams {
+        Ok(streams) => streams,
+        Err(e) => {
+            eprintln!("Error: failed to reach the console of `{program}`: {e}");
+            let _ = child.kill();
+            return 1;
+        }
+    };
+    emitter.emit_fork_session_start();
+    let modes = ConsoleModes::enter();
+
+    let detector = Arc::new(Mutex::new(Detector::with_rules(ruleset_for(
+        &emitter.agent_type,
+    ))));
+    let interface = Arc::new(InterfaceWatch::output_only());
+    let output_done = Arc::new(AtomicBool::new(false));
+    {
+        let (emitter, detector, watch, done) = (
+            Arc::clone(emitter),
+            Arc::clone(&detector),
+            Arc::clone(&interface),
+            Arc::clone(&output_done),
+        );
+        std::thread::spawn(move || {
+            let inner = if on_stderr {
+                Outer::Stderr
+            } else {
+                Outer::Stdout
+            };
+            tee(reader, ActivityWriter { inner, watch }, |line| {
+                classify_and_emit(line, &detector, &emitter);
+            });
+            done.store(true, Ordering::SeqCst);
+        });
+    }
+    std::thread::spawn(move || forward_input(writer));
+
+    let mut quiet = (emitter.agent_type == AgentType::Codex && emitter.prompt_reports_unavailable)
+        .then(QuietOutputIdle::new);
+    let mut output_gone_at: Option<Instant> = None;
+    let status = loop {
+        if let Some(size) = outer_size()
+            && size != last_size
+        {
+            let _ = pair.master.resize(pty_size(size));
+            last_size = size;
+        }
+        // As on Unix (issue #243), logged as well as announced; only the
+        // settle guess exists here.
+        if let Some(fact) = interface.claim_settled() {
+            tracing::info!(
+                reason = fact.reason(),
+                origin = fact.origin(),
+                "wrap: observed the child's interface; announcing pre-prompt readiness"
+            );
+            emitter.emit_interface_ready(fact);
+            if let Some(quiet) = quiet.as_mut() {
+                quiet.note_settled(&detector, &interface, emitter);
+            }
+        }
+        if let Some(quiet) = quiet.as_mut() {
+            quiet.tick(&detector, &interface, emitter);
+        }
+        // The wrapper's own output closed while the child runs (the terminal
+        // it drew on went away): end the child rather than leave it drawing
+        // into a console nobody reads.
+        if output_done.load(Ordering::SeqCst) {
+            let since = output_gone_at.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(200) {
+                let _ = child.kill();
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("Error: failed to wait on wrapped `{program}`: {e}");
+                let _ = child.kill();
+                break None;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    // A pseudoconsole hands over the last of the child's output only when it
+    // closes, and closing can wait for that output to be read, so it closes on
+    // a thread of its own while the tee drains it.
+    let PtyPair { master, slave } = pair;
+    std::thread::spawn(move || {
+        drop(slave);
+        drop(master);
+    });
+    let _ = wait_flag(&output_done, DRAIN_LIMIT);
+    drop(modes);
+    report_exit(emitter, status.map(|status| status.exit_code() as i32))
+}
+
+/// Copy what is typed into the wrapper's stdin to the child's console: keys
+/// read raw from a console, or bytes from a redirected stdin, until it ends.
+fn forward_input(mut writer: Box<dyn Write + Send>) {
+    let mut send = |bytes: &[u8]| writer.write_all(bytes).and_then(|()| writer.flush());
+    if let Some(mut console) = crate::platform::console::ConsoleInput::stdin() {
+        while let Ok(bytes) = console.read() {
+            if send(&bytes).is_err() {
+                break;
+            }
+        }
+    } else {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 || send(&buf[..n]).is_err() {
+                break;
+            }
+        }
+    }
+    // Closing a pseudoconsole's input ends the pseudoconsole, and the child on
+    // it with it: an ended stdin must leave the child running.
+    std::mem::forget(writer);
 }
