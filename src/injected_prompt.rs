@@ -68,7 +68,8 @@ pub fn is_harness_turn(prompt: &str) -> bool {
 /// deck message, which Claude Code also wakes with a `<task-notification>`, is
 /// labelled `✉ …` by the daemon before this is read
 /// ([`crate::inbox_prompt::stamp_deck_message_prompt`]), so it matches none of
-/// the openers and starts a new chain like a typed prompt.
+/// the openers: it moves the agent on from its report like a typed prompt, and
+/// [`opens_deck_message_turn`] decides what it does to the chain.
 ///
 /// Issue #2542: OpenCode 2.x reports such a turn as a `Thinking` with no
 /// prompt, which the hook CLI marks with
@@ -81,6 +82,25 @@ pub fn opens_harness_turn(event: &crate::event::AgentEvent) -> bool {
             || event
                 .metadata
                 .contains_key(crate::event::HARNESS_TURN_METADATA_KEY))
+}
+
+/// Issue #2888: whether `event` opens a turn that answers a deck message, as
+/// the daemon labelled it ([`crate::inbox_prompt::is_deck_message`]), or, on
+/// OpenCode 2.x, whose busy report the hook CLI marked with
+/// [`crate::event::DECK_TURN_METADATA_KEY`].
+///
+/// Such a turn continues the chain of turns before it for the Waiting
+/// classification: an agent that answers an orchestrator's message while its
+/// own background command runs is still waiting on that command, so the
+/// command stays awaited. A prompt a person types still starts a new chain. It
+/// still counts as the agent moving on from its card report's "Needs you"
+/// ([`opens_harness_turn`] excludes it), as a new task would.
+pub fn opens_deck_message_turn(event: &crate::event::AgentEvent) -> bool {
+    event.event_type == crate::event::EventType::Thinking
+        && (crate::inbox_prompt::is_deck_message(event)
+            || event
+                .metadata
+                .contains_key(crate::event::DECK_TURN_METADATA_KEY))
 }
 
 /// Issue #2846: the headings of the text Claude Code submits in place of its own

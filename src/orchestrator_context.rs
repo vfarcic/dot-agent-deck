@@ -3504,13 +3504,19 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
 
     // `commondir` is present in a linked worktree's gitdir and absent in an
     // ordinary clone, so its absence is the answer rather than a failure.
-    match std::fs::read_to_string(git_dir.join("commondir")) {
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
         Ok(raw) => {
             let common = raw.trim();
-            (!common.is_empty()).then(|| absolute(common, &git_dir))
+            (!common.is_empty()).then(|| absolute(common, &git_dir))?
         }
-        Err(_) => Some(git_dir),
-    }
+        Err(_) => git_dir,
+    };
+    // A `.git` with no `HEAD` is not a repository; see the Unix arm.
+    common
+        .join("HEAD")
+        .symlink_metadata()
+        .is_ok()
+        .then_some(common)
 }
 
 /// Read the whole of `file`, refusing one longer than `max` bytes.
@@ -3626,7 +3632,7 @@ fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
 
     // `commondir` is present in a linked worktree's gitdir and absent in an
     // ordinary clone, so its absence is the answer rather than a failure.
-    match openat_file(
+    let common = match openat_file(
         &git_dir,
         c"commondir",
         libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
@@ -3638,11 +3644,21 @@ fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
             if common.is_empty() {
                 return None;
             }
-            open_pointed_dir(&git_dir, common)
+            open_pointed_dir(&git_dir, common)?
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(git_dir),
-        Err(_) => None,
-    }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir,
+        Err(_) => return None,
+    };
+    // Issue #2467: a directory named `.git` with no `HEAD` is not a
+    // repository (git does not take one either). Codex's `workspace-write`
+    // sandbox shows a sandboxed command an empty, read-only `/tmp/.git`, and
+    // while that command runs the empty directory is on the host as well
+    // (measured on codex-cli 0.178.0). Taken for a repository, it got an
+    // `info/exclude` written into it, so it stayed behind once the command
+    // ended, and from then on this discovery took everything under `/tmp`
+    // for part of a repository.
+    fstatat_nofollow(&common, c"HEAD").ok()?;
+    Some(common)
 }
 
 /// Put `.dot-agent-deck/` in the clone-local `.git/info/exclude` (issue #329 §2).
@@ -6660,6 +6676,7 @@ mod hygiene_tests {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path();
         std::fs::create_dir(project.join(".git")).unwrap();
+        std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
 
         assert_eq!(
             ensure_git_excludes_context_dir(project).unwrap(),
@@ -6693,6 +6710,7 @@ mod hygiene_tests {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path();
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
+            std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             std::fs::write(project.join(".git/info/exclude"), existing).unwrap();
 
             assert_eq!(
@@ -6714,6 +6732,7 @@ mod hygiene_tests {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path();
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
+            std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             std::fs::write(
                 project.join(".git/info/exclude"),
                 format!("*.log\n  {spelling}  \n"),
@@ -6742,6 +6761,7 @@ mod hygiene_tests {
         std::fs::create_dir_all(&worktree_gitdir).unwrap();
         // git writes `commondir` relative to the worktree gitdir.
         std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
 
         let project = tmp.path().join("linked");
         std::fs::create_dir(&project).unwrap();
@@ -6780,6 +6800,7 @@ mod hygiene_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let nested = root.join("packages/worker");
         std::fs::create_dir_all(&nested).unwrap();
 
@@ -6812,6 +6833,33 @@ mod hygiene_tests {
     /// following one would have the daemon write into a file it never decided to
     /// write into, which is the same shape as the directory-entry substitution
     /// the publish's own `O_NOFOLLOW` exists to stop.
+    /// Issue #2467: an empty `.git` directory above a project, the mount
+    /// point Codex's `workspace-write` sandbox leaves in `/tmp` while a
+    /// sandboxed command runs, is no repository: nothing is written into it,
+    /// so it does not outlive the sandbox. The same layout with a `HEAD` is a
+    /// repository and gets the rule.
+    #[test]
+    fn an_empty_git_directory_above_the_project_is_not_a_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("scratch/pane");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::NotAGitRepo
+        );
+        assert!(
+            !tmp.path().join(".git/info").exists(),
+            "nothing is written into an empty .git"
+        );
+
+        std::fs::write(tmp.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::Added
+        );
+    }
+
     #[test]
     fn the_git_exclude_refuses_a_non_repo_and_never_follows_a_symlink() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6826,6 +6874,7 @@ mod hygiene_tests {
             let tmp = tempfile::tempdir().unwrap();
             let project = tmp.path().join("proj");
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
+            std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             let elsewhere = tmp.path().join("elsewhere");
             std::fs::write(&elsewhere, "not ours\n").unwrap();
             std::os::unix::fs::symlink(&elsewhere, project.join(".git/info/exclude")).unwrap();
@@ -6995,12 +7044,14 @@ mod hygiene_tests {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
         std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let guard = open_project_dir(&project).unwrap();
 
         let moved = tmp.path().join("moved");
         std::fs::rename(&project, &moved).unwrap();
         let other = tmp.path().join("other");
         std::fs::create_dir_all(other.join(".git")).unwrap();
+        std::fs::write(other.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         std::os::unix::fs::symlink(&other, &project).unwrap();
 
         assert_eq!(
@@ -7034,6 +7085,7 @@ mod hygiene_tests {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
         std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, project.join(".git/info")).unwrap();

@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 11;
+const PLUGIN_TEMPLATE_REVISION: u32 = 12;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -827,8 +827,9 @@ const sessionPayload = (event, directory) => {{
     status: status.type,
     cwd,
     ...(event?.type === "session.error" ? errorFields(props.error) : {{}}),
-    // Issue #2542: a turn OpenCode 2.x started by itself (v2StartedItself).
-    ...(props.turnOrigin === "harness" ? {{ turn_origin: "harness" }} : {{}}),
+    // Issue #2542: a turn OpenCode 2.x started by itself, and issue #2888: one
+    // that answers a deck message (v2TurnOrigin).
+    ...(props.turnOrigin === "harness" || props.turnOrigin === "deck" ? {{ turn_origin: props.turnOrigin }} : {{}}),
   }};
 }};
 
@@ -1378,6 +1379,15 @@ const recordUserMessage = (event, directory) => {{
   );
 }};
 
+// Issue #2888: whether `text` is the deck's hand-over of a message rather than
+// a prompt a person typed: the inbox framing, then a message's framed block,
+// as the hand-over and the doorbell substitution write it (inboxText,
+// inboxJoin). A prompt that only quotes a block's opener is not.
+const isDeckHandOver = (text) =>
+  typeof text === "string" &&
+  typeof INBOX_FRAMING === "string" &&
+  text.includes(INBOX_FRAMING + "\n\n[dot-agent-deck message m-");
+
 const emitUserPrompt = (sessionId, prompt, directory) => {{
   const text = (prompt ?? "").trim();
   if (!text) {{
@@ -1390,6 +1400,9 @@ const emitUserPrompt = (sessionId, prompt, directory) => {{
     event: "session.prompt",
     prompt: text,
     cwd: directory ?? sessionInfo?.cwd ?? process.cwd(),
+    // Issue #2888: OpenCode 2.x reports a deck message's prompt before the
+    // busy status of the turn it opens, so the prompt says so too.
+    ...(isDeckHandOver(text) ? {{ turn_origin: "deck" }} : {{}}),
   }});
 }};
 
@@ -1877,16 +1890,23 @@ const v2Busy = new Set();
 // the turn it opens and delivered after it. A turn that starts while every
 // item queued for it is `synthetic` is one OpenCode started by itself, and its
 // busy report says so (`turn_origin`), so the deck keeps it in the chain of
-// turns that started the command rather than counting a new turn. A turn
-// opened with no item queued, or with any other kind among them, is reported
-// as before.
+// turns that started the command rather than counting a new turn. Issue
+// #2888: a deck message is queued as `user` with the deck's framed blocks in
+// its text, and is noted as `deck`; a turn whose queue holds a deck message and
+// otherwise only `synthetic` items answers the deck, and its busy report says
+// so too, so the deck keeps it in the chain as well. A turn opened with no item
+// queued, or with any other kind among them, is reported as before.
 const v2Queued = new Map();
 const MAX_V2_QUEUED_ITEMS = 32;
+const v2QueuedType = (item) => {
+  const type = typeof item?.type === "string" ? item.type : "";
+  return type === "user" && isDeckHandOver(item?.payload?.text) ? "deck" : type;
+};
 const v2NoteQueued = (data) => {
   const key = sessionKey(data?.sessionID);
   if (key === undefined || !idFits(data?.inboxID)) return;
   const items = v2Queued.get(key) ?? new Map();
-  rememberBounded(items, data.inboxID, typeof data.item?.type === "string" ? data.item.type : "", MAX_V2_QUEUED_ITEMS);
+  rememberBounded(items, data.inboxID, v2QueuedType(data.item), MAX_V2_QUEUED_ITEMS);
   rememberBounded(v2Queued, key, items);
 };
 const v2ForgetQueued = (data) => {
@@ -1896,9 +1916,16 @@ const v2ForgetQueued = (data) => {
   items.delete(data?.inboxID);
   if (!items.size) v2Queued.delete(key);
 };
-const v2StartedItself = (sessionID) => {
+// The origin a turn's busy report names: "harness" when every item queued for
+// it is OpenCode's own, "deck" when they are a deck message and OpenCode's own,
+// none otherwise.
+const v2TurnOrigin = (sessionID) => {
   const items = v2Queued.get(sessionKey(sessionID));
-  return !!items && items.size > 0 && Array.from(items.values()).every((type) => type === "synthetic");
+  if (!items || items.size === 0) return undefined;
+  const types = Array.from(items.values());
+  if (types.every((type) => type === "synthetic")) return "harness";
+  if (types.every((type) => type === "synthetic" || type === "deck")) return "deck";
+  return undefined;
 };
 
 // Measured on 2.2.5: no `session.created` reaches the plugin, so whether a
@@ -1977,7 +2004,7 @@ const v2TranslateOne = (event, directory) => {
             properties: {
               sessionID,
               status: { type: "busy" },
-              ...(v2StartedItself(sessionID) ? { turnOrigin: "harness" } : {}),
+              ...(v2TurnOrigin(sessionID) ? { turnOrigin: v2TurnOrigin(sessionID) } : {}),
             },
           };
     case "session.execution.failed": {
@@ -11475,8 +11502,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            11,
-            "e65f8c799eafa0f5cca3f70627108ad7da7cd0c756aa41ef06cb261decfffab4",
+            12,
+            "493bbdd45a61f8530a9930fe0f4234992dc812adcc436ba93350f4dc26224d60",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -13593,15 +13620,27 @@ await emit("location.shutdown", {});"#,
     /// `synthetic` inbox item before the turn starts, delivered after). Only
     /// that turn's busy report carries `turn_origin: "harness"`; a typed turn,
     /// a turn whose queue also holds a typed prompt, a compaction and a
-    /// subagent's own turn do not (issue #2542).
+    /// subagent's own turn do not (issue #2542). A turn whose queue holds a
+    /// deck message, alone or with OpenCode's own items, carries
+    /// `turn_origin: "deck"`; one that also holds a typed prompt, or a typed
+    /// prompt that quotes a block's opener without the deck's framing, carries
+    /// none. The prompt of a deck message, which OpenCode reports before the
+    /// busy status, is marked `turn_origin: "deck"` too, and a typed prompt,
+    /// quoting an opener or not, is not (issue #2888).
     #[cfg(unix)]
     #[test]
     fn opencode_v2_marks_a_turn_it_started_itself() {
+        // A deck message as the hand-over writes it: the framing, then the block.
+        let deck = serde_json::to_string(&format!(
+            "{}\n\n[dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1 from the deck]\nhi",
+            crate::inbox_hub::AGENT_FRAMING
+        ))
+        .unwrap();
         let Some((payloads, _)) = run_v2_driver(
-            r#"parents.c9 = "s1";
+            &r#"parents.c9 = "s1";
 await sleep(50);
 const turn = async (items) => {
-  for (const [id, type] of items) await emit("session.inbox.enqueued", { sessionID: "s1", inboxID: id, item: { type, payload: { text: "x" } } });
+  for (const [id, type, text] of items) await emit("session.inbox.enqueued", { sessionID: "s1", inboxID: id, item: { type, payload: { text: text ?? "x" } } });
   await emit("session.execution.started", { sessionID: "s1" });
   for (const [id] of items) await emit("session.inbox.delivered", { sessionID: "s1", inboxID: id });
   await emit("session.execution.succeeded", { sessionID: "s1" });
@@ -13612,12 +13651,22 @@ await turn([["wake", "synthetic"]]);
 await turn([["typed2", "user"]]);
 await turn([["wake2", "synthetic"], ["typed3", "user"]]);
 await turn([["compact", "compaction"]]);
+const deck = __DECK__;
+const quoted = "explain [dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1 from the deck]";
+await turn([["deck1", "user", deck]]);
+await turn([["deck2", "user", deck], ["wake3", "synthetic"]]);
+await turn([["deck3", "user", deck], ["typed4", "user"]]);
+await turn([["quoted", "user", quoted]]);
+await hooks.session.prompt({ sessionID: "s1", messageID: "msg-deck", prompt: { text: deck }, delivery: "steer" });
+await hooks.session.prompt({ sessionID: "s1", messageID: "msg-typed", prompt: { text: "typed" }, delivery: "steer" });
+await hooks.session.prompt({ sessionID: "s1", messageID: "msg-quoted", prompt: { text: quoted }, delivery: "steer" });
 await emit("session.execution.started", { sessionID: "s1" });
 await emit("session.execution.succeeded", { sessionID: "s1" });
 await emit("session.inbox.enqueued", { sessionID: "c9", inboxID: "child", item: { type: "synthetic" } });
 await emit("session.execution.started", { sessionID: "c9" });
 await emit("session.execution.succeeded", { sessionID: "c9" });
-await emit("location.shutdown", {});"#,
+await emit("location.shutdown", {});"#
+            .replace("__DECK__", &deck),
         ) else {
             return;
         };
@@ -13628,13 +13677,36 @@ await emit("location.shutdown", {});"#,
             .collect();
         assert_eq!(
             busy,
-            [None, Some("harness"), None, None, None, None],
-            "only the turn OpenCode started itself is marked: {payloads:#?}"
+            [
+                None,
+                Some("harness"),
+                None,
+                None,
+                None,
+                Some("deck"),
+                Some("deck"),
+                None,
+                None,
+                None
+            ],
+            "only the turn OpenCode started itself, and the turns that take a deck message \
+             with nothing typed beside it, are marked: {payloads:#?}"
+        );
+        let prompts: Vec<Option<&str>> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.prompt")
+            .map(|p| p["turn_origin"].as_str())
+            .collect();
+        assert_eq!(
+            prompts,
+            [Some("deck"), None, None],
+            "a deck message's hand-over is marked; a typed prompt, and one that only quotes a \
+             block's opener, are not: {payloads:#?}"
         );
         assert!(
             payloads
                 .iter()
-                .filter(|p| p["event"] != "session.status")
+                .filter(|p| p["event"] != "session.status" && p["event"] != "session.prompt")
                 .all(|p| p.get("turn_origin").is_none()),
             "{payloads:#?}"
         );

@@ -480,7 +480,7 @@ fn background_014_natural_exit_clears_the_attached_card_only() {
     );
 }
 
-/// Scenario: An OpenCode-shaped stand-in reports, through the real `hook --agent opencode` CLI, a typed turn that starts a real detached command and ends while it runs: the attached card reads Waiting with `Background: 1 command`. OpenCode then starts a turn of its own, reported as a busy status with no prompt that the deck's plugin marks `turn_origin: "harness"`, and ends it while the command still runs: the card still reads Waiting. The same turn without the mark, as an older plugin sends it, leaves the card Idle with its background line (issue #2542).
+/// Scenario: An OpenCode-shaped stand-in reports, through the real `hook --agent opencode` CLI, a typed turn that starts a real detached command and ends while it runs: the attached card reads Waiting with `Background: 1 command`. OpenCode then starts a turn of its own, reported as a busy status with no prompt that the deck's plugin marks `turn_origin: "harness"`, and ends it while the command still runs: the card still reads Waiting. A turn whose prompt and busy status the plugin marks `turn_origin: "deck"`, for a deck message OpenCode took, keeps the card Waiting the same way (issue #2888). The same turn without either mark, as an older plugin sends it, leaves the card Idle with its background line (issue #2542).
 #[spec("status/waiting/007")]
 #[test]
 fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
@@ -547,6 +547,42 @@ fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
         &|grid| grid.contains("● Waiting") && grid.contains("Background: 1 command"),
     );
 
+    // Issue #2888: OpenCode takes a deck message into a turn, reported as
+    // its prompt and then a busy status, each of which the plugin marks
+    // `turn_origin: "deck"`, and ends it while the command still runs: still
+    // Waiting.
+    for (event, extra) in [
+        (
+            "session.prompt",
+            json!({"prompt": "[dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1]",
+                "turn_origin": "deck"}),
+        ),
+        (
+            "session.status",
+            json!({"status": "busy", "turn_origin": "deck"}),
+        ),
+    ] {
+        let opened = f.opencode(event, extra);
+        assert!(
+            opened["metadata"]
+                .get(dot_agent_deck::event::DECK_TURN_METADATA_KEY)
+                .is_some(),
+            "the hook CLI marks the {event} of the turn that takes a deck message: {opened}"
+        );
+    }
+    let ended = f.opencode("session.status", idle.clone());
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Waiting"),
+        "a turn that takes a deck message keeps the chain's command awaited: {live} (idle \
+         broadcast {ended})"
+    );
+    grid_within(
+        "the card still reads Waiting after the deck message's turn",
+        &|grid| grid.contains("● Waiting") && grid.contains("Background: 1 command"),
+    );
+
     // Control: the same turn unmarked starts a new chain.
     f.opencode("session.status", json!({"status": "busy"}));
     let ended = f.opencode("session.status", idle);
@@ -569,7 +605,7 @@ fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
     f.wait_commands(0);
 }
 
-/// Scenario: A Claude-shaped stand-in reports a turn that starts a real detached command and ends while the command runs: the attached card reads Waiting with `Background: 1 command`, still reads Waiting after a turn Claude Code opens with a `<task-notification>` prompt ends, and when the command exits it reads Idle with no background line. A command started in one turn and still running when a later turn ends leaves the card Idle with its background line.
+/// Scenario: A Claude-shaped stand-in reports a turn that starts a real detached command and ends while the command runs: the attached card reads Waiting with `Background: 1 command`, still reads Waiting after a turn Claude Code opens with a `<task-notification>` prompt ends, and after a turn a deck message opens ends (issue #2888), and when the command exits it reads Idle with no background line. A command started in one turn and still running when a later turn ends leaves the card Idle with its background line.
 #[spec("status/waiting/007")]
 #[test]
 fn status_waiting_007_card_waits_on_this_turns_command() {
@@ -636,6 +672,51 @@ fn status_waiting_007_card_waits_on_this_turns_command() {
     assert_eq!(live["background"]["awaited"], json!(1), "{live}");
     grid_within(
         "the card still reads Waiting after a task-notification turn",
+        &|grid| grid.contains("● Waiting") && grid.contains("Background: 1 command"),
+    );
+
+    // Issue #2888: a deck message, which Claude Code also delivers as a
+    // `<task-notification>`, opens a turn the agent ends while the command
+    // still runs. That turn continues the chain too: still Waiting.
+    let id = match f
+        .runtime
+        .block_on(f.client.post_message(
+            PANE,
+            Some(&f.agent_id),
+            "gate status?",
+            "Is the gate run done?",
+            None,
+            dot_agent_deck::inbox_hub::PostOrigin::Seed,
+        ))
+        .expect("post the deck message")
+    {
+        dot_agent_deck::daemon_client::GatedQuery::Answered(id) => id,
+        other => panic!("the daemon must take a deck message: {other:?}"),
+    };
+    let opened = f.hook(
+        "claude-code",
+        "UserPromptSubmit",
+        json!({"prompt": format!(
+            "<task-notification>\n<summary>✉ dot-agent-deck message</summary>\n\
+            [dot-agent-deck message {id} delivery 1.1 from the deck]\n\
+            Is the gate run done?\n[end of dot-agent-deck message {id}]"
+        )}),
+    );
+    assert_eq!(
+        opened["user_prompt"],
+        json!("✉ gate status?"),
+        "the daemon labels the turn as the deck message's: {opened}"
+    );
+    let ended = f.hook("claude-code", "Stop", json!({}));
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Waiting"),
+        "a deck message's turn keeps the chain's command awaited: {live} (Stop broadcast {ended})"
+    );
+    assert_eq!(live["background"]["awaited"], json!(1), "{live}");
+    grid_within(
+        "the card still reads Waiting after a deck message's turn",
         &|grid| grid.contains("● Waiting") && grid.contains("Background: 1 command"),
     );
 

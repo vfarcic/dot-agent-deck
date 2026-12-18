@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const BUDGET: Duration = Duration::from_secs(120);
+/// How long [`Codex::submit_once_shown`] waits after the text is shown:
+/// past Codex's 120 ms paste-burst window with room for a slow draw.
+pub const CODEX_PASTE_WINDOW_MARGIN: Duration = Duration::from_millis(500);
 
 pub fn prepare(deck: &common::TuiDeck) {
     let home = deck.home_dir().join(".codex");
@@ -299,6 +302,18 @@ impl Codex {
         );
         self.deck.send_bytes(b"\x04");
         self.deck.wait_for_string("[New Agent n/Ctrl+N]");
+    }
+    /// Press Enter on text typed through `input` once Codex shows `needle`,
+    /// and only after Codex's paste-burst window has passed since then. Codex
+    /// takes an Enter within 120 ms of the last character it read as a pasted
+    /// newline, and the screen showing the text says only that it has read
+    /// it, not when: on Codex 0.178.0 an Enter written straight after the
+    /// paint stayed in the box (issue #2467, the same fault the deck's own
+    /// doorbell had).
+    pub fn submit_once_shown(&self, input: &mut common::AttachInput, needle: &str) {
+        self.wait_screen(needle);
+        std::thread::sleep(CODEX_PASTE_WINDOW_MARGIN);
+        input.write("\r");
     }
     pub fn input(&self, bytes: &str) -> common::AttachInput {
         let mut input =

@@ -443,10 +443,12 @@ impl BackgroundTrack {
                 // to report a finished background job continues the chain
                 // that started the job, so a command started earlier in that
                 // chain is still this turn's when it ends. Issue #2846: so does
-                // a turn the agent scheduled for itself.
+                // a turn the agent scheduled for itself. Issue #2888: and so
+                // does a turn that answers a deck message.
                 if self.turn_ended
                     && !crate::injected_prompt::opens_harness_turn(event)
                     && !crate::injected_prompt::opens_scheduled_turn(event, &self.scheduled_prompts)
+                    && !crate::injected_prompt::opens_deck_message_turn(event)
                 {
                     self.turn_started_ms = now_ms;
                     self.turn_generation = self.turn_generation.wrapping_add(1);
@@ -24563,7 +24565,7 @@ mod tests {
         }
     }
 
-    /// Scenario: Drive a daemon-owned Claude Code pane through a turn that starts a long background command and ends while it runs, so the card reads Waiting. Claude Code then opens a turn of its own with a `<task-notification>` prompt about another job and ends it while the long command still runs: the card still reads Waiting, and reads Idle once the command exits. A typed prompt, and a deck message Claude Code also delivers as a `<task-notification>`, start a new chain instead, so the same carried-over command leaves the card Idle with its background line.
+    /// Scenario: Drive a daemon-owned Claude Code pane through a turn that starts a long background command and ends while it runs, so the card reads Waiting. Claude Code then opens a turn of its own with a `<task-notification>` prompt about another job and ends it while the long command still runs: the card still reads Waiting, and reads Idle once the command exits. A deck message, which Claude Code also delivers as a `<task-notification>`, continues the chain the same way (issue #2888), and so does a command started in that message's own turn. A typed prompt starts a new chain instead, so the same carried-over command leaves the card Idle with its background line.
     #[spec("status/waiting/001")]
     #[test]
     fn status_waiting_001_a_task_notification_turn_continues_the_chain() {
@@ -24642,24 +24644,53 @@ mod tests {
         state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
         state.apply_event(frame("shell_idle", None));
 
-        // Control: a deck message, which Claude Code also wakes with a
-        // `<task-notification>`, is a new chain too, whatever its prompt reads.
+        // Issue #2888: a deck message, which Claude Code also wakes with a
+        // `<task-notification>` and the daemon labels `✉ …`, continues the
+        // chain too: the agent answers it while it waits on its command.
         start_chain(&mut state, 3003);
-        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting));
-        let mut deck_message = frame("thinking", Some(notification));
-        deck_message.metadata.insert(
-            crate::inbox_prompt::DECK_MESSAGE_METADATA_KEY.into(),
-            String::new(),
-        );
-        later_turn(&mut state, deck_message);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+        let deck_message = || {
+            let mut event = frame("thinking", Some("✉ status?"));
+            event.metadata.insert(
+                crate::inbox_prompt::DECK_MESSAGE_METADATA_KEY.into(),
+                "1".into(),
+            );
+            event
+        };
+        later_turn(&mut state, deck_message());
         assert_eq!(
             state.pane_status_of(CLI_PANE),
-            Some(SessionStatus::Idle),
-            "a deck message's turn starts a new chain"
+            Some(waiting.clone()),
+            "a deck message's turn continues the chain that started the command"
+        );
+        let work = state.pane_background_of(CLI_PANE).expect("the command");
+        assert_eq!((work.commands, awaited_of(Some(work))), (1, 1));
+        // Then a typed prompt ends the wait, as it does without the message.
+        later_turn(&mut state, frame("thinking", Some("what is left?")));
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
+        state.apply_event(frame("shell_idle", None));
+
+        // Issue #2888: a command the deck message's turn starts itself is in
+        // the same chain, so it is awaited when that turn ends.
+        tick();
+        state.apply_event(frame("thinking", Some("merge the PR")));
+        tick();
+        state.apply_event(frame("idle", None));
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+        tick();
+        state.apply_event(deck_message());
+        tick();
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &[3004].into_iter().collect());
+        state.apply_event(frame("idle", None));
+        assert_eq!(
+            state.pane_status_of(CLI_PANE),
+            Some(waiting),
+            "a command the deck message's turn started is awaited"
         );
     }
 
-    /// Scenario: Drive a daemon-owned OpenCode pane through a typed turn that starts a long background command and ends while it runs, so the card reads Waiting. OpenCode then starts a turn of its own, a busy report with no prompt that the hook CLI marked as OpenCode's own, and ends it while the long command still runs: the card still reads Waiting, and Idle once the command exits. The same prompt-less busy report without the mark, as a plugin from before the fix sends it, starts a new chain, so the carried-over command leaves the card Idle with its background line (issue #2542).
+    /// Scenario: Drive a daemon-owned OpenCode pane through a typed turn that starts a long background command and ends while it runs, so the card reads Waiting. OpenCode then starts a turn of its own, a busy report with no prompt that the hook CLI marked as OpenCode's own, and ends it while the long command still runs: the card still reads Waiting, and Idle once the command exits. The same prompt-less busy report without the mark, as a plugin from before the fix sends it, starts a new chain, so the carried-over command leaves the card Idle with its background line (issue #2542). A busy report the hook CLI marked as opening a turn OpenCode took a deck message into keeps the card Waiting the same way (issue #2888).
     #[spec("status/waiting/001")]
     #[test]
     fn status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain() {
@@ -24734,6 +24765,37 @@ mod tests {
         );
         let work = state.pane_background_of(CLI_PANE).expect("the command");
         assert_eq!((work.commands, awaited_of(Some(work))), (1, 0));
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
+        state.apply_event(frame("shell_idle", None, false));
+
+        // Issue #2888: a turn OpenCode takes a deck message into continues the
+        // chain too. As measured on OpenCode 2.2.7: the message's prompt, then
+        // the busy status, each marked by the hook CLI.
+        start_chain(&mut state, 4003);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting_status_1757()));
+        let deck_marked = |mut event: AgentEvent| {
+            event.metadata.insert(
+                crate::event::DECK_TURN_METADATA_KEY.into(),
+                crate::event::DECK_TURN_OPENCODE_QUEUED.into(),
+            );
+            event
+        };
+        tick();
+        state.apply_event(deck_marked(frame(
+            "thinking",
+            Some("[dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1]"),
+            false,
+        )));
+        state.apply_event(deck_marked(frame("thinking", None, false)));
+        tick();
+        state.apply_event(frame("idle", None, false));
+        assert_eq!(
+            state.pane_status_of(CLI_PANE),
+            Some(waiting_status_1757()),
+            "a turn OpenCode took a deck message into continues the chain"
+        );
+        let work = state.pane_background_of(CLI_PANE).expect("the command");
+        assert_eq!((work.commands, awaited_of(Some(work))), (1, 1));
     }
 
     /// Scenario: Feed a daemon-owned Claude Code pane the hook payloads Claude Code 2.1.348 sends: a turn starts a background command and a subagent, schedules a prompt for itself (a `ScheduleWakeup` or a `CronCreate`) and ends, so the card reads Waiting. The scheduled prompt then opens a turn that ends while both still run: the card still reads Waiting, and Idle once both end. A prompt the user types, and a scheduled prompt's text once nothing has it scheduled, start a new chain, so the carried-over work leaves the card Idle with its background line (issue #2846).
