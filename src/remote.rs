@@ -3122,21 +3122,31 @@ fn probe_platform(
     })
 }
 
-/// Find the deck on a Windows host with `where dot-agent-deck.exe`: the
-/// first path it prints, which must be a [`WindowsBinaryPath`].
-fn locate_windows_binary(
-    executor: &dyn SshExecutor,
-    target: &SshTarget,
-) -> Result<WindowsBinaryPath, RemoteAddError> {
-    let found = executor.run(target, "where dot-agent-deck.exe")?;
-    if found.status != 0 {
-        return Err(RemoteAddError::WindowsNotInstalled);
-    }
-    let Some(first) = found.stdout.lines().map(str::trim).find(|l| !l.is_empty()) else {
+/// The command that finds the deck on a Windows host (PRD #164).
+pub const WHERE_DECK: &str = "where dot-agent-deck.exe";
+
+/// Read [`WHERE_DECK`]'s output: the first path it prints, which must be a
+/// [`WindowsBinaryPath`]. `remote add` and a `remote test` that learns a host
+/// is Windows both read it here, so they record the same deck.
+pub fn windows_binary_from_where(stdout: &str) -> Result<WindowsBinaryPath, RemoteAddError> {
+    let Some(first) = stdout.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return Err(RemoteAddError::WindowsNotInstalled);
     };
     WindowsBinaryPath::try_from(first.to_string())
         .map_err(|detail| RemoteAddError::UnusableWindowsBinary { detail })
+}
+
+/// Find the deck on a Windows host with [`WHERE_DECK`]: the first path it
+/// prints, which must be a [`WindowsBinaryPath`].
+fn locate_windows_binary(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+) -> Result<WindowsBinaryPath, RemoteAddError> {
+    let found = executor.run(target, WHERE_DECK)?;
+    if found.status != 0 {
+        return Err(RemoteAddError::WindowsNotInstalled);
+    }
+    windows_binary_from_where(&found.stdout)
 }
 
 /// The command line that would download `version` for `platform` (a

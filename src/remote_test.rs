@@ -535,6 +535,10 @@ struct Probe {
     /// recorded none (a Windows host only) or one whose shell the host does
     /// not run ([`relearn`]).
     learned_platform: Option<&'static str>,
+    /// The deck `where dot-agent-deck.exe` found on a host this run learned
+    /// is Windows, recorded beside [`Self::learned_platform`] as `remote add`
+    /// records it (PRD #164 review R5).
+    learned_binary: Option<crate::remote::WindowsBinaryPath>,
 }
 
 /// Run `remote test <name>` against the deck list at `remotes_path`, printing
@@ -550,15 +554,84 @@ pub fn run(
         reason,
     };
     let destination = crate::deck_list::ssh_destination(&entry).map_err(unusable)?;
-    let stored = entry
-        .socket
-        .as_deref()
-        .map(crate::remote_tunnel::RemoteSocketPath::parse)
-        .transpose()
-        .map_err(|error| unusable(format!("its socket is {error}")))?;
+    let stored =
+        stored_socket(&entry).map_err(|error| unusable(format!("its socket is {error}")))?;
     let deck = destination.describe();
     let probe = probe(name, &entry, &destination, stored);
     Ok(report(name, &entry, &deck, remotes_path, probe, out))
+}
+
+/// The row's `socket`, checked for the host it names (PRD #164 review R4).
+///
+/// A Unix host's is the remote socket path the tunnel forwards, returned for
+/// it. A Windows host's is the named pipe its daemon attaches on, which
+/// `daemon proxy-stdio` is pointed at through `DOT_AGENT_DECK_ATTACH_SOCKET`
+/// on a `cmd.exe` line ([`proxy_stdio_command`]), so it is checked as that
+/// line needs, by [`windows_attach_pipe`], and `None` is returned: no tunnel
+/// forwards it.
+fn stored_socket(
+    entry: &RemoteEntry,
+) -> Result<Option<crate::remote_tunnel::RemoteSocketPath>, String> {
+    let Some(socket) = entry.socket.as_deref() else {
+        return Ok(None);
+    };
+    if entry.host_platform() == crate::remote::HostPlatform::Windows {
+        return windows_attach_pipe(socket).map(|_| None);
+    }
+    crate::remote_tunnel::RemoteSocketPath::parse(socket)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+/// A Windows row's `socket` as the named pipe `daemon proxy-stdio` is pointed
+/// at: `\\.\pipe\` and a name, holding nothing [`crate::remote::cmd_value_is_safe`]
+/// refuses (a `"` that would end the quoted value, a `%` or `!` that `cmd.exe`
+/// expands there, a control character). The refusal does not repeat the value.
+fn windows_attach_pipe(socket: &str) -> Result<&str, String> {
+    const PIPE_PREFIX: &str = r"\\.\pipe\";
+    let named = socket
+        .get(..PIPE_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PIPE_PREFIX))
+        && socket.len() > PIPE_PREFIX.len();
+    if !named {
+        return Err(format!(
+            "not a named pipe: a Windows host's daemon socket starts with {PIPE_PREFIX}"
+        ));
+    }
+    if !crate::remote::cmd_value_is_safe(socket) {
+        return Err(
+            "a named pipe holding a `\"`, `%`, `!` or control character, which cmd.exe does not pass on as written"
+                .to_string(),
+        );
+    }
+    Ok(socket)
+}
+
+/// Point `row` at the platform `tag` a probe of its host learned (PRD #164).
+///
+/// A row that changes between Windows and Unix loses its `socket`, which
+/// names an endpoint of the other kind (a Unix socket path, or a named pipe)
+/// that the host does not serve (review R6). A Unix platform drops
+/// `windows_binary`, which only a Windows host runs; a Windows one records
+/// `binary` when the host's `where dot-agent-deck.exe` found one (review R5)
+/// and otherwise keeps what the row had.
+fn apply_relearned(
+    row: &mut RemoteEntry,
+    tag: &str,
+    binary: Option<&crate::remote::WindowsBinaryPath>,
+) {
+    use crate::remote::HostPlatform;
+    let was_windows = row.host_platform() == HostPlatform::Windows;
+    row.platform = Some(tag.to_string());
+    let windows = row.host_platform() == HostPlatform::Windows;
+    if windows != was_windows {
+        row.socket = None;
+    }
+    if !windows {
+        row.windows_binary = None;
+    } else if let Some(binary) = binary {
+        row.windows_binary = Some(binary.clone());
+    }
 }
 
 /// Print what `probe` found and record its discovered socket when a daemon
@@ -588,14 +661,18 @@ fn report(
         record_failed: false,
     };
     // Before the socket: `record_platform` refuses a row whose route moved,
-    // and the route includes the socket this run is about to record.
+    // and the route includes the socket this run is about to record. The
+    // socket is then recorded into the row as the platform left it, which
+    // may have dropped a socket of the other kind.
+    let mut started = entry.clone();
     if let Some(platform) = probe.learned_platform {
         let what = match crate::remote::HostPlatform::from_tag(Some(platform)) {
             crate::remote::HostPlatform::Windows => "a Windows host".to_string(),
             _ => format!("a Unix host ({platform})"),
         };
-        match record_platform(remotes_path, entry, platform) {
+        match record_platform(remotes_path, entry, platform, probe.learned_binary.as_ref()) {
             Ok(SocketRecord::Recorded) => {
+                apply_relearned(&mut started, platform, probe.learned_binary.as_ref());
                 let _ = writeln!(out, "Recorded that {name} is {what}.");
             }
             Ok(SocketRecord::RouteChanged | SocketRecord::Gone) => {}
@@ -605,7 +682,7 @@ fn report(
         }
     }
     if let Some(socket) = socket_to_record(probe.discovered, state) {
-        match record_discovered_socket(remotes_path, entry, &socket) {
+        match record_discovered_socket(remotes_path, &started, &socket) {
             Ok(SocketRecord::Recorded) => {
                 outcome.recorded = true;
                 let _ = writeln!(
@@ -660,13 +737,15 @@ fn report(
 
 /// Write the host platform a probe learned into the row `started` names,
 /// through the same locked editor as the socket, and only while the row still
-/// has the route and the platform `started` had. A platform other than
-/// Windows drops the row's `windows_binary`, which only a Windows host runs;
-/// every other key and comment is kept.
+/// has the route and the platform `started` had, as [`apply_relearned`]
+/// changes it: a socket of the other kind and a Unix host's `windows_binary`
+/// go, a Windows host's found `binary` is recorded, and every other key and
+/// comment is kept.
 fn record_platform(
     remotes_path: &Path,
     started: &RemoteEntry,
     platform: &str,
+    binary: Option<&crate::remote::WindowsBinaryPath>,
 ) -> Result<SocketRecord, crate::remote::RemoteConfigError> {
     let written = crate::deck_list::update_if(
         remotes_path,
@@ -678,12 +757,7 @@ fn record_platform(
                 Err(RecordRefusal::RouteChanged)
             }
         },
-        |entry| {
-            entry.platform = Some(platform.to_string());
-            if entry.host_platform() != crate::remote::HostPlatform::Windows {
-                entry.windows_binary = None;
-            }
-        },
+        |entry| apply_relearned(entry, platform, binary),
     );
     match written {
         Ok(Some(_)) => Ok(SocketRecord::Recorded),
@@ -888,13 +962,31 @@ pub fn state_from_proxy_exit(
 /// of `host`'s platform.
 fn proxy_stdio_command(host: crate::remote::HostPlatform, entry: &RemoteEntry) -> String {
     match host {
-        // The binary `remote add` recorded, in `cmd.exe` form. A row with
-        // none, such as one whose platform `remote test` learned, leaves
+        // The binary `remote add` (or a `remote test` that learned the host
+        // is Windows) recorded, in `cmd.exe` form, pointed at the row's named
+        // pipe when it records one (review R4). A row with no binary leaves
         // `cmd.exe` to find `dot-agent-deck.exe` by name on the user's `Path`.
-        crate::remote::HostPlatform::Windows => match &entry.windows_binary {
-            Some(binary) => crate::remote::cmd_line(&[], binary.as_str(), "daemon proxy-stdio"),
-            None => "dot-agent-deck daemon proxy-stdio".to_string(),
-        },
+        // `run` refused a pipe `windows_attach_pipe` does not take, so one that
+        // reaches here goes inside the quotes `cmd_line` writes as it is.
+        crate::remote::HostPlatform::Windows => {
+            let pipe = entry
+                .socket
+                .as_deref()
+                .and_then(|socket| windows_attach_pipe(socket).ok());
+            let env: Vec<(&str, &str)> = pipe
+                .map(|pipe| ("DOT_AGENT_DECK_ATTACH_SOCKET", pipe))
+                .into_iter()
+                .collect();
+            match (&entry.windows_binary, env.is_empty()) {
+                (Some(binary), _) => {
+                    crate::remote::cmd_line(&env, binary.as_str(), "daemon proxy-stdio")
+                }
+                (None, true) => "dot-agent-deck daemon proxy-stdio".to_string(),
+                (None, false) => {
+                    crate::remote::cmd_line(&env, "dot-agent-deck", "daemon proxy-stdio")
+                }
+            }
+        }
         crate::remote::HostPlatform::Unix | crate::remote::HostPlatform::Unknown => {
             let env = entry
                 .socket
@@ -1268,6 +1360,31 @@ fn probe_host_platform(
     }
 }
 
+/// The deck on a host found to be Windows, as `remote add` finds it:
+/// `where dot-agent-deck.exe`, its first path, accepted only as a
+/// [`crate::remote::WindowsBinaryPath`] (review R5). `None` when the exec
+/// failed, found nothing, or named a path that type refuses; the proxy then
+/// leaves `cmd.exe` to find the deck by name.
+#[cfg(unix)]
+fn locate_windows_deck(
+    ssh: &crate::remote_tunnel::SshProgram,
+    destination: &crate::remote_tunnel::SshDestination,
+) -> Option<crate::remote::WindowsBinaryPath> {
+    use crate::remote_tunnel::{ProbeConfig, remote_command_args, run_probe};
+    let output = ProbeConfig::create()
+        .and_then(|config| {
+            run_probe(
+                ssh,
+                &remote_command_args(destination, config.path(), crate::remote::WHERE_DECK),
+            )
+        })
+        .ok()?;
+    if output.status != Some(0) {
+        return None;
+    }
+    crate::remote::windows_binary_from_where(&output.stdout).ok()
+}
+
 /// What `remote test` says about a Windows host whose ssh shell is PowerShell.
 pub const POWERSHELL_HOST_NOTE: &str = "the host is Windows with PowerShell as its ssh shell, and DOT Deck needs cmd.exe there: remove the DefaultShell value under HKLM\\SOFTWARE\\OpenSSH on the host, or set it to C:\\Windows\\System32\\cmd.exe";
 
@@ -1308,11 +1425,14 @@ fn relearn(recorded: crate::remote::HostPlatform, probed: HostProbe) -> Relearne
 }
 
 /// Reach the deck the way its row and this client call for
-/// ([`transport_for`]). When that fails at the transport, a Unix client
-/// probes the host ([`probe_host_platform`]); a host whose shell is not the
-/// one the row's platform implies ([`relearn`]) is tried once more over the
-/// transport its real platform picks, and that platform is recorded. A row
-/// recording no platform is tried as a Unix host first.
+/// ([`transport_for`]). When that fails at the transport, or a tunnel to the
+/// socket the row recorded finds no daemon answering (review R6), a Unix
+/// client probes the host ([`probe_host_platform`]); a host whose shell is not
+/// the one the row's platform implies ([`relearn`]) is tried once more over
+/// the transport its real platform picks, as [`apply_relearned`] changes the
+/// row (with the deck [`locate_windows_deck`] finds on a Windows host), and
+/// that platform is recorded. A row recording no platform is tried as a Unix
+/// host first.
 fn probe(
     name: &str,
     entry: &RemoteEntry,
@@ -1323,19 +1443,26 @@ fn probe(
     #[cfg(unix)]
     {
         let attempt =
-            |host: crate::remote::HostPlatform,
-             stored: Option<crate::remote_tunnel::RemoteSocketPath>| {
+            |row: &RemoteEntry, stored: Option<crate::remote_tunnel::RemoteSocketPath>| {
+                let host = row.host_platform();
                 match transport_for(cfg!(windows), host) {
                     Transport::Tunnel => tunnel_probe(destination, stored),
-                    Transport::ProxyStdio => proxy_probe(name, entry, destination, host),
+                    Transport::ProxyStdio => proxy_probe(name, row, destination, host),
                 }
             };
-        let mut first = attempt(host, stored.clone());
-        let failed_at_transport = matches!(
-            first.state,
-            Some(EndpointTestState::TransportFailed | EndpointTestState::NoRemoteSocket)
-        );
-        if !failed_at_transport {
+        // Review R6: a forward to a recorded socket comes up whatever the
+        // host is, because ssh binds the local end before the host is asked
+        // for the channel; a Windows host refuses that channel only when the
+        // Hello uses it, which reads as a deck not answering.
+        let tunnel_to_recorded_socket =
+            transport_for(cfg!(windows), host) == Transport::Tunnel && stored.is_some();
+        let mut first = attempt(entry, stored.clone());
+        let relearnable = match first.state {
+            Some(EndpointTestState::TransportFailed | EndpointTestState::NoRemoteSocket) => true,
+            Some(EndpointTestState::DeckNotAnswering) => tunnel_to_recorded_socket,
+            _ => false,
+        };
+        if !relearnable {
             return first;
         }
         let Ok(ssh) = resolve_ssh() else {
@@ -1351,8 +1478,18 @@ fn probe(
                 first
             }
             Relearned::Platform(real, tag) => {
-                let mut retried = attempt(real, stored);
+                let binary = match real {
+                    crate::remote::HostPlatform::Windows => locate_windows_deck(&ssh, destination),
+                    _ => None,
+                };
+                let mut relearned = entry.clone();
+                apply_relearned(&mut relearned, tag, binary.as_ref());
+                // A socket the row recorded names an endpoint of the
+                // platform it no longer has.
+                let stored = stored.filter(|_| relearned.socket.is_some());
+                let mut retried = attempt(&relearned, stored);
                 retried.learned_platform = Some(tag);
+                retried.learned_binary = binary;
                 retried
             }
         }
@@ -2144,7 +2281,7 @@ mod tests {
         std::fs::write(&path, &commented).unwrap();
 
         assert!(matches!(
-            record_platform(&path, &stale, "linux-arm64"),
+            record_platform(&path, &stale, "linux-arm64", None),
             Ok(SocketRecord::Recorded)
         ));
         let written = std::fs::read_to_string(&path).unwrap();
@@ -2162,7 +2299,7 @@ mod tests {
 
         // `stale` still names the Windows tag, which the row no longer has.
         assert!(matches!(
-            record_platform(&path, &stale, "windows-arm64"),
+            record_platform(&path, &stale, "windows-arm64", None),
             Ok(SocketRecord::RouteChanged)
         ));
 
@@ -2171,7 +2308,7 @@ mod tests {
         windows.platform = Some("linux-amd64".to_string());
         let (_dir, path) = registry_with(vec![windows.clone()]);
         assert!(matches!(
-            record_platform(&path, &windows, "windows-amd64"),
+            record_platform(&path, &windows, "windows-amd64", None),
             Ok(SocketRecord::Recorded)
         ));
         let row = crate::remote::RemotesFile::load(&path)
