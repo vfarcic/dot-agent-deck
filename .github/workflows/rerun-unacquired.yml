@@ -15,18 +15,16 @@ name: Rerun unacquired runners
 # them), so a test failure, a timeout or a job cancelled after it started is
 # never rerun here. Those stay red for a person, as CLAUDE.md rule 6 wants.
 #
-# `notify-main-red` holds its alert for attempt 1 when it reads the same
-# answer, and says so with a `main-red alert held` annotation. When this job
-# then does not rerun a `main` push (the attempt failed further after that job
-# ran, a read failed, or the rerun request did), it sends the held alert.
+# It sends no message (issue #2897). A red this does not rerun, or that its
+# rerun leaves red, reaches the maintainer through `main-red-backstop.yml` once
+# `main` has been red for an hour with no agent owning it.
 #
 # Bounded to ONE rerun: only attempt 1 is rerun, and attempt 2 is left as it
 # ends. A single rerun turned every affected run green on 2026-11-16. The bound
 # is one rather than two for a second reason: a rerun this job requests uses
 # GITHUB_TOKEN, and whether the completion of an attempt started that way
 # fires `workflow_run` again is not something this file can rely on. With one
-# rerun nothing depends on it. `notify-main-red` in ci.yml holds its alert for
-# attempt 1 only, so the two must agree (`run_attempt == 1` in both).
+# rerun nothing depends on it.
 #
 # `main` pushes and dispatched runs only: those are the runs that run
 # `build-macos` (pull requests do not), and neither can come from a fork.
@@ -66,11 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          RUN_EVENT: ${{ github.event.workflow_run.event }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           # GitHub runs this under `bash -e`; every command whose failure is
           # an answer rather than an error is guarded below.
@@ -84,23 +78,7 @@ jobs:
               exit 0
             fi
             echo "::error title=rerun failed::could not rerun $RUN_URL"
-            why="no runner, and the automatic rerun failed"
-          else
-            # OTHER (1) or unreadable (2): no rerun.
-            printf '### Not rerun\n\nattempt %s: %s\n' "$ATTEMPT" "$verdict" >> "$GITHUB_STEP_SUMMARY"
-            why="not rerun: $verdict"
+            exit 1
           fi
-          [ "$RUN_EVENT" = push ] && [ "$HEAD_BRANCH" = main ] || exit 0
-          # notify-main-red may have held its alert for this attempt expecting
-          # a rerun that is not coming: the rerun failed, the attempt failed
-          # further after it ran (it does not wait for `cross-version`), or
-          # this job could not read the run. Exit 1 (not held) is the only
-          # answer that skips the alert; an unreadable one sends it.
-          hrc=0
-          held="$(scripts/ci-unacquired-runners.sh --alert-held "$RUN_ID" "$ATTEMPT")" || hrc=$?
-          echo "notify-main-red: $held"
-          if [ "$hrc" -ne 1 ]; then
-            scripts/notify.sh "$(printf 'dot-agent-deck CI — main is RED (%s)\n%s\n' "$why" "$RUN_URL")"
-          fi
-          [ "$rc" -eq 0 ] && exit 1
-          exit 0
+          # OTHER (1) or unreadable (2): no rerun.
+          printf '### Not rerun\n\nattempt %s: %s\n' "$ATTEMPT" "$verdict" >> "$GITHUB_STEP_SUMMARY"

@@ -22,7 +22,7 @@ It skips a Renovate change that touches only the devbox or flake files, as the `
 
 It is in neither the required `build` aggregate's `needs:` nor the ruleset's required contexts. The tier is new, had no run history on a GitHub runner, and was red when it was written (issue #2134), so requiring it now would let a release-only finding block every merge until someone fixed it. Making it required is a `REQUIRED_CHECKS` change applied with `scripts/apply-branch-protection.sh`, the same step `cross-version`, `desktop-browser` and `desktop-driver` are waiting on.
 
-Advisory is about pull requests. On `main` the job is part of `ci.yml`'s run, so a red there turns `main`'s run red, which `tag-release.yml` refuses to release. That is why `notify-main-red` lists it.
+Advisory is about pull requests. On `main` the job is part of `ci.yml`'s run, so a red there turns `main`'s run red, which `tag-release.yml` refuses to release.
 
 ## What it leaves to the debug tiers
 
