@@ -112,24 +112,27 @@ pub const REASON_COMMAND_EXITED: &str = "its command exited (code {code})";
 pub const REASON_CONNECTION_ENDED: &str = "the deck's connection to its pane ended";
 /// Why the role ended, when the deck cannot say how.
 pub const REASON_UNKNOWN: &str = "its pane ended";
-/// Why the role ended, for a Substrate agent the deck lost for good (its
-/// host restarted, its sandbox went, its link failed), whatever its pane's
-/// command did as the deck let it go: the `Substrate · link lost` its card
-/// wears, said as a reason.
+/// Why the role ended, for a Substrate agent whose link the deck lost for
+/// good (its host restarted, its sandbox went, the deck could not take it
+/// back after a restart): the `Substrate · link lost` its card wears, said
+/// as a reason. Its last output keeps the specific cause.
 pub const REASON_LINK_LOST: &str = "its Substrate link was lost";
 /// One line naming the role and why it ended: `{role}` and `{reason}`.
 pub const HEADLINE: &str = "{role} exited: {reason}";
-/// [`HEADLINE`] for a role the deck lost ([`REASON_LINK_LOST`]): its command
-/// did not exit, the deck lost its agent.
+/// [`HEADLINE`] for a role the deck lost ([`REASON_LINK_LOST`]): the deck
+/// lost the agent's link, so it cannot say how the agent's command ended,
+/// and the headline does not say it exited.
 pub const HEADLINE_LINK_LOST: &str = "{role} ended: {reason}";
 
 impl EndedRole {
     /// Why the role ended, in the words both clients show.
     ///
     /// PRD #2662 M9a (Qodo 27): a role whose Substrate link was lost reads
-    /// [`REASON_LINK_LOST`] rather than how its pane's command ended, which
-    /// is only how the deck let the pane go. Worded from the fields already on
-    /// the wire, so a client older than these words shows the command's.
+    /// [`REASON_LINK_LOST`]. The deck lost the agent's link, so it cannot
+    /// report how the agent's command ended; the exit code its pane ended
+    /// with is the one the deck gave the pane as it closed it. Worded from
+    /// the fields already on the wire, so a client older than these words
+    /// shows that exit code instead.
     pub fn reason(&self) -> String {
         if self.link_lost() {
             return REASON_LINK_LOST.to_string();
