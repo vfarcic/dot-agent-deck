@@ -119,6 +119,35 @@ pub fn press_option(deck: &TuiDeck, label: &str) {
     deck.send_keys(number.to_string().as_bytes());
 }
 
+/// Check a multi-select option at the keyboard, and see its box checked. A
+/// digit typed the moment the agent draws a new tab can be lost: Claude Code
+/// 2.1.352 on a loaded machine dropped both toggles typed within 50 ms of its
+/// sizes tab appearing, and the form went in with the sizes unanswered. So
+/// type only once the option has held still on screen, and type again while
+/// its box stays empty.
+pub fn toggle_option(deck: &TuiDeck, label: &str) {
+    let unchecked = format!("[ ] {label}");
+    deck.wait_until_grid_then_hold(
+        &format!("{label:?} drawn unchecked"),
+        Duration::from_millis(500),
+        |grid| grid.contains(&unchecked) && number_beside(grid, label).is_some(),
+    );
+    let deadline = std::time::Instant::now() + TURN;
+    loop {
+        press_option(deck, label);
+        if deck.wait_for_grid_predicate_within(Duration::from_secs(5), |grid| {
+            !grid.contains(&unchecked) && number_beside(grid, label).is_some()
+        }) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{label:?} never showed as checked:\n{}",
+            deck.snapshot_grid()
+        );
+    }
+}
+
 pub fn finished(deck: &TuiDeck, id: &str) {
     assert!(
         common::wait_until(TURN, || {

@@ -100,7 +100,7 @@ fn question_live_001_claude_permission_allow_once_continues() {
 
 /// Scenario: Interactive Haiku asks a two-question form with multiple sizes.
 /// Answer it at the keyboard: the number beside Green, then the numbers beside
-/// Small and Large, then submit; the pane reports all three chosen labels and
+/// Small and Large (each until its box shows checked), then submit; the pane reports all three chosen labels and
 /// the pending form clears.
 #[spec("question/live/002")]
 #[test]
@@ -149,8 +149,8 @@ fn question_live_002_claude_whole_multiselect_form() {
     // multi-select one it toggles, and the review tab submits.
     press_option(&deck, "Green");
     visible(&deck, "Which sizes?");
-    press_option(&deck, "Small");
-    press_option(&deck, "Large");
+    toggle_option(&deck, "Small");
+    toggle_option(&deck, "Large");
     assert!(
         deck.send_keys_until_grid_string_within(b"\t", "Submit answers", TURN),
         "Claude Code never showed the form's review tab:\n{}",
