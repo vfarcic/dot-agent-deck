@@ -2316,6 +2316,18 @@ fn keep_in_map(
                 format!("the deck's actor map could not be written: {e}")
             })
     }));
+    // PRD #2662 M9a: the size the agent runs at, which an adoption restores,
+    // so its first viewer resizes nothing and keeps the restart notice.
+    let (sized, sized_key) = (Arc::clone(state), key.to_string());
+    launch.on_size(Arc::new(move |rows, cols| {
+        let saved = sized.update(&sized_key, |kept| {
+            kept.rows = rows;
+            kept.cols = cols;
+        });
+        if let Err(e) = saved {
+            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+        }
+    }));
     let (state, key) = (Arc::clone(state), key.to_string());
     launch.on_status(Arc::new(move |agent, status| {
         let saved = state.update(&key, |kept| {

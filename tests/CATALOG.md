@@ -22905,6 +22905,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop's Settings › Substrate rendering of the line (a vitest in `SubstratePanel.test.tsx` covers that), or a session that gives up after the first-attach limit (restart_038 covers that in a unit test).
 - **Platform coverage:** Linux.
 
+##### substrate/restart/044 — The restart notice survives a pane resized since its agent started.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host that never fetches its mail, started from a repository in the TUI on a 180×40 terminal, where the deck starts the agent one column narrower than the pane it draws.
+- **Asserts:** the actor map follows the size the agent runs at, and after the daemon is replaced the pane shows the restart notice and names the message the agent had not confirmed.
+- **Does not assert:** a viewer that attaches at a size the agent never ran at (that resize still starts the replay afresh).
+- **Platform coverage:** Linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
