@@ -17,7 +17,7 @@ use repository::*;
 use serde_json::json;
 use spec::spec;
 use substrate_restart::*;
-use substrate_tui::{tui_with_agent, tui_with_agent_as};
+use substrate_tui::{tui_with_agent, tui_with_agent_as, tui_with_agent_sized};
 
 const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
 
@@ -192,6 +192,56 @@ fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
             std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id))
         }),
         "the actor map keeps the unconfirmed message"
+    );
+
+    replace_tui_daemon(&deck);
+
+    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string("may not have reached it");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: On a 180-column terminal, where the deck starts an agent one column narrower than the pane it then draws, start an agent from a repository in the TUI and post it a deck message it never fetches. Replace the deck's daemon while the TUI stays open. The pane still shows the restart notice and names the message, because the new daemon adopts the agent at the size it ran at, so the TUI's reattach resizes nothing and clears nothing.
+#[spec("substrate/restart/044")]
+#[test]
+fn restart_044_the_restart_notice_survives_a_pane_resized_since_its_start() {
+    let (_fixture, deck) = tui_with_agent_sized(
+        &[],
+        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
+        "",
+        "pi",
+        (180, 40),
+    );
+    deck.wait_for_string("TUI-INBOX-READY");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records[0].pane_id_env.clone().expect("pane id");
+    let posted = request(
+        deck.attach_socket_path(),
+        json!({"op":"post-message", "pane_id":pane,
+            "expected_agent_id":records[0].id, "subject":"task",
+            "body":"UNCONFIRMED-2662-WIDE", "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    let id = posted["id"].as_str().expect("the message id").to_string();
+    let map = deck.workdir().join("state/actor-map.json");
+    // The pane the deck draws is wider than the size the agent started at,
+    // and the actor map follows the size it runs at.
+    let running = || common::agent_records_on(deck.attach_socket_path())[0].cols;
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            let cols = running();
+            std::fs::read_to_string(&map)
+                .is_ok_and(|text| text.contains(&id) && text.contains(&format!("\"cols\": {cols}")))
+        }),
+        "the actor map keeps the unconfirmed message and the size the agent runs at ({} columns): {}",
+        running(),
+        std::fs::read_to_string(&map).unwrap_or_default()
     );
 
     replace_tui_daemon(&deck);

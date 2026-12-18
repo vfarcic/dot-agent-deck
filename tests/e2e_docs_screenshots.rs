@@ -5809,16 +5809,6 @@ fn substrate_repository_agent(
     env: &'static [(&'static str, &'static str)],
     script: &str,
 ) -> (tempfile::TempDir, TuiDeck) {
-    substrate_repository_agent_sized(env, script, (COLS, ROWS))
-}
-
-/// [`substrate_repository_agent`] in a terminal of `size` (columns, rows).
-#[cfg(target_os = "linux")]
-fn substrate_repository_agent_sized(
-    env: &'static [(&'static str, &'static str)],
-    script: &str,
-    (cols, rows): (u16, u16),
-) -> (tempfile::TempDir, TuiDeck) {
     use repository::{URL, executable, transport_shim};
     let fixture = common::harness_tempdir().unwrap();
     let widgets = fixture.path().join("widgets");
@@ -5840,10 +5830,7 @@ fn substrate_repository_agent_sized(
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let deck = launch_with(move |builder| {
         env.iter().fold(
-            builder
-                .with_env(DIRECT_ENV, "1")
-                .with_env("PATH", path)
-                .with_pty_size(cols, rows),
+            builder.with_env(DIRECT_ENV, "1").with_env("PATH", path),
             |builder, (key, value)| builder.with_env(*key, *value),
         )
     });
@@ -5895,14 +5882,9 @@ fn docs_screenshot_substrate_start_failed() {
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_restart_unconfirmed() {
     html_dir();
-    // At 160×45, the size `tests/support/substrate_tui.rs` gives the restart
-    // tests: at this file's 180×40 the pane never showed the restart notice in
-    // this harness (three runs out of three, 2026-12-18), while restart_025
-    // shows it at 180×40 in its own; the cause is not known.
-    let (_fixture, deck) = substrate_repository_agent_sized(
+    let (_fixture, deck) = substrate_repository_agent(
         &[],
         "#!/bin/sh\nstty -echo\necho 'Ready for a task.'\nexec cat >/dev/null\n",
-        (160, 45),
     );
     deck.wait_for_string("Ready for a task.");
     let records = common::agent_records_on(deck.attach_socket_path());
