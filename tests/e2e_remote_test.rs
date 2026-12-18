@@ -5,6 +5,9 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/windows_host.rs"]
+mod windows_host;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -12,6 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use spec::spec;
+use windows_host::{RemoteDeck, WindowsHost, remote_command};
 
 /// How long [`Fixture::assert_ssh_reaped`] waits for every stand-in to be gone.
 const REAP_WAIT: Duration = Duration::from_secs(5);
@@ -142,70 +146,6 @@ const WINDOWS_ROW: &str = "[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost
 /// keep when it writes `platform` into the row.
 const LEGACY_ROW_WITH_COMMENT: &str = "# Decks this machine reaches.\n[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\n";
 
-/// Which deck the Windows-host stand-in has installed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RemoteDeck {
-    /// This build, so `daemon proxy-stdio` relays to the sandbox daemon.
-    Current,
-    /// A release from before `daemon proxy-stdio`: clap refuses the subcommand.
-    Old,
-}
-
-/// The remote command in an ssh argv: its last argument.
-fn remote_command(argv: &[String]) -> &str {
-    argv.last().map(String::as_str).unwrap_or_default()
-}
-
-// A Windows host whose OpenSSH server runs commands in cmd.exe (PRD #164).
-//
-// - `uname -s -m` is not a command there, so it fails the way cmd.exe fails.
-// - The Windows probe `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition:` is
-//   answered as cmd.exe expands it: `%…%` replaced, `$PSEdition` left alone.
-// - `… daemon proxy-stdio` execs this build's binary with the remote host's
-//   endpoint pointed at REMOTE_SOCKET, so the relay runs for real; a Unix
-//   proxy-stdio stands in for the Windows one. With OLD_DECK, the deck is a
-//   release without the subcommand and answers as clap does.
-// - `-L` (a forwarded Unix socket) fails, as nothing on a Windows host listens
-//   at a Unix socket path.
-// - Anything else is not a command cmd.exe knows.
-//
-// Every argv is recorded to COMMAND_LOG so a case can assert which transport
-// `remote test` chose. The stand-in is the `remote test` process's child (and
-// `exec` keeps its pid), so that process reaps it.
-const WINDOWS_HOST_STANDIN: &str = r#"#!/usr/bin/python3
-import json, os, sys
-
-with open(PID_LOG, 'a') as log:
-    log.write(str(os.getpid()) + '\n')
-args = sys.argv[1:]
-with open(COMMAND_LOG, 'a') as log:
-    log.write(json.dumps(args) + '\n')
-
-def not_recognized(command):
-    words = command.strip().split()
-    word = words[0] if words else command
-    sys.stderr.write("'" + word + "' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n")
-    sys.exit(1)
-
-if '-L' in args:
-    sys.stderr.write('Could not request local forwarding.\r\n')
-    sys.exit(255)
-
-command = args[-1] if args else ''
-if 'daemon proxy-stdio' in command:
-    if OLD_DECK:
-        sys.stderr.write("error: unrecognized subcommand 'proxy-stdio'\n\nUsage: dot-agent-deck.exe daemon <COMMAND>\n\nFor more information, try '--help'.\n")
-        sys.exit(2)
-    env = dict(os.environ)
-    env['DOT_AGENT_DECK_ATTACH_SOCKET'] = REMOTE_SOCKET
-    env['DOT_AGENT_DECK_SOCKET'] = REMOTE_HOOK_SOCKET
-    os.execve(DECK_BIN, [DECK_BIN, 'daemon', 'proxy-stdio'], env)
-if '%OS%' in command:
-    sys.stdout.write('Windows_NT:AMD64:$PSEdition:\r\n')
-    sys.exit(0)
-not_recognized(command)
-"#;
-
 impl Fixture {
     fn new(remote_socket: &Path, incompatible: bool) -> Self {
         Self::with_grace(remote_socket, incompatible, ORPHAN_GRACE)
@@ -245,7 +185,7 @@ impl Fixture {
         }
     }
 
-    /// A fixture whose ssh is the [`WINDOWS_HOST_STANDIN`]: a Windows host
+    /// A fixture whose ssh is a [`WindowsHost`] stand-in: a Windows host
     /// whose shell is cmd.exe, whose deck relays to `remote_socket` through
     /// this build's `daemon proxy-stdio` (or, with [`RemoteDeck::Old`], is a
     /// release without that subcommand). `registry` is the deck list's text.
@@ -257,27 +197,7 @@ impl Fixture {
         let ssh = root.path().join("ssh-windows-host");
         let pid_log = root.path().join("ssh-pids");
         let command_log = root.path().join("ssh-commands");
-        let hook_socket = remote_socket.with_file_name("hook.sock");
-        let definitions = format!(
-            "PID_LOG = {}\nCOMMAND_LOG = {}\nREMOTE_SOCKET = {}\nREMOTE_HOOK_SOCKET = {}\nDECK_BIN = {}\nOLD_DECK = {}\n",
-            serde_json::to_string(&pid_log).unwrap(),
-            serde_json::to_string(&command_log).unwrap(),
-            serde_json::to_string(remote_socket).unwrap(),
-            serde_json::to_string(&hook_socket).unwrap(),
-            serde_json::to_string(env!("CARGO_BIN_EXE_dot-agent-deck")).unwrap(),
-            if deck == RemoteDeck::Old {
-                "True"
-            } else {
-                "False"
-            },
-        );
-        let script = WINDOWS_HOST_STANDIN.replacen(
-            "import json, os, sys\n",
-            &format!("import json, os, sys\n{definitions}"),
-            1,
-        );
-        fs::write(&ssh, script).unwrap();
-        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        WindowsHost::cmd(remote_socket, deck).write(&ssh, &pid_log, &command_log);
         Self {
             root,
             remotes,
@@ -289,11 +209,7 @@ impl Fixture {
 
     /// Every argv the stand-in was run with, in order.
     fn ssh_commands(&self) -> Vec<Vec<String>> {
-        fs::read_to_string(&self.command_log)
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("stand-in wrote its argv as JSON"))
-            .collect()
+        windows_host::recorded_commands(&self.command_log)
     }
 
     /// Assert the deck was reached over `daemon proxy-stdio` and never through
