@@ -5661,8 +5661,11 @@ impl PlacementView {
             return Vec::new();
         };
         let mut lines = vec![RESTARTED_LINE.to_string()];
-        // Recheck 6 of M9a, F2: of the last [`UNCONFIRMED_CAP`] valid ids,
-        // only the named ones are collected; the rest are counted.
+        // Recheck 6 of M9a, F2: of the last [`UNCONFIRMED_CAP`] entries, the
+        // ones shaped as inbox message ids are shown: the first
+        // [`UNCONFIRMED_NAMED`] are collected and named, the rest counted. An
+        // invalid entry among those last ones is dropped, not replaced by an
+        // older valid id.
         let mut named: Vec<&str> = Vec::with_capacity(UNCONFIRMED_NAMED);
         let mut more = 0usize;
         for id in newest(&restarted.unconfirmed)
