@@ -501,6 +501,10 @@ impl DoctorInputs {
 /// examine ssh port forwarding and the host's `sshd -T` policy, and the deck
 /// reaches a Windows host, or any host from a Windows client, through `daemon
 /// proxy-stdio` without either.
+///
+/// `ForwardAgent` is not one of them (SEC-4): agent forwarding is not port
+/// forwarding, and an ssh session such as `connect`'s forwards the agent
+/// whenever the user's config asks, so its advisory applies on every path.
 pub const SKIPPED_ON_WINDOWS: &[CheckId] = &[
     CheckId::RemoteForward,
     CheckId::DynamicForward,
@@ -508,7 +512,6 @@ pub const SKIPPED_ON_WINDOWS: &[CheckId] = &[
     CheckId::AllowTcpForwarding,
     CheckId::ClientAliveInterval,
     CheckId::ForwardBound,
-    CheckId::ForwardAgent,
 ];
 
 /// The headline of a check skipped on a Windows host. It names no check and
@@ -3629,22 +3632,83 @@ remoteforward 1080 [socks]:0
         String::from_utf8(out).expect("the report is UTF-8")
     }
 
-    /// PRD #164: on a Windows host the seven forwarding and `sshd -T` checks
-    /// read SKIP with a reason, even with no `ssh -G` or `sshd -T` evidence at
-    /// all and with the resolved configuration unreadable, the deck's own
-    /// three checks still decide, and the report keeps its one-verdict-per-line
-    /// shape.
+    /// SEC-4: agent forwarding works over any ssh session, `connect`'s
+    /// included, so on a Windows host and from a Windows client the
+    /// ForwardAgent check keeps its advisory: enabled reads WARN with the
+    /// advice, off reads PASS, while the forwarding checks still read SKIP.
+    #[test]
+    fn forward_agent_keeps_its_advisory_for_a_windows_host_and_client() {
+        for (label, windows_host, windows_client) in [
+            ("Windows host", true, false),
+            ("Windows client", false, true),
+        ] {
+            for (enabled, verdict) in [(true, Verdict::Warn), (false, Verdict::Pass)] {
+                let inputs = DoctorInputs {
+                    ssh: ResolvedSshConfig {
+                        forward_agent: Some(enabled),
+                        ..healthy_inputs().ssh
+                    },
+                    windows_host,
+                    windows_client,
+                    ..healthy_inputs()
+                };
+                let checks = classify(&inputs);
+                let agent = checks
+                    .iter()
+                    .find(|c| c.check == CheckId::ForwardAgent)
+                    .unwrap();
+                assert_eq!(agent.verdict, verdict, "{label}, forwarding {enabled}");
+                if enabled {
+                    assert!(agent.fix.contains("ForwardAgent no"), "{label}: {agent:?}");
+                }
+                assert!(
+                    checks
+                        .iter()
+                        .filter(|c| c.check == CheckId::RemoteForward)
+                        .all(|c| c.verdict == Verdict::Skip),
+                    "{label}: the forwarding checks still read SKIP"
+                );
+            }
+        }
+    }
+
+    /// PRD #164: on a Windows host the six forwarding and `sshd -T` checks
+    /// read SKIP with a reason, even with no `sshd -T` evidence at all and with
+    /// the resolved configuration unreadable; the deck's own three checks and
+    /// ForwardAgent (SEC-4) still decide, so an unreadable `ssh -G` leaves
+    /// ForwardAgent UNKNOWN and a readable one that forwards nothing is clear;
+    /// and the report keeps its one-verdict-per-line shape.
     #[test]
     fn a_windows_host_skips_the_forwarding_checks_and_stays_clear() {
-        let inputs = DoctorInputs {
+        let unread = DoctorInputs {
             host_reachable: Some(true),
             remote_binary_present: Some(true),
             protocol_compatible: Some(true),
             windows_host: true,
             ..DoctorInputs::default()
         };
-        let mut checks = classify(&inputs);
+        let mut checks = classify(&unread);
         mark_ssh_config_unreadable(&mut checks, "ssh -G failed");
+        for check in &checks {
+            let expected = if SKIPPED_ON_WINDOWS.contains(&check.check) {
+                Verdict::Skip
+            } else if check.check == CheckId::ForwardAgent {
+                Verdict::Unknown
+            } else {
+                Verdict::Pass
+            };
+            assert_eq!(check.verdict, expected, "{:?}", check.check);
+        }
+        assert_eq!(overall_verdict(&checks), Verdict::Unknown);
+
+        let inputs = DoctorInputs {
+            ssh: ResolvedSshConfig {
+                forward_agent: Some(false),
+                ..ResolvedSshConfig::default()
+            },
+            ..unread
+        };
+        let checks = classify(&inputs);
         for check in &checks {
             let expected = if SKIPPED_ON_WINDOWS.contains(&check.check) {
                 Verdict::Skip
@@ -3683,13 +3747,16 @@ remoteforward 1080 [socks]:0
     }
 
     /// PRD #164: a doctor run on Windows reaches every host through `daemon
-    /// proxy-stdio`, so the seven forwarding and `sshd -T` checks read SKIP
+    /// proxy-stdio`, so the six forwarding and `sshd -T` checks read SKIP
     /// there even for a Unix host, whatever ssh's configuration says, and the
     /// deck's own checks still decide.
     #[test]
     fn a_windows_client_skips_the_forwarding_checks_and_stays_clear() {
         let broken_forwarding = DoctorInputs {
-            ssh: ResolvedSshConfig::default(),
+            ssh: ResolvedSshConfig {
+                forward_agent: Some(false),
+                ..ResolvedSshConfig::default()
+            },
             sshd: ResolvedSshdConfig {
                 allow_tcp_forwarding: Some(AllowTcpForwarding::No),
                 client_alive_interval: None,
