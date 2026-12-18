@@ -21974,12 +21974,12 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 ##### substrate/pane/002 — A Substrate role whose link the deck loses for good ends with its card marked `Substrate · link lost`, in both clients (PRD #2662 M3).
 - **Layer:** L2 PTY-attached, lane 1 (`pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost` in `tests/e2e_control_plane.rs`).
-- **Agent:** the control-plane stand-in; each role on a direct agent host that refuses every attach (`DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH`). The test waits out the deck's 120s first-attach limit, so it carries a scoped nextest window.
-- **Asserts:** the attached TUI first shows the worker's card as `Substrate · starting`; once the deck gives up, the worker's card is its `Exited` card titled `worker  Substrate · link lost`, saying the agent host could not be reached; and the daemon's `ListAgents` reply lists the worker among `ended_roles` with `placement.link = failed`, the record the desktop renders.
+- **Agent:** the control-plane stand-in; each role on a direct agent host. Once the worker's link is up, the test restarts the worker's host as a sandbox restart would: it stops that host by its pid with `SIGTERM`, ending its agent, and starts the same program again on the same address, with a new boot.
+- **Asserts:** the attached TUI first shows the worker's card as `Substrate`, its link up; once its host restarted, the worker's card is its `Exited` card titled `worker  Substrate · link lost`, saying the agent host restarted; and the daemon's `ListAgents` reply lists the worker among `ended_roles` with `placement.link = failed`, the record the desktop renders.
 - **Desktop parity:** the desktop's DTO maps that record to the badge (`dto::tests::an_ended_substrate_role_carries_its_badge_to_the_webview`), and vitest renders it on the Table's Exited row (`keeps an ended Substrate role's badge on its row, link lost when the deck lost its link` in `AgentOverview.test.tsx`), the Cards view's card and the ended pane's header and Card tab (`an ended Substrate role keeps its mark (PRD #2662 M3)` in `SubstratePlacementPanes.test.tsx`).
 - **Daemon unit tests:** `agent_pty::spawn_tests::ended_roles_keep_the_substrate_mark_and_say_link_lost_only_for_a_lost_link` (link lost vs ended otherwise, read when the pane ended) and `ended_role::tests::an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link`, `…::an_ended_roles_placement_is_additive_on_the_wire`.
-- **Does not assert:** a link lost after the first attach (a host restart), which takes the same path from `fail_for_good`; real Substrate; the desktop app driven live.
-- **Platform coverage:** mac+linux.
+- **Does not assert:** a host never reached before the first attach, which since PRD #2662 M9a reads `Substrate · start failed` (`substrate/start/*`); the `Substrate · starting` card (`substrate/pane/001`); real Substrate; the desktop app driven live.
+- **Platform coverage:** linux (the restart reads the host's command line from `/proc`).
 
 #### substrate/sleep
 

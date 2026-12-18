@@ -918,8 +918,8 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * `checkout-team` in `storefront`, whose three roles run in Substrate. With
  * `reconnecting`, all three are at work, the coder while the deck reconnects
  * to its sandbox; with `starting`, the deck has not reached any of their
- * sandboxes yet, so none has an agent to report; with `link-lost`, the deck
- * gave up reaching them, so all three ended; with `asleep` (PRD #2662 M4), the
+ * sandboxes yet, so none has an agent to report; with `link-lost`, each
+ * sandbox's host restarted, taking its agent with it, so all three ended; with `asleep` (PRD #2662 M4), the
  * orchestrator and the coder are at work and the reviewer, idle with nobody
  * viewing it, sleeps; with `blocked`
  * (PRD #2662 M5a), all three are at work and the coder's network refused two
@@ -942,7 +942,7 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
 
 /**
  * PRD #2662 M3 — the `link-lost` scene's ended roles: every role, each
- * ended when the deck gave up reaching its sandbox, in the daemon's words, and
+ * ended when its sandbox's host restarted, in the daemon's words, and
  * marked as the daemon marks them.
  */
 function substrateTeamEndedRoles(): EndedRole[] {
@@ -956,7 +956,7 @@ function substrateTeamEndedRoles(): EndedRole[] {
     displayTitle: "checkout-team",
     reason: "its command exited (code 1)",
     headline: `${seat.name} exited: its command exited (code 1)`,
-    lastOutput: ["[dot-agent-deck] the agent host could not be reached within 120s: Service Unavailable"],
+    lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it"],
     placement: "Substrate · link lost",
   }));
 }

@@ -2155,9 +2155,9 @@ desktopScenario("substrate-team-asleep", async (page) => {
   await expect(page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-placement-badge")).toHaveText("Substrate");
 });
 
-// The deck gave up reaching the roles' sandboxes: each ended, and its Exited
-// row keeps its badge, reading Substrate · link lost, as the TUI's ended cards
-// read.
+// Each role's sandbox host restarted, taking its agent with it: each ended,
+// and its Exited row keeps its badge, reading Substrate · link lost, as the
+// TUI's ended cards read.
 desktopScenario("substrate-team-link-lost", async (page) => {
   await substrateTeamTable(page, "link-lost");
   const ended = page.getByTestId("overview-ended-role");

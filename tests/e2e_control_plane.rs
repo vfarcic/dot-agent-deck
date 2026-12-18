@@ -4,6 +4,9 @@
 //! Every agent is a Python stand-in; no model, credential or API is used.
 
 dot_agent_deck_test_harness::link!();
+#[cfg(target_os = "linux")]
+#[path = "support/direct_host_restart.rs"]
+mod direct_host_restart;
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
 #[path = "support/inbox_view.rs"]
@@ -1207,24 +1210,14 @@ fn pane_001_every_role_is_marked_on_its_card_and_pane_after_clear() {
     check_role("orchestrator");
 }
 
-/// How long the deck tries to reach a Substrate sandbox before it gives up
-/// (`FIRST_ATTACH_LIMIT`, 120s), with room for the role's pane to settle.
-const FIRST_ATTACH_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(170);
-
-/// Scenario: Attach the TUI to a team on a cluster deck whose sandboxes never let the deck in. The worker's card first says Substrate · starting; once the deck gives up reaching the sandbox the worker ends, and its Exited card says Substrate · link lost and why, while the daemon's listing carries the same mark for the desktop.
+/// Scenario: Attach the TUI to a team on a cluster deck and wait for the worker's link to its sandbox to be up. The worker's sandbox host then restarts, taking the agent with it, so the deck cannot carry the link on: the worker ends, its Exited card says Substrate · link lost and why, and the daemon's listing carries the same mark for the desktop.
 #[spec("substrate/pane/002")]
+#[cfg(target_os = "linux")]
 #[test]
 fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
     let plane = Plane::with_client(
         |_| "client.sock".into(),
-        &[
-            (DIRECT_ENV, "1"),
-            (E2E_DIRECTORIES_ENV, "1"),
-            (
-                dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
-                "1",
-            ),
-        ],
+        &[(DIRECT_ENV, "1"), (E2E_DIRECTORIES_ENV, "1")],
     );
     mail_team(&plane, false);
     for (index, role) in ["orchestrator", "worker"].into_iter().enumerate() {
@@ -1246,15 +1239,21 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
     tui.click(col, row);
     // The sidebar's 34% of the columns, so the pane beside a card is not read.
     let sidebar = |line: &str| line.chars().take(74).collect::<String>();
+    // The worker's link is up: its agent said it is ready, through it.
+    plane.ready("worker");
     assert!(
         tui.wait_for_grid_predicate_within(substrate::LIMIT, |grid| {
             grid.lines()
                 .map(sidebar)
-                .any(|line| line.contains("worker") && line.contains("Substrate · starting"))
+                .any(|line| line.contains(" worker  Substrate ") && !line.contains("Substrate ·"))
         }),
-        "the held worker's card says Substrate · starting first:\n{}",
+        "the worker's card says Substrate, its link up:\n{}",
         tui.snapshot_grid()
     );
+    let _host = direct_host_restart::restart(&direct_host_restart::current_host_dir(
+        &plane.root.path().join("state"),
+        "worker",
+    ));
     let lost = |grid: &str| {
         let mut rows = grid.lines().map(sidebar).skip_while(|line| {
             !(line.contains(" worker  Substrate · link lost ") && line.contains("Exited"))
@@ -1262,11 +1261,11 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
         rows.next().is_some()
             && rows
                 .take(4)
-                .any(|line| line.contains("the agent host could not be reached"))
+                .any(|line| line.contains("the agent host restarted"))
     };
     assert!(
-        tui.wait_for_grid_predicate_within(FIRST_ATTACH_GIVE_UP, lost),
-        "once the deck gives up on the sandbox, the worker's ended card says Substrate · link lost and why:\n{}",
+        tui.wait_for_grid_predicate_within(substrate::LIMIT, lost),
+        "once the worker's host restarted, its ended card says Substrate · link lost and why:\n{}",
         tui.snapshot_grid()
     );
     let listing = plane.person(json!({"op":"list-agents"}));

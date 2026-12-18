@@ -20,6 +20,11 @@
 //! maintainer page.
 
 dot_agent_deck_test_harness::link!();
+#[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+#[path = "support/direct_host_restart.rs"]
+#[allow(dead_code)] // The captures find their hosts themselves.
+mod direct_host_restart;
 #[path = "support/fake_releases.rs"]
 mod fake_releases;
 #[path = "support/inbox_doorbell.rs"]
@@ -32,7 +37,6 @@ mod journal;
 mod repository;
 #[path = "support/inbox_route.rs"]
 mod route;
-#[cfg(target_os = "linux")]
 #[path = "support/substrate_restart.rs"]
 #[allow(dead_code)]
 mod substrate_restart;
@@ -4747,13 +4751,12 @@ fn docs_screenshot_substrate_team_starting() {
     });
 }
 
-/// How long the deck keeps trying to reach a Substrate agent's sandbox
-/// before its link is lost (`FIRST_ATTACH_LIMIT`, 120s), with room to spare
-/// inside the capture's nextest window (`.config/nextest.toml`).
-const SUBSTRATE_FIRST_ATTACH_WAIT: Duration = Duration::from_secs(170);
+/// How long the deck has to end a role whose host restarted, once its next
+/// dial reaches the new host.
+const SUBSTRATE_LINK_LOST_WAIT: Duration = Duration::from_secs(60);
 
 /// Whether `role`'s card is its ended card, marked `Substrate · link lost`
-/// and saying the deck could not reach its sandbox.
+/// and saying its sandbox's host restarted.
 fn substrate_role_lost(grid: &str, role: &str) -> bool {
     let mut lines = grid.lines().skip_while(|line| {
         !(line.contains(&format!(" {role}  Substrate · link lost ")) && line.contains("Exited"))
@@ -4761,26 +4764,34 @@ fn substrate_role_lost(grid: &str, role: &str) -> bool {
     lines.next().is_some()
         && lines
             .take(4)
-            .any(|line| line.contains("the agent host could not be reached"))
+            .any(|line| line.contains("the agent host restarted"))
 }
 
-/// Scenario: Start the same team on a deck whose Substrate sandboxes never
-/// answer, and wait until the deck gives up reaching them. Capture what the
-/// user sees then: the three roles' cards ended, each marked
-/// `Substrate · link lost` and saying its sandbox could not be reached.
+/// Scenario: Start the same team, wait until each role is at work in its
+/// sandbox, then restart each sandbox's host, taking its agent with it.
+/// Capture what the user sees then: the three roles' cards ended, each marked
+/// `Substrate · link lost` and saying its host restarted.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_team_link_lost() {
     html_dir();
-    let deck = substrate_team(true);
+    let deck = substrate_team(false);
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        substrate_team_working(&deck, role);
+    }
+    let _hosts: Vec<_> = SUBSTRATE_TEAM_ROLES
+        .iter()
+        .map(|(role, _, _, _)| direct_host_restart::restart(&substrate_team_host(&deck, role)))
+        .collect();
     let lost = |grid: &str| {
         SUBSTRATE_TEAM_ROLES
             .iter()
             .all(|(role, _, _, _)| substrate_role_lost(grid, role))
     };
     assert!(
-        deck.wait_for_grid_predicate_within(SUBSTRATE_FIRST_ATTACH_WAIT, lost),
-        "the deck did not give up on the team's roles:\n{}",
+        deck.wait_for_grid_predicate_within(SUBSTRATE_LINK_LOST_WAIT, lost),
+        "the deck did not lose the team's links:\n{}",
         deck.snapshot_grid()
     );
     capture(&deck, "substrate-team-link-lost", lost);

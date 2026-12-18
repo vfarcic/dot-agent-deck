@@ -124,7 +124,7 @@ const LOST_CODER: EndedRole = {
   orchestrationName: "mixed",
   reason: "its command exited (code 1)",
   headline: "coder exited: its command exited (code 1)",
-  lastOutput: ["[dot-agent-deck] the agent host could not be reached within 120s: Service Unavailable"],
+  lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it"],
   placement: "Substrate · link lost",
 };
 

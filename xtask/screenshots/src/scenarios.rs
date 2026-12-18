@@ -144,6 +144,9 @@ pub const LINUX_ONLY_TUI: &[&str] = &[
     "substrate-start-failed",
     "substrate-restart-unconfirmed",
     "substrate-kept-sandbox",
+    // The capture restarts each role's direct host, whose command line it
+    // reads from `/proc`.
+    "substrate-team-link-lost",
 ];
 
 /// Every scenario, in `--list` order.
@@ -460,7 +463,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "substrate-team-link-lost",
-        description: "The same team after the deck gave up reaching its roles' sandboxes: every role ended, each Exited card or row marked Substrate · link lost and saying its sandbox could not be reached.",
+        description: "The same team after each role's sandbox host restarted, taking its agent with it: every role ended, each Exited card or row marked Substrate · link lost and saying its host restarted.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
