@@ -475,8 +475,24 @@ pub fn uninstall() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     const DECK: &str = "/opt/deck/dot-agent-deck";
+
+    /// Scenario: Read which shell the deck's Antigravity hook command is
+    /// quoted for. It must be the host's own shell, which is what `agy` runs a
+    /// hook with: sh on macOS and Linux, `cmd.exe` on Windows (PRD #164 item
+    /// 7, <https://www.antigravity.google/docs/ide/hooks>).
+    #[spec("antigravity/windows/001")]
+    #[test]
+    fn antigravity_windows_001_hook_commands_are_quoted_for_the_shell_agy_will_use() {
+        assert_eq!(
+            HOOK_SHELL,
+            crate::agent_hook_config::HookShell::Native,
+            "agy runs its hooks through the host's own shell (cmd.exe on Windows), \
+             so the quoting must follow the host"
+        );
+    }
 
     fn install(dir: &Path) -> Value {
         install_to(dir, DECK).unwrap();

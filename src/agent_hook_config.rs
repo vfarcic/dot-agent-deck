@@ -4116,6 +4116,36 @@ mod tests {
         );
     }
 
+    /// Scenario: Build the deck's Antigravity hook command for a Windows host
+    /// in the host's own shell, with the deck at a plain path, under a folder
+    /// with a space and under one with `&`. Each must be the path as `cmd.exe`
+    /// reads it (double-quoted only when needed), then `hook --agent
+    /// antigravity` (PRD #164 item 7).
+    #[spec::spec("antigravity/windows/001")]
+    #[test]
+    fn antigravity_windows_001_a_windows_hosts_agy_command_is_quoted_for_cmd_exe() {
+        for (path, word) in [
+            (
+                r"C:\Users\somebody\AppData\Local\dot-agent-deck.exe",
+                r"C:\Users\somebody\AppData\Local\dot-agent-deck.exe".to_string(),
+            ),
+            (
+                r"C:\Program Files\dot-agent-deck\dot-agent-deck.exe",
+                r#""C:\Program Files\dot-agent-deck\dot-agent-deck.exe""#.to_string(),
+            ),
+            (
+                r"C:\r&d\dot-agent-deck.exe",
+                r#""C:\r&d\dot-agent-deck.exe""#.to_string(),
+            ),
+        ] {
+            assert_eq!(
+                build_command_for(path, "hook --agent antigravity", HookShell::Native, true),
+                format!("{word} hook --agent antigravity"),
+                "{path}"
+            );
+        }
+    }
+
     /// The suffix is what both installers use to recognise their own rules
     /// (`command_is_deck_owned` is an `ends_with` on it), so it must survive
     /// the dialect change untouched — that is what makes the repair automatic
