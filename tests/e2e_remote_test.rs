@@ -15,7 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use spec::spec;
-use windows_host::{RemoteDeck, WindowsHost, remote_command};
+use windows_host::{RemoteDeck, SCOOP_SHIM, WindowsHost, remote_command};
 
 /// How long [`Fixture::assert_ssh_reaped`] waits for every stand-in to be gone.
 const REAP_WAIT: Duration = Duration::from_secs(5);
@@ -706,12 +706,13 @@ fn remote_test_011_a_stale_unix_tag_on_a_windows_host_is_relearned() {
 /// `remote/test/012`, as its row records it.
 const CUSTOM_ATTACH_PIPE: &str = r"\\.\pipe\dad-custom-attach";
 
-/// Scenario: Register a deck recorded as a cmd.exe Windows host whose daemon attaches on a nondefault named pipe, which the row records in `socket`, with a running sandbox daemon answering only on that pipe. remote test runs `daemon proxy-stdio` with `DOT_AGENT_DECK_ATTACH_SOCKET` set to the pipe in cmd.exe form, reports Reachable, exits 0, and leaves the row as it was.
+/// Scenario: Register a deck recorded as a cmd.exe Windows host with the Scoop binary `remote add` found there, whose daemon attaches on a nondefault named pipe, which the row records in `socket`, with a running sandbox daemon answering only on that pipe. remote test runs that binary's `daemon proxy-stdio` with `DOT_AGENT_DECK_ATTACH_SOCKET` set to the pipe in cmd.exe form, reports Reachable, exits 0, and leaves the row as it was.
 #[spec("remote/test/012")]
 #[test]
 fn remote_test_012_a_windows_rows_attach_pipe_reaches_the_proxy() {
     let daemon = common::spawn_daemon_serve(None, "0");
-    let registry = format!("{WINDOWS_ROW}socket = '{CUSTOM_ATTACH_PIPE}'\n");
+    let registry =
+        format!("{WINDOWS_ROW}windows_binary = '{SCOOP_SHIM}'\nsocket = '{CUSTOM_ATTACH_PIPE}'\n");
     let fixture = Fixture::windows_host_with(
         &registry,
         &WindowsHost {
@@ -731,11 +732,12 @@ fn remote_test_012_a_windows_rows_attach_pipe_reaches_the_proxy() {
         .map(|argv| remote_command(argv))
         .find(|command| command.contains("daemon proxy-stdio"))
         .unwrap();
-    assert!(
-        proxy.contains(&format!(
-            "set \"DOT_AGENT_DECK_ATTACH_SOCKET={CUSTOM_ATTACH_PIPE}\" && "
-        )),
-        "the proxy was not pointed at the row's pipe: {proxy:?}\n{text}"
+    assert_eq!(
+        proxy,
+        format!(
+            "\"set \"DOT_AGENT_DECK_ATTACH_SOCKET={CUSTOM_ATTACH_PIPE}\" && \"{SCOOP_SHIM}\" daemon proxy-stdio\""
+        ),
+        "the proxy was not the row's binary pointed at the row's pipe\n{text}"
     );
     assert_eq!(
         fixture.registry(),

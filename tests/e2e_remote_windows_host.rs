@@ -26,8 +26,8 @@ use windows_host::{
 /// How long [`Host::assert_ssh_reaped`] waits for every stand-in to be gone.
 const REAP_WAIT: Duration = Duration::from_secs(5);
 
-/// A deck recorded as a Windows host by 3a's `remote test`, which learns the
-/// platform but no binary: the deck runs Scoop's shim by default.
+/// A deck recorded as a Windows host with no binary, as 3a's `remote test`
+/// left one: `connect` runs Scoop's shim by default.
 const WINDOWS_ROW: &str = "[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"deck@fixture.invalid\"\nport = 22\nversion = \"1.2.3\"\nadded_at = \"2026-12-05T00:00:00Z\"\nplatform = \"windows-amd64\"\n";
 
 /// A deck `remote add` registered on a Windows host, with the binary it found.
@@ -471,6 +471,61 @@ fn remote_connect_006_a_learned_windows_row_connects_to_the_deck_remote_test_fou
         row.get("windows_binary").and_then(|binary| binary.as_str()),
         Some(DIRECT_INSTALL),
         "remote test did not record the deck it found on the host: {row:?}\n{text}"
+    );
+
+    let connected = host.deck(&["connect", "sandbox"]);
+    let text = output_text(&connected);
+    assert_eq!(connected.status.code(), Some(0), "{text}");
+    let version = host.assert_sent(&deck_line(DIRECT_INSTALL, "--version"), &text);
+    let session = host.assert_sent(
+        &cmd_line(&format!(
+            "set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{DIRECT_INSTALL}\""
+        )),
+        &text,
+    );
+    assert!(version < session, "{:#?}\n{text}", host.commands());
+    host.assert_never_sent(&["scoop"], &text);
+    host.assert_ssh_reaped();
+}
+
+/// Scenario: Register a deck already recorded as a Windows host but with no `windows_binary`, on a cmd.exe host whose deck is installed straight to a folder on its `Path`, not by Scoop, with a running sandbox daemon. `remote test sandbox` asks the host `where dot-agent-deck.exe`, runs `daemon proxy-stdio` with the binary it found, reports Reachable and records that binary as `windows_binary`. `connect sandbox` then checks that same binary's version and hands the session to it, and exits 0.
+#[spec("remote/connect/007")]
+#[test]
+fn remote_connect_007_a_windows_row_without_a_binary_connects_to_the_deck_remote_test_found() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let host = Host::new(
+        Some(WINDOWS_ROW),
+        &WindowsHost {
+            installed: Some(DIRECT_INSTALL),
+            ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+        },
+    );
+    let before: toml::Value = toml::from_str(WINDOWS_ROW).unwrap();
+    let before = before["remotes"][0].clone();
+
+    let tested = host.deck(&["remote", "test", "sandbox"]);
+    let text = output_text(&tested);
+    assert_eq!(tested.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    let located = host.assert_sent("where dot-agent-deck.exe", &text);
+    let proxy = host.assert_sent(&deck_line(DIRECT_INSTALL, "daemon proxy-stdio"), &text);
+    assert!(
+        located < proxy,
+        "the proxy ran before `where` found the deck: {:#?}\n{text}",
+        host.commands()
+    );
+    let row = host.only_row(&text);
+    assert_eq!(
+        row.get("windows_binary").and_then(|binary| binary.as_str()),
+        Some(DIRECT_INSTALL),
+        "remote test did not record the deck it found on the host: {row:?}\n{text}"
+    );
+    for (key, value) in before.as_table().unwrap() {
+        assert_eq!(row.get(key), Some(value), "key `{key}` changed: {row:?}");
+    }
+    assert!(
+        row.get("socket").is_none(),
+        "a socket was recorded for a deck reached over proxy-stdio: {row:?}"
     );
 
     let connected = host.deck(&["connect", "sandbox"]);
