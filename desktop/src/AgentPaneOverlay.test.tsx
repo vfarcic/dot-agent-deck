@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTileProps } from "./components/AgentTile";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto } from "./lib/bridge";
-import type { AgentCardEntry, DeckActionResult, DeckRuntimeState } from "./types";
+import type { AgentCardEntry, DeckActionResult, DeckRuntimeState, GenerateConfigResult } from "./types";
 
 /**
  * Two spies, because the property PRD #1105 M3 needs is about BUILDS and the
@@ -90,7 +90,7 @@ const disposesFor = (agentId: string) => terminalDisposed.mock.calls.filter(([id
  * per agent at any moment, and it is a correctness requirement rather than a
  * preference: `terminalRegistry` is a module-level `Map` keyed by BARE agent
  * id, so a second viewport's `registerTerminal` overwrites the first's entry
- * and the first's unmount then cleans up nothing — voice's scroll would reach
+ * and the first's unmount then cleans up nothing — a lookup would reach
  * whichever mounted last, and `registerRefit` has the same shape, so a zoom
  * would re-fit only one of the two. Two WebGL contexts and two
  * `ResizeObserver`s reporting different geometries into one per-agent coalesced
@@ -774,5 +774,67 @@ describe("background work on the tile and the agent screen", () => {
 
     rerender(<AgentTile {...props} recordFreshness="live" />);
     expect(screen.getByTestId("background-work-7")).toHaveTextContent("Background: 1 command, 2 subagents · 1m");
+  });
+});
+
+describe("desktop/config-gen/002: Generate config from the agent's pane", () => {
+  const sent = "Config request sent to the agent's inbox.";
+  const upgrade = "This daemon is too old to generate a config. Upgrade the daemon to use Generate config.";
+  const failed = "Failed to send config prompt: daemon refused the target";
+  const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", from: "overview" as const };
+
+  function shell(result: GenerateConfigResult = { outcome: "sent", message: sent, messageId: "m-config" }, exists?: boolean) {
+    const initial = runtime();
+    const snapshot = {
+      ...initial.snapshot,
+      agents: initial.snapshot.agents.map((agent) => ({ ...agent, incarnation: "process-a", paneId: `pane-${agent.id}`, ...(exists !== undefined ? { projectConfigExists: exists } : {}) })),
+    };
+    const generateConfig = vi.fn(async (): Promise<GenerateConfigResult> => result);
+    const rt = { ...initial, snapshot, fleet: [snapshot], generateConfig };
+    render(<DeckShell runtime={rt} initialView={view} />);
+    const pane = () => screen.getByTestId("agent-pane-overlay");
+    return { rt, generateConfig, pane };
+  }
+
+  /// Scenario: open the planner's pane and press its Generate config button, for a project with no config, with one, and where the daemon did not say. The neutral Yes/No question says Update only for an existing config; No closes it and sends nothing.
+  it.each([undefined, false, true])("offers a neutral Yes/No question from the pane's button, and No sends nothing (existing config: %s)", (exists) => {
+    const { rt, generateConfig, pane } = shell(undefined, exists);
+    const verb = exists ? "Update" : "Generate";
+    fireEvent.click(within(pane()).getByRole("button", { name: `${verb} config` }));
+    const dialog = screen.getByRole("alertdialog", { name: `${verb} .dot-agent-deck.toml` });
+    if (exists) {
+      expect(dialog).toHaveTextContent("This project already has an orchestration config. Want to instruct your agent to analyze the project and update the existing config?");
+    } else if (exists === false) {
+      expect(dialog).toHaveTextContent("No orchestration config found for this project. Want to instruct your agent to analyze the project and create one?");
+    } else {
+      expect(dialog).toHaveTextContent("Want to instruct your agent to check this project for .dot-agent-deck.toml and create it, or propose updates to it if it already exists?");
+    }
+    expect(within(dialog).getAllByRole("button").map((button) => button.textContent).sort()).toEqual(["No", "Yes"]);
+    expect(dialog.querySelector(".danger, .danger-icon")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "No" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(generateConfig).not.toHaveBeenCalled();
+    expect(rt.runAction).not.toHaveBeenCalled();
+    expect(pane()).toBeVisible();
+  });
+
+  /// Scenario: press Generate config in the planner's pane and answer Yes. The request names the pane's daemon, agent, pane and process, and the daemon's success sentence shows in the pane.
+  it("sends the pane's agent binding on Yes and shows the daemon's answer in the pane", async () => {
+    const { generateConfig, pane } = shell();
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("alertdialog", { name: "Generate .dot-agent-deck.toml" })).getByRole("button", { name: "Yes" })));
+    expect(generateConfig).toHaveBeenCalledExactlyOnceWith(FIXTURE_DAEMON_ID, "planner", "pane-planner", "process-a");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(within(pane()).getByTestId("config-notice-planner")).toHaveTextContent(sent);
+  });
+
+  /// Scenario: the daemon answers that it is too old, or refuses the target, after Yes. The pane shows that sentence and nothing claims the request was sent.
+  it.each([["unsupported", upgrade], ["failed", failed]] as const)("shows the daemon's %s answer in the pane", async (outcome, message) => {
+    const { generateConfig, pane } = shell({ outcome, message });
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Yes" })));
+    expect(generateConfig).toHaveBeenCalledTimes(1);
+    expect(within(pane()).getByTestId("config-notice-planner")).toHaveTextContent(message);
+    expect(screen.queryByText(sent)).toBeNull();
   });
 });

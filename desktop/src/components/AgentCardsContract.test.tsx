@@ -5,11 +5,10 @@ import { DEFAULT_DESKTOP_FEATURES, type AgentCardAction, type AgentCardEntry, ty
 import { AgentOverview, agentKey } from "./AgentOverview";
 import { OverviewWithCardPane } from "../test/cardPane";
 import { cardsViewShown, dashboardMore, needsYouOnlyChecked, pressNeedsYouOnly } from "../test/needsYouMenu";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 /*
  * PRD #2374 — the spec tests of the desktop half of the agent-cards contract
- * (`desktop/agent-cards/001`–`007`; `008` is in `AgentCardsVoice.test.tsx`).
+ * (`desktop/agent-cards/001`–`007`).
  *
  * Written from the contract (§8 and its changes 12–18), not from the
  * components: each test renders the real dashboard against a daemon list and
@@ -174,9 +173,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}, entries: AgentCardEn
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
     testEndpoint: vi.fn(),
-    secretStatus: vi.fn(),
-    storeSecret: vi.fn(),
-    forgetSecret: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
     desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
     agentCards: { [FIXTURE_DAEMON_ID]: snapshot(entries) },
@@ -309,18 +305,15 @@ describe("desktop/agent-cards — the dashboard renders what the daemon sent (PR
     expect(screen.queryByTestId("test-agent-pane")).toBeNull();
   });
 
-  /// Scenario: open an agent from its table row, then switch to Cards and press its name, then its status line, then its body. Each opens the same agent as the row, through the shared open-agent action, on the same view as the row — its pane on Terminal, as every way into an agent opens (PR #2491 decision 2026-11-26); none of them nests one control in another.
+  /// Scenario: open an agent from its table row, then switch to Cards and press its name, then its status line, then its body. Each opens the same agent as the row, on the same view as the row — its pane on Terminal, as every way into an agent opens (PR #2491 decision 2026-11-26); none of them nests one control in another.
   it("desktop/agent-cards/005: a card's name and body open the same agent as its table row, on Terminal", () => {
     const navigate = vi.fn();
-    const open = vi.spyOn(VOICE_ACTIONS.openAgent, "run");
     render(<AgentOverview runtime={runtime({}, [ZULU])} onNavigate={navigate} />);
     const row = screen.getByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_DAEMON_ID, id: ZULU.agent_id })}`);
     fireEvent.click(row.querySelector("td:last-child") ?? row);
     expect(navigate).toHaveBeenCalledTimes(1);
     const rowView = navigate.mock.calls[0][0];
-    const rowTarget = open.mock.calls[0][1];
     navigate.mockClear();
-    open.mockClear();
     fireEvent.click(screen.getByRole("radio", { name: "Cards" }));
     const card = cardOf(ZULU.key);
     const name = within(card).getByTestId("agent-card-open-agent");
@@ -328,8 +321,6 @@ describe("desktop/agent-cards — the dashboard renders what the daemon sent (PR
     name.focus();
     expect(document.activeElement).toBe(name);
     fireEvent.click(name, { detail: 0 });
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(open.mock.calls[0][1]).toEqual(rowTarget);
     expect(navigate).toHaveBeenCalledExactlyOnceWith(rowView);
     navigate.mockClear();
     const details = within(card).getByRole("button", { name: /agent working: open zulu/i });

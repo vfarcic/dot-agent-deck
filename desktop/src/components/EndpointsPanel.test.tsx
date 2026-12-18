@@ -100,9 +100,6 @@ function renderPanel(
     defaultDeckName: options.defaultDeckName ?? vi.fn(async () => "build-box"),
     checkDeckName: options.checkDeckName ?? vi.fn(async () => null),
     renameDeck: options.renameDeck ?? vi.fn(async () => settings),
-    secretStatus: vi.fn(async () => ({ stored: false })),
-    storeSecret: vi.fn(async () => ({ stored: true })),
-    forgetSecret: vi.fn(async () => ({ stored: false })),
   };
   const wrap = (element: React.ReactElement) =>
     (options.testEndpoint || options.defaultDeckName || options.checkDeckName || options.renameDeck)

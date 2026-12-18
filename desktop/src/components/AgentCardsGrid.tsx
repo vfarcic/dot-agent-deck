@@ -6,7 +6,8 @@ import { cardKinds, cardTree, needsYouPath, type CardNode } from "../lib/agentCa
 import { layoutTreeLevel, TREE_CARD_WIDTH, type TreeLevelLayout } from "../lib/cardTreeLayout";
 import { DISPLAY_LIMITS, displayText, domIdentity } from "../lib/displayText";
 import { endedRoleOfCard } from "../lib/endedRoles";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, type AppControls } from "../lib/appControls";
+import { openCardActionsEditorFor } from "../hooks/useCardActionsEditor";
 import type { CardSelection } from "../hooks/useAgentCardsView";
 import type { EndedRole } from "../types";
 import { CardActionIcon, cardIconName } from "../lib/cardIcons";
@@ -140,12 +141,12 @@ export function AgentCardsSelectionBar({ selection, controls, editor }: Selectio
  */
 export interface SelectionBarEditor {
   daemons: readonly { deckId: string; name: string }[];
-  controls: Pick<VoiceActionContext, "openCardActionsEditor"> & Partial<Pick<VoiceActionContext, "reportRefused" | "askVoiceChoice">>;
+  controls: Pick<AppControls, "openCardActionsEditor"> & Partial<Pick<AppControls, "reportRefused">>;
 }
 
 interface SelectionBarProps {
   selection: CardSelection;
-  controls: Pick<VoiceActionContext, "clearCardSelection" | "runSelectionBatch"> & Partial<Pick<VoiceActionContext, "reportRefused">>;
+  controls: Pick<AppControls, "clearCardSelection" | "runSelectionBatch"> & Partial<Pick<AppControls, "reportRefused">>;
   editor?: SelectionBarEditor;
 }
 
@@ -174,7 +175,7 @@ function SelectionEditButton({ editor }: { editor: SelectionBarEditor }) {
           data-icon="sliders-horizontal"
           aria-label={EDIT_CARD_ACTIONS}
           title={EDIT_CARD_ACTIONS}
-          onClick={() => VOICE_ACTIONS.openCardActionsEditor.run(controls, daemon.deckId)}
+          onClick={() => openCardActionsEditorFor(controls, daemon.deckId)}
         >{icon}</button>
       </span>
     );
@@ -194,7 +195,7 @@ function SelectionEditButton({ editor }: { editor: SelectionBarEditor }) {
           label: displayText(daemon.name, DISPLAY_LIMITS.name),
           testId: `agent-cards-selection-edit-${domIdentity(daemon.deckId)}`,
           title: `Add, change, hide or remove the actions ${displayText(daemon.name, DISPLAY_LIMITS.name)}'s agents offer on their cards`,
-          onSelect: () => VOICE_ACTIONS.openCardActionsEditor.run(controls, daemon.deckId),
+          onSelect: () => openCardActionsEditorFor(controls, daemon.deckId),
         }))}
       />
     </span>
@@ -203,8 +204,8 @@ function SelectionEditButton({ editor }: { editor: SelectionBarEditor }) {
 
 /**
  * PR #2491 review H1 — where focus goes when the bar goes while it has it
- * (Clear pressed from the keyboard, or the selection emptied by voice or by
- * its cards leaving): the checkbox of the card ticked or unticked last, if it
+ * (Clear pressed from the keyboard, or the selection emptied by its cards
+ * leaving): the checkbox of the card ticked or unticked last, if it
  * is still drawn, else the dashboard's scroll region. Left on the removed
  * button, focus falls to the document, and WebKit's next Tab then starts from
  * the page's header with the dashboard scrolled back to the top.
@@ -246,7 +247,7 @@ function SelectionBar({ selection, controls, editor }: SelectionBarProps) {
                 data-icon={batchIconName(choice)}
                 aria-label={displayText(choice.label, DISPLAY_LIMITS.name)}
                 tip={batchChoiceHover(choice, `the ${count} selected ${count === 1 ? "agent" : "agents"}`)}
-                onClick={() => VOICE_ACTIONS.runSelectionBatch.run(controls, { cardActionId: choice.id })}
+                onClick={() => reportRefusal(controls.runSelectionBatch({ actionId: choice.id }), controls.reportRefused)}
               ><BatchChoiceIcon choice={choice} /></ActionTipButton>
             ))}
           </ActionIconGroup>
@@ -257,7 +258,7 @@ function SelectionBar({ selection, controls, editor }: SelectionBarProps) {
         className="button secondary compact agent-cards-selection-clear"
         data-testid="agent-cards-selection-clear"
         title="Unselect every card"
-        onClick={() => VOICE_ACTIONS.clearCardSelection.run(controls)}
+        onClick={() => reportRefusal(controls.clearCardSelection(), controls.reportRefused)}
       >Clear</button>
     </div>
   );

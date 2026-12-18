@@ -1,15 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCERTAIN_TYPED, FLEET_MESSAGE_SOURCE_ID, FLEET_MESSAGE_UNCONFIRMED_TYPED, fleetForgottenWords, fleetRestartLostWords } from "./FleetView";
-import { useFleetView } from "../hooks/useFleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
 import { domIdentity } from "../lib/displayText";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
 /*
@@ -221,16 +219,12 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     let resolve!: (value: { messageId: string }) => void;
     let reject!: (reason: Error) => void;
     runtime.sendFleetControl.mockImplementationOnce(() => new Promise((accept, refuse) => { resolve = accept; reject = refuse; }));
-    const registry = VOICE_ACTIONS as unknown as Record<string, { run: (...args: unknown[]) => unknown }>;
-    expect(registry.pressFleetPageAction, "HTML buttons use the action registry").toBeDefined();
-    const action = vi.spyOn(registry.pressFleetPageAction, "run");
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         source: iframe!.contentWindow, origin: "null",
         data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: "hold", kind: "prompt", text: HTML_PROMPT },
       }));
     });
-    expect(action).toHaveBeenCalledTimes(1);
     expect(runtime.sendFleetControl).toHaveBeenCalledExactlyOnceWith({ dispatcherPaneId: PANE, revision: 7, viewId: VIEW_ID, sourceComponentId: "page", text: HTML_PROMPT, values: {}, requestId: expect.any(String) });
     const stage = within(dispatcher()).getByRole("status");
     expect(stage).toHaveTextContent(/sending/i);
@@ -368,43 +362,6 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: by voice, a press the deck could not account for is pressed afresh by saying its text: a new press with a new request id, the user's deliberate choice (review D1).
-  it("voice: pressing a button whose last press the deck could not account for presses it afresh", async () => {
-    const views = fleetViews();
-    const runtime = fleetRuntime(views);
-    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "restarted" });
-    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
-    const row = views.dispatchers[0] as never;
-    await act(async () => { await rendered.result.current.controlsFor(DECK).press(row, "send-control", CONTROL_TEXT, {}); });
-    let said: string | undefined;
-    await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!(CONTROL_TEXT); });
-    expect(said).toBe(fleetForgottenWords("restarted", "press"));
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    await act(async () => { said = await rendered.result.current.voice.pressFleetControl!(CONTROL_TEXT); });
-    expect(said).toBeUndefined();
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
-    expect(runtime.sendFleetControl.mock.calls[1][0].requestId).not.toBe(runtime.sendFleetControl.mock.calls[0][0].requestId);
-  });
-
-  /// Scenario: by voice, "I checked" on a typed press's warning sends nothing and says to check again; "cancel" with a waiting press's words cancels that press.
-  it("voice: I checked defers to Check again on a typed press, and cancel names a waiting press by its words", async () => {
-    const views = withDeliveries([pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" })]);
-    const runtime = Object.assign(fleetRuntime(views), { cancelTypedPress: vi.fn(async () => undefined) });
-    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    const fresh = fleetViews();
-    const rendered = renderHook(({ current }) => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: current } } as never, shown: true, open: true }), { initialProps: { current: fresh } });
-    await act(async () => { await rendered.result.current.controlsFor(DECK).press(fresh.dispatchers[0] as never, "send-control", CONTROL_TEXT, {}); });
-    let said: string | undefined;
-    act(() => { said = rendered.result.current.voice.dismissFleetUncertain!(CONTROL_TEXT) as string | undefined; });
-    expect(said).toMatch(/check .* again/i);
-    rendered.rerender({ current: views });
-    await act(async () => { said = await rendered.result.current.voice.cancelFleetPress!(CONTROL_TEXT); });
-    expect(said).toBeUndefined();
-    expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-1", DECK);
-    await act(async () => { said = await rendered.result.current.voice.cancelFleetPress!("something else"); });
-    expect(said).toMatch(/Nothing was cancelled/);
-  });
 });
 
 describe("desktop/fleet-view — messages after review (issue #2620, D1–D3)", () => {
@@ -475,30 +432,6 @@ describe("desktop/fleet-view — messages after review (issue #2620, D1–D3)", 
     const [entry] = [...runtime.fleetPresses!.messages.snapshot().values()];
     expect(entry.sent?.find((sent) => sent.requestId === earlier.requestId)).not.toHaveProperty("unconfirmed");
     expect(entry.sent?.find((sent) => sent.requestId === later.requestId)).toEqual(expect.objectContaining({ unconfirmed: true, forgotten: "unknown" }));
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-  });
-
-  /// Scenario: by voice, "check my message again" with two unanswered typed messages (review D7): the first check asks about the newer one, which the deck has no record of; the second asks about the older one; a third finds nothing left to check. Nothing is sent.
-  it("voice: check my message again moves on to the older unanswered message", async () => {
-    const views = fleetViews();
-    const runtime = Object.assign(fleetRuntime(views), { sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })) });
-    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true)).mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" }).mockResolvedValueOnce({ outcome: "accepted" });
-    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
-    const row = views.dispatchers[0] as never;
-    await act(async () => { await rendered.result.current.controlsFor(DECK).message!.send(row, "Earlier message"); });
-    await act(async () => { await rendered.result.current.controlsFor(DECK).message!.send(row, "Later message"); });
-    const [[earlier], [later]] = runtime.sendFleetViewMessage.mock.calls;
-    let said: string | undefined;
-    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
-    expect(said).toBe(fleetForgottenWords("unknown", "message"));
-    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(later.requestId, DECK, undefined);
-    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
-    expect(said).toBeUndefined();
-    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(earlier.requestId, DECK, undefined);
-    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
-    expect(said).toMatch(/nothing/i);
-    expect(runtime.typedPressStatus).toHaveBeenCalledTimes(2);
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
   });
 
@@ -642,90 +575,6 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     expect(within(press).queryByRole("button", { name: /Press again/ })).toBeNull();
     expect(within(press).getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
-  });
-});
-
-describe("desktop/fleet-view — Send again and Press again by voice (issue #2620, PR #2639 review)", () => {
-  const commands = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
-  const registry = VOICE_ACTIONS as unknown as Record<string, { voice: boolean; run: (context: Record<string, unknown>, target?: Record<string, unknown>) => unknown }>;
-
-  /// Scenario: each new spoken row, "send my message again" and "press <text> again", names an entry of the action registry that voice can run, and running that entry calls the Fleet view's own handler with the dispatcher or the words heard, as the buttons do.
-  it("the two rows reach the registry entries the buttons dispatch through", async () => {
-    for (const [id, invoke] of [["send_fleet_message_again", "sendFleetMessageAgain"], ["press_fleet_control_again", "pressFleetControlAgain"]]) {
-      expect(commands, id).toMatch(new RegExp(`id\\s*=\\s*"${id}"[\\s\\S]*?invoke\\s*=\\s*"${invoke}"`));
-      expect(registry[invoke]?.voice, invoke).toBe(true);
-    }
-    const sendAgain = vi.fn(async () => undefined);
-    await registry.sendFleetMessageAgain.run({ sendFleetMessageAgain: sendAgain }, { fleetDispatcher: { agentId: "a", deckId: DECK } });
-    expect(sendAgain).toHaveBeenCalledWith({ agentId: "a", deckId: DECK });
-    const pressAgain = vi.fn(async () => undefined);
-    const reportRefused = vi.fn();
-    await registry.pressFleetControlAgain.run({ pressFleetControlAgain: pressAgain, reportRefused }, { text: CONTROL_TEXT });
-    expect(pressAgain).toHaveBeenCalledWith(CONTROL_TEXT);
-    await registry.pressFleetControlAgain.run({ pressFleetControlAgain: pressAgain, reportRefused }, {});
-    expect(pressAgain).toHaveBeenCalledTimes(1);
-    expect(reportRefused).toHaveBeenCalledWith(expect.stringMatching(/Say the text/));
-  });
-
-  /// Scenario: a typed message's answer is lost and Check again finds the deck has no record of it, so the field offers Send again. Saying "send my message again" sends the same text as a new message with a new request id, as the button does, and its warning goes; said again, nothing is sent and the app says there is nothing to send again.
-  it("voice: send my message again resends the message the deck could not account for", async () => {
-    const views = fleetViews();
-    const runtime = Object.assign(fleetRuntime(views), { sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })) });
-    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
-    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" });
-    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
-    const row = views.dispatchers[0] as never;
-    let said: string | undefined;
-    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
-    expect(said, "nothing to send again yet").toMatch(/nothing was sent/);
-    await act(async () => { await rendered.result.current.controlsFor(DECK).message!.send(row, "Lost message"); });
-    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
-    expect(said).toBe(fleetForgottenWords("unknown", "message"));
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
-    expect(said).toBeUndefined();
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-    const [[first], [again]] = runtime.sendFleetViewMessage.mock.calls;
-    expect(again.text).toBe("Lost message");
-    expect(again.requestId, "a new message").not.toBe(first.requestId);
-    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
-    expect(said).toMatch(/nothing was sent/);
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-  });
-
-  /// Scenario: a button's press and a message wait to be typed, and the deck's next listing comes from a restarted daemon. Saying "press" and the press's text "again" presses the button of the view now shown with that text as a new press, and its warning goes; saying "send my message again" sends the message's text as a new message, and its warning goes. Before either, nothing is sent.
-  it("voice: press again and send my message again resend what was last seen waiting before a restart", async () => {
-    const before = withDeliveries([
-      pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" }),
-      { requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Message waiting at the restart", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "behind_earlier" },
-    ]);
-    Object.assign(before, { incarnation: "daemon-1" });
-    const after = fleetViews();
-    Object.assign(after, { incarnation: "daemon-2" });
-    const runtime = Object.assign(fleetRuntime(before), { sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })) });
-    const rendered = renderHook(({ views }) => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }), { initialProps: { views: before } });
-    rendered.rerender({ views: after });
-    await waitFor(() => expect(rendered.result.current.controlsFor(DECK).restartLost?.()).toHaveLength(2));
-    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
-    let said: string | undefined;
-    await act(async () => { said = await rendered.result.current.voice.pressFleetControlAgain!(CONTROL_TEXT); });
-    expect(said).toBeUndefined();
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    const [[sent]] = runtime.sendFleetControl.mock.calls;
-    expect(sent.text).toBe(CONTROL_TEXT);
-    expect(sent.requestId, "a new press").not.toBe("fleet-1");
-    await waitFor(() => expect(rendered.result.current.controlsFor(DECK).restartLost?.()).toHaveLength(1));
-    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
-    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
-    expect(said).toBeUndefined();
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-    const [[again]] = runtime.sendFleetViewMessage.mock.calls;
-    expect(again.text).toBe("Message waiting at the restart");
-    expect(again.requestId, "a new message").not.toBe("fleet-m");
-    await waitFor(() => expect(rendered.result.current.controlsFor(DECK).restartLost?.()).toHaveLength(0));
-    await act(async () => { said = await rendered.result.current.voice.pressFleetControlAgain!(CONTROL_TEXT); });
-    expect(said, "no restart warning and no unconfirmed press: nothing is sent").toMatch(/Nothing was sent/);
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 });
 

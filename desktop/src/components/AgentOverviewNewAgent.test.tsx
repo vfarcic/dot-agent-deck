@@ -30,9 +30,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
     testEndpoint: vi.fn(),
-    secretStatus: vi.fn(),
-    storeSecret: vi.fn(),
-    forgetSecret: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
     ...overrides,
   } as DeckRuntimeState;

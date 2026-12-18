@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { OVERLAY_LAYER } from "./useInertBackground";
 
 /**
- * PR #1680 review — `OVERLAY_LAYER` is the order voice's "close", the fence and
- * the pull request browser's "covered" read the app's overlays in, and it is
+ * PR #1680 review — `OVERLAY_LAYER` is the order the fence and the pull request
+ * browser's "covered" read the app's overlays in, and it is
  * only true while it matches the order the stylesheet paints them in. jsdom
  * loads no stylesheet, so this reads the numbers back from `styles.css` itself.
  */

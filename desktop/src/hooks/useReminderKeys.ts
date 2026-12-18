@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-import { insideVoicePeer, overlayAbove } from "./useInertBackground";
+import { overlayAbove } from "./useInertBackground";
 
 /**
  * PRD #211 — the keyboard of a reminder that opens on its own: the
@@ -28,9 +28,8 @@ import { insideVoicePeer, overlayAbove } from "./useInertBackground";
  * default-prevented, and {@link ReminderKeys.pressed} refuses the click a
  * keyboard activation makes (`detail` 0) while a mouse click still chooses.
  *
- * Left alone: a key whose target is in the voice surface (its numbered
- * choice dialog handles its own keys), and every key while another overlay
- * is drawn over the dialog, which owns them then.
+ * Left alone: every key while another overlay is drawn over the dialog,
+ * which owns them then.
  *
  * With `quiet` (PRD #1886 audit A3, the TUI prompt's rule), `armMs` is a
  * quiet period rather than a delay from mounting: each key the dialog holds
@@ -80,15 +79,13 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
 
   useEffect(() => {
     /** Whether this dialog owns `event`, and so stops it here. */
-    const owns = (event: KeyboardEvent): boolean => {
+    const owns = (): boolean => {
       const node = ref.current;
-      if (!node || overlayAbove(node)) return false;
-      const target = event.target;
-      return !(target instanceof Element && !node.contains(target) && insideVoicePeer(target));
+      return node !== null && !overlayAbove(node);
     };
     const activates = (event: KeyboardEvent) => event.key === "Enter" || event.key === " ";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!owns(event)) return;
+      if (!owns()) return;
       event.stopImmediatePropagation();
       if (!armed.current || event.repeat) {
         if (activates(event) || Object.hasOwn(keys, event.key)) event.preventDefault();
@@ -101,7 +98,7 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     };
     /* A `Space` presses a button on its release, so the release is held back too. */
     const onKeyUp = (event: KeyboardEvent) => {
-      if (!owns(event)) return;
+      if (!owns()) return;
       event.stopImmediatePropagation();
       if (!armed.current && activates(event)) event.preventDefault();
     };

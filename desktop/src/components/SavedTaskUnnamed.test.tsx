@@ -1,10 +1,8 @@
-import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DeckBridge, type DesktopSettingsDto } from "../lib/bridge";
-import { SAVED_TASK_NONE, SAVED_TASK_SEVERAL } from "../lib/agentIdentity";
-import { dispatchVoiceAction, type VoiceDispatchContext, type VoiceDispatchTarget, type VoiceOverviewContext } from "../lib/voiceActions";
+import { SAVED_TASK_NONE } from "../lib/agentIdentity";
 import type { InterruptedList, InterruptedTarget } from "../lib/interruptedWork";
 import { useInterruptedWork } from "../hooks/useInterruptedWork";
 import type { DeckRuntimeState, DeckSnapshot, SavedTaskTarget } from "../types";
@@ -17,7 +15,7 @@ import { AgentOverview } from "./AgentOverview";
 
 /**
  * PRD #1790 review N8 and CLAUDE.md rule 22 — Send saved task with no agent
- * named: the spoken command as `App.tsx` dispatches it, and the `T` key.
+ * named: the `T` key.
  */
 
 /** A deck whose daemon process is `process`, holding one agent with id `1`. */
@@ -71,49 +69,19 @@ function bridgeOf(lists: Record<string, InterruptedList>): DeckBridge {
   } as unknown as DeckBridge;
 }
 
-function Overview({ decks, bridge, sendSavedTask, channel }: { decks: DeckSnapshot[]; bridge: DeckBridge; sendSavedTask: (target: SavedTaskTarget) => Promise<string | undefined>; channel?: { current: Partial<VoiceOverviewContext> | undefined } }) {
+function Overview({ decks, bridge, sendSavedTask }: { decks: DeckSnapshot[]; bridge: DeckBridge; sendSavedTask: (target: SavedTaskTarget) => Promise<string | undefined> }) {
   const interruptedWork = useInterruptedWork(bridge, decks);
-  return <AgentOverview runtime={{ ...runtimeOf(decks, sendSavedTask), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} {...(channel ? { voiceChannel: channel as ComponentProps<typeof AgentOverview>["voiceChannel"] } : {})} />;
-}
-
-/** The target `App.tsx` builds for a row with no agent param said by voice, with no pane open: the selected deck, and an empty agent id. */
-function unnamed(deckId: string): VoiceDispatchTarget {
-  return { deckId, agentId: "", from: "overview" } as VoiceDispatchTarget;
+  return <AgentOverview runtime={{ ...runtimeOf(decks, sendSavedTask), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />;
 }
 
 async function shown(decks: DeckSnapshot[], lists: Record<string, InterruptedList>, buttons: number) {
   const sendSavedTask = vi.fn(async (_target: SavedTaskTarget): Promise<string | undefined> => undefined);
-  const channel: { current: Partial<VoiceOverviewContext> | undefined } = { current: undefined };
-  render(<Overview decks={decks} bridge={bridgeOf(lists)} sendSavedTask={sendSavedTask} channel={channel} />);
+  render(<Overview decks={decks} bridge={bridgeOf(lists)} sendSavedTask={sendSavedTask} />);
   await waitFor(() => expect(screen.queryAllByRole("button", { name: "Send saved task" })).toHaveLength(buttons));
-  // The voice members are published by a passive effect, after the commit that drew the buttons.
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  return { sendSavedTask, channel };
+  return { sendSavedTask };
 }
 
 describe("Send saved task with no agent named", () => {
-  /** Scenario: the one waiting saved task is on deck B while deck A is selected. Saying "send saved task" without a name, dispatched with App's own target (the selected deck and an empty agent id), sends deck B's agent its task. */
-  it("sends the one task that is waiting, by voice", async () => {
-    const decks = [deckOf("deck-a", "process-a", "alpha-unit"), deckOf("deck-b", "process-b", "bravo-unit")];
-    const { sendSavedTask, channel } = await shown(decks, { "deck-a": { items: [] }, "deck-b": heldBy("process-b") }, 1);
-    let dispatched = false;
-    await act(async () => { dispatched = dispatchVoiceAction("sendSavedTask", channel.current as VoiceDispatchContext, unnamed("deck-a")); });
-    expect(dispatched).toBe(true);
-    expect(sendSavedTask).toHaveBeenCalledTimes(1);
-    expect(sendSavedTask).toHaveBeenCalledWith({ deckId: "deck-b", agentId: "1", incarnation: "process-b" });
-  });
-
-  /** Scenario: two decks each hold a saved task. Saying "send saved task" without a name, or pressing T, sends neither and says several are waiting. */
-  it("sends none of several, and says so", async () => {
-    const decks = [deckOf("deck-a", "process-a", "alpha-unit"), deckOf("deck-b", "process-b", "bravo-unit")];
-    const { sendSavedTask, channel } = await shown(decks, { "deck-a": heldBy("process-a"), "deck-b": heldBy("process-b") }, 2);
-    const reportRefused = vi.fn();
-    await act(async () => { dispatchVoiceAction("sendSavedTask", { ...channel.current, reportRefused } as unknown as VoiceDispatchContext, unnamed("deck-a")); });
-    expect(reportRefused).toHaveBeenCalledWith(SAVED_TASK_SEVERAL);
-    await act(async () => { fireEvent.keyDown(document.body, { key: "T" }); });
-    expect(screen.getByText(SAVED_TASK_SEVERAL)).toBeInTheDocument();
-    expect(sendSavedTask).not.toHaveBeenCalled();
-  });
 
   /** Scenario: one saved task is waiting. Pressing T sends it; a second T, the same key with Ctrl, and T with nothing waiting send nothing. */
   it("sends the one task that is waiting with T", async () => {

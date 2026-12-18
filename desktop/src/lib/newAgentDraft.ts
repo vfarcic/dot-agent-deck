@@ -12,12 +12,9 @@
  *
  * **Which actions keep it and which discard it:**
  *
- * - KEPT by every close: the header's X, Esc, a backdrop click, the browser's
- *   `q`, and voice's `close` (including its `cancel` and `never mind`, which
- *   close rather than discard — the safer reading of a word a steered model
- *   could pick).
- * - DISCARDED by the dialog's Discard button and voice's `discard_new_agent`
- *   (a whole-utterance row, since it cannot be taken back); by a start the
+ * - KEPT by every close: the header's X, Esc, a backdrop click and the
+ *   browser's `q`.
+ * - DISCARDED by the dialog's Discard button; by a start the
  *   deck accepted, whether or not the agent was listed in time; and by a close
  *   during the "waiting for the deck to list it" phase, because that form has
  *   already been started.
@@ -35,10 +32,10 @@ export interface NewAgentDraft {
   directory?: { path: string; displayPath: string };
   /** The Mode chip in force (`"none"` for a plain agent). */
   mode: string;
-  /** The Name field, and whether a person (or a spoken "name it") set it. */
+  /** The Name field, and whether a person set it. */
   name: string;
   nameTouched: boolean;
-  /** The Command field, and whether it was edited (typed, or an agent chosen by voice). */
+  /** The Command field, and whether it was edited. */
   command: string;
   commandTouched: boolean;
 }

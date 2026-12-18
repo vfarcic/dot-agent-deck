@@ -175,7 +175,7 @@
 //!    save merges rather than replaces (see [`merged_document`]) — measured by
 //!    [`tests::a_key_this_schema_does_not_own_keeps_its_value_and_reaches_nothing_else`].
 //!    And the sweep is derived from the **default** document, so it covers a
-//!    field #802 adds only once that field appears there: an optional field or
+//!    field a feature adds only once that field appears there: an optional field or
 //!    a row in an empty list is outside it, which is why the naming tripwire
 //!    grew [`tests::representative_document`] and why a value-side claim about
 //!    the endpoint fields is made by its own test rather than by the sweep.
@@ -207,8 +207,6 @@ use dot_agent_deck::remote_tunnel::{
     HostAlias, Hostname, KeyPath, RemoteSocketPath, SshPort, SshUser,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-use crate::model_service::{ModelId, ServiceUrl, TokenCeiling};
 
 /// Overrides the whole settings path, mirroring `DOT_AGENT_DECK_CONFIG`
 /// (`src/config.rs`). Also the seam every test uses instead of the real
@@ -358,7 +356,7 @@ pub struct ZoomSettings {
 /// not possible to write in a way that matters (a `u32` of minutes is longer
 /// than any session).
 ///
-/// **An `Option` on [`DesktopSettings`]**, for `voice`'s reason: `None` is
+/// **An `Option` on [`DesktopSettings`]**, for `endpoints`' reason: `None` is
 /// "this client said nothing about notifications", so a webview that does not
 /// send the section cannot reset the user's choice through the merge. An
 /// absent section reads as [`DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES`].
@@ -381,1438 +379,11 @@ impl Default for QuestionSettings {
     }
 }
 
-/// The `[voice]` section — PRD #802's tenant, stored here.
-///
-/// # One choice plus two stages, and why the stages are nested
-///
-/// The two things voice does — turn speech into text, turn text into an action
-/// — each need three values: **which** backend, **where** it is, and **which**
-/// model to ask it for. Flattening those into `[voice]` would need
-/// `speech_endpoint` and `commands_endpoint`, and this struct serialises to
-/// both TOML and JSON, so a field name here is a JSON key the frontend reads —
-/// single-word `snake_case` or the two spellings drift. Nesting keeps every
-/// name one word on both sides and puts the two stages in the same shape, which
-/// is what lets the panel render them from one component.
-///
-/// # Why the endpoint and the model became fields at all
-///
-/// They were `const`s until PRD #802's provider-selection work, which
-/// hardwired speech to one hosted service and commands to another. A user could
-/// not know which key to paste, could not use a provider this build did not
-/// pick, and — the reason it mattered most — could not point speech at a
-/// container on their own machine and stop paying for it. The values are
-/// [`ServiceUrl`] and [`ModelId`] rather than `String`s: see
-/// [`crate::model_service`] for what each one refuses, and
-/// `ALLOWED_FIELD_TYPES` for why a `String` was never available.
-///
-/// # What is deliberately NOT here
-///
-/// **No credential, in any form** — that is PRD #803's hard rule and
-/// [`crate::secrets`] is where one goes instead. **Not even a boolean saying
-/// one is stored**, which the rule would have allowed: the panel asks
-/// [`crate::secrets::SecretStore::status`] instead, so the answer comes from
-/// the keychain itself and cannot go stale against it. That also keeps `bool`
-/// off `ALLOWED_FIELD_TYPES`, which is a small win worth having.
-///
-/// **Read through [`VoiceDocument`]**, which is this struct's fields as the
-/// document spells them, so that a read-aloud model OpenAI retires can be
-/// folded against the Commands connection it is spoken on
-/// ([`fold_retired_read_aloud`]): the read-aloud section has no endpoint of
-/// its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, from = "VoiceDocument")]
-pub struct VoiceSettings {
-    pub activation: ActivationMode,
-    pub intent: IntentSettings,
-    pub transcription: TranscriptionSettings,
-    /// Whether the command backend is shown the names the app observed (PRD
-    /// #1223, audit finding A1). See [`LabelSharing`].
-    pub labels: LabelSharing,
-    /// Where reading mode's voice comes from (PRD #1497 D9). See
-    /// [`SpeechSource`].
-    pub speech: SpeechSource,
-    /// Which model reads aloud, in which voice, on which route (issue #2538).
-    /// See [`ReadAloudSettings`].
-    pub read_aloud: ReadAloudSettings,
-    /// Whether reading is on (PRD #1497 D4; decision 1 of 2026-10-09: the
-    /// only reading state). See [`ReadingConsent`].
-    pub reading: ReadingConsent,
-    /// Whether the one-time notice of where reading sends replies has been
-    /// shown (decision 5 of 2026-10-09). See [`ReadingNotice`].
-    pub reading_notice: ReadingNotice,
-}
-
-/// [`VoiceSettings`] as the document spells it, before
-/// [`fold_retired_read_aloud`]. The same fields with the same defaults; it
-/// exists only so the fold can see the Commands connection.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct VoiceDocument {
-    activation: ActivationMode,
-    intent: IntentSettings,
-    transcription: TranscriptionSettings,
-    labels: LabelSharing,
-    speech: SpeechSource,
-    read_aloud: ReadAloudSettings,
-    reading: ReadingConsent,
-    reading_notice: ReadingNotice,
-}
-
-impl From<VoiceDocument> for VoiceSettings {
-    fn from(doc: VoiceDocument) -> Self {
-        Self {
-            read_aloud: fold_retired_read_aloud(&doc.intent, doc.read_aloud),
-            activation: doc.activation,
-            intent: doc.intent,
-            transcription: doc.transcription,
-            labels: doc.labels,
-            speech: doc.speech,
-            reading: doc.reading,
-            reading_notice: doc.reading_notice,
-        }
-    }
-}
-
-/// Which model reads reading mode's sentences aloud, in which voice, and on
-/// which of the two routes the app speaks (issue #2538): Settings → Voice →
-/// **Read-aloud route**, **Read-aloud model** and **Read-aloud voice**.
-///
-/// The server and the key are the Commands connection's ([`IntentSettings`]):
-/// both routes sit beside its `…/chat/completions` endpoint
-/// ([`ReadAloudRoute`]). Anthropic's connection has no text-to-speech, so
-/// nothing here is used with it.
-///
-/// **No model means this build's default for the route**, which is why the
-/// two are `Option`s rather than presets written into the document: the
-/// default moves with the Commands address (an OpenAI key and a speech server
-/// on this machine want different models), and a preset written into the
-/// document would stay behind when the user changed that address. The
-/// defaults are [`crate::voice::speech::OPENAI_READING_MODEL`] on chat audio,
-/// [`crate::voice::speech::AUDIO_SPEECH_MODEL`] on the speech endpoint, and
-/// [`crate::voice::speech::DEFAULT_SPEECH_VOICE`] on both.
-///
-/// The voice is a [`ModelId`] because a voice name is the same kind of value
-/// a model name is: a short identifier the server defines, such as `alloy`,
-/// `af_sky` or `en_US-amy-medium`, which that type's charset and bound admit
-/// and in which no credential fits.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ReadAloudSettings {
-    pub route: ReadAloudRoute,
-    pub model: Option<ModelId>,
-    pub voice: Option<ModelId>,
-}
-
-/// Read-aloud models OpenAI retires (issue #2538): every model its
-/// `/v1/audio/speech` endpoint serves, all shut down on 2027-01-06, the dated
-/// snapshots of `gpt-4o-mini-tts` included ([`is_retired_read_aloud_model`]).
-const RETIRED_OPENAI_READ_ALOUD_MODELS: &[&str] = &["gpt-4o-mini-tts", "tts-1", "tts-1-hd"];
-
-/// Whether `model` is one of [`RETIRED_OPENAI_READ_ALOUD_MODELS`], or a dated
-/// snapshot of one: the id, a `-` and digits and dashes, which is how OpenAI's
-/// model list named every snapshot of them on 2026-11-28
-/// (`gpt-4o-mini-tts-2025-03-20`, `gpt-4o-mini-tts-2025-12-15`, `tts-1-1106`,
-/// `tts-1-hd-1106`).
-fn is_retired_read_aloud_model(model: &ModelId) -> bool {
-    let model = model.as_str();
-    RETIRED_OPENAI_READ_ALOUD_MODELS.iter().any(|retired| {
-        model == *retired
-            || model
-                .strip_prefix(retired)
-                .and_then(|rest| rest.strip_prefix('-'))
-                .is_some_and(|date| {
-                    date.starts_with(|ch: char| ch.is_ascii_digit())
-                        && date.chars().all(|ch| ch.is_ascii_digit() || ch == '-')
-                })
-    })
-}
-
-/// A read-aloud section as this build reads it for the Commands connection
-/// `intent`: at OpenAI's address, a section that would ask for a retired model
-/// loads as the current default there, which is no model on chat audio. That
-/// is #2539's `whisper-1` fold ([`RETIRED_OPENAI_SPEECH_MODELS`]) for the
-/// third model the app asks OpenAI for, and [`merged_document`] keeps it
-/// through an edit of the Commands endpoint the same way. Two sections ask for
-/// one:
-///
-/// - a retired model ([`is_retired_read_aloud_model`]) on any route, and
-/// - a **Speech endpoint** route with no model, whose default there is the
-///   retired [`crate::voice::speech::AUDIO_SPEECH_MODEL`] (PR #2583's review).
-///
-/// Either way a **Speech endpoint** route goes back to **Auto**: OpenAI's
-/// speech endpoint serves nothing after 2027-01-06, so folding the model alone
-/// would leave the same request. The voice is the user's and is kept, and so
-/// is a Speech endpoint route with a model OpenAI does not retire.
-///
-/// At any other address the section is the user's and is kept as written:
-/// what a gateway or a speech server on this machine serves is its own, not
-/// OpenAI's retirement list.
-fn fold_retired_read_aloud(
-    intent: &IntentSettings,
-    read_aloud: ReadAloudSettings,
-) -> ReadAloudSettings {
-    let retired = match &read_aloud.model {
-        Some(model) => is_retired_read_aloud_model(model),
-        None => read_aloud.route == ReadAloudRoute::AudioSpeech,
-    };
-    if !(retired && crate::voice::speech::at_openai(intent)) {
-        return read_aloud;
-    }
-    ReadAloudSettings {
-        model: None,
-        route: match read_aloud.route {
-            ReadAloudRoute::AudioSpeech => ReadAloudRoute::Auto,
-            route => route,
-        },
-        voice: read_aloud.voice,
-    }
-}
-
-impl VoiceSettings {
-    /// Whether reading may subscribe to an agent and send its replies to be
-    /// summarised: the switch is on and its one-time notice has been shown
-    /// (audit A5). The webview records the notice only after it showed it and
-    /// queued it to be spoken, so no reply leaves before the user was told
-    /// where it goes. Speaking that notice is not gated on it.
-    pub fn reading_permitted(&self) -> bool {
-        self.reading == ReadingConsent::On && self.reading_notice == ReadingNotice::Shown
-    }
-}
-
-/// The endpoint the keyless local speech container listens on.
-///
-/// PRD #802 measured this one: `ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu`
-/// published on `127.0.0.1:18000`, answering a two-word utterance in a median
-/// of **0.653 s** warm. It speaks the same multipart shape the hosted service
-/// does — `model`, `response_format=json`, `file` — and answers with the same
-/// `text` field, which is why one HTTP backend serves both.
-pub const LOCAL_SPEECH_ENDPOINT: &str = "http://127.0.0.1:18000/v1/audio/transcriptions";
-
-/// The model the local container is asked for.
-///
-/// The smallest useful Whisper build — a 78 MB cache and about 480 MB resident
-/// once loaded, which is what makes "run it on your own laptop" an honest
-/// default rather than a suggestion to buy a GPU.
-pub const LOCAL_SPEECH_MODEL: &str = "Systran/faster-whisper-tiny.en";
-
-/// The container image the unreachable-endpoint sentence tells a user to start.
-///
-/// Pinned to a digest-bearing tag rather than `latest` for the reason any
-/// instruction in a product is pinned: the words have to keep working after the
-/// upstream tag moves, and `0.9.0-rc.3-cpu` is the build PRD #802 measured.
-pub const LOCAL_SPEECH_IMAGE: &str = "ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu";
-
-/// Where the keyed speech service is, and which model it is asked for.
-///
-/// OpenAI's transcription endpoint. The panel names the provider so a user
-/// knows which key to paste — which the old `Remote service` label did not.
-///
-/// `gpt-transcribe` replaced `whisper-1` (issue #1820), which OpenAI retires on
-/// 2027-02-26. Measured 2026-11-26 on the 15 clips in `voice/fixtures/speech/`,
-/// each placed in room tone the way `transcribe.rs`'s `spoken()` places them,
-/// loud (peak 3,000 over 120) and quiet (800 over 80), two runs, plus three
-/// non-speech clips (a quiet room, a desk knock, a cough-like burst):
-///
-/// | model | word for word | median | p90 | quiet room / knock / cough |
-/// | --- | ---: | ---: | ---: | --- |
-/// | `whisper-1` (`verbose_json`) | 49/60 | 1,255 ms | 1,724 ms | "Thank you for watching." / "" / "" |
-/// | `gpt-transcribe` (`json`) | **56/60** | **415 ms** | **604 ms** | "" / "" / "" |
-///
-/// Its four misses are the kristin "Type off." ("Hypoff.", "Hi, boss.");
-/// `whisper-1` also misses the john "Type off." and the quiet kristin "Type
-/// on." and "Stop.". The 2026-10-22 run in the issue agrees (52/60 at 467 ms
-/// against 50/60 at 808 ms). **What it costs is timing**: a `gpt-*` model
-/// refuses `verbose_json` ([`crate::voice::transcribe::response_format_for`]),
-/// so its reply carries no word or segment timing, and of
-/// [`crate::voice::evidence`]'s three checks of a transcript against the audio
-/// only the word count applies. It is also $0.0045 a minute against $0.006.
-pub const HOSTED_SPEECH_ENDPOINT: &str = "https://api.openai.com/v1/audio/transcriptions";
-pub const HOSTED_SPEECH_MODEL: &str = "gpt-transcribe";
-
-/// Where each command protocol's preset provider is, and which model it is
-/// asked for.
-///
-/// Anthropic's Messages endpoint, whose tool-use envelope
-/// [`crate::voice::remote`] speaks. `claude-haiku-4-5` is the measured choice —
-/// a median of 0.91 s against the deleted agent CLI's 3.1–4.7 s, at roughly
-/// $0.0015 an utterance.
-///
-/// **This was the default and is no longer**, which changes nothing about the
-/// measurement: it is still the fastest thing measured here and still 24/24 on
-/// the phrase fixtures. [`IntentBackend`] has why the default moved, and the
-/// reason is not about this model.
-pub const HOSTED_COMMAND_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
-pub const HOSTED_COMMAND_MODEL: &str = "claude-haiku-4-5";
-
-/// OpenAI's chat-completions endpoint, whose nested `json_schema` envelope
-/// [`crate::voice::openai`] speaks. **The default since PRD #802's one-key
-/// work** — see [`IntentBackend`] for why.
-///
-/// `gpt-6-luna` replaced `gpt-5-mini` (issue #1820), which OpenAI shuts down on
-/// 2026-12-11. Measured 2026-11-26 with a real key through the shipped builder
-/// and parser: every fixture `voice_desktop_phrases_001` and `_002` ran (407 in
-/// all) plus judge tests 003–009, `--test-threads=1`. `gpt-5-mini` ran on
-/// `main`'s prompts, the others on this file's. Cost charges every input token
-/// at the uncached rate of the 2026-10-22 list prices, so it is an upper bound:
-/// 97–100% of input tokens were cached.
-///
-/// | model (effort) | fixtures /407, by run | judges 003–009 | median | p90 | per 1,000 requests |
-/// | --- | --- | --- | ---: | ---: | ---: |
-/// | `gpt-5-mini` (`minimal`) | 399, 392 | 005 and 009 red in both full runs, green re-run alone | 1,198 ms | 1,472 ms | $4.00 |
-/// | `gpt-6-luna` (`none`), before tuning | 394 | 006 red in both runs | — | — | — |
-/// | `gpt-6-luna` (`none`), as shipped | 391, 394 | green in both | 972 ms | 1,290 ms | **$1.58** |
-/// | `gpt-6-luna` (`none`), two earlier tunings | 397, 394, 396; 394, 394 | 009 red once in five | — | — | — |
-/// | `gpt-5.4-mini` (`none`) | 385, 378 | 005 red once, 009 red once | 809 ms | 997 ms | $11.92 |
-///
-/// `gpt-5-mini`'s first run lost 23 fixtures to the organisation's rate limit;
-/// its 399 is that run with those 23 re-run, two of which failed. The two
-/// earlier tunings differed from the shipped one only by a sentence in the
-/// OpenAI params description, dropped because it could settle an ambiguous
-/// reference itself; replaying the captured requests ten times each, it
-/// changed no deck answer by more than one in ten. So across seven tuned runs `gpt-6-luna` scored 391 to
-/// 397, inside `gpt-5-mini`'s 392 to 399, at about 0.4× its cost, and
-/// `gpt-5.4-mini` trailed both at about 3× `gpt-5-mini`'s cost. The tuning:
-/// the meaning check's sentence about bare starts ([`crate::voice::meaning`]),
-/// which took 006 from red to green, and two more tries at a directory
-/// reference that matches nothing ([`crate::voice::outcome::resolve_dir_ref`]).
-/// Missed by `gpt-6-luna` in both shipped runs: `choose-new-agent-deck-not-switch`,
-/// `open-overview-running`, `deck-hidden-go-back` (red on `gpt-5-mini` in one
-/// of its two runs), `close-back`, `choose-deck-glued-name`,
-/// `filter-directories-dialog-closed`, `close-orchestration-by-category`,
-/// `close-orchestration-the-whole-run`, `start-orchestration-button-label`,
-/// `choose-mode-orch-chip-label` and `choose-mode-dispatcher-chip-label`.
-///
-/// Issue #2138 (2026-11-28) reworded the command table, the two models'
-/// instructions and the meaning check's description of the screen for those
-/// and the others that missed in most full runs: none of them missed in the
-/// last three full `_001` runs, 12 to 19 misses in each full run before became
-/// 1 to 4 in each of six after, and `_002` was green on its last three full
-/// runs, which un-ignored it. `filter-directories-dialog-closed`
-/// was a stale fixture rather than a misread, and now expects the dashboard's
-/// filter. `_001` was deleted on 2026-11-29, because its misses moved from
-/// fixture to fixture and no full run of it could be relied on to be green:
-/// nine full runs on that wording missed 1 to 4 of 432 each, 23 misses over
-/// 14 fixtures, 8 of them once. A further round that took the six it aimed
-/// at to no miss in three full runs still missed 3, 2 and 4, other fixtures
-/// each time. The phrase manifest stays, checked against the table by
-/// `voice_desktop_phrases_010`. Measuring a model against it again takes a
-/// test that calls `run_fixtures(manifest())`, as `_001` did; `_002` still
-/// calls `run_fixtures`.
-///
-/// The 2026-09-20 measurement that made `gpt-5-mini` the default, on the 24
-/// fixtures of the day: 24/24 at an 818 ms median with `minimal`, and 24/24
-/// at 1,778 ms and twice the cost with provider-default reasoning, so
-/// reasoning bought nothing then either.
-pub const OPENAI_COMMAND_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
-pub const OPENAI_COMMAND_MODEL: &str = "gpt-6-luna";
-
-/// The `reasoning_effort` the OpenAI command preset sends, and **only** that
-/// preset.
-///
-/// A routing decision over a closed enum has no reasoning to do, and the
-/// measurement above says so: `gpt-5-mini` scored the same 24/24 at `minimal`
-/// as at provider-default reasoning, spending **zero** reasoning tokens at
-/// half the latency and half the price. `gpt-6-luna` refuses `minimal` with a
-/// 400 that lists `none`, `low`, `medium`, `high` and `xhigh`, so the preset
-/// sends `none`, which spent zero reasoning tokens across the 5,078 logged
-/// requests above, the largest reply being 108 completion tokens.
-///
-/// # Why it is scoped to the preset and cannot leak
-///
-/// `reasoning_effort` is an **OpenAI-family** parameter, not part of the
-/// `/v1/chat/completions` shape every server implementing that path supports.
-/// A different one may refuse an unknown field outright — the `llama.cpp`
-/// server probed for PRD #802 wanted `chat_template_kwargs` instead — and even
-/// on `api.openai.com` it is not accepted for every model. So it must not
-/// become a field every `openai_compatible` request carries.
-///
-/// [`IntentSettings::reasoning_effort`] is the gate, and it answers `Some` only
-/// when the endpoint **and** the model are both exactly this build's preset —
-/// which is to say, only for the configuration the table above was measured on.
-/// Every edit a user can make moves off it: another provider, a gateway in
-/// front of OpenAI, a server on loopback, or the same endpoint with a different
-/// model. Each of those then gets provider-default reasoning, which is the safe
-/// direction to be wrong in **because** the ceiling is 4096 — the 2026-09-20
-/// provider-default 24/24 above is that configuration.
-pub const OPENAI_COMMAND_REASONING_EFFORT: &str = "none";
-
-/// The speech stage: which transcriber, where it is, which model, and which
-/// language it is told the speech is in.
-///
-/// Its [`Default`] is the **keyless local container**, which is the product
-/// decision PRD #802's provider work turned on: the feature is try-able on the
-/// day it ships without anyone pasting a credential, and the audio never leaves
-/// the machine. `Speech = off` used to be the default and is gone — a stage
-/// that cannot run is not a setting, it is a missing prerequisite, and the
-/// honest version of it is an unreachable endpoint saying what to start.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TranscriptionSettings {
-    pub backend: TranscriptionBackend,
-    pub endpoint: ServiceUrl,
-    pub model: ModelId,
-    /// Not part of a backend's preset: picking another backend keeps it, since
-    /// the language is the speaker's and not the service's. See
-    /// [`SpeechLanguage`].
-    pub language: SpeechLanguage,
-}
-
-impl TranscriptionSettings {
-    /// This build's coordinates for one backend.
-    ///
-    /// The preset a user gets when they pick a backend and say nothing else —
-    /// and the reason [`Deserialize`] is written by hand rather than derived
-    /// with `#[serde(default)]`. A derived default fills a **missing endpoint
-    /// from the struct's default**, which is the LOCAL one: a hand-written
-    /// `[voice.transcription]\nbackend = "remote"` would then have authenticated
-    /// against the loopback container, sending a key somewhere that has no
-    /// notion of one. Filling from the *chosen backend* is the only answer that
-    /// cannot be wrong, and it is what the frontend's `normalizeVoiceStage`
-    /// already did.
-    pub fn for_backend(backend: TranscriptionBackend) -> Self {
-        // `expect` on `const`s this file owns, pinned by
-        // `the_preset_service_coordinates_are_valid`. A panic here would be a
-        // build whose own default is unrepresentable, which is a bug to fail
-        // loudly on rather than a state to degrade into.
-        let (endpoint, model) = match backend {
-            TranscriptionBackend::Local => (LOCAL_SPEECH_ENDPOINT, LOCAL_SPEECH_MODEL),
-            TranscriptionBackend::Remote => (HOSTED_SPEECH_ENDPOINT, HOSTED_SPEECH_MODEL),
-        };
-        Self {
-            backend,
-            endpoint: ServiceUrl::parse(endpoint).expect("a valid preset endpoint"),
-            model: ModelId::parse(model).expect("a valid preset model"),
-            language: SpeechLanguage::default(),
-        }
-    }
-}
-
-impl Default for TranscriptionSettings {
-    fn default() -> Self {
-        Self::for_backend(TranscriptionBackend::default())
-    }
-}
-
-impl<'de> Deserialize<'de> for TranscriptionSettings {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let doc = StageSpec::deserialize(deserializer)?.into_document();
-        let preset = Self::for_backend(doc.backend.unwrap_or_default());
-        let endpoint = doc.endpoint.unwrap_or_else(|| preset.endpoint.clone());
-        let model = match doc.model {
-            Some(model) if is_retired_speech_preset_model(&preset, &endpoint, &model) => {
-                preset.model
-            }
-            Some(model) => model,
-            None => preset.model,
-        };
-        let stage = Self {
-            endpoint,
-            model,
-            backend: preset.backend,
-            language: doc.language.unwrap_or(preset.language),
-        };
-        // The pairing the keyless backend IS, enforced where the value is
-        // built rather than where it is used. See [`KEYLESS_OFF_MACHINE`].
-        if stage.backend == TranscriptionBackend::Local && !stage.endpoint.is_loopback() {
-            return Err(serde::de::Error::custom(KEYLESS_OFF_MACHINE));
-        }
-        Ok(stage)
-    }
-}
-
-/// Models an earlier build wrote as the OpenAI Speech preset, which OpenAI
-/// retires (issue #2539).
-///
-/// The Voice panel writes a stage's whole preset into the document when the
-/// backend changes, so `model = "whisper-1"` is in the settings of anyone who
-/// switched Speech to OpenAI before issue #1820 moved the preset, whether or
-/// not they ever chose a model. OpenAI shuts `whisper-1` down on 2027-02-26, so
-/// a stored copy is read as this build's preset instead of being kept until
-/// it fails: [`RETIRED_OPENAI_COMMAND_MODELS`]' reasoning, for the other stage.
-///
-/// **What this costs**: `whisper-1` is the one OpenAI transcription model that
-/// reports word and segment timing, so a user who chose it for
-/// [`crate::voice::evidence`]'s timing checks gets only the word count at
-/// OpenAI's endpoint from this build on, before the shutdown date rather than
-/// on it. Telling that user apart from one whose document holds the old
-/// preset is not possible from the document, and the second is the common
-/// case. `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` retire on the same
-/// date but were never the preset, so a stored one is the user's choice and is
-/// kept; `docs/desktop/voice.md` says they retire.
-const RETIRED_OPENAI_SPEECH_MODELS: &[&str] = &["whisper-1"];
-
-/// Whether `model` is a retired Speech preset model stored at the OpenAI
-/// preset's own endpoint, however a hand edit spelled its host's case or
-/// default port ([`ServiceUrl::same_url`]): OpenAI's retirement applies there
-/// whatever the spelling. The same model at any other endpoint, such as a
-/// gateway or a speech server on this machine, is the user's and is kept, as
-/// [`is_retired_preset_model`] keeps a Commands model there.
-fn is_retired_speech_preset_model(
-    preset: &TranscriptionSettings,
-    endpoint: &ServiceUrl,
-    model: &ModelId,
-) -> bool {
-    preset.backend == TranscriptionBackend::Remote
-        && endpoint.same_url(&preset.endpoint)
-        && RETIRED_OPENAI_SPEECH_MODELS.contains(&model.as_str())
-}
-
-/// What a keyless backend pointed off this machine is refused with.
-///
-/// [`TranscriptionBackend::Local`] means exactly one thing — *no credential is
-/// sent* — and [`ServiceUrl`] will accept any `https://host`, so the two
-/// together are a pairing nothing else checks: a hand-edited document, or a
-/// panel field typed after the backend was picked, would POST the user's
-/// captured audio to a hosted service with no `Authorization` header and no
-/// sign that anything was wrong. `is_loopback` is what makes
-/// [`crate::voice::transcribe::HttpTranscriber::transport_error`] offer the
-/// docker hint, but the upload happens before that runs — so the pairing has to
-/// be refused at the two places the value comes into being: this deserializer,
-/// which is every route from a document or the webview, and
-/// [`crate::voice::transcribe::HttpTranscriber::keyless`], which is every route
-/// from Rust.
-///
-/// **Refused rather than folded to the loopback preset.** Folding is what the
-/// tokens get, because a token is a name; an endpoint is a destination, and
-/// silently moving one is the mistake
-/// [`tests::a_refused_voice_endpoint_or_model_is_an_error_rather_than_a_fold`]
-/// is written against — from the other direction, but for the same reason. The
-/// refusal costs the user nothing they cannot see: the section defaults to the
-/// keyless loopback preset and the settings surface says the document could not
-/// be read.
-pub const KEYLESS_OFF_MACHINE: &str = "the keyless speech backend sends no credential, so its endpoint must be on this machine — \
-     use a loopback address, or pick the hosted backend under Settings → Voice";
-
-/// One stage as the document may spell it: every key optional.
-///
-/// Shared by both stages because both fill a missing coordinate the same way —
-/// from the backend that was named, never from the struct's own default. The
-/// generic parameter is the backend enum, so each stage keeps its own closed
-/// token set and its own folding deserializer.
-///
-/// Unknown keys are ignored, which is this schema's rule everywhere: a document
-/// written by a newer build is not a malformed one.
-#[derive(Deserialize)]
-#[serde(default, bound = "B: Default + Deserialize<'de>")]
-struct StageDocument<B> {
-    backend: Option<B>,
-    endpoint: Option<ServiceUrl>,
-    model: Option<ModelId>,
-    /// The answer ceiling, which **only the command stage reads**.
-    ///
-    /// It is declared on the shared document rather than on a second one
-    /// because the two stages differ in this one key and nothing else, and a
-    /// parallel `IntentDocument`/`IntentSpec` pair would be two more places for
-    /// the bare-token migration below to be forgotten. What it costs is that
-    /// `[voice.transcription]` also *parses* the key: an out-of-range value
-    /// there is refused rather than ignored, which is the direction to err in —
-    /// a sentence naming the bound beats silence about a line the user meant to
-    /// have an effect. A well-formed one there is read and dropped, exactly as
-    /// any unknown key is.
-    max_tokens: Option<TokenCeiling>,
-    /// The speech language, which **only the speech stage reads** — the
-    /// mirror of `max_tokens`, declared here for the same reason, at the same
-    /// cost: a well-formed `language` under `[voice.intent]` is read and
-    /// dropped, and an over-length one is refused there as it is here.
-    language: Option<SpeechLanguage>,
-}
-
-impl<B> Default for StageDocument<B> {
-    fn default() -> Self {
-        Self {
-            backend: None,
-            endpoint: None,
-            model: None,
-            max_tokens: None,
-            language: None,
-        }
-    }
-}
-
-/// One stage as a document may spell it: a table, or the bare token the schema
-/// this one replaced wrote.
-///
-/// # The migration this exists for
-///
-/// `[voice]` held three scalars before PRD #802's provider work —
-/// `transcription = "off"`, `intent = "claude"`, `activation = "toggle"` — and
-/// two of them became tables. (Both of those backend names have since been
-/// deleted as well, which costs the migration nothing: a token names a backend,
-/// and an unknown one folds to the default.) A document written by that build therefore
-/// supplies a **string where a table is expected**, which is a *type* error and
-/// not an unknown token: [`VoiceToken::from_str_lossy`]'s folding never gets a
-/// look in, and `#[serde(default)]` does not fire for a value that is present
-/// and wrong. `toml_edit::de::from_str` fails on the WHOLE document, and what
-/// that used to cost was the whole document — the user's `[endpoints]`, their
-/// appearance and their zoom all read as defaults because of a stale voice
-/// token. [`load_document`]'s per-section recovery is the other half of that
-/// fix; this half is what stops the document failing at all.
-///
-/// # A token means "this backend, and say nothing else"
-///
-/// Which is exactly what [`TranscriptionSettings::for_backend`] answers, so the
-/// old value lands on that backend's current coordinates rather than on a
-/// coordinate the old schema never had. `transcription = "off"` names a backend
-/// this build deleted, so it folds to the default — the keyless local container
-/// — through the same [`VoiceToken`] path an unknown token takes, which is the
-/// honest home for it: the stage that used to do nothing now works and needs no
-/// key.
-///
-/// **Not `#[serde(untagged)]`**, which would express the same two shapes in one
-/// attribute. Untagged buffers the input into `serde::__private::de::Content`
-/// before trying either variant, and that buffer has no source span — so a
-/// refused endpoint would report `an unreported position` instead of the line
-/// to open, and the reported error would be *data did not match any variant*
-/// rather than the rule that was broken. [`load_document`]'s locator is the
-/// only thing the settings surface can say about a bad document, so it is not
-/// something to spend on an attribute.
-enum StageSpec<B> {
-    Token(B),
-    Table(StageDocument<B>),
-}
-
-impl<B> StageSpec<B> {
-    /// Both shapes as the one the stages read.
-    fn into_document(self) -> StageDocument<B> {
-        match self {
-            Self::Token(backend) => StageDocument {
-                backend: Some(backend),
-                endpoint: None,
-                model: None,
-                max_tokens: None,
-                language: None,
-            },
-            Self::Table(document) => document,
-        }
-    }
-}
-
-impl<'de, B: Default + Deserialize<'de>> Deserialize<'de> for StageSpec<B> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // `deserialize_any` rather than a typed hint, because which of the two
-        // shapes arrived is precisely what is not known. Both formats this
-        // document crosses are self-describing — TOML on disk, JSON over the
-        // IPC seam — so there is no format for which this is unsupported.
-        deserializer.deserialize_any(StageSpecVisitor(std::marker::PhantomData))
-    }
-}
-
-struct StageSpecVisitor<B>(std::marker::PhantomData<B>);
-
-impl<'de, B: Default + Deserialize<'de>> serde::de::Visitor<'de> for StageSpecVisitor<B> {
-    type Value = StageSpec<B>;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a voice stage table, or the bare backend token an older document wrote")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, raw: &str) -> Result<Self::Value, E> {
-        // Through `B`'s own `Deserialize` rather than a parse of its own, so the
-        // token keeps the length bound and the folding
-        // [`VoiceTokenVisitor`] applies everywhere else.
-        B::deserialize(serde::de::value::StrDeserializer::new(raw)).map(StageSpec::Token)
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        StageDocument::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-            .map(StageSpec::Table)
-    }
-}
-
-/// The command stage: which resolver, where it is, which model, and how much
-/// answer.
-///
-/// Its [`Default`] is the **OpenAI** preset, which is the one asymmetry between
-/// the two stages: speech has a keyless default ([`TranscriptionSettings`]) and
-/// commands does not, because PRD #802 measured local intent twice and it was
-/// not good enough — [`IntentBackend`] has the numbers, and has why the default
-/// provider is the one whose key also runs the speech stage. The endpoint and
-/// the model are fields rather than constants so the key the user pastes is one
-/// they chose the provider for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IntentSettings {
-    pub backend: IntentBackend,
-    pub endpoint: ServiceUrl,
-    pub model: ModelId,
-    /// How much answer one utterance may cost, reasoning included.
-    ///
-    /// A field rather than a constant because the constant was **wrong for a
-    /// user-chosen endpoint**, which is what the provider work made this. 256
-    /// was sized from the Anthropic preset's 33–58-token answers and is not a
-    /// ceiling any reasoning model can write under: the reasoning is spent
-    /// first and counts against the same budget, so the reply comes back
-    /// truncated with nothing in it. Measured on `gpt-5-mini` at 256 against
-    /// the 24 phrase fixtures — **18/24**, every failure having spent exactly
-    /// 256 completion tokens on reasoning alone. See
-    /// [`crate::model_service::DEFAULT_TOKEN_CEILING`] for why the replacement
-    /// is 4096 and not 1024.
-    ///
-    /// The speech stage has no counterpart: a transcription is as long as the
-    /// audio was, and no bound this side could set would be about anything the
-    /// user chose.
-    pub max_tokens: TokenCeiling,
-}
-
-impl IntentSettings {
-    /// This build's coordinates for one backend — [`TranscriptionSettings::for_backend`]'s
-    /// counterpart.
-    ///
-    /// One arm, matched rather than returned unconditionally, for
-    /// [`crate::voice::resolver_for`]'s reason: a variant added without a
-    /// preset should be a compile error, not a backend that comes up pointing
-    /// at another backend's endpoint.
-    pub fn for_backend(backend: IntentBackend) -> Self {
-        let (endpoint, model) = match backend {
-            IntentBackend::Anthropic => (HOSTED_COMMAND_ENDPOINT, HOSTED_COMMAND_MODEL),
-            IntentBackend::OpenaiCompatible => (OPENAI_COMMAND_ENDPOINT, OPENAI_COMMAND_MODEL),
-        };
-        Self {
-            backend,
-            endpoint: ServiceUrl::parse(endpoint).expect("a valid preset endpoint"),
-            model: ModelId::parse(model).expect("a valid preset model"),
-            // One number for both dialects and both presets. It is a CEILING
-            // and not a reservation — an answer that needs 30 tokens costs 30
-            // whatever this says — so there is nothing to gain by tuning it per
-            // preset and something to lose: a per-preset ceiling is a number
-            // that stops being right the moment the user edits the model.
-            max_tokens: TokenCeiling::default(),
-        }
-    }
-}
-
-impl IntentSettings {
-    /// The `reasoning_effort` this build sends with a command request, or
-    /// `None` for every configuration that is not this build's measured OpenAI
-    /// preset.
-    ///
-    /// **This is the whole scope of that parameter**, and the reason it is a
-    /// derived answer rather than a stored field: `reasoning_effort` is an
-    /// OpenAI-family parameter, so sending it to an arbitrary
-    /// `openai_compatible` server is a 400 waiting to happen, and sending it to
-    /// `api.openai.com` with a model that does not take it is the same. What
-    /// makes it safe is that it is keyed on the exact coordinates it was
-    /// measured against: the endpoint AND the model must both still be the
-    /// preset's. A user who changes either — to another provider, to a gateway,
-    /// to a server on loopback, or to a different model at the same endpoint —
-    /// gets `None` and the provider's own default reasoning, which fits under
-    /// the 4096 ceiling (see [`OPENAI_COMMAND_REASONING_EFFORT`]).
-    ///
-    /// The backend is checked too, so this is safe to call on any value: the
-    /// Anthropic dialect has no such parameter and
-    /// [`crate::voice::remote::Protocol`] gives it nowhere to put one.
-    pub fn reasoning_effort(&self) -> Option<&'static str> {
-        let preset = Self::for_backend(IntentBackend::OpenaiCompatible);
-        (self.backend == IntentBackend::OpenaiCompatible
-            && self.endpoint == preset.endpoint
-            && self.model == preset.model)
-            .then_some(OPENAI_COMMAND_REASONING_EFFORT)
-    }
-
-    /// Whether `other` names the same connection: the same backend at the same
-    /// endpoint. The key for both is read from one keychain slot, so a request
-    /// prepared for one connection must not be sent once the settings name
-    /// another (PRD #1497, PR #1617's review). The model and the token ceiling
-    /// are not part of it: a request built for the old model still goes to the
-    /// endpoint the key was stored for.
-    pub fn same_connection(&self, other: &Self) -> bool {
-        self.backend == other.backend && self.endpoint == other.endpoint
-    }
-}
-
-impl Default for IntentSettings {
-    fn default() -> Self {
-        Self::for_backend(IntentBackend::default())
-    }
-}
-
-impl<'de> Deserialize<'de> for IntentSettings {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let doc = StageSpec::deserialize(deserializer)?.into_document();
-        let preset = Self::for_backend(doc.backend.unwrap_or_default());
-        let endpoint = doc.endpoint.unwrap_or_else(|| preset.endpoint.clone());
-        let model = match doc.model {
-            Some(model) if is_retired_preset_model(&preset, &endpoint, &model) => {
-                preset.model.clone()
-            }
-            Some(model) => model,
-            None => preset.model.clone(),
-        };
-        Ok(Self {
-            endpoint,
-            model,
-            max_tokens: doc.max_tokens.unwrap_or(preset.max_tokens),
-            backend: preset.backend,
-        })
-    }
-}
-
-/// Models an earlier build wrote as the OpenAI command preset, which OpenAI has
-/// since retired (issue #1820).
-///
-/// The Voice panel writes a stage's whole preset into the document when the
-/// backend changes, so `model = "gpt-5-mini"` is in the settings of anyone who
-/// switched Commands to OpenAI on an older build, whether or not they ever
-/// chose a model. OpenAI shuts `gpt-5-mini` down on 2026-12-11, so a stored copy
-/// is read as this build's preset instead of being kept until it fails.
-const RETIRED_OPENAI_COMMAND_MODELS: &[&str] = &["gpt-5-mini"];
-
-/// Whether `model` is a retired preset model stored at the OpenAI preset's own
-/// endpoint, compared with [`ServiceUrl::same_url`]. A retired model at any other endpoint, such as a gateway or a
-/// server on this machine, is the user's and is kept: whether it still
-/// answers there is that server's business, not OpenAI's retirement list.
-fn is_retired_preset_model(
-    preset: &IntentSettings,
-    endpoint: &ServiceUrl,
-    model: &ModelId,
-) -> bool {
-    preset.backend == IntentBackend::OpenaiCompatible
-        && endpoint.same_url(&preset.endpoint)
-        && RETIRED_OPENAI_COMMAND_MODELS.contains(&model.as_str())
-}
-
-/// The longest `[voice]` token this build will accept, on either side.
-///
-/// The tokens are at most eight bytes today. 64 leaves room for a backend name
-/// a future build invents while making a payload-shaped value impossible — the
-/// same number and the same reasoning as [`MAX_APPEARANCE_TOKEN_BYTES`], and
-/// the bound is what stops a compromised webview having a megabyte allocated
-/// and lowercased before anything looks at it.
-pub const MAX_VOICE_TOKEN_BYTES: usize = 64;
-
-/// A settings value stored as one lowercase token, folding an unknown token to
-/// the default.
-///
-/// [`AppearanceMode`] established this shape and spells the whole of it out by
-/// hand; three more copies of that visitor would be three more places for the
-/// length bound to be forgotten, so the `[voice]` enums share one. It is
-/// deliberately a trait rather than a macro: the guard in
-/// `xtask/linkage-check/src/desktop_settings_secrets.rs` reads this file as
-/// **text**, one field per line, and a macro that generated settings structs
-/// would be invisible to it. Nothing here generates a struct — only the
-/// serde plumbing for an enum — but keeping to what a text scan can read is a
-/// property of this file worth not spending.
-///
-/// **An unknown token is not an error**, for [`AppearanceMode::from_str_lossy`]'s
-/// reason exactly: a document written by a newer build may name a backend this
-/// one has never heard of, and losing the whole document over one unreadable
-/// field is the opposite of the unknown-key tolerance the rest of the schema is
-/// built for. An **over-length** token is a different thing — a malformed
-/// document rather than an unknown value — and is an error.
-trait VoiceToken: Copy + Default {
-    /// Every token this build knows, for the error message and for the tests.
-    const TOKENS: &'static [&'static str];
-    /// What the deserializer says it expected.
-    const LABEL: &'static str;
-
-    /// The exact token written to TOML and JSON.
-    fn as_str(self) -> &'static str;
-
-    /// Parse a stored token, falling back to the default.
-    fn from_str_lossy(raw: &str) -> Self;
-}
-
-/// [`VoiceToken`]'s visitor: length first, then the folding parse.
-///
-/// The order is the point, and it is [`AppearanceModeVisitor`]'s: `from_str_lossy`
-/// trims and lowercases, which allocates a copy of whatever it was handed, so
-/// the bound has to be judged on the borrowed input before anything allocates.
-struct VoiceTokenVisitor<T>(std::marker::PhantomData<T>);
-
-impl<T: VoiceToken> serde::de::Visitor<'_> for VoiceTokenVisitor<T> {
-    type Value = T;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} of at most {MAX_VOICE_TOKEN_BYTES} bytes, one of {}",
-            T::LABEL,
-            T::TOKENS.join(", ")
-        )
-    }
-
-    fn visit_str<E: serde::de::Error>(self, raw: &str) -> Result<T, E> {
-        if raw.len() > MAX_VOICE_TOKEN_BYTES {
-            return Err(E::custom(format!(
-                "{} is at most {MAX_VOICE_TOKEN_BYTES} bytes; got {}",
-                T::LABEL,
-                raw.len()
-            )));
-        }
-        Ok(T::from_str_lossy(raw))
-    }
-}
-
-/// Which `Transcriber` turns speech into text (PRD #802 M7).
-///
-/// # `Off` was here and is GONE, deliberately
-///
-/// It was the default, and the doc comment under it called that a product
-/// statement: transcription was the one stage with no no-key trick, so the
-/// panel said what to add where the user met it. **The premise stopped being
-/// true.** PRD #802's provider work measured a keyless speech container
-/// answering in 0.653 s on loopback, which is the no-key trick the paragraph
-/// said did not exist — so the honest default is a stage that works, and
-/// `Off` became a setting whose whole function was to make the feature do
-/// nothing. A user who wants that closes the panel.
-///
-/// What replaced its one genuine job — telling somebody what to do when speech
-/// cannot run — is [`crate::voice::transcribe`]'s unreachable-endpoint
-/// sentence, which names the container to start rather than a setting to
-/// change.
-///
-/// # The two variants differ in ONE thing: whether a key is sent
-///
-/// Both are HTTP to a [`ServiceUrl`], both speak the same multipart request,
-/// both read the same `text` field back. [`Self::Local`] sends no
-/// `Authorization` header and reads no keychain; [`Self::Remote`] does both.
-/// That is the whole of it, which is why one backend implementation serves
-/// them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TranscriptionBackend {
-    /// A speech service on this machine, reached over loopback with no
-    /// credential at all. The default.
-    #[default]
-    Local,
-    /// A hosted speech service. Its credential lives in
-    /// [`crate::secrets::SecretId::VoiceTranscription`].
-    Remote,
-}
-
-impl VoiceToken for TranscriptionBackend {
-    const TOKENS: &'static [&'static str] = &["local", "remote"];
-    const LABEL: &'static str = "a transcription backend";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::Remote => "remote",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "remote" => Self::Remote,
-            _ => Self::default(),
-        }
-    }
-}
-
-/// Which `IntentResolver` turns a transcript into an action (PRD #802 M5).
-///
-/// # The default is OpenAI so that ONE key runs the whole feature
-///
-/// Both stages of voice can be hosted, and Speech's hosted option is OpenAI's
-/// (`whisper-1` when this was decided, [`HOSTED_SPEECH_MODEL`] now). While Commands defaulted to Anthropic, going hosted on both
-/// meant two vendors, two accounts and two keys pasted into one panel — for a
-/// feature whose whole pitch is that it works the moment you turn it on.
-/// Defaulting Commands to OpenAI closes that: **one OpenAI key runs both
-/// stages**, or an Anthropic key if the user prefers that provider for
-/// Commands, or no key at all for Speech if they run the local container.
-///
-/// **It cost nothing measurable, which is what made it available.** The switch
-/// waited on `gpt-5-mini` being measured through the shipped builder and parser
-/// against the 24 phrase fixtures: 24/24 at an 818 ms median, against
-/// `claude-haiku-4-5`'s 24/24 at 780 ms — level on accuracy, 38 ms apart on
-/// latency. [`OPENAI_COMMAND_MODEL`] has the measurements, including what
-/// [`OPENAI_COMMAND_REASONING_EFFORT`] is worth.
-///
-/// **An earlier sweep scored 18/24 and that was OUR defect, not the model's.**
-/// The answer ceiling was a hardwired 256, `max_completion_tokens` counts
-/// reasoning tokens, and all six failures had spent exactly 256 of them
-/// thinking — `finish_reason: "length"`, nothing written. That is fixed
-/// separately ([`IntentSettings::max_tokens`]) because it made the generic
-/// `openai_compatible` path unusable with any reasoning model, whoever ships
-/// it; the default would have been wrong to move on the strength of a number
-/// our own constant produced.
-///
-/// **[`Self::Anthropic`] is not deprecated and did not get worse.** Only the
-/// default moved. A document naming it keeps it, `remote` maps to it
-/// explicitly, and it remains the fastest thing measured here.
-///
-/// **Commands is API-ONLY, and both variants are protocol dialects because of
-/// it.** The enum names a *wire shape* — Anthropic Messages or OpenAI
-/// chat-completions — and never an executor, because the one executor it held
-/// is gone. M5 shipped two backends of a different kind: one keyed HTTP
-/// request, and an agent-CLI backend that spawned the pre-authenticated
-/// `claude` on the user's machine — no key of the app's own, no download, and
-/// the default precisely because of that. PRD #802's provider work removed the
-/// subprocess one, and what remained split into the two variants below. Two
-/// reasons it went, and the first is the product one:
-///
-/// - **A stage that spends a credential has to let the user say whose.** The
-///   agent CLI is one vendor's, chosen by this build, and an app cannot assume
-///   everyone uses the provider it picked. Once Commands needs a key at all,
-///   the honest shape is an endpoint, a model and a key the user chooses — and
-///   a backend that is a *subprocess* has none of those.
-/// - **It was the most security-expensive code in the feature.** It handed a
-///   general-purpose coding agent a prompt built partly from untrusted input,
-///   so containing it took seven CLI flags, absolute-path resolution, an
-///   app-owned working directory, an allowlisted environment, process-group
-///   teardown and a `Drop` guard — all of which had to keep working against
-///   another program's flag set. `opencode` had already been withdrawn on the
-///   same ground (below); `claude` went with the provider work.
-///
-/// The cost to a user who had picked it is **one re-pick**, the same as the
-/// `opencode` withdrawal cost: [`Self::from_str_lossy`] folds an unknown token
-/// to the default, so `intent = "claude"` left in a document loads as
-/// [`Self::OpenaiCompatible`] and the rest of the document survives. That
-/// folding is the whole reason a closed enum was the right shape here.
-///
-/// **The pre-provider-work `intent = "remote"` is the one token that is NOT
-/// folded**, and it used to be the one that needed folding least. It named the
-/// Anthropic API, so while Anthropic was the default the fold landed where the
-/// user already was; with the default on OpenAI it would land somewhere else
-/// entirely, and the user's stored `SecretId::VoiceIntent` is an Anthropic key.
-/// It is mapped explicitly instead — see [`Self::from_str_lossy`] for what that
-/// costs and what it prevents.
-///
-/// **A local model is reachable and is not a variant.** Both variants are HTTP
-/// to a [`ServiceUrl`], so pointing either at a server on this machine is the
-/// same code path. It ships as no preset and is recommended nowhere, because
-/// PRD #802 measured local intent twice against the 24 phrase fixtures and it
-/// was not good enough: a 1.5B chat model scored 20/24, turning *"what time is
-/// it?"* into `open_agent` — the refusal the PRD calls most of the safety — and
-/// a 34 MB embedding classifier held two false positives no threshold repairs.
-///
-/// # `opencode` was here and was WITHDRAWN, deliberately
-///
-/// PRD #802 M5 shipped an `Opencode` variant driving `opencode run --pure`, and
-/// the landed-work security audit took it out again. The reason is specific and
-/// is not "we did not get round to measuring it": the agent-CLI backend handed a
-/// general-purpose coding agent a prompt built partly from **untrusted** input,
-/// so the child had to be containable — no tools, no hooks, no MCP, no project
-/// configuration, no session written to disk. `claude` had a flag for every one
-/// of those. `opencode run` has no no-tools equivalent and no no-persistence
-/// option, and its `run` was confirmed locally to write a resumable session
-/// containing the utterance. An uncontainable subprocess executor is not
-/// something to ship in a feature that is on by default, so the variant went
-/// rather than being documented as best-effort. The backend both variants drove
-/// is now gone as well, which makes this history rather than policy — and it is
-/// kept because it is the argument that says what a future subprocess backend
-/// would have to prove.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum IntentBackend {
-    /// Anthropic Messages: one forced tool call with `strict: true`, the answer
-    /// in a `tool_use` block. The shape PRD #802 measured first, and the
-    /// default until the one-key work; still 24/24 and still the fastest thing
-    /// measured here.
-    Anthropic,
-    /// OpenAI chat-completions: a nested `json_schema` response format with
-    /// `strict: true`. The dialect most other providers — and `llama.cpp`'s
-    /// server — also answer, which is what makes the choice a real one, and
-    /// **the default** for the reason above.
-    #[default]
-    OpenaiCompatible,
-}
-
-impl VoiceToken for IntentBackend {
-    const TOKENS: &'static [&'static str] = &["anthropic", "openai_compatible"];
-    const LABEL: &'static str = "an intent backend";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenaiCompatible => "openai_compatible",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "openai_compatible" => Self::OpenaiCompatible,
-            "anthropic" => Self::Anthropic,
-            // `remote` is the pre-provider-work spelling of the Anthropic
-            // backend, and it is mapped EXPLICITLY rather than folded. Until
-            // the default moved it folded to Anthropic by luck, and the doc
-            // comment said as much; now the fold would land on OpenAI, and the
-            // cost of that is not a re-pick. A document saying `remote` belongs
-            // to a user whose key under `SecretId::VoiceIntent` is an
-            // **Anthropic** key, so the next utterance would put it in an
-            // `Authorization` header addressed to `api.openai.com`. That is a
-            // credential handed to a third party for a 401, silently, and it
-            // costs one match arm to not do.
-            "remote" => Self::Anthropic,
-            // Everything else folds, which is what the withdrawn agent-CLI
-            // tokens (`claude`, `opencode`) land on. Those named a
-            // pre-authenticated CLI and never an app-owned key, so there is no
-            // credential to misdirect and the cost is the one re-pick their
-            // withdrawal always carried.
-            _ => Self::default(),
-        }
-    }
-}
-
-/// How the microphone is started and stopped (PRD #802 M7).
-///
-/// **One variant today, and that is the truthful shape rather than an
-/// oversight.** PRD #802 ships one activation mode — press once to start, press
-/// once to stop — and puts hold-to-talk and always-on-with-VAD in D4, waiting
-/// on this one being used enough to say what the other two are worth. Listing
-/// them here before an adapter exists would let a user select a mode the app
-/// cannot honour.
-///
-/// **The panel stopped rendering it, and the field stayed.** A row that states
-/// a single mode nobody can change is a line of settings prose earning its
-/// space back in nothing, so PRD #802's provider work took it out; D4 is what
-/// brings a control here, and it wants the stored value to exist by then. The
-/// document is where the choice belongs and adding a section is the expensive
-/// half — adding a variant to one is a line.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ActivationMode {
-    /// Press once to start listening, press once to stop.
-    #[default]
-    Toggle,
-}
-
-impl VoiceToken for ActivationMode {
-    const TOKENS: &'static [&'static str] = &["toggle"];
-    const LABEL: &'static str = "an activation mode";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Toggle => "toggle",
-        }
-    }
-
-    fn from_str_lossy(_raw: &str) -> Self {
-        Self::default()
-    }
-}
-
-/// Whether each command request carries the LABELS the app observed — agent
-/// names and live status, deck labels, the directory names on screen, the New
-/// agent form's Mode chips and agent entries, orchestration titles and
-/// roles — or none of them (PRD #1223, audit finding A1). Either way the
-/// request also carries what every command does: the transcript, the fixed
-/// instructions and response schema, the command table, the model name and
-/// token ceiling, and — off this machine — the stored key in its
-/// authentication header (`VoicePanel.tsx`'s `INTENT_DISCLOSURE`).
-///
-/// **Shared by default**, because without them a model cannot tell that "the
-/// build box" is a deck or "billing" a directory, and cannot serve "the one
-/// that's stuck" at all. **Withheld** is for a user whose Commands endpoint is
-/// hosted and who does not want those names on it: a remote deck's label is
-/// `user@host[:port]`, and a directory name is whatever a repository called it.
-///
-/// **Withheld is honest rather than silent.** Every command whose param is one
-/// of those names reports itself unavailable with the reason
-/// (`voice::LABELS_WITHHELD_HINT`) instead of resolving against a model that
-/// was never shown them; what remains is navigation, dictation, the New agent
-/// dialog without a named deck, the directory browser's parameterless moves,
-/// Name and Start.
-///
-/// A closed enum and not a `bool`, for this section's reason: `bool` is not on
-/// `ALLOWED_FIELD_TYPES`, and a token folds an unknown value to the default
-/// the way its three neighbours do.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum LabelSharing {
-    /// Send the observed labels, in a data turn marked untrusted.
-    #[default]
-    Shared,
-    /// Send none of the observed labels: no data turn at all.
-    Withheld,
-}
-
-impl VoiceToken for LabelSharing {
-    const TOKENS: &'static [&'static str] = &["shared", "withheld"];
-    const LABEL: &'static str = "a label-sharing choice";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Shared => "shared",
-            Self::Withheld => "withheld",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "withheld" => Self::Withheld,
-            _ => Self::default(),
-        }
-    }
-}
-
-/// Where reading mode's spoken summaries come from (PRD #1497 D9).
-///
-/// **Auto** uses the Commands connection's own text-to-speech when it offers
-/// one — an OpenAI-compatible connection does, Anthropic does not — and the
-/// operating system's voice otherwise, including when the provider's request
-/// fails. **Provider** uses only the connection's, and **System** only the
-/// operating system's. [`crate::voice::speech::plan`] is where the choice is
-/// applied.
-///
-/// A choice of source, never a value that is sent: no text, voice name or
-/// credential is stored here.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SpeechSource {
-    /// The connection's speech when it has one, else the system voice.
-    #[default]
-    Auto,
-    /// The connection's speech only.
-    Provider,
-    /// The operating system's voice only.
-    System,
-}
-
-impl VoiceToken for SpeechSource {
-    const TOKENS: &'static [&'static str] = &["auto", "provider", "system"];
-    const LABEL: &'static str = "a speech source";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Provider => "provider",
-            Self::System => "system",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "provider" => Self::Provider,
-            "system" => Self::System,
-            _ => Self::default(),
-        }
-    }
-}
-
-/// How the provider's voice is asked for (issue #2538): Settings → Voice →
-/// **Read-aloud route**. [`crate::voice::speech::speech_route`] applies it.
-///
-/// Both routes are beside the Commands connection's `…/chat/completions`
-/// endpoint, and the key is that connection's:
-///
-/// - **Chat audio** sends the sentence to that chat endpoint and asks for an
-///   audio reply, the way OpenAI's `gpt-audio-1.5` speaks.
-/// - **Speech endpoint** sends it to `…/audio/speech` beside it, the
-///   text-to-speech endpoint OpenAI's older models and the servers that
-///   imitate OpenAI offer.
-///
-/// **Auto** picks from the address: chat audio at OpenAI's own service
-/// ([`crate::voice::speech::OPENAI_HOST`]), which retires every model its
-/// speech endpoint serves on 2027-01-06, and the speech endpoint at any other
-/// server. The two others are for a server that offers both.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ReadAloudRoute {
-    /// Chat audio at OpenAI's address, the speech endpoint elsewhere.
-    #[default]
-    Auto,
-    /// The chat endpoint, with an audio reply.
-    ChatAudio,
-    /// `…/audio/speech` beside the chat endpoint.
-    AudioSpeech,
-}
-
-impl VoiceToken for ReadAloudRoute {
-    const TOKENS: &'static [&'static str] = &["auto", "chat_audio", "audio_speech"];
-    const LABEL: &'static str = "a read-aloud route";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::ChatAudio => "chat_audio",
-            Self::AudioSpeech => "audio_speech",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "chat_audio" => Self::ChatAudio,
-            "audio_speech" => Self::AudioSpeech,
-            _ => Self::default(),
-        }
-    }
-}
-
-/// Whether reading is on (PRD #1497 D4) — Settings → Voice → **Reading**, and
-/// since decision 1 of 2026-10-09 the only reading state: "reading on" and
-/// "reading off" flip this same switch.
-///
-/// Reading sends each finished turn's final reply to the Commands connection to
-/// be summarised — and every sentence it speaks, permission prompts and error
-/// announcements included, to the provider's speech service when that is the
-/// speech source — which is more than voice sends otherwise. So it is **Off**
-/// until the user turns it on, and turning it on is the consent. A token rather
-/// than a `bool` so the settings field stays a closed enum like its neighbours,
-/// which is the shape the settings scanner admits.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ReadingConsent {
-    /// Nothing is read, and no reply is sent anywhere.
-    #[default]
-    Off,
-    /// Every agent on the deck being viewed is read.
-    On,
-}
-
-/// Whether the one-time notice of where reading sends replies has been shown
-/// (decision 5 of 2026-10-09): the first time Reading is turned on, by voice or
-/// in Settings, the app says and shows the Commands connection's host (or that
-/// replies stay on this machine), and then records it here so it is not said
-/// again. A token rather than a `bool` for [`ReadingConsent`]'s reason.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ReadingNotice {
-    /// Not shown yet.
-    #[default]
-    Pending,
-    /// Shown.
-    Shown,
-}
-
-impl VoiceToken for ReadingNotice {
-    const TOKENS: &'static [&'static str] = &["pending", "shown"];
-    const LABEL: &'static str = "a reading notice state";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Shown => "shown",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "shown" => Self::Shown,
-            _ => Self::default(),
-        }
-    }
-}
-
-impl VoiceToken for ReadingConsent {
-    const TOKENS: &'static [&'static str] = &["off", "on"];
-    const LABEL: &'static str = "a reading setting";
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "on" => Self::On,
-            _ => Self::default(),
-        }
-    }
-}
-
-/// Every token [`SpeechLanguage`] stores: `auto`, then the ISO-639-1 code of
-/// each language OpenAI documents its speech-to-text as supporting, which the
-/// local container's Whisper models accept under the same codes.
-///
-/// A closed list rather than any two letters, because a code the service does
-/// not know is a 400 on every utterance, and that is a broken microphone
-/// rather than a setting. `desktop/src/lib/speechLanguages.json` holds the
-/// same codes with the names the panel shows, pinned by
-/// `the_speech_languages_match_the_frontends_copy`.
-pub const SPEECH_LANGUAGE_TOKENS: [&str; 58] = [
-    "auto", "af", "ar", "hy", "az", "be", "bs", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en",
-    "et", "fi", "fr", "gl", "de", "el", "he", "hi", "hu", "is", "id", "it", "ja", "kn", "kk", "ko",
-    "lv", "lt", "mk", "ms", "mr", "mi", "ne", "no", "fa", "pl", "pt", "ro", "ru", "sr", "sk", "sl",
-    "es", "sw", "sv", "tl", "ta", "th", "tr", "uk", "ur", "vi", "cy",
-];
-
-/// The language every transcription request names (issue #1458) — Settings →
-/// Voice → **Language**, stored as `[voice.transcription] language`.
-///
-/// **English by default**, which is the pin PR #1451 added: with no `language`
-/// field, Whisper-family models guess the language per utterance, and a short
-/// command in an accent is what they guess wrong — "Select the directory …"
-/// spoken with a Serbian accent came back as "Selectajte directory …". Every
-/// command phrase this app recognises is English, so English stays the
-/// default; another language is for someone who dictates prompts in it, and
-/// the panel says what that costs commands.
-///
-/// **Auto** sends no `language` field at all, so the service detects it per
-/// utterance — for someone who switches languages and accepts that risk.
-///
-/// A code from [`SPEECH_LANGUAGE_TOKENS`], never free text: an unknown token
-/// folds to English the way every `[voice]` token folds to its default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpeechLanguage(Option<&'static str>);
-
-impl SpeechLanguage {
-    /// The service detects the language of each utterance.
-    pub const AUTO: Self = Self(None);
-    /// English, the default.
-    pub const ENGLISH: Self = Self(Some("en"));
-
-    /// The ISO-639-1 code a request names, or `None` for [`Self::AUTO`], which
-    /// names none.
-    pub fn code(self) -> Option<&'static str> {
-        self.0
-    }
-}
-
-impl Default for SpeechLanguage {
-    fn default() -> Self {
-        Self::ENGLISH
-    }
-}
-
-impl VoiceToken for SpeechLanguage {
-    const TOKENS: &'static [&'static str] = &SPEECH_LANGUAGE_TOKENS;
-    const LABEL: &'static str = "a speech language";
-
-    fn as_str(self) -> &'static str {
-        self.0.unwrap_or("auto")
-    }
-
-    fn from_str_lossy(raw: &str) -> Self {
-        let raw = raw.trim().to_ascii_lowercase();
-        if raw == "auto" {
-            return Self::AUTO;
-        }
-        // The stored value is the table's own `&'static str`, so a code is
-        // always one of the list and never a copy of what the document said.
-        SPEECH_LANGUAGE_TOKENS[1..]
-            .iter()
-            .find(|code| **code == raw)
-            .map_or_else(Self::default, |code| Self(Some(code)))
-    }
-}
-
-macro_rules! voice_token_serde {
-    ($($ty:ty),+ $(,)?) => {$(
-        impl $ty {
-            /// The exact token written to TOML and JSON.
-            pub fn as_token(self) -> &'static str {
-                <Self as VoiceToken>::as_str(self)
-            }
-        }
-
-        impl Serialize for $ty {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_token())
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $ty {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                deserializer.deserialize_str(VoiceTokenVisitor::<Self>(std::marker::PhantomData))
-            }
-        }
-    )+};
-}
-
-// Nine identical serde impls, written once. The macro generates NO struct and
-// NO field — see [`VoiceToken`] for why that boundary matters to the
-// linkage-check scanner that reads this file as text.
-voice_token_serde!(
-    ActivationMode,
-    IntentBackend,
-    TranscriptionBackend,
-    LabelSharing,
-    SpeechSource,
-    ReadAloudRoute,
-    ReadingConsent,
-    ReadingNotice,
-    SpeechLanguage
-);
-
 /// The whole settings document.
 ///
 /// Deliberately carries only the sections that have a tenant. A container that
-/// grows opinions about its contents blocks its dependents, which is why
-/// #802's `[voice]` section arrived with #802's own panel rather than being
-/// pre-created here for it.
+/// grows opinions about its contents blocks its dependents, so a section
+/// arrives with the panel that edits it rather than being pre-created here.
 ///
 /// **No `Eq`**, and that is [`ZoomLevel`]'s doing rather than an oversight: it
 /// wraps an `f64`, which is `PartialEq` but not `Eq` because `NaN != NaN`.
@@ -1827,30 +398,9 @@ pub struct DesktopSettings {
     /// *empty* — see [`EndpointSettings`] for why that distinction is what
     /// stops a webview deleting decks it cannot render.**
     pub endpoints: Option<EndpointSettings>,
-    /// PRD #802's tenant. **An `Option`, for `endpoints`' reason rather than
-    /// for a weaker version of it.**
-    ///
-    /// `desktop_set_settings` takes the whole document from the webview, and
-    /// [`merged_document`] makes the decoded struct authoritative over the keys
-    /// it owns. So a plain `VoiceSettings` would arrive as the *default* from
-    /// any client that did not send one, and the merge would write that default
-    /// over a choice the user had made. `None` makes "I am not telling you
-    /// about this section" representable, TOML omits it, and the merge leaves
-    /// the file alone.
-    ///
-    /// The section's panel ships in the same commit, so the frontend does
-    /// round-trip it — [`normalizeDesktopSettings`] rebuilds it field by field
-    /// rather than defaulting it — and the `Option` is the belt beside that
-    /// brace. What it costs is that a reader of this type has to materialise
-    /// defaults for display, which for now is the webview's job alone: nothing
-    /// under `src/` reads this section yet, and M5's backends are what will.
-    ///
-    /// [`merged_document`]: fn@merged_document
-    /// [`normalizeDesktopSettings`]: https://github.com/vfarcic/dot-agent-deck/blob/main/desktop/src/lib/bridge.ts
-    pub voice: Option<VoiceSettings>,
     pub zoom: ZoomSettings,
     /// Issue #2075's tenant: when to notify about a question nobody has
-    /// answered. **An `Option`, for `voice`'s reason** — see
+    /// answered. **An `Option`, for `endpoints`' reason** — see
     /// [`QuestionSettings`].
     pub questions: Option<QuestionSettings>,
 }
@@ -1861,7 +411,6 @@ impl Default for DesktopSettings {
             version: SETTINGS_VERSION,
             appearance: AppearanceSettings::default(),
             endpoints: None,
-            voice: None,
             zoom: ZoomSettings::default(),
             questions: None,
         }
@@ -2923,24 +1472,6 @@ pub fn load_snapshot() -> DesktopSettingsSnapshot {
     load_snapshot_at(&settings_path(), &crate::decks::remotes_path())
 }
 
-/// The settings document alone — appearance, zoom, voice — for a caller that
-/// needs no deck: [`load_snapshot`] without the shared deck list.
-///
-/// Issue #1350's review: voice control polls its speech settings four times a
-/// second while the microphone is open, from async commands, and since the
-/// decks moved to `remotes.toml` every [`load_snapshot`] also reads and parses
-/// that file. None of those callers looks at a deck, so they read through here
-/// and never touch `remotes.toml`. The `endpoints.remote` rows it returns are
-/// whatever `desktop.toml` holds — none, once migrated — so nothing may read
-/// decks off it.
-pub fn load_settings_without_decks() -> DesktopSettings {
-    let (settings, problem) = load_document(&settings_path());
-    if let Some(problem) = &problem {
-        log_document_problem(problem);
-    }
-    settings
-}
-
 /// [`load_snapshot`] against explicit paths for the settings document and the
 /// shared deck list (issue #1350).
 ///
@@ -2950,8 +1481,7 @@ pub fn load_settings_without_decks() -> DesktopSettings {
 /// read is logged and yields no remote decks rather than failing the load;
 /// every edit to it refuses until it is fixed, so nothing is lost.
 ///
-/// **Read-only.** This is polled — up to four times a second while voice
-/// control is listening — so it writes nothing. A document a pre-#1350 build
+/// **Read-only**, so it writes nothing. A document a pre-#1350 build
 /// wrote still carries its `[[endpoints.remote]]` rows; those move once, at
 /// startup and before the first snapshot, in [`migrate_legacy_decks`], never
 /// here.
@@ -3051,7 +1581,7 @@ pub struct SaveFailure {
 
 impl SaveFailure {
     /// The deck edits of this save reached `remotes.toml`; `desktop.toml`
-    /// (appearance, zoom, voice, the selection) did not.
+    /// (appearance, zoom, the selection) did not.
     pub fn decks_saved(&self) -> bool {
         self.decks_saved
     }
@@ -3623,12 +2153,9 @@ pub fn load_document(path: &Path) -> (DesktopSettings, Option<SettingsDocumentPr
 /// `toml_edit::de::from_str` is all-or-nothing: one value it refuses and the
 /// *struct* fails, so the app came up with the user's `[endpoints]` — their
 /// remote decks — their appearance and their zoom all reading as defaults.
-/// That is a wide blast radius for a stale `[voice]` token, and it was reached
-/// by two ordinary routes rather than by a corrupted file: a document written
-/// by the build before PRD #802's provider work (see [`StageSpec`], which is
-/// what stops that one failing at all now), and any value a type refuses —
-/// a hand-typed non-loopback `http` endpoint, which [`ServiceUrl`] exists to
-/// reject.
+/// That is a wide blast radius for one stale value in an unrelated section,
+/// reached by an ordinary route rather than by a corrupted file: any value a
+/// type refuses, such as a hand-typed token this build does not know.
 ///
 /// Nothing was ever lost from the file itself: [`save_to`] re-reads and refuses
 /// to publish defaults over a document it cannot parse (issue #1072). What was
@@ -3638,14 +2165,9 @@ pub fn load_document(path: &Path) -> (DesktopSettings, Option<SettingsDocumentPr
 ///
 /// Each top-level key is judged alone, and a section that fails as a whole has
 /// its own children judged the same way; a key that fails at that point takes
-/// its whole subtree with it. The recursion stops there **on purpose**. Pruning
-/// a single refused field would leave its siblings behind, and for a voice
-/// stage that is the one outcome the hand-written
-/// [`TranscriptionSettings::deserialize`] exists to prevent: a surviving
-/// `backend = "remote"` beside a dropped `endpoint` fills the endpoint from the
-/// *hosted* preset, which is a user's audio going somewhere they did not write.
-/// Dropping the stage instead lands on [`TranscriptionSettings::default`] —
-/// keyless, on loopback — which is the safe direction to fail in.
+/// its whole subtree with it. The recursion stops there **on purpose**: pruning
+/// a single refused field would leave its siblings behind, holding a half of a
+/// setting whose other half the user wrote with it.
 ///
 /// The reported [`SettingsDocumentProblem`] is unchanged either way: the user is
 /// told the document could not be read and where, whatever was salvaged from it.
@@ -4471,7 +2993,7 @@ fn acquire_save_lock(
 ///
 /// **`#[serde(default)]` without `deny_unknown_fields` means *ignore*, not
 /// *retain*.** It covers reading — an older build loads a newer build's
-/// `[voice]` section without error — but the unknown table is dropped on the
+/// section without error — but the unknown table is dropped on the
 /// way in, so serialising the struct straight out would delete it on the next
 /// save. That is exactly the `DashboardConfig::save()` failure mode PRD #803
 /// rejects sharing `config.toml` for, reproduced in our own file, and it would
@@ -4677,97 +3199,25 @@ fn merged_document(
             .map(|current| current.as_table() as &dyn toml_edit::TableLike),
         false,
     );
-    if let (Some(ancestor), Some(current)) = (&ancestor, &current) {
-        let merge = FoldMerge {
-            incoming: &incoming,
-            ancestor,
-            current,
-        };
-        for stage in ["transcription", "intent"] {
-            merge.write_folded_with_their_endpoint(&mut document, stage, stage, &["model"]);
-        }
-        // The read-aloud section folds against the Commands endpoint
-        // ([`fold_retired_read_aloud`]), and its route folds with its model.
-        merge.write_folded_with_their_endpoint(
-            &mut document,
-            "read_aloud",
-            "intent",
-            &["model", "route"],
-        );
-    }
+    strip_retired_sections(&mut document);
     Ok(document.to_string())
 }
 
-/// The three readings of a save that [`FoldMerge::write_folded_with_their_endpoint`]
-/// compares: what the caller sent, what it loaded, and this build's reading of
-/// the file as it is now.
-struct FoldMerge<'a> {
-    incoming: &'a toml_edit::DocumentMut,
-    ancestor: &'a toml_edit::DocumentMut,
-    current: &'a toml_edit::DocumentMut,
-}
+/// Top-level sections a build of this app once wrote and this one has retired:
+/// removed from the document on the next save rather than preserved as an
+/// unknown section would be.
+///
+/// `[voice]` held the settings of a desktop feature PRD #2875 removed: which
+/// services to call, at which endpoints, with which models. It never held a
+/// credential. Nothing reads it any more, and the merge's container promise
+/// would otherwise keep it in the file for good.
+const RETIRED_SECTIONS: &[&str] = &["voice"];
 
-impl FoldMerge<'_> {
-    /// Write a voice section's folded keys when the file holds values this
-    /// build folds on load and the caller moved the endpoint they are folded
-    /// against (issue #2539 review; issue #2538 for the read-aloud section).
-    ///
-    /// A retired model is folded only at OpenAI's endpoint
-    /// ([`is_retired_preset_model`], [`is_retired_speech_preset_model`],
-    /// [`fold_retired_read_aloud`]), so the panel shows the current default
-    /// while the file still holds the retired id. An endpoint edit leaves those
-    /// keys' data the same in `ancestor` and `incoming`, so [`merge_tables`]
-    /// keeps the file's retired values, and at the new endpoint the next load
-    /// would no longer fold them: the user would see the model change back to
-    /// one they never chose. So what the user saw is written with the endpoint,
-    /// and a key the user saw as absent (a read-aloud model folded to the
-    /// default) is removed.
-    ///
-    /// Only a **folded** value is replaced, told apart by the file's text
-    /// differing from this build's reading of it (`current`). A value another
-    /// writer set since the caller loaded reads as written, so it stands, as
-    /// [`merge_tables`] would keep it.
-    fn write_folded_with_their_endpoint(
-        &self,
-        document: &mut toml_edit::DocumentMut,
-        section: &str,
-        endpoint_section: &str,
-        keys: &[&str],
-    ) {
-        let field = |doc: &toml_edit::DocumentMut, section: &str, key: &str| {
-            doc.get("voice")
-                .and_then(|voice| voice.get(section))
-                .and_then(|section| section.get(key))
-                .and_then(toml_edit::Item::as_str)
-                .map(str::to_owned)
-        };
-        let endpoint_moved = field(self.ancestor, endpoint_section, "endpoint")
-            != field(self.incoming, endpoint_section, "endpoint");
-        if !endpoint_moved {
-            return;
-        }
-        for key in keys {
-            let on_disk = field(document, section, key);
-            let folded = on_disk.is_some() && on_disk != field(self.current, section, key);
-            if !folded {
-                continue;
-            }
-            let Some(table) = document
-                .get_mut("voice")
-                .and_then(|voice| voice.get_mut(section))
-                .and_then(toml_edit::Item::as_table_like_mut)
-            else {
-                return;
-            };
-            match field(self.incoming, section, key) {
-                Some(seen) => {
-                    table.insert(key, toml_edit::value(seen));
-                }
-                None => {
-                    table.remove(key);
-                }
-            }
-        }
+/// Remove [`RETIRED_SECTIONS`] from `document`, leaving every other table, its
+/// spelling and its comments as they were.
+fn strip_retired_sections(document: &mut toml_edit::DocumentMut) {
+    for section in RETIRED_SECTIONS {
+        document.remove(section);
     }
 }
 
@@ -4906,11 +3356,9 @@ fn merge_tables(
         // rather than replaced in place. Only the rendering differs, and only
         // in one place — a table's header is spelled from the key WITH its
         // decor, so `intent = "remote"` becoming a table renders as
-        // `[voice.intent ]`, carrying the space that used to sit before the
+        // `[section.intent ]`, carrying the space that used to sit before the
         // `=`. Valid TOML that re-reads correctly, and still a stray space in a
         // file PRD #803 makes a success criterion of a user being able to read.
-        // It is reachable on exactly one ordinary path: the first save after
-        // the `[voice]` scalars became tables (see [`StageSpec`]).
         let flattened = item.is_table_like() && !existing.is_table_like();
         if same_data(existing, &item) {
             continue;
@@ -5362,74 +3810,16 @@ fn unpredictable_suffix() -> u64 {
 /// as threads in one process. Every test that does not go through
 /// [`load_snapshot`] drives [`load_document`] and [`save_to`] with an explicit
 /// path instead, so this lock serialises only the handful that set
-/// [`SETTINGS_PATH_ENV`] — in this module and, through
-/// [`IsolatedSettingsEnv`], in any other — against each other.
+/// [`SETTINGS_PATH_ENV`] against each other.
 #[cfg(test)]
 pub(crate) static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The CLI's override for the deck list's path, which
 /// [`crate::decks::remotes_path`] honours — set beside [`SETTINGS_PATH_ENV`] by
-/// [`IsolatedSettingsEnv`] and by every test that goes through [`load_snapshot`]
-/// or [`save`], so none of them reads the developer's real `remotes.toml`.
+/// every test that goes through [`load_snapshot`] or [`save`], so none of them
+/// reads the developer's real `remotes.toml`.
 #[cfg(test)]
 const REMOTES_PATH_ENV: &str = "DOT_AGENT_DECK_REMOTES";
-
-/// Points [`SETTINGS_PATH_ENV`] and the deck list's [`REMOTES_PATH_ENV`]
-/// at a fresh temp directory for as long as it lives, under
-/// [`ENV_TEST_LOCK`], and restores both on drop (issue #1350).
-///
-/// For a test outside this module that reaches [`load_snapshot`] indirectly —
-/// `voice_status` does, through the speech settings — so it reads a document
-/// it owns rather than the developer's real `desktop.toml` and `remotes.toml`.
-#[cfg(test)]
-pub(crate) struct IsolatedSettingsEnv {
-    _dir: tempfile::TempDir,
-    prior: [(&'static str, Option<std::ffi::OsString>); 2],
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-#[cfg(test)]
-impl IsolatedSettingsEnv {
-    pub(crate) fn new() -> Self {
-        let guard = ENV_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = tempfile::tempdir().expect("settings tempdir");
-        let settings = dir.path().join(SETTINGS_FILE_NAME);
-        let remotes = dir.path().join("remotes.toml");
-        let prior = [
-            (SETTINGS_PATH_ENV, std::env::var_os(SETTINGS_PATH_ENV)),
-            (REMOTES_PATH_ENV, std::env::var_os(REMOTES_PATH_ENV)),
-        ];
-        // SAFETY: every test that mutates these two variables holds
-        // ENV_TEST_LOCK for the whole mutation, and the prior values are
-        // restored before it is released.
-        unsafe {
-            std::env::set_var(SETTINGS_PATH_ENV, &settings);
-            std::env::set_var(REMOTES_PATH_ENV, &remotes);
-        }
-        Self {
-            _dir: dir,
-            prior,
-            _guard: guard,
-        }
-    }
-}
-
-#[cfg(test)]
-impl Drop for IsolatedSettingsEnv {
-    fn drop(&mut self) {
-        for (name, value) in &self.prior {
-            // SAFETY: still under ENV_TEST_LOCK — `_guard` drops after this.
-            unsafe {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -5533,7 +3923,6 @@ mod tests {
         assert_eq!(second.settings.appearance.mode, AppearanceMode::Dark);
         assert!(second.revision > first.revision);
     }
-    use crate::model_service::{DEFAULT_TOKEN_CEILING, MAX_TOKEN_CEILING, MIN_TOKEN_CEILING};
 
     fn tempdir() -> tempfile::TempDir {
         tempfile::tempdir().expect("settings tempdir")
@@ -5691,143 +4080,34 @@ mod tests {
              [appearance]\n\
              mode = \"light\"\n\
              future_field = \"whatever a newer build wrote\"\n\n\
-             [voice]\n\
+             [future_section]\n\
              backend = \"whisper\"\n",
         )
         .unwrap();
         let loaded = load_from(&path);
         assert_eq!(loaded.appearance.mode, AppearanceMode::Light);
         assert_eq!(loaded.version, 1);
-        // `[voice]` is a section this build DOES own since PRD #802 M4, and
-        // `backend` is not one of its fields — so this line is now covering
-        // "an unknown field inside a known section" rather than "an unknown
-        // section", which is the other half of the same tolerance and is worth
-        // keeping. The unknown-section half is covered by `future_toplevel`
-        // above and by `a_hand_written_comment_survives_an_app_driven_save`.
-        assert_eq!(loaded.voice, Some(VoiceSettings::default()));
     }
 
-    /// Scenario: a document names every `[voice]` choice; it round-trips
-    /// through TOML and through the JSON the webview receives, with the same
-    /// tokens on both wires.
-    ///
-    /// The section is PRD #802's tenant and both wires are its contract: the
-    /// TOML is what a user hand-edits and the JSON is what the panel renders,
-    /// and every field name is one word so the two agree byte for byte.
-    #[test]
-    fn a_voice_section_round_trips_through_toml_and_json() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n\
-             [voice]\n\
-             activation = \"toggle\"\n\n\
-             [voice.intent]\n\
-             backend = \"anthropic\"\n\
-             endpoint = \"https://api.anthropic.com/v1/messages\"\n\
-             model = \"claude-haiku-4-5\"\n\n\
-             [voice.transcription]\n\
-             backend = \"local\"\n\
-             endpoint = \"http://127.0.0.1:18000/v1/audio/transcriptions\"\n\
-             model = \"Systran/faster-whisper-tiny.en\"\n",
-        )
-        .unwrap();
-
-        let loaded = load_from(&path);
-        let voice = loaded.voice.clone().expect("the section is present");
-        assert_eq!(voice.activation, ActivationMode::Toggle);
-        assert_eq!(voice.intent.backend, IntentBackend::Anthropic);
-        assert_eq!(voice.intent.model.as_str(), HOSTED_COMMAND_MODEL);
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Local);
-        assert_eq!(
-            voice.transcription.endpoint.as_str(),
-            LOCAL_SPEECH_ENDPOINT,
-            "the keyless loopback endpoint survives the round trip verbatim"
-        );
-
-        // The JSON the webview receives carries the same tokens and the same
-        // strings, not an index or a tagged enum — one word per field name, so
-        // TOML and JSON agree.
-        assert_eq!(
-            serde_json::to_value(&voice).unwrap(),
-            serde_json::json!({
-                "activation": "toggle",
-                "intent": {
-                    "backend": "anthropic",
-                    "endpoint": HOSTED_COMMAND_ENDPOINT,
-                    "model": HOSTED_COMMAND_MODEL,
-                    // A NUMBER on both wires, not a string: the webview's
-                    // `VoiceIntentStageDto` declares `max_tokens: number`, and
-                    // a quoted integer here would be a key it silently dropped.
-                    "max_tokens": DEFAULT_TOKEN_CEILING,
-                },
-                "transcription": {
-                    "backend": "local",
-                    "endpoint": LOCAL_SPEECH_ENDPOINT,
-                    "model": LOCAL_SPEECH_MODEL,
-                    // Absent from the document, so English (issue #1458).
-                    "language": "en",
-                },
-                // Absent from the document above, so this build's default:
-                // the observed names ARE sent (PRD #1223, audit finding A1).
-                "labels": "shared",
-                // Absent too, so Auto: the connection's speech when it has
-                // one, else the system voice (PRD #1497 D9).
-                "speech": "auto",
-                // Absent too, so the route's default model and voice on Auto
-                // (issue #2538); `null` is what the webview reads as default.
-                "read_aloud": { "route": "auto", "model": null, "voice": null },
-                // Absent too, so Off: reading is opt-in (PRD #1497 D4).
-                "reading": "off",
-                // Absent too, so the notice of where replies go is still due.
-                "reading_notice": "pending",
-            })
-        );
-
-        // And a save puts back exactly what was read.
-        save_to(&path, None, &loaded).unwrap();
-        assert_eq!(load_from(&path), loaded);
-    }
-
-    /// Scenario: a document points a stage somewhere this build refuses — a
-    /// plaintext hop to another machine, a URL carrying a credential, a model
-    /// with a space in it. Each is an error rather than a fold, the `[voice]`
-    /// section goes to its default, and **every other section survives**.
-    ///
-    /// **`[voice]` is the one place that does NOT fold**, and the asymmetry is
-    /// deliberate. A token is a name a newer build may have invented, so folding
-    /// it costs a re-pick. An endpoint is a destination: folding a refused one
-    /// to the preset would upload a user's voice to a hosted service when they
-    /// wrote a URL pointing at their own machine, and say nothing. The error
-    /// puts that section on defaults **with a diagnostic**, which is the version
-    /// of that outcome a person can act on.
+    /// Scenario: a document holds a value this build refuses in one section —
+    /// a zoom level that is not a number, a notification delay that is negative
+    /// or a word. The refused section goes to its default with a diagnostic,
+    /// and **every other section survives**.
     ///
     /// **What it must NOT put on defaults is the rest of the document.** The
     /// parse is all-or-nothing and this used to be asserted as
     /// `settings == DesktopSettings::default()` — which is to say, a user's
-    /// remote decks disappearing because of one endpoint they typed in a
+    /// remote decks disappearing because of one value they typed in a
     /// different section. [`sections_this_build_can_read`] is the recovery, and
     /// `[endpoints]` and `[appearance]` are here to hold it to it.
     #[test]
-    fn a_refused_voice_value_defaults_that_section_and_keeps_the_others() {
+    fn a_refused_value_defaults_that_section_and_keeps_the_others() {
         let dir = tempdir();
         let path = dir.path().join(SETTINGS_FILE_NAME);
-        for refused in [
-            // Plaintext to somewhere that is not this machine.
-            "[voice.transcription]\nendpoint = \"http://speech.example.com/v1\"\n",
-            // A credential in the authority, which is the shape this type
-            // exists to refuse.
-            "[voice.transcription]\nendpoint = \"https://user:sk-secret@api.openai.com/v1\"\n",
-            // Not a URL at all.
-            "[voice.intent]\nendpoint = \"api.anthropic.com/v1/messages\"\n",
-            // A model identifier with whitespace in it.
-            "[voice.intent]\nmodel = \"claude haiku\"\n",
-            // The keyless backend pointed at somebody else's service — the
-            // pairing `KEYLESS_OFF_MACHINE` refuses, reached the way a user
-            // reaches it: pick the local backend, then edit the endpoint.
-            "[voice.transcription]\nbackend = \"local\"\n\
-             endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n",
+        for (refused, zoom_refused) in [
+            ("[zoom]\nlevel = \"sk-secret\"\n", true),
+            ("[questions]\nnotify = -1\n", false),
+            ("[questions]\nnotify = \"sk-secret\"\n", false),
         ] {
             std::fs::write(
                 &path,
@@ -5842,10 +4122,21 @@ mod tests {
             )
             .unwrap();
             let (settings, problem) = load_document(&path);
-            assert_eq!(settings.voice, None, "should have been refused: {refused}");
+            if zoom_refused {
+                assert_eq!(
+                    settings.zoom,
+                    ZoomSettings::default(),
+                    "should have been refused: {refused}"
+                );
+            } else {
+                assert_eq!(
+                    settings.questions, None,
+                    "should have been refused: {refused}"
+                );
+            }
 
-            // The whole point: one refused voice value is not a reason to
-            // forget the user's decks, their theme or their schema version.
+            // The whole point: one refused value is not a reason to forget the
+            // user's decks, their theme or their schema version.
             let endpoints = settings
                 .endpoints
                 .as_ref()
@@ -5857,967 +4148,13 @@ mod tests {
 
             let problem = problem.expect("a refused value must report why");
             assert!(problem.public().contains("line"), "{}", problem.public());
-            // Issue #827's rule holds through the new types: a locator, and
-            // never a byte of the document.
+            // Issue #827's rule: a locator, and never a byte of the document.
             assert!(
                 !problem.public().contains("sk-secret"),
                 "{}",
                 problem.public()
             );
         }
-    }
-
-    /// Scenario: the webview sends `backend = "local"` paired with a hosted
-    /// endpoint. The IPC seam refuses it, the same way the document does.
-    ///
-    /// **The panel is not the boundary**, which is the point of asserting the
-    /// JSON path separately: the Endpoint field stays offered for the keyless
-    /// backend — a user who publishes the container on another port has to be
-    /// able to say so — so "pick local, then type a hosted URL" is a sequence
-    /// the panel itself permits, and a hand-edited `desktop.toml` bypasses the
-    /// panel entirely. One hand-written [`TranscriptionSettings::deserialize`]
-    /// serves both wires, so refusing there covers both.
-    ///
-    /// The error names the rule and not the endpoint: issue #827's sink list
-    /// includes this message.
-    #[test]
-    fn a_keyless_backend_paired_with_a_hosted_endpoint_is_refused_on_the_ipc_path() {
-        let error = serde_json::from_value::<VoiceSettings>(serde_json::json!({
-            "transcription": {
-                "backend": "local",
-                "endpoint": HOSTED_SPEECH_ENDPOINT,
-                "model": HOSTED_SPEECH_MODEL,
-            },
-        }))
-        .expect_err("a keyless backend may not be pointed off this machine");
-        assert!(
-            error.to_string().contains("must be on this machine"),
-            "the error should name the rule: {error}"
-        );
-
-        // The pairing the panel's own preset writes is of course accepted, and
-        // so is a container a user moved to another loopback port.
-        for endpoint in [
-            LOCAL_SPEECH_ENDPOINT,
-            "http://127.0.0.1:9000/v1/audio/transcriptions",
-            "http://localhost:18000/v1/audio/transcriptions",
-            "http://[::1]:18000/v1/audio/transcriptions",
-        ] {
-            let voice = serde_json::from_value::<VoiceSettings>(serde_json::json!({
-                "transcription": { "backend": "local", "endpoint": endpoint },
-            }))
-            .unwrap_or_else(|error| panic!("{endpoint} must be accepted: {error}"));
-            assert_eq!(voice.transcription.endpoint.as_str(), endpoint);
-        }
-
-        // And the keyed backend is unaffected — a hosted endpoint is the whole
-        // reason it exists, and it sends a credential.
-        let voice = serde_json::from_value::<VoiceSettings>(serde_json::json!({
-            "transcription": { "backend": "remote", "endpoint": HOSTED_SPEECH_ENDPOINT },
-        }))
-        .expect("the keyed backend reaches another host by design");
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Remote);
-    }
-
-    /// Scenario: a document written by the build before PRD #802's provider
-    /// work — `[voice]` holding three bare tokens rather than two tables. It
-    /// folds onto this build's backends, and touches nothing else.
-    ///
-    /// **A type error, not an unknown token**, which is why this needed
-    /// [`StageSpec`] rather than the folding the token visitor already did:
-    /// `transcription = "off"` is a string where a table is expected, so
-    /// `from_str_lossy` never sees it and `#[serde(default)]` does not fire for
-    /// a value that is present and wrong. The whole document failed, and with it
-    /// went the user's remote decks — for a voice token they had not touched
-    /// since the day the old build wrote it.
-    ///
-    /// `off` is the backend this build deleted, so it folds to the default the
-    /// same way any unknown token does: the keyless local container, which is
-    /// the honest home for it — the stage that used to do nothing now works and
-    /// needs no key.
-    #[test]
-    fn an_old_scalar_voice_section_folds_and_leaves_the_rest_of_the_document_alone() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n\
-             [endpoints]\nselection = \"deck1\"\n\n\
-             [[endpoints.remote]]\n\
-             host = \"build-box.example.com\"\n\
-             id = \"deck1\"\n\
-             port = 22\n\n\
-             [voice]\n\
-             activation = \"toggle\"\n\
-             intent = \"remote\"\n\
-             transcription = \"off\"\n",
-        )
-        .unwrap();
-
-        let (settings, problem) = load_document(&path);
-        assert!(
-            problem.is_none(),
-            "an old document is not a malformed one: {:?}",
-            problem.map(|problem| problem.public().to_string())
-        );
-
-        let voice = settings.voice.clone().expect("the section is present");
-        assert_eq!(voice.activation, ActivationMode::Toggle);
-        // A token names a backend and nothing else, so each one lands on THAT
-        // backend's coordinates rather than on the struct's own default.
-        assert_eq!(voice.intent.backend, IntentBackend::Anthropic);
-        assert_eq!(voice.intent.endpoint.as_str(), HOSTED_COMMAND_ENDPOINT);
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Local);
-        assert_eq!(voice.transcription.endpoint.as_str(), LOCAL_SPEECH_ENDPOINT);
-        assert_eq!(voice.transcription.model.as_str(), LOCAL_SPEECH_MODEL);
-
-        // And the sections the old build's voice token has nothing to do with.
-        let endpoints = settings.endpoints.as_ref().expect("the deck list survives");
-        assert_eq!(endpoints.remote.len(), 1);
-        assert_eq!(endpoints.remote[0].id.as_str(), "deck1");
-
-        // A save then rewrites `[voice]` in the new shape — the migration
-        // completes rather than being re-folded on every load.
-        save_to(&path, None, &settings).unwrap();
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("[voice.transcription]"), "{raw}");
-        assert_eq!(load_from(&path).voice, settings.voice);
-    }
-
-    /// Scenario: a document names a stage's backend and nothing else. The
-    /// missing endpoint and model come from **that backend's** preset, not from
-    /// the struct's own default.
-    ///
-    /// The distinction is the whole reason `Deserialize` is hand-written here.
-    /// `#[serde(default)]` fills a missing field from `Default::default()`,
-    /// which is the LOCAL speech preset — so `backend = "remote"` with no
-    /// endpoint would have authenticated against the loopback container,
-    /// sending the user's OpenAI key to a service that has no notion of one and
-    /// their audio somewhere they did not choose. Filling from the backend that
-    /// was actually named is the only answer that cannot be wrong.
-    #[test]
-    fn a_stage_that_names_only_its_backend_gets_that_backends_coordinates() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n",
-        )
-        .unwrap();
-        let voice = load_from(&path).voice.expect("the section is present");
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Remote);
-        assert_eq!(
-            voice.transcription.endpoint.as_str(),
-            HOSTED_SPEECH_ENDPOINT
-        );
-        assert_eq!(voice.transcription.model.as_str(), HOSTED_SPEECH_MODEL);
-        assert!(
-            !voice.transcription.endpoint.is_loopback(),
-            "a keyed backend was pointed at the keyless container"
-        );
-
-        // The other direction, so this is not a one-sided assertion: naming the
-        // local backend gets the loopback coordinates.
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"local\"\n",
-        )
-        .unwrap();
-        let voice = load_from(&path).voice.expect("the section is present");
-        assert_eq!(voice.transcription.endpoint.as_str(), LOCAL_SPEECH_ENDPOINT);
-
-        // And a coordinate the document DOES name is kept, so the preset is a
-        // fallback rather than an override.
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-             model = \"gpt-4o-transcribe\"\n",
-        )
-        .unwrap();
-        let voice = load_from(&path).voice.expect("the section is present");
-        assert_eq!(voice.transcription.model.as_str(), "gpt-4o-transcribe");
-        assert_eq!(
-            voice.transcription.endpoint.as_str(),
-            HOSTED_SPEECH_ENDPOINT
-        );
-    }
-
-    /// Scenario: the endpoints and models this build ships as presets are all
-    /// values its own newtypes accept.
-    ///
-    /// `TranscriptionSettings::default` and `IntentSettings::default` `expect`
-    /// on these, so a typo in one of them would be a panic on the first settings
-    /// load rather than a compile error. This is what makes that `expect`
-    /// honest.
-    #[test]
-    fn the_preset_service_coordinates_are_valid() {
-        for endpoint in [
-            LOCAL_SPEECH_ENDPOINT,
-            HOSTED_SPEECH_ENDPOINT,
-            HOSTED_COMMAND_ENDPOINT,
-            OPENAI_COMMAND_ENDPOINT,
-        ] {
-            ServiceUrl::parse(endpoint).unwrap_or_else(|error| panic!("{endpoint}: {error}"));
-        }
-        for model in [
-            LOCAL_SPEECH_MODEL,
-            HOSTED_SPEECH_MODEL,
-            HOSTED_COMMAND_MODEL,
-            OPENAI_COMMAND_MODEL,
-        ] {
-            ModelId::parse(model).unwrap_or_else(|error| panic!("{model}: {error}"));
-        }
-        // The keyless default is on this machine, which is what lets
-        // `voice::transcribe` tell a user to start a container rather than
-        // reporting an outage.
-        assert!(
-            ServiceUrl::parse(LOCAL_SPEECH_ENDPOINT)
-                .expect("valid")
-                .is_loopback()
-        );
-        assert!(
-            !ServiceUrl::parse(HOSTED_SPEECH_ENDPOINT)
-                .expect("valid")
-                .is_loopback()
-        );
-    }
-
-    /// Scenario: a document with no `[voice]` section at all — every document
-    /// on disk today — loads, and the section reads as *unspecified* rather
-    /// than as empty.
-    ///
-    /// The distinction is [`DesktopSettings::voice`]'s whole reason for being
-    /// an `Option`, and the defaults it materialises to are the product
-    /// decision: a **keyless speech container on loopback**, the **Anthropic
-    /// API** for commands, and the one **activation mode** that ships. The two
-    /// stages differ on credentials and that asymmetry IS the decision —
-    /// speech asks for none, commands does, because PRD #802 measured local
-    /// intent twice and it was not good enough.
-    #[test]
-    fn an_absent_voice_section_reads_as_unspecified_with_this_builds_defaults() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(&path, "version = 1\n\n[appearance]\nmode = \"dark\"\n").unwrap();
-
-        let loaded = load_from(&path);
-        assert_eq!(loaded.voice, None, "absence must survive the load");
-
-        let defaults = VoiceSettings::default();
-        assert_eq!(defaults.transcription.backend, TranscriptionBackend::Local);
-        assert_eq!(
-            defaults.transcription.endpoint.as_str(),
-            LOCAL_SPEECH_ENDPOINT
-        );
-        assert_eq!(defaults.transcription.model.as_str(), LOCAL_SPEECH_MODEL);
-        assert_eq!(defaults.intent.backend, IntentBackend::OpenaiCompatible);
-        assert_eq!(defaults.intent.endpoint.as_str(), OPENAI_COMMAND_ENDPOINT);
-        assert_eq!(defaults.intent.model.as_str(), OPENAI_COMMAND_MODEL);
-        assert_eq!(defaults.intent.max_tokens.get(), DEFAULT_TOKEN_CEILING);
-        assert_eq!(defaults.activation, ActivationMode::Toggle);
-        // Speech's default is the keyless one, which is the product decision
-        // that replaced `Speech = off`. Commands' is not, and the asymmetry is
-        // deliberate: PRD #802 measured local intent twice against the phrase
-        // fixtures and it was not good enough — `IntentBackend` has the
-        // numbers.
-        //
-        // **Both hosted defaults are the same vendor**, which is the product
-        // decision the one-key work turned on: a user who wants the feature
-        // hosted end to end pastes ONE key, rather than opening accounts with
-        // two companies to turn on one button.
-        assert_eq!(
-            ServiceUrl::parse(HOSTED_SPEECH_ENDPOINT)
-                .expect("valid")
-                .host(),
-            defaults.intent.endpoint.host(),
-            "the two hosted presets must be one vendor, or one key does not run both"
-        );
-    }
-
-    /// Scenario: the command stage's answer ceiling defaults to 4096, a
-    /// document that names one keeps it, and a bare backend token lands on the
-    /// default rather than on nothing.
-    ///
-    /// The field replaced a hardwired 256 that was sized from one model's
-    /// answers. `max_completion_tokens` counts a model's REASONING as well as
-    /// what it writes, so the old constant truncated every reasoning model
-    /// before it emitted a character — measured on `gpt-5-mini` at 18/24
-    /// against the phrase fixtures, every failure having spent exactly 256
-    /// completion tokens.
-    #[test]
-    fn the_command_ceiling_defaults_to_4096_and_a_document_may_change_it() {
-        assert_eq!(
-            IntentSettings::default().max_tokens.get(),
-            DEFAULT_TOKEN_CEILING
-        );
-        assert_eq!(DEFAULT_TOKEN_CEILING, 4096);
-        // Both presets, so a backend switch never re-introduces a per-provider
-        // number somebody has to keep in step.
-        for backend in [IntentBackend::Anthropic, IntentBackend::OpenaiCompatible] {
-            assert_eq!(
-                IntentSettings::for_backend(backend).max_tokens.get(),
-                DEFAULT_TOKEN_CEILING
-            );
-        }
-
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n\
-             [voice.intent]\n\
-             backend = \"openai_compatible\"\n\
-             max_tokens = 16384\n",
-        )
-        .unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(problem.is_none(), "{problem:?}");
-        let intent = loaded.voice.expect("the section is present").intent;
-        assert_eq!(intent.max_tokens.get(), 16_384);
-        // The coordinates the document did NOT name still come from the backend
-        // it did, which is what `IntentSettings::deserialize` exists for.
-        assert_eq!(intent.endpoint.as_str(), OPENAI_COMMAND_ENDPOINT);
-
-        // The bare-token shape an older document wrote carries no ceiling at
-        // all, so it lands on the default rather than on a missing field.
-        std::fs::write(&path, "version = 1\n\n[voice]\nintent = \"anthropic\"\n").unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(problem.is_none(), "{problem:?}");
-        assert_eq!(
-            loaded
-                .voice
-                .expect("the section is present")
-                .intent
-                .max_tokens
-                .get(),
-            DEFAULT_TOKEN_CEILING
-        );
-    }
-
-    /// Scenario: a document holds an answer ceiling outside the accepted range.
-    /// The `[voice]` section is refused with a diagnostic naming the rule, and
-    /// the rest of the document — the user's appearance, their decks — is still
-    /// there.
-    ///
-    /// Both halves matter and the second is the one that was a P2 once already.
-    /// `toml_edit::de::from_str` is all-or-nothing, so a value refused in
-    /// `[voice]` used to cost the whole file;
-    /// [`sections_this_build_can_read`] is what narrows it to the section the
-    /// bad value is in. A new refusing field is a new way to reach that path,
-    /// so it is pinned here rather than assumed to inherit the fix.
-    #[test]
-    fn a_ceiling_outside_the_range_is_refused_and_keeps_the_rest_of_the_document() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        for refused in [
-            i64::from(MIN_TOKEN_CEILING) - 1,
-            0,
-            -1,
-            i64::from(MAX_TOKEN_CEILING) + 1,
-        ] {
-            std::fs::write(
-                &path,
-                format!(
-                    "version = 1\n\n\
-                     [appearance]\n\
-                     mode = \"dark\"\n\n\
-                     [voice.intent]\n\
-                     backend = \"openai_compatible\"\n\
-                     max_tokens = {refused}\n"
-                ),
-            )
-            .unwrap();
-
-            let (loaded, problem) = load_document(&path);
-            let problem =
-                problem.unwrap_or_else(|| panic!("{refused} must be refused with a diagnostic"));
-            assert!(problem.public().contains("line"), "{}", problem.public());
-            assert_eq!(
-                loaded.appearance.mode,
-                AppearanceMode::Dark,
-                "a refused ceiling is not a reason to forget the user's theme"
-            );
-            // The stage itself falls back rather than half-surviving: a
-            // backend left behind beside a dropped coordinate is the shape
-            // `TranscriptionSettings::deserialize` exists to prevent.
-            assert!(
-                loaded.voice.is_none(),
-                "{refused} left a half-read section behind"
-            );
-        }
-
-        // And the boundary values themselves are accepted, so the refusal is a
-        // range rather than a superstition about round numbers.
-        for accepted in [MIN_TOKEN_CEILING, MAX_TOKEN_CEILING] {
-            std::fs::write(
-                &path,
-                format!("version = 1\n\n[voice.intent]\nmax_tokens = {accepted}\n"),
-            )
-            .unwrap();
-            let (loaded, problem) = load_document(&path);
-            assert!(problem.is_none(), "{accepted}: {problem:?}");
-            assert_eq!(
-                loaded
-                    .voice
-                    .expect("the section is present")
-                    .intent
-                    .max_tokens
-                    .get(),
-                accepted
-            );
-        }
-    }
-
-    /// Scenario: a document names a `[voice]` backend this build has never
-    /// heard of, and one that is absurdly long. The first is tolerated and the
-    /// second is refused, which are deliberately different answers.
-    ///
-    /// **An unrecognised token folds to the default** — PRD #802 asks for
-    /// exactly this, "closed enums with folding deserializers in the
-    /// `AppearanceMode` idiom" — so a document written by a newer build with
-    /// more backends still loads, and the rest of the user's settings are not
-    /// lost over one unreadable field. What it costs is stated rather than
-    /// hidden: the folded value is what the **next save writes back**, so an
-    /// older build opened against a newer build's document replaces that
-    /// choice. `AppearanceMode` makes the same trade;
-    /// [`Selection`] is the type that does not, because an unknown selection is
-    /// stored as the [`EndpointId`] it was and written back unchanged.
-    ///
-    /// **An over-length token is an error**, not the fallback: an unrecognised
-    /// token is a mode this build has not heard of and a 4 KB one is a
-    /// malformed document. On the disk path that means the `[voice]` section
-    /// falls back to its default **and the sections around it do not** — the
-    /// ordinary malformed-document behaviour since
-    /// [`sections_this_build_can_read`]; on the IPC path it fails argument
-    /// deserialisation before anything allocates a normalised copy.
-    #[test]
-    fn an_unknown_voice_token_folds_to_the_default_and_an_over_long_one_is_refused() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n\
-             [voice.intent]\n\
-             backend = \"a-backend-from-2027\"\n\n\
-             [voice.transcription]\n\
-             backend = \"on-device-neural\"\n",
-        )
-        .unwrap();
-        let loaded = load_from(&path);
-        let voice = loaded.voice.clone().expect("the section is present");
-        assert_eq!(voice.intent.backend, IntentBackend::OpenaiCompatible);
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Local);
-        // A stage that named only its backend still gets this build's
-        // coordinates for the folded choice, rather than an empty endpoint.
-        assert_eq!(voice.transcription.endpoint.as_str(), LOCAL_SPEECH_ENDPOINT);
-
-        // The cost, pinned rather than left implicit: the next save writes the
-        // folded value, so the newer build's choice is gone.
-        save_to(&path, None, &loaded).unwrap();
-        let reread = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            reread.contains("backend = \"openai_compatible\""),
-            "{reread}"
-        );
-        assert!(!reread.contains("2027"), "{reread}");
-
-        // Over-length is a different answer: the document is malformed, so the
-        // load falls back to defaults entirely rather than folding one field.
-        let long = "x".repeat(MAX_VOICE_TOKEN_BYTES + 1);
-        std::fs::write(
-            &path,
-            format!(
-                "version = 1\n\n[appearance]\nmode = \"dark\"\n\n[voice.intent]\nbackend = \"{long}\"\n"
-            ),
-        )
-        .unwrap();
-        let (settings, problem) = load_document(&path);
-        assert_eq!(settings.voice, None, "the refused section goes to default");
-        assert_eq!(
-            settings.appearance.mode,
-            AppearanceMode::Dark,
-            "a refused voice token is not a reason to forget the user's theme"
-        );
-        let problem = problem.expect("a malformed document must report why");
-        assert!(problem.public().contains("line"), "{}", problem.public());
-    }
-
-    /// Scenario: a document written by a build that shipped one of the two
-    /// withdrawn agent-CLI intent backends loads on this build and folds to the
-    /// default; the pre-provider-work `remote` loads as **Anthropic**, which is
-    /// what it named. The rest of the document survives every time and nothing
-    /// errors.
-    ///
-    /// The migration for [`IntentBackend`]'s withdrawn variants, asserted
-    /// rather than argued: the audit that removed `opencode` reasoned that the
-    /// folding deserializer makes dropping a variant cheap, and PRD #802's
-    /// provider work then spent that reasoning a second time on `claude` — the
-    /// whole agent-CLI backend, which was the DEFAULT. So the case this pins is
-    /// no longer a minority re-pick: it is what every existing user's document
-    /// says. What it costs them is one re-pick, not a lost document.
-    ///
-    /// **`remote` is the case that stopped being a fold when the default
-    /// moved**, and it is pinned here as a mapping rather than as luck. It
-    /// named the Anthropic API, so its user's `SecretId::VoiceIntent` holds an
-    /// Anthropic key; folding it to today's default would put that key in an
-    /// `Authorization` header addressed to `api.openai.com`.
-    #[test]
-    fn the_withdrawn_agent_cli_intent_backends_fold_to_the_default() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n\
-             [appearance]\n\
-             mode = \"dark\"\n\n\
-             [voice.intent]\n\
-             backend = \"opencode\"\n\n\
-             [voice.transcription]\n\
-             backend = \"remote\"\n\
-             endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n\
-             model = \"whisper-1\"\n",
-        )
-        .unwrap();
-
-        let (loaded, problem) = load_document(&path);
-        assert!(
-            problem.is_none(),
-            "a withdrawn token is not a malformed document"
-        );
-        let voice = loaded.voice.clone().expect("the section is present");
-        assert_eq!(voice.intent.backend, IntentBackend::OpenaiCompatible);
-        // Everything else in the document survives the fold.
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Remote);
-        assert_eq!(
-            voice.transcription.endpoint.as_str(),
-            HOSTED_SPEECH_ENDPOINT
-        );
-        assert_eq!(loaded.appearance.mode, AppearanceMode::Dark);
-
-        // The second withdrawn token, and the one that matters more: `claude`
-        // was the shipped DEFAULT, so this is the document nearly every early
-        // user has.
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.intent]\nbackend = \"claude\"\n",
-        )
-        .unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(
-            problem.is_none(),
-            "a withdrawn token is not a malformed document"
-        );
-        assert_eq!(
-            loaded.voice.expect("the section is present").intent.backend,
-            IntentBackend::OpenaiCompatible
-        );
-
-        for withdrawn in ["opencode", "claude"] {
-            assert!(
-                !<IntentBackend as VoiceToken>::TOKENS.contains(&withdrawn),
-                "`{withdrawn}` is withdrawn; see IntentBackend's doc comment for why"
-            );
-        }
-
-        // And the pre-provider-work spelling of the one backend that SURVIVED.
-        // `remote` named the Anthropic API, so it MAPS there rather than
-        // folding: the key its user stored is that vendor's, and the default is
-        // no longer that vendor.
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.intent]\nbackend = \"remote\"\n",
-        )
-        .unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(
-            problem.is_none(),
-            "an older token is not a malformed document"
-        );
-        let intent = loaded.voice.expect("the section is present").intent;
-        assert_eq!(intent.backend, IntentBackend::Anthropic);
-        assert_ne!(
-            intent.backend,
-            IntentBackend::default(),
-            "this assertion is only worth making while `remote` and the default differ"
-        );
-        // And it lands on that backend's coordinates, so the stored key goes
-        // where it was minted for.
-        assert_eq!(intent.endpoint.as_str(), HOSTED_COMMAND_ENDPOINT);
-        assert_eq!(intent.model.as_str(), HOSTED_COMMAND_MODEL);
-        // `remote` is NOT an offered token — it is a migration alias, so the
-        // panel must not list it and the round-trip check must not see it.
-        assert!(!<IntentBackend as VoiceToken>::TOKENS.contains(&"remote"));
-    }
-
-    /// Scenario: a document naming the backend that used to be the default
-    /// loads as that backend, with every other section intact.
-    ///
-    /// The half of the migration that is easy to assume and expensive to get
-    /// wrong. Moving a default is a change to what an ABSENT value means; a
-    /// PRESENT one has to keep meaning what it said, and this is the document
-    /// most existing users have. Both spellings are checked — the stage table
-    /// and the bare token an older schema wrote — because they reach the value
-    /// by different code (`StageSpec`'s two arms).
-    ///
-    /// The "rest of the document" half is a P2 that was already fixed once for
-    /// Speech (`b06d9cac`): `toml_edit::de::from_str` is all-or-nothing, so a
-    /// `[voice]` value this build could not read used to cost the user's decks,
-    /// their appearance and their zoom.
-    #[test]
-    fn a_document_naming_the_former_default_keeps_it_and_keeps_the_document() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        for spelling in [
-            "[voice.intent]\nbackend = \"anthropic\"\n",
-            "[voice]\nintent = \"anthropic\"\n",
-        ] {
-            std::fs::write(
-                &path,
-                format!(
-                    "version = 1\n\n\
-                     [appearance]\n\
-                     mode = \"dark\"\n\n\
-                     [zoom]\n\
-                     level = 1.25\n\n\
-                     {spelling}"
-                ),
-            )
-            .unwrap();
-
-            let (loaded, problem) = load_document(&path);
-            assert!(problem.is_none(), "{spelling}: {problem:?}");
-            let intent = loaded
-                .voice
-                .clone()
-                .unwrap_or_else(|| panic!("{spelling}: the section is present"))
-                .intent;
-            assert_eq!(intent.backend, IntentBackend::Anthropic, "{spelling}");
-            assert_eq!(
-                intent.endpoint.as_str(),
-                HOSTED_COMMAND_ENDPOINT,
-                "{spelling}"
-            );
-            assert_eq!(intent.model.as_str(), HOSTED_COMMAND_MODEL, "{spelling}");
-            // Not the default any more, which is what makes this worth pinning.
-            assert_ne!(intent.backend, IntentBackend::default(), "{spelling}");
-            // And nothing else moved.
-            assert_eq!(loaded.appearance.mode, AppearanceMode::Dark, "{spelling}");
-            assert_eq!(loaded.zoom.level.as_f64(), 1.25, "{spelling}");
-        }
-
-        // The other direction, for completeness: the backend that IS the
-        // default is equally explicit when the document names it, so nobody has
-        // to work out whether a value is stored or inferred.
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.intent]\nbackend = \"openai_compatible\"\n",
-        )
-        .unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(problem.is_none(), "{problem:?}");
-        assert_eq!(
-            loaded
-                .voice
-                .expect("the section is present")
-                .intent
-                .model
-                .as_str(),
-            OPENAI_COMMAND_MODEL
-        );
-    }
-
-    /// The `[voice]` tokens are duplicated in `desktop/src/lib/bridge.ts`, so
-    /// both copies are pinned value-by-value and each points at the other —
-    /// the same arrangement `zoom_ladder_matches_the_frontend_copy` makes, and
-    /// for the same reason: if they drift, the panel offers a token this side
-    /// folds away, and the user's choice silently does not stick.
-    ///
-    /// The round-trip half is the one that matters most under a **folding**
-    /// deserializer, and it is the hazard that design carries: a token listed
-    /// here but missing an arm in `from_str_lossy` would not fail to parse — it
-    /// would quietly become the default, so the panel would offer a choice that
-    /// never takes.
-    #[test]
-    fn the_voice_tokens_match_the_frontends_copy() {
-        assert_eq!(
-            <ActivationMode as VoiceToken>::TOKENS,
-            ["toggle"],
-            "keep this identical to VOICE_ACTIVATION_MODES in desktop/src/lib/bridge.ts"
-        );
-        assert_eq!(
-            <IntentBackend as VoiceToken>::TOKENS,
-            ["anthropic", "openai_compatible"],
-            "keep this identical to VOICE_INTENT_BACKENDS in desktop/src/lib/bridge.ts"
-        );
-        assert_eq!(
-            <TranscriptionBackend as VoiceToken>::TOKENS,
-            ["local", "remote"],
-            "keep this identical to VOICE_TRANSCRIPTION_BACKENDS in desktop/src/lib/bridge.ts"
-        );
-
-        fn round_trips<T: VoiceToken + std::fmt::Debug + PartialEq>() {
-            for token in T::TOKENS {
-                assert_eq!(
-                    T::from_str_lossy(token).as_str(),
-                    *token,
-                    "`{token}` is offered but does not parse back to itself, so choosing \
-                     it would silently store the default"
-                );
-            }
-            assert!(
-                T::TOKENS.contains(&T::default().as_str()),
-                "the default is not one of the offered tokens"
-            );
-            // Case and surrounding whitespace are forgiven, because the
-            // document is hand-editable.
-            for token in T::TOKENS {
-                assert_eq!(T::from_str_lossy(&format!("  {token}  ")).as_str(), *token);
-                assert_eq!(T::from_str_lossy(&token.to_uppercase()).as_str(), *token);
-            }
-        }
-        assert_eq!(
-            <LabelSharing as VoiceToken>::TOKENS,
-            ["shared", "withheld"],
-            "keep this identical to VOICE_LABEL_SHARING in desktop/src/lib/bridge.ts"
-        );
-        round_trips::<ActivationMode>();
-        round_trips::<IntentBackend>();
-        round_trips::<TranscriptionBackend>();
-        round_trips::<LabelSharing>();
-        assert_eq!(
-            <SpeechSource as VoiceToken>::TOKENS,
-            ["auto", "provider", "system"],
-            "keep this identical to VOICE_SPEECH_SOURCES in desktop/src/lib/bridge.ts"
-        );
-        assert_eq!(SpeechSource::default(), SpeechSource::Auto);
-        round_trips::<SpeechSource>();
-        assert_eq!(
-            <ReadAloudRoute as VoiceToken>::TOKENS,
-            ["auto", "chat_audio", "audio_speech"],
-            "keep this identical to VOICE_READ_ALOUD_ROUTES in desktop/src/lib/bridge.ts"
-        );
-        assert_eq!(ReadAloudRoute::default(), ReadAloudRoute::Auto);
-        round_trips::<ReadAloudRoute>();
-        assert_eq!(
-            <ReadingConsent as VoiceToken>::TOKENS,
-            ["off", "on"],
-            "keep this identical to VOICE_READING_CONSENT in desktop/src/lib/bridge.ts"
-        );
-        assert_eq!(ReadingConsent::default(), ReadingConsent::Off);
-        round_trips::<ReadingConsent>();
-        assert_eq!(
-            <ReadingNotice as VoiceToken>::TOKENS,
-            ["pending", "shown"],
-            "keep this identical to VOICE_READING_NOTICE in desktop/src/lib/bridge.ts"
-        );
-        assert_eq!(ReadingNotice::default(), ReadingNotice::Pending);
-        round_trips::<ReadingNotice>();
-        assert_eq!(SpeechLanguage::default(), SpeechLanguage::ENGLISH);
-        round_trips::<SpeechLanguage>();
-    }
-
-    /// The speech languages are listed twice — here as tokens, and in
-    /// `desktop/src/lib/speechLanguages.json` with the name the Language select
-    /// shows for each — so the two are pinned code for code, for
-    /// `the_voice_tokens_match_the_frontends_copy`'s reason: a code the panel
-    /// offers that this side does not know folds to English, and the user's
-    /// choice silently does not stick.
-    #[test]
-    fn the_speech_languages_match_the_frontends_copy() {
-        #[derive(Deserialize)]
-        struct Row {
-            code: String,
-            name: String,
-        }
-        let rows: Vec<Row> =
-            serde_json::from_str(include_str!("../../src/lib/speechLanguages.json"))
-                .expect("speechLanguages.json parses");
-        let codes: Vec<&str> = rows.iter().map(|row| row.code.as_str()).collect();
-        assert_eq!(
-            codes,
-            SPEECH_LANGUAGE_TOKENS[1..],
-            "keep desktop/src/lib/speechLanguages.json identical to SPEECH_LANGUAGE_TOKENS"
-        );
-        assert!(rows.iter().all(|row| !row.name.trim().is_empty()));
-
-        // `auto` is the one token that names no language.
-        assert_eq!(SPEECH_LANGUAGE_TOKENS[0], "auto");
-        assert_eq!(SpeechLanguage::from_str_lossy("auto").code(), None);
-        for code in &SPEECH_LANGUAGE_TOKENS[1..] {
-            assert_eq!(SpeechLanguage::from_str_lossy(code).code(), Some(*code));
-        }
-        // Folding, as every `[voice]` token does: a name or an unlisted code
-        // is not an error, it is the default.
-        for raw in ["serbian", "xx", "", "en-US"] {
-            assert_eq!(
-                SpeechLanguage::from_str_lossy(raw),
-                SpeechLanguage::ENGLISH,
-                "{raw}"
-            );
-        }
-    }
-
-    /// Scenario: a document chooses Serbian for speech; it loads as Serbian,
-    /// survives a save, and a document that names no language — every one
-    /// written before issue #1458 — reads as English.
-    #[test]
-    fn the_speech_language_is_stored_and_defaults_to_english() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\nlanguage = \"sr\"\n",
-        )
-        .unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(problem.is_none(), "{problem:?}");
-        let transcription = loaded.voice.clone().expect("present").transcription;
-        assert_eq!(transcription.language.code(), Some("sr"));
-        // The backend's preset still fills what the document left out.
-        assert_eq!(transcription.endpoint.as_str(), HOSTED_SPEECH_ENDPOINT);
-
-        let written = toml_edit::ser::to_string(&loaded).expect("serializes");
-        assert!(written.contains("language = \"sr\""), "{written}");
-
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n",
-        )
-        .unwrap();
-        let (loaded, problem) = load_document(&path);
-        assert!(problem.is_none(), "{problem:?}");
-        assert_eq!(
-            loaded.voice.expect("present").transcription.language,
-            SpeechLanguage::ENGLISH
-        );
-
-        // Auto is stored as its token and names no language.
-        let auto: TranscriptionSettings =
-            serde_json::from_value(serde_json::json!({ "language": "auto" })).expect("parses");
-        assert_eq!(auto.language, SpeechLanguage::AUTO);
-        assert_eq!(
-            serde_json::to_value(&auto).expect("serializes")["language"],
-            "auto"
-        );
-    }
-
-    /// The preset endpoints and models are duplicated in
-    /// `desktop/src/lib/bridge.ts` as `VOICE_STAGE_PRESETS`, so both copies are
-    /// pinned value-by-value for `the_voice_tokens_match_the_frontends_copy`'s
-    /// reason with a sharper edge: the panel WRITES a preset into the document
-    /// whenever the backend changes, so a frontend copy that drifted would put
-    /// a value into `desktop.toml` that this side then refuses — turning a
-    /// select into a save error.
-    #[test]
-    fn the_voice_presets_match_the_frontends_copy() {
-        for (constant, value) in [
-            (
-                LOCAL_SPEECH_ENDPOINT,
-                "http://127.0.0.1:18000/v1/audio/transcriptions",
-            ),
-            (LOCAL_SPEECH_MODEL, "Systran/faster-whisper-tiny.en"),
-            (
-                HOSTED_SPEECH_ENDPOINT,
-                "https://api.openai.com/v1/audio/transcriptions",
-            ),
-            (HOSTED_SPEECH_MODEL, "gpt-transcribe"),
-            (
-                HOSTED_COMMAND_ENDPOINT,
-                "https://api.anthropic.com/v1/messages",
-            ),
-            (HOSTED_COMMAND_MODEL, "claude-haiku-4-5"),
-            (
-                OPENAI_COMMAND_ENDPOINT,
-                "https://api.openai.com/v1/chat/completions",
-            ),
-            (OPENAI_COMMAND_MODEL, "gpt-6-luna"),
-        ] {
-            assert_eq!(
-                constant, value,
-                "keep this identical to VOICE_STAGE_PRESETS in desktop/src/lib/bridge.ts"
-            );
-        }
-        // The read-aloud defaults the panel shows in an empty model or voice
-        // field, so a user sees what an empty one asks for.
-        for (constant, value) in [
-            (crate::voice::speech::OPENAI_READING_MODEL, "gpt-audio-1.5"),
-            (crate::voice::speech::AUDIO_SPEECH_MODEL, "gpt-4o-mini-tts"),
-            (crate::voice::speech::DEFAULT_SPEECH_VOICE, "alloy"),
-            (crate::voice::speech::OPENAI_HOST, "api.openai.com"),
-        ] {
-            assert_eq!(
-                constant, value,
-                "keep this identical to READ_ALOUD_DEFAULTS in desktop/src/lib/bridge.ts"
-            );
-        }
-        // The answer ceiling's bounds and default, which the panel writes and
-        // which `bridge.ts` therefore has to agree about number for number: a
-        // frontend that offered 8 would put a value into `desktop.toml` that
-        // this side refuses, turning a number field into a save error.
-        for (constant, value) in [
-            (MIN_TOKEN_CEILING, 64),
-            (MAX_TOKEN_CEILING, 32768),
-            (DEFAULT_TOKEN_CEILING, 4096),
-        ] {
-            assert_eq!(
-                constant, value,
-                "keep this identical to the ceiling constants in desktop/src/lib/bridge.ts"
-            );
-        }
-        // The image the unreachable-endpoint sentence names, which the panel's
-        // own hint repeats to the user before they ever meet that sentence.
-        assert_eq!(
-            LOCAL_SPEECH_IMAGE, "ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu",
-            "keep this identical to the hint in desktop/src/components/VoicePanel.tsx"
-        );
-    }
-
-    /// Scenario: a document holds a `[voice]` section; a client whose UI cannot
-    /// render voice saves an appearance change over it. The section must still
-    /// be there.
-    ///
-    /// The property [`DesktopSettings::voice`] is an `Option` for, and the
-    /// twin of `a_client_that_cannot_render_endpoints_cannot_delete_them`. If
-    /// it were a plain section the webview's fixed-key-set normaliser would
-    /// send the default, and the merge would write that over the user's
-    /// choices — silently, on a save triggered by changing the theme.
-    #[test]
-    fn a_client_that_cannot_render_voice_cannot_delete_it() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n\
-             [appearance]\n\
-             mode = \"light\"\n\n\
-             [voice.intent]\n\
-             backend = \"remote\"\n\n\
-             [voice.transcription]\n\
-             backend = \"remote\"\n\
-             endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n\
-             model = \"whisper-1\"\n",
-        )
-        .unwrap();
-
-        // A document from a build with no voice UI: `None`, not an empty
-        // section.
-        let blind = DesktopSettings {
-            appearance: AppearanceSettings {
-                mode: AppearanceMode::Dark,
-            },
-            voice: None,
-            ..DesktopSettings::default()
-        };
-        save_to(&path, None, &blind).unwrap();
-
-        let reloaded = load_from(&path);
-        assert_eq!(reloaded.appearance.mode, AppearanceMode::Dark);
-        let voice = reloaded.voice.expect("the section must survive");
-        assert_eq!(voice.intent.backend, IntentBackend::Anthropic);
-        assert_eq!(voice.transcription.backend, TranscriptionBackend::Remote);
-        assert_eq!(
-            voice.transcription.endpoint.as_str(),
-            HOSTED_SPEECH_ENDPOINT
-        );
     }
 
     /// The zoom ladder is duplicated in `desktop/src/lib/zoom.ts`, so both
@@ -6963,8 +4300,8 @@ mod tests {
     fn a_zoom_level_round_trips_and_the_merge_still_preserves_an_unknown_section() {
         let dir = tempdir();
         let path = dir.path().join(SETTINGS_FILE_NAME);
-        let voice = "[voice]\nbackend = \"whisper\"\n";
-        std::fs::write(&path, format!("version = 1\n\n{voice}")).unwrap();
+        let unknown = "[plugins]\nbackend = \"whisper\"\n";
+        std::fs::write(&path, format!("version = 1\n\n{unknown}")).unwrap();
 
         save_to(&path, None, &zoomed(1.75)).unwrap();
         let reloaded = load_from(&path);
@@ -6972,13 +4309,13 @@ mod tests {
 
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(
-            raw.contains(voice),
-            "the [voice] section did not survive a zoom save: {raw}"
+            raw.contains(unknown),
+            "the [plugins] section did not survive a zoom save: {raw}"
         );
     }
 
     /// The property the merge exists for: an older build saving must not eat a
-    /// newer build's section. Without it `#[serde(default)]` drops `[voice]` on
+    /// newer build's section. Without it `#[serde(default)]` drops `[plugins]` on
     /// the way in and the next save writes the struct straight over it.
     ///
     /// The unknown section is pinned **byte for byte** here, which is the
@@ -6989,10 +4326,10 @@ mod tests {
     fn an_unknown_section_survives_a_load_modify_save_round_trip() {
         let dir = tempdir();
         let path = dir.path().join(SETTINGS_FILE_NAME);
-        let voice = "[voice]\nbackend = \"whisper\"\nlocal = true\nretries = 3\n";
+        let unknown = "[plugins]\nbackend = \"whisper\"\nlocal = true\nretries = 3\n";
         std::fs::write(
             &path,
-            format!("version = 1\n\n[appearance]\nmode = \"light\"\n\n{voice}"),
+            format!("version = 1\n\n[appearance]\nmode = \"light\"\n\n{unknown}"),
         )
         .unwrap();
 
@@ -7003,8 +4340,8 @@ mod tests {
 
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(
-            raw.contains(voice),
-            "the [voice] section did not survive byte for byte: {raw}"
+            raw.contains(unknown),
+            "the [plugins] section did not survive byte for byte: {raw}"
         );
         // And the change the user actually made is on disk.
         assert_eq!(load_from(&path).appearance.mode, AppearanceMode::Dark);
@@ -7029,8 +4366,8 @@ mod tests {
         let dir = tempdir();
         let path = dir.path().join(SETTINGS_FILE_NAME);
         let hand_written = "version = 1\n\n\
-             # which speech-to-text backend #802 picked\n\
-             [voice]\n\
+             # which plugin a newer build might add\n\
+             [plugins]\n\
              backend = \"whisper\"\n\
              stages = [\"stt\", \"intent\"]\n";
         std::fs::write(&path, hand_written).unwrap();
@@ -7040,10 +4377,10 @@ mod tests {
 
         // The data is all there, with its types intact.
         let reparsed = raw.parse::<toml_edit::DocumentMut>().unwrap();
-        let voice = reparsed["voice"].as_table().unwrap();
-        assert_eq!(voice["backend"].as_str(), Some("whisper"));
+        let unknown = reparsed["plugins"].as_table().unwrap();
+        assert_eq!(unknown["backend"].as_str(), Some("whisper"));
         assert_eq!(
-            voice["stages"].as_array().unwrap().len(),
+            unknown["stages"].as_array().unwrap().len(),
             2,
             "unexpected document: {raw}"
         );
@@ -7076,13 +4413,8 @@ mod tests {
     /// value's decor, so replacing the value takes it unless the decor is
     /// carried across (see [`replace_item`]).
     ///
-    /// The unknown section in the fixture was `[voice]` until PRD #802 M4 took
-    /// that name, which is the mechanism this test covers demonstrating itself:
-    /// once a build owns a section the merge writes the keys the struct owns
-    /// into it, so it stopped being a stand-in for a section nobody owns. The
-    /// stand-in moved rather than the assertion being relaxed — what is being
-    /// proven is that an app-driven save leaves a section this build knows
-    /// nothing about exactly as the user wrote it.
+    /// What is being proven is that an app-driven save leaves a section this
+    /// build knows nothing about exactly as the user wrote it.
     #[test]
     fn a_hand_written_comment_survives_an_app_driven_save() {
         let dir = tempdir();
@@ -7122,6 +4454,63 @@ mod tests {
              flags = [\"a\", \"b\"]\n",
             "a hand-written annotation did not survive the save"
         );
+    }
+
+    /// Scenario: a `desktop.toml` written by an earlier build holds a retired
+    /// `[voice]` table (with its sub-tables) beside the user's appearance, zoom
+    /// and a section no build owns. The app saves a setting; the file no longer
+    /// holds `[voice]` or any of its sub-tables, and every other table, with its
+    /// comments, is as it was apart from the value the save changed.
+    ///
+    /// PRD #2875 removed the feature that wrote it. The section held service
+    /// endpoints and model names, never a credential, so the save drops it rather than
+    /// carrying it forward as a section no build reads again.
+    #[test]
+    fn a_retired_settings_section_is_removed_on_the_next_save() {
+        let dir = tempdir();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        std::fs::write(
+            &path,
+            "version = 1\n\n\
+             # I like it light during the day\n\
+             [appearance]\n\
+             mode = \"light\"\n\n\
+             [voice]\n\
+             activation = \"toggle\"\n\n\
+             [voice.transcription]\n\
+             backend = \"remote\"\n\
+             endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n\n\
+             [voice.intent]\n\
+             model = \"claude-haiku-4-5\"\n\n\
+             [zoom]\n\
+             level = 1.25\n\n\
+             # a section no build of this app owns\n\
+             [experiments]\n\
+             flags = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
+
+        let mut loaded = load_from(&path);
+        assert_eq!(loaded.appearance.mode, AppearanceMode::Light);
+        loaded.appearance.mode = AppearanceMode::Dark;
+        save_to(&path, None, &loaded).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "version = 1\n\n\
+             # I like it light during the day\n\
+             [appearance]\n\
+             mode = \"dark\"\n\n\
+             [zoom]\n\
+             level = 1.25\n\n\
+             # a section no build of this app owns\n\
+             [experiments]\n\
+             flags = [\"a\", \"b\"]\n",
+            "the save must drop [voice] and keep every other table"
+        );
+        let reloaded = load_from(&path);
+        assert_eq!(reloaded.appearance.mode, AppearanceMode::Dark);
+        assert_eq!(reloaded.zoom.level, ZoomLevel::snap(1.25));
     }
 
     /// The strongest statement of the same property, and the cheapest to read:
@@ -7368,7 +4757,7 @@ mod tests {
         let path = dir.path().join(SETTINGS_FILE_NAME);
         std::fs::write(
             &path,
-            "version = 99\n\n[appearance]\nmode = \"light\"\n\n[voice]\nbackend = \"whisper\"\n",
+            "version = 99\n\n[appearance]\nmode = \"light\"\n\n[plugins]\nbackend = \"whisper\"\n",
         )
         .unwrap();
 
@@ -7379,7 +4768,7 @@ mod tests {
         assert_eq!(reloaded.version, SETTINGS_VERSION);
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("99"), "the stale version survived: {raw}");
-        assert!(raw.contains("[voice]"), "the merge lost [voice]: {raw}");
+        assert!(raw.contains("[plugins]"), "the merge lost [plugins]: {raw}");
     }
 
     // ---------------------------------------------------------------------
@@ -7770,449 +5159,6 @@ mod tests {
         assert_eq!(written.zoom.level, ZoomLevel::snap(1.25));
     }
 
-    /// Scenario (issues #1820 and #2539): a document an older build wrote when
-    /// the user switched Commands, or Speech, to OpenAI holds the retired
-    /// preset model at OpenAI's endpoint: `gpt-5-mini`, or `whisper-1`. Each
-    /// loads as this build's preset model (Commands with the preset's reasoning
-    /// effort, Speech keeping the user's language), while the same model at a
-    /// gateway is kept as written.
-    #[test]
-    fn a_stored_retired_openai_preset_model_loads_as_the_current_preset() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.intent]\nbackend = \"openai_compatible\"\n\
-             endpoint = \"https://api.openai.com/v1/chat/completions\"\n\
-             model = \"gpt-5-mini\"\nmax_tokens = 4096\n",
-        )
-        .unwrap();
-        let intent = load_from(&path)
-            .voice
-            .expect("the section is present")
-            .intent;
-        assert_eq!(intent.model.as_str(), OPENAI_COMMAND_MODEL);
-        assert_eq!(
-            intent,
-            IntentSettings::for_backend(IntentBackend::OpenaiCompatible)
-        );
-        assert_eq!(
-            intent.reasoning_effort(),
-            Some(OPENAI_COMMAND_REASONING_EFFORT)
-        );
-
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.intent]\nbackend = \"openai_compatible\"\n\
-             endpoint = \"https://gateway.example.com/v1/chat/completions\"\n\
-             model = \"gpt-5-mini\"\n",
-        )
-        .unwrap();
-        let intent = load_from(&path)
-            .voice
-            .expect("the section is present")
-            .intent;
-        assert_eq!(
-            intent.model.as_str(),
-            "gpt-5-mini",
-            "a gateway's model is the user's"
-        );
-        assert_eq!(intent.reasoning_effort(), None);
-
-        // Speech (issue #2539): what the panel wrote when the user picked
-        // OpenAI on a build whose preset was `whisper-1`, and the same with the
-        // endpoint left out, which the load fills in from the preset.
-        let load_speech = |toml: &str| {
-            std::fs::write(&path, toml).unwrap();
-            load_from(&path)
-                .voice
-                .expect("the section is present")
-                .transcription
-        };
-        for document in [
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-             endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n\
-             model = \"whisper-1\"\nlanguage = \"sr\"\n",
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-             model = \"whisper-1\"\nlanguage = \"sr\"\n",
-            // OpenAI's endpoint spelled another way by hand still retires it.
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-             endpoint = \"https://API.OpenAI.com/v1/audio/transcriptions\"\n\
-             model = \"whisper-1\"\nlanguage = \"sr\"\n",
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-             endpoint = \"https://api.openai.com:443/v1/audio/transcriptions\"\n\
-             model = \"whisper-1\"\nlanguage = \"sr\"\n",
-        ] {
-            let speech = load_speech(document);
-            assert_eq!(speech.model.as_str(), HOSTED_SPEECH_MODEL, "{document}");
-            assert_eq!(
-                speech,
-                TranscriptionSettings {
-                    language: SpeechLanguage::from_str_lossy("sr"),
-                    // The user's spelling of the endpoint is kept as written.
-                    endpoint: speech.endpoint.clone(),
-                    ..TranscriptionSettings::for_backend(TranscriptionBackend::Remote)
-                },
-                "the user's language survives the fold: {document}"
-            );
-        }
-
-        // Kept as written: `whisper-1` at a gateway or on this machine, and a
-        // transcription model the preset never was.
-        for (document, model) in [
-            (
-                "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-                 endpoint = \"https://gateway.example.com/v1/audio/transcriptions\"\n\
-                 model = \"whisper-1\"\n",
-                "whisper-1",
-            ),
-            (
-                "version = 1\n\n[voice.transcription]\nbackend = \"local\"\n\
-                 endpoint = \"http://127.0.0.1:18000/v1/audio/transcriptions\"\n\
-                 model = \"whisper-1\"\n",
-                "whisper-1",
-            ),
-            (
-                "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n\
-                 endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n\
-                 model = \"gpt-4o-transcribe\"\n",
-                "gpt-4o-transcribe",
-            ),
-        ] {
-            assert_eq!(load_speech(document).model.as_str(), model, "{document}");
-        }
-    }
-
-    /// Scenario (issue #828): a hand-written voice stage that names only its
-    /// backend, whose coordinates the load fills in from that backend's preset.
-    /// The user switches the stage to another backend, then changes only its
-    /// model. Each reload must read back exactly what the user saw — a merged
-    /// save leaves a key absent when the caller did not change it, and a stage's
-    /// coordinates are the keys whose absence means something different once
-    /// the backend beside them moves.
-    #[test]
-    fn a_partial_voice_stage_reads_back_what_the_user_saw_after_a_merged_save() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n",
-        )
-        .unwrap();
-
-        let loaded = load_from(&path);
-        let mut switched = loaded.clone();
-        switched.voice.as_mut().unwrap().transcription =
-            TranscriptionSettings::for_backend(TranscriptionBackend::Local);
-        save_to(&path, Some(&loaded), &switched).unwrap();
-        assert_eq!(
-            load_from(&path).voice,
-            switched.voice,
-            "after switching the backend"
-        );
-
-        // Back to the partial document, and change only the model this time.
-        std::fs::write(
-            &path,
-            "version = 1\n\n[voice.transcription]\nbackend = \"remote\"\n",
-        )
-        .unwrap();
-        let loaded = load_from(&path);
-        let mut renamed = loaded.clone();
-        renamed.voice.as_mut().unwrap().transcription.model =
-            ModelId::parse("gpt-4o-transcribe").unwrap();
-        save_to(&path, Some(&loaded), &renamed).unwrap();
-        assert_eq!(
-            load_from(&path).voice,
-            renamed.voice,
-            "after changing only the model"
-        );
-    }
-
-    /// Scenario (issue #2539 review): a document an older build wrote holds a
-    /// retired preset model at OpenAI's endpoint, which this build shows as the
-    /// current preset. The user changes only that stage's endpoint, to a
-    /// gateway. The reload must show the model the user saw, not the retired
-    /// one, which at a gateway would no longer be folded. Another window's
-    /// model edit, which this build does not fold, must still stand.
-    #[test]
-    fn an_endpoint_edit_keeps_the_model_a_retired_preset_was_shown_as() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        let retired = "version = 1\n\n\
-             [voice.intent]\nbackend = \"openai_compatible\"\n\
-             endpoint = \"https://api.openai.com/v1/chat/completions\"\n\
-             model = \"gpt-5-mini\"\n\n\
-             [voice.transcription]\nbackend = \"remote\"\n\
-             endpoint = \"https://api.openai.com/v1/audio/transcriptions\"\n\
-             model = \"whisper-1\"\n";
-        std::fs::write(&path, retired).unwrap();
-
-        let loaded = load_from(&path);
-        let mut edited = loaded.clone();
-        let voice = edited.voice.as_mut().unwrap();
-        voice.transcription.endpoint =
-            ServiceUrl::parse("https://gateway.example.com/v1/audio/transcriptions").unwrap();
-        voice.intent.endpoint =
-            ServiceUrl::parse("https://gateway.example.com/v1/chat/completions").unwrap();
-        save_to(&path, Some(&loaded), &edited).unwrap();
-
-        let reloaded = load_from(&path).voice.unwrap();
-        assert_eq!(reloaded.transcription.model.as_str(), HOSTED_SPEECH_MODEL);
-        assert_eq!(reloaded.intent.model.as_str(), OPENAI_COMMAND_MODEL);
-        assert_eq!(reloaded, edited.voice.clone().unwrap(), "what the user saw");
-
-        // The control: another window set a model this build does not fold
-        // after this one loaded. An endpoint edit from the stale copy is not a
-        // model edit, so the other window's model stands.
-        std::fs::write(&path, retired).unwrap();
-        let loaded = load_from(&path);
-        std::fs::write(
-            &path,
-            retired.replace("model = \"whisper-1\"", "model = \"gpt-4o-transcribe\""),
-        )
-        .unwrap();
-        let mut edited = loaded.clone();
-        edited.voice.as_mut().unwrap().transcription.endpoint =
-            ServiceUrl::parse("https://gateway.example.com/v1/audio/transcriptions").unwrap();
-        save_to(&path, Some(&loaded), &edited).unwrap();
-        assert_eq!(
-            load_from(&path).voice.unwrap().transcription.model.as_str(),
-            "gpt-4o-transcribe"
-        );
-    }
-
-    /// Scenario (issue #2538): the read-aloud route, model and voice the user
-    /// set under Settings → Voice are written to `[voice.read_aloud]` and read
-    /// back as set, in the document and in the JSON the panel reads. A document
-    /// without the section reads as no model and no voice on **Auto**, which is
-    /// what every earlier version's settings are.
-    #[test]
-    fn the_read_aloud_settings_round_trip() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(&path, "version = 1\n\n[voice]\nspeech = \"provider\"\n").unwrap();
-        let loaded = load_from(&path);
-        let voice = loaded.voice.clone().expect("the section is present");
-        assert_eq!(voice.read_aloud, ReadAloudSettings::default());
-        assert_eq!(
-            serde_json::to_value(&voice.read_aloud).unwrap(),
-            serde_json::json!({ "route": "auto", "model": null, "voice": null })
-        );
-
-        let mut edited = loaded.clone();
-        edited.voice.as_mut().unwrap().read_aloud = ReadAloudSettings {
-            route: ReadAloudRoute::AudioSpeech,
-            model: Some(ModelId::parse("kokoro").unwrap()),
-            voice: Some(ModelId::parse("af_sky").unwrap()),
-        };
-        save_to(&path, Some(&loaded), &edited).unwrap();
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            written.contains(
-                "[voice.read_aloud]\nroute = \"audio_speech\"\nmodel = \"kokoro\"\nvoice = \"af_sky\"\n"
-            ),
-            "{written}"
-        );
-        assert_eq!(load_from(&path), edited);
-
-        // The JSON the webview sends, with a model cleared back to the default.
-        let from_webview = serde_json::from_value::<VoiceSettings>(serde_json::json!({
-            "read_aloud": { "route": "chat_audio", "model": null, "voice": "marin" },
-        }))
-        .unwrap();
-        assert_eq!(
-            from_webview.read_aloud,
-            ReadAloudSettings {
-                route: ReadAloudRoute::ChatAudio,
-                model: None,
-                voice: Some(ModelId::parse("marin").unwrap()),
-            }
-        );
-        // A model the identifier rule refuses is an error, as a Commands one is.
-        assert!(
-            serde_json::from_value::<VoiceSettings>(serde_json::json!({
-                "read_aloud": { "model": "two words" },
-            }))
-            .is_err()
-        );
-    }
-
-    /// Scenario (issue #2538): a document holds a read-aloud model OpenAI
-    /// retires on 2027-01-06 while the Commands connection is OpenAI's. It
-    /// loads as the current default there (no model, on chat audio), keeping
-    /// the voice; the same model at another server, and a model OpenAI does
-    /// not retire, are kept as written.
-    #[test]
-    fn a_stored_retired_openai_read_aloud_model_loads_as_the_current_default() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        let load = |intent_endpoint: &str, read_aloud: &str| {
-            std::fs::write(
-                &path,
-                format!(
-                    "version = 1\n\n[voice.intent]\nbackend = \"openai_compatible\"\n\
-                     endpoint = \"{intent_endpoint}\"\n\n[voice.read_aloud]\n{read_aloud}"
-                ),
-            )
-            .unwrap();
-            load_from(&path)
-                .voice
-                .expect("the section is present")
-                .read_aloud
-        };
-        let openai_chat = "https://api.openai.com/v1/chat/completions";
-        for model in [
-            "gpt-4o-mini-tts",
-            "tts-1",
-            "tts-1-hd",
-            "gpt-4o-mini-tts-2025-03-20",
-            "gpt-4o-mini-tts-2025-12-15",
-            "tts-1-1106",
-            "tts-1-hd-1106",
-        ] {
-            for (endpoint, route) in [
-                (openai_chat, "audio_speech"),
-                (openai_chat, "auto"),
-                ("https://API.OpenAI.com/v1/chat/completions", "audio_speech"),
-            ] {
-                let read_aloud = load(
-                    endpoint,
-                    &format!("route = \"{route}\"\nmodel = \"{model}\"\nvoice = \"coral\"\n"),
-                );
-                assert_eq!(
-                    read_aloud,
-                    ReadAloudSettings {
-                        route: ReadAloudRoute::Auto,
-                        model: None,
-                        voice: Some(ModelId::parse("coral").unwrap()),
-                    },
-                    "{model} on {route} at {endpoint}"
-                );
-            }
-        }
-        // A Speech endpoint route with no model asks OpenAI for the retiring
-        // default (PR #2583's review), so it folds to Auto too; elsewhere it
-        // is kept.
-        assert_eq!(
-            load(openai_chat, "route = \"audio_speech\"\nvoice = \"coral\"\n"),
-            ReadAloudSettings {
-                route: ReadAloudRoute::Auto,
-                model: None,
-                voice: Some(ModelId::parse("coral").unwrap()),
-            }
-        );
-        assert_eq!(
-            load(
-                "http://127.0.0.1:8880/v1/chat/completions",
-                "route = \"audio_speech\"\n"
-            ),
-            ReadAloudSettings {
-                route: ReadAloudRoute::AudioSpeech,
-                ..ReadAloudSettings::default()
-            }
-        );
-        // An explicit chat-audio route is already the default's, and stays.
-        assert_eq!(
-            load(openai_chat, "route = \"chat_audio\"\nmodel = \"tts-1\"\n"),
-            ReadAloudSettings {
-                route: ReadAloudRoute::ChatAudio,
-                ..ReadAloudSettings::default()
-            }
-        );
-
-        // Kept as written: the retired ids at another server, and models
-        // OpenAI does not retire at OpenAI.
-        for (endpoint, model) in [
-            (
-                "http://127.0.0.1:8880/v1/chat/completions",
-                "gpt-4o-mini-tts",
-            ),
-            ("https://gateway.example.com/v1/chat/completions", "tts-1"),
-            (openai_chat, "gpt-audio"),
-            (openai_chat, "gpt-4o-mini-tts-hd"),
-        ] {
-            let read_aloud = load(
-                endpoint,
-                &format!("route = \"audio_speech\"\nmodel = \"{model}\"\n"),
-            );
-            assert_eq!(
-                read_aloud,
-                ReadAloudSettings {
-                    route: ReadAloudRoute::AudioSpeech,
-                    model: Some(ModelId::parse(model).unwrap()),
-                    voice: None,
-                },
-                "{model} at {endpoint}"
-            );
-        }
-    }
-
-    /// Scenario (issue #2538, #2539's review for the read-aloud section): a
-    /// document holds a retired read-aloud model and route at OpenAI, which
-    /// this build shows as the default. The user moves the Commands endpoint
-    /// to a gateway. The reload must show what the user saw, not the retired
-    /// values, which at a gateway would no longer be folded; another window's
-    /// read-aloud edit must still stand.
-    #[test]
-    fn a_commands_endpoint_edit_keeps_the_read_aloud_default_a_retired_model_was_shown_as() {
-        let dir = tempdir();
-        let path = dir.path().join(SETTINGS_FILE_NAME);
-        let retired = "version = 1\n\n\
-             [voice.intent]\nbackend = \"openai_compatible\"\n\
-             endpoint = \"https://api.openai.com/v1/chat/completions\"\n\n\
-             [voice.read_aloud]\nroute = \"audio_speech\"\nmodel = \"tts-1\"\nvoice = \"nova\"\n";
-        let gateway = ServiceUrl::parse("https://gateway.example.com/v1/chat/completions").unwrap();
-        std::fs::write(&path, retired).unwrap();
-
-        let loaded = load_from(&path);
-        let mut edited = loaded.clone();
-        edited.voice.as_mut().unwrap().intent.endpoint = gateway.clone();
-        save_to(&path, Some(&loaded), &edited).unwrap();
-        let reloaded = load_from(&path).voice.unwrap();
-        assert_eq!(
-            reloaded.read_aloud,
-            ReadAloudSettings {
-                route: ReadAloudRoute::Auto,
-                model: None,
-                voice: Some(ModelId::parse("nova").unwrap()),
-            }
-        );
-        assert_eq!(reloaded, edited.voice.clone().unwrap(), "what the user saw");
-
-        // The control: another window chose a model this build does not fold
-        // after this one loaded. An endpoint edit from the stale copy is not a
-        // read-aloud edit, so the other window's choice stands.
-        std::fs::write(&path, retired).unwrap();
-        let loaded = load_from(&path);
-        std::fs::write(
-            &path,
-            retired.replace("model = \"tts-1\"", "model = \"kokoro\""),
-        )
-        .unwrap();
-        let mut edited = loaded.clone();
-        edited.voice.as_mut().unwrap().intent.endpoint = gateway;
-        save_to(&path, Some(&loaded), &edited).unwrap();
-        let read_aloud = load_from(&path).voice.unwrap().read_aloud;
-        assert_eq!(read_aloud.model, Some(ModelId::parse("kokoro").unwrap()));
-        assert_eq!(read_aloud.route, ReadAloudRoute::AudioSpeech);
-
-        // A Speech endpoint route with no model, folded on its own (PR #2583's
-        // review): the route the user saw, Auto, is what the gateway keeps.
-        let empty_model = retired.replace("model = \"tts-1\"\n", "");
-        std::fs::write(&path, &empty_model).unwrap();
-        let loaded = load_from(&path);
-        assert_eq!(
-            loaded.voice.as_ref().unwrap().read_aloud.route,
-            ReadAloudRoute::Auto
-        );
-        let mut edited = loaded.clone();
-        edited.voice.as_mut().unwrap().intent.endpoint =
-            ServiceUrl::parse("https://gateway.example.com/v1/chat/completions").unwrap();
-        save_to(&path, Some(&loaded), &edited).unwrap();
-        assert_eq!(load_from(&path), edited);
-    }
-
     /// Scenario (issue #828, and PRD #803's container promise): a hand-written
     /// document with comments, an unknown section and an inline-spelled deck
     /// list. Window B adds a deck; window A changes the theme from a stale copy.
@@ -8530,7 +5476,7 @@ mod tests {
         let path = dir.path().join(SETTINGS_FILE_NAME);
         std::fs::write(
             &path,
-            "version = 1\n\n[appearance]\nmode = \"light\"\n\n[voice]\nbackend = \"whisper\"\n",
+            "version = 1\n\n[appearance]\nmode = \"light\"\n\n[plugins]\nbackend = \"whisper\"\n",
         )
         .unwrap();
 
@@ -9239,14 +6185,7 @@ mod tests {
         // half below *does* change, to `"endpoints": null`, and that null is
         // the same statement on the IPC wire: "unspecified", not "empty".
         //
-        // PRD #802 M4's `[voice]` is the second section to arrive this way and
-        // the reasoning is `endpoints`' rather than a weaker echo of it: a
-        // plain `VoiceSettings` would arrive as the default from any client
-        // that did not send one, and the merge would then write that default
-        // over a choice the user had made. So the TOML below is unchanged for
-        // a second time, and the JSON gains `"voice": null`.
-        //
-        // Issue #2075's `[questions]` is the third, for the same reason: the
+        // Issue #2075's `[questions]` is the second, for the same reason: the
         // TOML is unchanged again and the JSON gains `"questions": null`.
         const FRESH: &str =
             "version = 1\n\n[appearance]\nmode = \"system\"\n\n[zoom]\nlevel = 1.0\n";
@@ -9271,7 +6210,6 @@ mod tests {
                 "version": 1,
                 "appearance": { "mode": "system" },
                 "endpoints": null,
-                "voice": null,
                 "zoom": { "level": 1.0 },
                 "questions": null,
             })
@@ -9305,13 +6243,7 @@ mod tests {
     /// The shapes a credential-*shaped* key name is allowed to have, and the
     /// concrete serialised type each one is.
     ///
-    /// **Two of the three are references to a credential; the third is not
-    /// about credentials at all.** [`Self::Count`] is here because
-    /// [`SECRETISH`] matches substrings and `token` is an ordinary English word
-    /// in a field like `max_tokens`. The list is therefore *paths whose name
-    /// trips the scan for a reason other than holding a credential*, which is
-    /// what it always was — the name `AllowedReference` predates the third
-    /// reason.
+    /// Both are references to a credential rather than the credential itself.
     ///
     /// **The type is half the exemption.** An exemption granted for a boolean
     /// "is one stored" would otherwise keep covering that path after someone
@@ -9324,15 +6256,9 @@ mod tests {
         /// A string, whose contents are ours rather than the user's.
         BackendName,
         /// A flag saying a credential is stored. A boolean, which cannot carry
-        /// credential material at all — the strongest of the three shapes, and
+        /// credential material at all — the stronger of the two shapes, and
         /// the one to prefer where a reference is what is wanted.
         StoredFlag,
-        /// A **count**, whose name contains one of [`SECRETISH`] as a plain
-        /// English word rather than as a credential — `max_tokens`, where the
-        /// tokens are the model's units of output. An integer, which cannot
-        /// carry credential material at all, so this is as strong as
-        /// [`Self::StoredFlag`]; what it is not is a reference to anything.
-        Count,
     }
 
     impl AllowedReference {
@@ -9342,7 +6268,6 @@ mod tests {
             match self {
                 Self::BackendName => "string",
                 Self::StoredFlag => "boolean",
-                Self::Count => "integer",
             }
         }
     }
@@ -9352,31 +6277,18 @@ mod tests {
     /// the credential itself — the one carve-out PRD #803 allows — each paired
     /// with the concrete type that carve-out covers.
     ///
-    /// One entry, and it is not a credential reference at all — see
-    /// [`AllowedReference::Count`]. It holds paths and not bare names
+    /// Empty: no path in this schema needs the exemption. It holds paths and
+    /// not bare names
     /// deliberately: `secret_backend` as a bare name would exempt a field of
     /// that name in **every** section, including one added later by someone who
     /// never read this rule, which is precisely the silent-widening this list
     /// must not do.
     ///
-    /// The form to add is one line — `("voice.secret_backend",
+    /// The form to add is one line — `("service.secret_backend",
     /// AllowedReference::BackendName)` — and the shape is not a label: a path
     /// exempted as a [`AllowedReference::StoredFlag`] whose value is a string
     /// is reported as an offender, with the mismatch named.
-    const SECRETISH_ALLOWED: [(&str, AllowedReference); 1] = [
-        // PRD #802's answer ceiling. `token` is a substring of `max_tokens`,
-        // where it means a model's unit of output and nothing else: the value
-        // is an integer between 64 and 32768, bounded by
-        // `crate::model_service::TokenCeiling`, and it is sent as one field of
-        // a request body. The name is the one both wire dialects use and the
-        // one every LLM API a user has met spells it — renaming it to dodge a
-        // substring scan would cost more clarity than the scan buys here.
-        //
-        // The type is half the exemption, exactly as the enum's doc says: this
-        // covers `max_tokens` **while it is an integer**. Change it to a
-        // `String` and the tripwire fires again, naming the mismatch.
-        ("voice.intent.max_tokens", AllowedReference::Count),
-    ];
+    const SECRETISH_ALLOWED: [(&str, AllowedReference); 0] = [];
 
     const SECRET_RULE: &str = "\
 WHAT THIS CHECK IS: a NAMING TRIPWIRE, not a security boundary. It reads the \
@@ -9413,7 +6325,7 @@ forms it is.";
 
     /// Every key path in a serialised document, dotted, paired with the value
     /// at it — including nested tables **and tables inside arrays**. Both the
-    /// section (`voice`) and each field under it (`voice.backend`) are emitted,
+    /// section (`service`) and each field under it (`service.backend`) are emitted,
     /// because either can be named badly, and the value travels with the path
     /// because [`SECRETISH_ALLOWED`] constrains the concrete type as well as
     /// the name.
@@ -9533,39 +6445,6 @@ forms it is.";
                 }],
                 selection: Selection::One(EndpointId::parse("deck1").unwrap()),
             }),
-            // PRD #802 M4. Present, and with a non-default value in every
-            // field: the tripwire and the sentinel sweep are both derived from
-            // a serialised document, so a section left `None` here would be a
-            // section neither of them walks — which is exactly the gap this
-            // function's own doc comment exists to close.
-            voice: Some(VoiceSettings {
-                activation: ActivationMode::Toggle,
-                intent: IntentSettings {
-                    backend: IntentBackend::Anthropic,
-                    endpoint: ServiceUrl::parse(HOSTED_COMMAND_ENDPOINT).unwrap(),
-                    model: ModelId::parse(HOSTED_COMMAND_MODEL).unwrap(),
-                    // Non-default, like every other field in this fixture: the
-                    // sentinel sweep walks a serialised document, so a field
-                    // left on its default is one it cannot tell apart from an
-                    // absent one.
-                    max_tokens: TokenCeiling::parse(1024).unwrap(),
-                },
-                transcription: TranscriptionSettings {
-                    backend: TranscriptionBackend::Remote,
-                    endpoint: ServiceUrl::parse(HOSTED_SPEECH_ENDPOINT).unwrap(),
-                    model: ModelId::parse(HOSTED_SPEECH_MODEL).unwrap(),
-                    language: SpeechLanguage::from_str_lossy("sr"),
-                },
-                labels: LabelSharing::Withheld,
-                speech: SpeechSource::Provider,
-                read_aloud: ReadAloudSettings {
-                    route: ReadAloudRoute::ChatAudio,
-                    model: Some(ModelId::parse("gpt-audio").unwrap()),
-                    voice: Some(ModelId::parse("marin").unwrap()),
-                },
-                reading: ReadingConsent::On,
-                reading_notice: ReadingNotice::Shown,
-            }),
             ..DesktopSettings::default()
         }
     }
@@ -9666,7 +6545,7 @@ forms it is.";
     fn the_credential_tripwire_matches_by_path_and_catches_the_names_it_claims_to() {
         let bad = parse_document(
             "version = 1\n\n\
-             [voice]\n\
+             [service]\n\
              api_key = \"sk-live-nope\"\n\
              apikey = \"sk-live-nope\"\n\
              authorization = \"Bearer nope\"\n\
@@ -9674,7 +6553,7 @@ forms it is.";
              passphrase = \"nope\"\n\
              password = \"nope\"\n\
              credential = \"nope\"\n\n\
-             [voice.remote]\n\
+             [service.remote]\n\
              auth_token = \"t\"\n",
         );
         let mut offenders = secretish_offenders(bad.as_table(), &SECRETISH_ALLOWED);
@@ -9682,14 +6561,14 @@ forms it is.";
         assert_eq!(
             offenders,
             [
-                "voice.api_key",
-                "voice.apikey",
-                "voice.authorization",
-                "voice.bearer",
-                "voice.credential",
-                "voice.passphrase",
-                "voice.password",
-                "voice.remote.auth_token",
+                "service.api_key",
+                "service.apikey",
+                "service.authorization",
+                "service.bearer",
+                "service.credential",
+                "service.passphrase",
+                "service.password",
+                "service.remote.auth_token",
             ]
         );
 
@@ -9697,15 +6576,15 @@ forms it is.";
         // name in another section is still caught — which is the whole reason
         // the allowlist stopped being bare names.
         let referenced = parse_document(
-            "[voice]\n\
+            "[service]\n\
              secret_backend = \"keychain\"\n\
              has_api_key = true\n\n\
              [endpoints]\n\
              secret_backend = \"somewhere else entirely\"\n",
         );
         let allowed = [
-            ("voice.secret_backend", AllowedReference::BackendName),
-            ("voice.has_api_key", AllowedReference::StoredFlag),
+            ("service.secret_backend", AllowedReference::BackendName),
+            ("service.has_api_key", AllowedReference::StoredFlag),
         ];
         assert_eq!(
             secretish_offenders(referenced.as_table(), &allowed),
@@ -9725,31 +6604,31 @@ forms it is.";
     /// `api_key` name.
     #[test]
     fn an_exemption_for_one_type_does_not_cover_the_same_path_at_another() {
-        let allowed = [("voice.has_api_key", AllowedReference::StoredFlag)];
+        let allowed = [("service.has_api_key", AllowedReference::StoredFlag)];
 
         // The shape the exemption was granted for: nothing to report.
-        let flag = parse_document("[voice]\nhas_api_key = true\n");
+        let flag = parse_document("[service]\nhas_api_key = true\n");
         assert!(secretish_offenders(flag.as_table(), &allowed).is_empty());
 
         // The same path, now a string. Reported, with the mismatch named so
         // the failure says what actually changed.
-        let widened = parse_document("[voice]\nhas_api_key = \"sk-live-nope\"\n");
+        let widened = parse_document("[service]\nhas_api_key = \"sk-live-nope\"\n");
         assert_eq!(
             secretish_offenders(widened.as_table(), &allowed),
-            ["voice.has_api_key (exempted as a boolean, found a string)"]
+            ["service.has_api_key (exempted as a boolean, found a string)"]
         );
 
         // And in the other direction: a `BackendName` exemption is for a
         // string, so it does not cover a table that grew under that name.
         let nested = parse_document(
-            "[voice.secret_backend]\nname = \"keychain\"\nvalue = \"sk-live-nope\"\n",
+            "[service.secret_backend]\nname = \"keychain\"\nvalue = \"sk-live-nope\"\n",
         );
         assert_eq!(
             secretish_offenders(
                 nested.as_table(),
-                &[("voice.secret_backend", AllowedReference::BackendName)]
+                &[("service.secret_backend", AllowedReference::BackendName)]
             ),
-            ["voice.secret_backend (exempted as a string, found a table)"]
+            ["service.secret_backend (exempted as a string, found a table)"]
         );
     }
 
@@ -9765,7 +6644,7 @@ forms it is.";
         // A token under a name that says nothing. This is the case that
         // matters: it is exactly how a credential arrives in practice.
         let innocent = parse_document(
-            "[voice]\nendpoint = \"https://api.example.test?auth=sk-live-nope\"\nvalue = \"sk-live-nope\"\n",
+            "[service]\nendpoint = \"https://api.example.test?auth=sk-live-nope\"\nvalue = \"sk-live-nope\"\n",
         );
         assert!(
             secretish_offenders(innocent.as_table(), &SECRETISH_ALLOWED).is_empty(),
@@ -9774,10 +6653,10 @@ forms it is.";
         );
 
         // And a field name is judged on its own, never on its value.
-        let named = parse_document("[voice]\napi_key = false\n");
+        let named = parse_document("[service]\napi_key = false\n");
         assert_eq!(
             secretish_offenders(named.as_table(), &SECRETISH_ALLOWED),
-            ["voice.api_key"]
+            ["service.api_key"]
         );
     }
 
@@ -9815,8 +6694,8 @@ forms it is.";
     //
     // The one check #827 lists that is NOT here is the end-to-end submission
     // "through the real secret-store flow": PRD #803 M5 named the `SecretStore`
-    // seam and deliberately did not build it, and #802 designs it against a
-    // real backend.
+    // seam and deliberately did not build it, and this app stores no
+    // credential.
     // ---------------------------------------------------------------------
 
     /// A value no legitimate document can hold, credential-shaped so that
@@ -9988,13 +6867,13 @@ forms it is.";
             // Inside a section it does not — the shape #802's own settings
             // will have.
             (
-                "voice.api_key",
-                serde_json::json!({ "voice": { "api_key": SENTINEL } }),
+                "service.api_key",
+                serde_json::json!({ "service": { "api_key": SENTINEL } }),
             ),
             // And not as an object at all.
             (
                 "an array",
-                serde_json::json!({ "voice": [SENTINEL, { "token": SENTINEL }] }),
+                serde_json::json!({ "service": [SENTINEL, { "token": SENTINEL }] }),
             ),
             ("the whole document", serde_json::json!(SENTINEL)),
         ];
@@ -10138,7 +7017,7 @@ forms it is.";
                  [appearance]\n\
                  mode = \"{SENTINEL}\"\n\
                  stray_token = \"{SENTINEL}\"\n\n\
-                 [voice]\n\
+                 [plugins]\n\
                  api_key = \"{SENTINEL}\"\n"
             ),
         )
@@ -10203,7 +7082,7 @@ forms it is.";
                 "version = 1\n\n\
                  [appearance]\n\
                  mode = \"{SENTINEL}\"\n\n\
-                 [voice]\n\
+                 [plugins]\n\
                  api_key = \"{SENTINEL}\"\n"
             ),
         )
@@ -10355,7 +7234,7 @@ forms it is.";
         let path = dir.path().join(SETTINGS_FILE_NAME);
         std::fs::write(
             &path,
-            format!("version = 1\n[voice]\napi_key = \"{SENTINEL}\"\n"),
+            format!("version = 1\n[service]\napi_key = \"{SENTINEL}\"\n"),
         )
         .unwrap();
 
@@ -10381,13 +7260,13 @@ forms it is.";
 
         // The refusal to overwrite (issue #1072): the one error here whose
         // message is derived from the document, and therefore the one this test
-        // exists for now. The `[voice]` section is not what makes this document
+        // exists for now. The `[service]` section is not what makes this document
         // unreadable — a bare `=` on its own line is, and the sentinel sits two
         // lines above the reported position.
         let unreadable_document = dir.path().join("broken.toml");
         std::fs::write(
             &unreadable_document,
-            format!("version = 1\n[voice]\napi_key = \"{SENTINEL}\"\n= = =\n"),
+            format!("version = 1\n[service]\napi_key = \"{SENTINEL}\"\n= = =\n"),
         )
         .unwrap();
         let refused = save_to(&unreadable_document, None, &dark())
@@ -10416,21 +7295,10 @@ forms it is.";
     // PRD #741 M6 — endpoint storage
     // ---------------------------------------------------------------------
 
-    /// Scenario: serialise a document holding one fully-specified remote deck
-    /// and a `[voice]` section, save it, read it back, and pin the exact bytes.
-    /// This is the shape a user hand-edits and the shape the panels write, so
-    /// it is pinned the way the default document is — a diff here is the review
-    /// prompt.
-    ///
-    /// It is also where the `[voice]` section is pinned as it appears ON DISK,
-    /// which is the half a user reads and hand-edits. PRD #802 M4 added the
-    /// section and its provider work nested the two stages under it; the
-    /// frontend's own copies are pinned against this crate by
-    /// `the_voice_tokens_match_the_frontends_copy` and
-    /// `the_voice_presets_match_the_frontends_copy`. Note the shape the nesting
-    /// produces: `activation` is a scalar and has to stay above both
-    /// sub-tables, because TOML puts every key of a table before the tables
-    /// that follow it.
+    /// Scenario: serialise a document holding one fully-specified remote deck,
+    /// save it, read it back, and pin the exact bytes. This is the shape a user
+    /// hand-edits and the shape the panels write, so it is pinned the way the
+    /// default document is — a diff here is the review prompt.
     #[test]
     fn a_populated_endpoint_document_is_pinned_and_round_trips() {
         const STORED: &str = "\
@@ -10452,30 +7320,6 @@ name_digest = \"d355f793f70ab0f6\"
 port = 2222
 socket = \"/run/user/1000/dot-agent-deck-attach.sock\"
 user = \"dev\"
-
-[voice]
-activation = \"toggle\"
-labels = \"withheld\"
-speech = \"provider\"
-reading = \"on\"
-reading_notice = \"shown\"
-
-[voice.intent]
-backend = \"anthropic\"
-endpoint = \"https://api.anthropic.com/v1/messages\"
-model = \"claude-haiku-4-5\"
-max_tokens = 1024
-
-[voice.transcription]
-backend = \"remote\"
-endpoint = \"https://api.openai.com/v1/audio/transcriptions\"
-model = \"gpt-transcribe\"
-language = \"sr\"
-
-[voice.read_aloud]
-route = \"chat_audio\"
-model = \"gpt-audio\"
-voice = \"marin\"
 
 [zoom]
 level = 1.0
@@ -11556,29 +8400,9 @@ level = 1.0
         );
     }
 
-    /// Issue #1350's review: the voice poll's settings read skips the shared
-    /// deck list — it returns the document without attaching any deck, where
-    /// the full snapshot attaches the registry's.
-    #[test]
-    fn the_deck_free_load_does_not_read_the_deck_list() {
-        let env = IsolatedSettingsEnv::new();
-        std::fs::write(env._dir.path().join("remotes.toml"), CLI_DECK).unwrap();
-        std::fs::write(
-            env._dir.path().join(SETTINGS_FILE_NAME),
-            "version = 1\n\n[appearance]\nmode = \"dark\"\n",
-        )
-        .unwrap();
-
-        let settings = load_settings_without_decks();
-        assert_eq!(settings.appearance.mode, AppearanceMode::Dark);
-        assert!(settings.endpoints.is_none(), "{:?}", settings.endpoints);
-        assert_eq!(row_ids(&load_snapshot().settings), ["n-prod"]);
-    }
-
     /// B1 of #1350's review: loading a snapshot writes nothing, even against a
-    /// document that still carries pre-#1350 rows. It is polled up to four
-    /// times a second while voice control listens, and a poll that migrates
-    /// is a poll that can rewrite a user's real files from a test.
+    /// document that still carries pre-#1350 rows. A load that migrates is a
+    /// load that can rewrite a user's real files from a test.
     #[test]
     fn loading_a_snapshot_never_migrates_or_writes() {
         let dir = tempdir();

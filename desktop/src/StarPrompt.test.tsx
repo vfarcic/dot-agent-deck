@@ -3,25 +3,19 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
-import { OVERLAY_LAYER, topmostOverlayClose, useInertBackground } from "./hooks/useInertBackground";
 import {
-  chooseShownStarPrompt,
   DONT_ASK_AGAIN,
   LATER,
-  NO_STAR_PROMPT,
   STAR,
   STAR_BODY_FIRST,
   STAR_BODY_SECOND,
   STAR_KEYS_ARM_MS,
-  STAR_PROMPT_COVERED,
   STAR_REPO_DISPLAY,
   STAR_THANKS,
   STAR_TITLE,
-  starPromptIsShown,
   useStarPrompt,
   type StarChoice,
 } from "./lib/starPrompt";
-import { VOICE_ACTIONS } from "./lib/voiceActions";
 import { StarPromptDialog } from "./components/StarPromptDialog";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "./types";
 
@@ -61,12 +55,6 @@ function runtimeOf(star: Partial<DeckRuntimeState>): DeckRuntimeState {
 /** Wait until the dialog's keys choose (`STAR_KEYS_ARM_MS` after it is drawn). */
 async function keysReady(dialog: HTMLElement): Promise<void> {
   await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"), { timeout: STAR_KEYS_ARM_MS * 5 });
-}
-
-/** An overlay drawn over the reminder, standing in for any dialog opened after it. */
-function Above() {
-  const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.dialog);
-  return <div ref={ref} data-testid="above">above</div>;
 }
 
 describe("the star reminder dialog", () => {
@@ -177,44 +165,6 @@ describe("the star reminder dialog", () => {
     expect(screen.getByRole("alertdialog")).toHaveFocus();
   });
 
-  /** Scenario: the dialog is on the overlay stack, so voice's `close` ("cancel", "never mind") closes it as Esc does: Later. */
-  it("is Later for voice's close", () => {
-    const onChoose = vi.fn();
-    render(<StarPromptDialog onChoose={onChoose} />);
-    act(() => { topmostOverlayClose()?.(); });
-    expect(onChoose).toHaveBeenCalledExactlyOnceWith("later");
-  });
-});
-
-describe("the star reminder by voice", () => {
-  /** Scenario: with no reminder showing, the user says "star the repo", "remind me later" or "don't ask again". Nothing is chosen, and the app says the reminder is not showing. */
-  it("does nothing while the reminder is not showing", () => {
-    expect(starPromptIsShown()).toBe(false);
-    for (const choice of ["star", "later", "dismiss"] as const) expect(chooseShownStarPrompt(choice)).toBe(NO_STAR_PROMPT);
-    const reportRefused = vi.fn();
-    VOICE_ACTIONS.starRepo.run({ starRepo: () => chooseShownStarPrompt("star"), reportRefused });
-    VOICE_ACTIONS.remindStarLater.run({ remindStarLater: () => chooseShownStarPrompt("later"), reportRefused });
-    VOICE_ACTIONS.dismissStarPrompt.run({ dismissStarPrompt: () => chooseShownStarPrompt("dismiss"), reportRefused });
-    expect(reportRefused.mock.calls).toEqual([[NO_STAR_PROMPT], [NO_STAR_PROMPT], [NO_STAR_PROMPT]]);
-  });
-
-  /** Scenario: with the reminder showing, each spoken choice makes that choice; once the dialog closes, the same words do nothing again. */
-  it.each<StarChoice>(["star", "later", "dismiss"])("chooses %s while the reminder is showing", (choice) => {
-    const onChoose = vi.fn();
-    const { unmount } = render(<StarPromptDialog onChoose={onChoose} />);
-    expect(chooseShownStarPrompt(choice)).toBeUndefined();
-    expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
-    unmount();
-    expect(chooseShownStarPrompt(choice)).toBe(NO_STAR_PROMPT);
-  });
-
-  /** Scenario: something is drawn over the reminder when the user speaks a choice. Nothing is chosen, and the app says why. */
-  it("chooses nothing while something covers the reminder", () => {
-    const onChoose = vi.fn();
-    render(<><StarPromptDialog onChoose={onChoose} /><Above /></>);
-    expect(chooseShownStarPrompt("dismiss")).toBe(STAR_PROMPT_COVERED);
-    expect(onChoose).not.toHaveBeenCalled();
-  });
 });
 
 describe("the star reminder's flow", () => {

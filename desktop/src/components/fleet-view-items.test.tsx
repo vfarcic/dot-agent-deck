@@ -4,7 +4,6 @@ import { AgentOverview } from "./AgentOverview";
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { FLEET_PAGE_BRIDGE } from "../lib/fleetPage";
 import { COMPOSED_AT, DECK, HTML_PAGE, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -41,7 +40,7 @@ function checkedReference(kind: "issue" | "pull_request", number = 7) {
 function browserHost() {
   return {
     available: true, open: vi.fn(async () => undefined), setBounds: vi.fn(async () => undefined),
-    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined), scroll: vi.fn(async () => undefined),
+    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined),
     openExternal: vi.fn(async () => undefined), close: vi.fn(async () => undefined), signOut: vi.fn(async () => undefined),
     onClosed: vi.fn(() => () => undefined),
   } satisfies PrBrowserHost;
@@ -218,7 +217,6 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     const runtime = Object.assign(fleetRuntime(views), {
       sendFleetViewMessage: vi.fn(async (_request: { text: string }) => ({ messageId: "t-keyboard" })),
     });
-    const action = vi.spyOn(VOICE_ACTIONS.messageFleetDispatcher, "run");
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
@@ -233,12 +231,9 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     await act(async () => { field.dispatchEvent(key); });
     if (kind === "send") {
       expect(key.defaultPrevented, "Enter must suppress the textarea's default newline").toBe(true);
-      expect(action).toHaveBeenCalledTimes(1);
-      expect(action).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text }));
       expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dispatcherPaneId: PANE, text }));
       expect(field).toHaveValue("");
     } else {
-      expect(action).not.toHaveBeenCalled();
       expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
       if (kind === "newline") {
         // jsdom dispatches keys but does not insert native textarea text.

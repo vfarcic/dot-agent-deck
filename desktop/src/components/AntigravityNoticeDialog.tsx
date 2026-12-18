@@ -1,10 +1,9 @@
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useState } from "react";
 import { FlaskConical } from "lucide-react";
 
-import { insideVoicePeer, overlayAbove, OVERLAY_LAYER, useInertBackground, useNoOverlayAbove } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground, useNoOverlayAbove } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import {
-  ANTIGRAVITY_NOTICE_COVERED,
   DONT_SHOW_AGAIN,
   NOTICE_BODY,
   NOTICE_ISSUES_DISPLAY,
@@ -12,10 +11,8 @@ import {
   NOTICE_LATER,
   NOTICE_TITLE,
   OPEN_ISSUES,
-  publishAntigravityNotice,
   type NoticeChoice,
 } from "../lib/antigravityNotice";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 /**
  * PRD #211 — whether the notice is up: once it is `due` and `ready` (the
@@ -48,28 +45,10 @@ const KEYS: Record<string, NoticeChoice> = { o: "open", l: "later", Escape: "lat
  * open, and focus goes back to where it was when the notice closes. It owns
  * the keyboard ({@link useReminderKeys}): keys reach neither the agent nor
  * the window shortcuts that act behind it (`?`, the digits, `Ctrl+K`), the
- * one that dismisses it included. Voice's `close`
- * ("cancel", "never mind") is Later, as `Esc` is. Each button dispatches
- * through the voice action registry (CLAUDE.md rule 23):
- * `openAntigravityIssues` and `dismissAntigravityNotice` are the
- * `open_antigravity_issues` and `dismiss_antigravity_notice` rows, and Later
- * is `close`'s.
+ * one that dismisses it included. `Esc` is Later.
  */
 export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: NoticeChoice) => void }) {
-  const later = useCallback(() => onChoose("later"), [onChoose]);
-  const [inVoicePeer, setInVoicePeer] = useState<boolean>();
-  const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
-  const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, later);
-
-  /* Voice's choices, published while the dialog is on screen, in the commit
-     that draws it and taken back in the one that removes it. */
-  useLayoutEffect(() => publishAntigravityNotice({
-    choose: (choice) => {
-      if (overlayAbove(ref.current)) return ANTIGRAVITY_NOTICE_COVERED;
-      onChoose(choice);
-      return undefined;
-    },
-  }), [onChoose, ref]);
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   /* The keys choose only once it has been on screen for `NOTICE_KEYS_ARM_MS`:
      it opens on its own right after a start, so a key on its way to the new
@@ -84,7 +63,7 @@ export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: Notic
     return undefined;
   };
 
-  return <div ref={placed} className="dialog-backdrop" role="presentation">
+  return <div className="dialog-backdrop" role="presentation">
     <section
       ref={ref}
       tabIndex={-1}
@@ -102,9 +81,9 @@ export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: Notic
       <p id="antigravity-notice-body">{NOTICE_BODY}</p>
       <p className="star-repo">{NOTICE_ISSUES_DISPLAY}</p>
       <div>
-        <button className="button secondary" onClick={(event) => VOICE_ACTIONS.dismissAntigravityNotice.run({ dismissAntigravityNotice: here("dismiss", event) })}><kbd>d</kbd> {DONT_SHOW_AGAIN}</button>
-        <button className="button secondary" onClick={(event) => VOICE_ACTIONS.remindAntigravityLater.run({ remindAntigravityLater: here("later", event) })}><kbd>l</kbd> {NOTICE_LATER}</button>
-        <button className="button primary" onClick={(event) => VOICE_ACTIONS.openAntigravityIssues.run({ openAntigravityIssues: here("open", event) })}><kbd>o</kbd> {OPEN_ISSUES}</button>
+        <button className="button secondary" onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_SHOW_AGAIN}</button>
+        <button className="button secondary" onClick={(event) => here("later", event)()}><kbd>l</kbd> {NOTICE_LATER}</button>
+        <button className="button primary" onClick={(event) => here("open", event)()}><kbd>o</kbd> {OPEN_ISSUES}</button>
       </div>
     </section>
   </div>;

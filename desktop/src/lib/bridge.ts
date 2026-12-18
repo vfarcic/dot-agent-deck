@@ -1,5 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
-import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
 import { NO_WORKTREE_CLOSE_REPORT, worktreeKeptNotice, type WorktreeCloseReport } from "./worktreeClose";
@@ -8,17 +7,12 @@ import { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN } from "./agentIdentit
 import { getTerminal } from "./terminalRegistry";
 import { applyHandoffEvent, mapDaemonEvent, metadataOf, MAX_LIVE_EVIDENCE, type DaemonHookEvent } from "./daemonEvents";
 import { DISPLAY_LIMITS, deckName, displayText } from "./displayText";
-import { agentTurn } from "./promptKeys";
 import { describeEndpoint } from "./endpoints";
 import { ambiguousOrchestrationReason } from "./newAgent";
 import { clampZoom, DEFAULT_ZOOM } from "./zoom";
 import type { DeckReport, DeckStatus, PlannedDeck, UpgradeAllEvent, UpgradeAllPlan, UpgradeAllReport } from "./upgradeAll";
 import { UPGRADE_ALREADY_RUNNING, upgradeEndedDeckSessions, type UpgradeChoice, type UpgradeEvent, type UpgradeOffer, type UpgradeOutcome, type UpgradeProgressEvent, type UpgradeDecisionEvent, type UpgradeStopSet } from "./upgrade";
-import { answerChoiceLocally, type VoiceChoiceAnswerDto } from "./voiceChoice";
-import { answerNumberLocally, type VoiceNumberAnswerDto, type VoiceNumberedListDto } from "./voiceNumbers";
-import { speechAudioError } from "./speech";
-import { DEFAULT_SPEECH_LANGUAGE, SPEECH_LANGUAGE_TOKENS } from "./speechLanguages";
-import type { AnswerOutcomeDto, PendingQuestionDto, QuestionResultDto, QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } from "./voiceQuestion";
+import type { PendingQuestionDto } from "./pendingQuestion";
 import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
 import { STAR_THANKS, type StarChoice } from "./starPrompt";
@@ -73,9 +67,7 @@ import type { HandoffEdge,
   InboxAttentionItem,
   NewAgentOptions,
   NewAgentOrchestrations,
-  PromptKeys,
   RuntimeMode,
-  AnswerSettlement,
   HoldCause,
   HoldDetail,
   InputHeldCause,
@@ -380,14 +372,6 @@ export interface DesktopAgentDto {
    */
   background?: { commands: number; subagents: number; sinceMs?: number };
   /**
-   * PRD #1541 — the keys the daemon says interrupt this agent's turn and edit
-   * its prompt (`AgentRecord.prompt_keys`), bounded by the desktop crate's
-   * `map_prompt_keys`. Absent when the deck has none for the agent (Devin, an
-   * unrecognised type), predates the field, or sent a set the crate refused;
-   * the voice surface then refuses the command rather than guessing.
-   */
-  promptKeys?: PromptKeys;
-  /**
    * PRD #1666 — `AgentRecord.inbox`, the daemon's summary of this agent's
    * inbox. Absent from a daemon predating the inbox.
    */
@@ -449,11 +433,6 @@ export interface DesktopAgentDto {
    * held nothing leaves it (efix review U3-e).
    */
   inputDiscarded?: boolean;
-  /**
-   * PRD #1666 part 3 (Q35): the outcomes of this agent's recently held answers
-   * that carried a client token (`SessionSnapshot.answer_settlements`).
-   */
-  answerSettlements?: Array<{ questionId: string; revision: number; clientToken: number; outcome: string }>;
   /**
    * PRD #1401 — the pull request this agent's work produced, copied through
    * from `SessionSnapshot.pull_request`. Absent when the daemon knows of no PR
@@ -595,24 +574,6 @@ export interface DesktopSettingsDto {
    */
   endpoints?: EndpointSettingsDto;
   /**
-   * Which backends voice uses, where they are, and how it is activated
-   * (PRD #802).
-   *
-   * **Optional for `endpoints`' reason rather than a weaker version of it.**
-   * The Rust field is an `Option<VoiceSettings>` and its `None` is what stops a
-   * build whose UI cannot render voice from resetting it: the save merges the
-   * decoded struct over the document on disk, so a section this side fabricated
-   * from the defaults would write them over the user's choices — on a save
-   * triggered by changing the theme. Never default it; round-trip it or omit it.
-   *
-   * No credential here, in any form. PRD #803's rule is that a secret goes in
-   * neither `desktop.toml` nor `localStorage`, and this DTO is written to
-   * `localStorage` verbatim by the fixture bridge. A key lives in the OS
-   * keychain and is reached through `secretStatus` / `storeSecret` /
-   * `forgetSecret` below, none of which can read one back.
-   */
-  voice?: VoiceSettingsDto;
-  /**
    * The window's zoom level as a scale factor, always one of `ZOOM_LEVELS`
    * (PRD #744). A scale factor rather than a percentage because that is the
    * unit `webview.set_zoom` takes, so storage, this wire, the frontend ladder
@@ -622,7 +583,7 @@ export interface DesktopSettingsDto {
   /**
    * Issue #2075: the `[questions]` section — `notify` is how many minutes a
    * question may wait unanswered before the app posts one notification for it,
-   * `0` for none. **Optional for `voice`'s reason**: `undefined` is
+   * `0` for none. **Optional for `endpoints`' reason**: `undefined` is
    * "unspecified", and `normalizeQuestionSettings` keeps it so, so a save from
    * this webview never writes a fabricated default over the user's file.
    * Readers take `questionNotifyAfterMinutes(settings)`.
@@ -679,120 +640,6 @@ export function questionNotifyAfterMinutes(settings: DesktopSettingsDto): number
   return settings.questions?.notify ?? DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES;
 }
 
-/**
- * The `[voice]` section: one mode plus the two stages (PRD #802).
- *
- * `activation` is one of the token arrays below, which mirror the Rust enums in
- * `src-tauri/src/settings.rs` — pinned on that side by
- * `the_voice_tokens_match_the_frontends_copy`, because a token offered here
- * that Rust does not recognise folds to the default and the user's choice
- * silently does not stick.
- *
- * The two stages are nested rather than flattened for the reason Rust's
- * `VoiceSettings` gives: one struct serialises to TOML and to this JSON, so a
- * flattened `speechEndpoint`/`commandsEndpoint` would be two spellings of the
- * same value waiting to drift. Same shape for both, so the panel renders them
- * from one component.
- */
-export interface VoiceSettingsDto {
-  activation: string;
-  intent: VoiceIntentStageDto;
-  transcription: VoiceTranscriptionStageDto;
-  /**
-   * Whether each command request carries the names the app observed — agents,
-   * decks, directories on screen, the New agent form's chips and picker,
-   * orchestrations — or only the words heard and the command table (PRD
-   * #1223, audit finding A1). One of `VOICE_LABEL_SHARING`.
-   */
-  labels: string;
-  /**
-   * Where reading mode's voice comes from (PRD #1497 D9): `auto` (the
-   * connection's text-to-speech when it has one, else the system voice),
-   * `provider` or `system`. One of `VOICE_SPEECH_SOURCES`.
-   */
-  speech: string;
-  /**
-   * Which model reads aloud, in which voice, on which route (issue #2538).
-   * See `VoiceReadAloudDto`.
-   */
-  read_aloud: VoiceReadAloudDto;
-  /**
-   * Whether reading is on (PRD #1497 D4; decision 1 of 2026-10-09: Settings →
-   * Voice → Reading, the only reading state, which "reading on" / "reading
-   * off" also flip): `off` (the default) or `on`. One of `VOICE_READING_CONSENT`.
-   */
-  reading: string;
-  /**
-   * Whether the one-time notice of where reading sends replies has been shown
-   * (decision 5 of 2026-10-09): `pending` (the default) or `shown`. One of
-   * `VOICE_READING_NOTICE`.
-   */
-  reading_notice: string;
-}
-
-/**
- * Reading's provider voice (issue #2538): the route beside the Commands
- * endpoint, and the model and voice asked for there. The server and the key
- * are the Commands connection's, so there is no endpoint here.
- *
- * `null` model or voice means this build's default for the route
- * (`READ_ALOUD_DEFAULTS`), which is why they are not presets written into the
- * document: the default moves with the Commands address. References only,
- * never a credential: the Rust counterpart of each is a closed token
- * (`ReadAloudRoute`) or an `Option<ModelId>`.
- */
-export interface VoiceReadAloudDto {
-  route: string;
-  model: string | null;
-  voice: string | null;
-}
-
-/**
- * One voice stage: which backend, where it is, which model to ask it for
- * (PRD #802).
- *
- * References only, never a credential — `endpoint` is a URL whose Rust
- * counterpart (`ServiceUrl`) refuses a `user:password@` authority outright, and
- * `model` is an identifier whose counterpart (`ModelId`) is bounded at 128
- * bytes over a charset with no whitespace and no control bytes. The key those
- * endpoints authenticate with is in the OS keychain and has no field here.
- */
-export interface VoiceStageDto {
-  backend: string;
-  endpoint: string;
-  model: string;
-}
-
-/**
- * The command stage, which is one voice stage plus an answer ceiling.
- *
- * `max_tokens` is snake_case because every key on this side is the wire's own
- * spelling — the Rust struct serialises to both TOML and this JSON and nothing
- * renames, so a camelCase field here would be a key Rust never reads.
- *
- * **Only the command stage has one.** A transcription is as long as the audio
- * was, so a ceiling on it would bound nothing the user chose; the Rust
- * `TranscriptionSettings` has no such field, and a shared interface carrying it
- * would offer a control on the Speech stage that changes nothing. The number is
- * a ceiling and not a reservation — it costs nothing unless it is used — and
- * Rust refuses one outside 64..=32768 at the document seam, which the settings
- * footer shows.
- */
-export interface VoiceIntentStageDto extends VoiceStageDto {
-  max_tokens: number;
-}
-
-/**
- * The speech stage, which is one voice stage plus the language each request
- * names (issue #1458): `auto` or one of `SPEECH_LANGUAGES`' codes, `en` by
- * default. Only the speech stage has one — it is what the speaker speaks, not
- * something the Commands service is told. It is not part of a backend's
- * preset, so picking another backend keeps it.
- */
-export interface VoiceTranscriptionStageDto extends VoiceStageDto {
-  language: string;
-}
-
 /** The `[endpoints]` section: the remote decks, and which deck is selected. */
 export interface EndpointSettingsDto {
   remote: RemoteEndpointDto[];
@@ -847,22 +694,12 @@ export interface RemoteEndpointDto {
  * but its `id` and its `name` — in the order {@link endpointsFingerprint} reads them. A change
  * to any of them names a different deck or a different route to it: `host`,
  * `user` and `port` pick the machine, `socket` the deck on it, and `identity`
- * and `jump` how SSH gets there. One list, so the fingerprint, a spoken
- * switch's {@link VoiceDeckIdentityDto} and the Deck selector's comparison of
- * that identity with its row (`sameDeckIdentity`) cannot disagree about what an
- * address is. Rust's `voice::VoiceDeckIdentity` carries the same set by hand:
- * `selector_voice_decks_add_the_decks_the_selector_lists` holds it to the
- * settings row's fields less `id`, and `bridge.test.ts` holds the keys a
- * switch's identity reaches the webview with to this list.
+ * and `jump` how SSH gets there.
  *
  * `name` is deliberately not here (issue #1426): renaming a deck keeps it the
- * same deck, so a rename must neither re-establish the fleet nor refuse a spoken
- * switch resolved before it.
+ * same deck, so a rename must not re-establish the fleet.
  */
 export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump"] as const satisfies readonly (keyof RemoteEndpointDto)[];
-
-/** One of {@link REMOTE_ADDRESS_FIELDS}. */
-type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
 
 /** How the app picks its light/dark palette. What it does is PRD #743's. */
 export type AppearanceMode = "system" | "light" | "dark";
@@ -895,695 +732,6 @@ export const ALL_ENDPOINT_SELECTION = "all";
 export const DEFAULT_SSH_PORT = 22;
 
 const APPEARANCE_MODES: readonly AppearanceMode[] = ["system", "light", "dark"];
-
-/**
- * How the microphone is started and stopped (PRD #802 M7).
- *
- * One entry today, and that is the truthful shape: PRD #802 ships press-once-
- * to-start / press-once-to-stop and defers hold-to-talk and always-on-with-VAD
- * to D4. Keep identical to `ActivationMode::TOKENS` in
- * `src-tauri/src/settings.rs`.
- */
-export const VOICE_ACTIVATION_MODES = ["toggle"] as const;
-
-/**
- * Which WIRE PROTOCOL the command backend speaks (PRD #802 M5, reshaped by its
- * provider work).
- *
- * Commands is API-only, so these name a dialect rather than a transport: both
- * are one HTTPS request to whatever endpoint the user gave, and what differs is
- * the request body and where the answer is read from. Keep identical to
- * `IntentBackend::TOKENS` in `src-tauri/src/settings.rs`.
- *
- * Two agent-CLI backends were here and both were withdrawn, plus the token
- * `remote` that this pair replaced. `opencode` went first, in PRD #802's
- * landed-work security audit: the agent-CLI backend had to run its child with
- * no tools, no hooks, no MCP, no project config and no session on disk, and
- * `opencode run` offers none of those switches. `claude` — the shipped DEFAULT
- * — went with the provider work, because a stage that spends a credential has
- * to let the user choose whose, and a subprocess has no endpoint, model or key
- * to choose. The Rust enum's folding deserializer is why `claude` or `opencode`
- * left in a settings document loads as the default instead of failing;
- * `remote` is mapped explicitly to `anthropic` instead, because it named that
- * API and the key stored for it is that vendor's.
- *
- * **`openai_compatible` is the default**, so one OpenAI key runs both voice
- * stages — Speech's hosted option is OpenAI's too. The order here is the order
- * the select offers, and it is the order the tokens have always had rather
- * than a ranking.
- */
-export const VOICE_INTENT_BACKENDS = ["anthropic", "openai_compatible"] as const;
-
-/**
- * Which backend turns speech into text (PRD #802).
- *
- * `local` is the default: a speech container on loopback that takes no key at
- * all, which is what makes voice try-able on the day it ships and keeps the
- * audio on the machine. `off` was here and is gone — a setting whose whole
- * function was to make the feature do nothing, kept only because transcription
- * was believed to have no keyless route. Keep identical to
- * `TranscriptionBackend::TOKENS` in `src-tauri/src/settings.rs`.
- */
-export const VOICE_TRANSCRIPTION_BACKENDS = ["local", "remote"] as const;
-
-/**
- * Whether the command backend is shown the names on screen (PRD #1223, audit
- * finding A1). `shared` is the default. Keep identical to
- * `LabelSharing::TOKENS` in `src-tauri/src/settings.rs`.
- */
-export const VOICE_LABEL_SHARING = ["shared", "withheld"] as const;
-
-/**
- * Where reading mode's voice comes from (PRD #1497 D9). `auto` is the default.
- * Keep identical to `SpeechSource::TOKENS` in `src-tauri/src/settings.rs`.
- */
-export const VOICE_SPEECH_SOURCES = ["auto", "provider", "system"] as const;
-
-/**
- * How reading's provider voice is asked for (issue #2538). `auto` is the
- * default: chat audio at OpenAI's address, the speech endpoint elsewhere.
- * Keep identical to `ReadAloudRoute::TOKENS` in `src-tauri/src/settings.rs`.
- */
-export const VOICE_READ_ALOUD_ROUTES = ["auto", "chat_audio", "audio_speech"] as const;
-
-/**
- * What an empty read-aloud model or voice asks for, by route, and the host
- * whose **Auto** route is chat audio (issue #2538). Mirrors
- * `OPENAI_READING_MODEL`, `AUDIO_SPEECH_MODEL`, `DEFAULT_SPEECH_VOICE` and
- * `OPENAI_HOST` in `src-tauri/src/voice/speech.rs`, pinned there by
- * `the_voice_presets_match_the_frontends_copy`. The panel only shows them;
- * Rust decides what is sent.
- */
-export const READ_ALOUD_DEFAULTS = {
-  chatAudioModel: "gpt-audio-1.5",
-  audioSpeechModel: "gpt-4o-mini-tts",
-  voice: "alloy",
-  openaiHost: "api.openai.com",
-} as const;
-
-/**
- * Whether the read-aloud request goes to chat audio for this Commands stage
- * and route: `voice::speech::speech_route`'s choice, for the panel to show the
- * default an empty model field asks for.
- */
-export function readAloudIsChatAudio(intent: VoiceStageDto, route: string): boolean {
-  if (route === "chat_audio") return true;
-  if (route === "audio_speech") return false;
-  try {
-    return new URL(intent.endpoint).hostname.toLowerCase() === READ_ALOUD_DEFAULTS.openaiHost;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether reading is on (PRD #1497 D4). `off` is the default.
- * Keep identical to `ReadingConsent::TOKENS` in `src-tauri/src/settings.rs`.
- */
-export const VOICE_READING_CONSENT = ["off", "on"] as const;
-
-/**
- * Whether reading's one-time notice has been shown (decision 5 of 2026-10-09).
- * `pending` is the default. Keep identical to `ReadingNotice::TOKENS` in
- * `src-tauri/src/settings.rs`.
- */
-const VOICE_READING_NOTICE = ["pending", "shown"] as const;
-
-/**
- * The bounds and the default for the command stage's answer ceiling.
- *
- * Mirrors `MIN_TOKEN_CEILING`, `MAX_TOKEN_CEILING` and `DEFAULT_TOKEN_CEILING`
- * in `src-tauri/src/model_service.rs`, pinned there by
- * `the_voice_presets_match_the_frontends_copy` for the reason the endpoints and
- * models are: the panel WRITES this value, so a frontend copy that drifted
- * would put a number into `desktop.toml` that this side then refuses — turning
- * a number field into a save error.
- *
- * The default was 256 and was hardwired, which is the defect the field exists
- * to fix: `max_completion_tokens` counts reasoning tokens, so any model that
- * reasons spent the whole ceiling before writing a character.
- */
-export const MIN_TOKEN_CEILING = 64;
-export const MAX_TOKEN_CEILING = 32768;
-export const DEFAULT_TOKEN_CEILING = 4096;
-
-/**
- * Where each backend lives and which model it is asked for, by stage.
- *
- * Mirrors the `*_ENDPOINT` / `*_MODEL` constants in
- * `src-tauri/src/settings.rs`, pinned there by
- * `the_voice_presets_match_the_frontends_copy`. The panel writes a stage's
- * whole preset when the backend changes, because an endpoint belongs to the
- * backend it names: leaving a loopback URL behind after a switch to a hosted
- * service is a setting that cannot work and does not say so.
- */
-export const VOICE_STAGE_PRESETS: {
-  intent: Record<string, VoiceIntentStageDto>;
-  transcription: Record<string, VoiceStageDto>;
-} = {
-  transcription: {
-    local: {
-      backend: "local",
-      endpoint: "http://127.0.0.1:18000/v1/audio/transcriptions",
-      model: "Systran/faster-whisper-tiny.en",
-    },
-    remote: {
-      backend: "remote",
-      endpoint: "https://api.openai.com/v1/audio/transcriptions",
-      model: "gpt-transcribe",
-    },
-  },
-  intent: {
-    anthropic: {
-      backend: "anthropic",
-      endpoint: "https://api.anthropic.com/v1/messages",
-      model: "claude-haiku-4-5",
-      max_tokens: DEFAULT_TOKEN_CEILING,
-    },
-    openai_compatible: {
-      backend: "openai_compatible",
-      endpoint: "https://api.openai.com/v1/chat/completions",
-      model: "gpt-6-luna",
-      max_tokens: DEFAULT_TOKEN_CEILING,
-    },
-  },
-};
-
-/**
- * The container the Voice panel tells a user to start for keyless speech.
- *
- * Mirrors `LOCAL_SPEECH_IMAGE` in `src-tauri/src/settings.rs`, pinned there by
- * `the_voice_presets_match_the_frontends_copy`. Pinned to a tag rather than
- * `latest` for the reason any instruction in a product is pinned: the words
- * have to keep working after the upstream tag moves.
- */
-export const LOCAL_SPEECH_IMAGE = "ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu";
-
-/** Mirrors `VoiceSettings::default()`; what an absent section renders as. */
-export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
-  activation: "toggle",
-  intent: VOICE_STAGE_PRESETS.intent.openai_compatible,
-  transcription: { ...VOICE_STAGE_PRESETS.transcription.local, language: DEFAULT_SPEECH_LANGUAGE },
-  labels: "shared",
-  speech: "auto",
-  read_aloud: { route: "auto", model: null, voice: null },
-  reading: "off",
-  reading_notice: "pending",
-};
-
-/**
- * Which credential the app is being asked about (PRD #802 M4).
- *
- * Keep identical to `SecretId::ALL` in `src-tauri/src/secrets.rs`: these are
- * keychain account names, so a token this side invents names an entry nothing
- * over there reads.
- */
-const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
-
-export type VoiceSecretId = (typeof VOICE_SECRET_IDS)[number];
-
-/**
- * What the app knows about one stored credential — a boolean, and never the
- * value (PRD #802 M4).
- *
- * `problem` is `Some` when the answer is "I could not find out", which is NOT
- * the same as "nothing is stored" and must not render as it: a panel that
- * showed *No key stored* for an unreachable keychain would invite the user to
- * type their key again into a store that cannot hold it.
- */
-export interface SecretStatusDto {
-  stored: boolean;
-  problem?: string;
-}
-
-/**
- * Which top-level surface a voice command would run against (PRD #802 M6).
- *
- * The three `DeckView` kinds, and the same closed set `commands.toml`'s
- * `screens` column draws from — pinned on the Rust side as `voice::Screen` and
- * by `xtask/linkage-check`'s rule 13, which reads the union in `types.ts` so the
- * table and the app's own type stay in step without a second list.
- */
-/** PRD #1401 adds `pull_request`: the in-app pull request browser is open over the screen, which voice treats as a screen of its own (`voice::table::Screen`). */
-export type VoiceScreen = "overview" | "agent" | "pull_request";
-
-/**
- * What the New agent dialog's directory browser is showing, declared with an
- * utterance (PRD #1223) — `voice::VoiceDirectories`, and the set a spoken
- * `dir_ref` resolves against.
- *
- * Declared by the webview for the screen's reason: it is `NewAgentDialog`'s
- * component state and lives nowhere else — the deck lists one level per
- * request and keeps none of them. Absent whenever there is nothing on screen to
- * name: the dialog closed, no deck chosen, no listing landed, or a start in
- * flight. `entries` are the children ON SCREEN, after the filter. Every path is
- * one the deck returned.
- */
-export interface VoiceDirectoriesDto {
-  deckId: string;
-  path: string;
-  hasParent: boolean;
-  entries: { name: string; path: string }[];
-  /**
-   * PR #1451 round 3, change 4 — present only while voice is on and the rows
-   * are split into pages: `entries` is then the page showing, and this names
-   * the page and the children on the others (`voice::VoicePaging`).
-   */
-  paging?: VoicePagingDto;
-}
-
-/**
- * A list split into pages while voice is on, as declared to Rust
- * (`voice::VoicePaging`): the page showing, and each item on another page by
- * the name it shows and its page — so a name said for one is refused with its
- * page, never chosen.
- */
-interface VoicePagingDto {
-  page: number;
-  elsewhere: { name: string; page: number }[];
-}
-
-/**
- * One row of the New agent dialog's deck step, declared with every utterance
- * (PRD #1223) — `voice::VoiceDeckChoice`. `reason` is the sentence the step
- * shows beside a deck that cannot take a spawn (`deckChoices`), absent when it
- * can. Rust offers the model only the decks without one, and names a deck
- * with one by that reason instead of claiming to preselect it.
- */
-export interface VoiceDeckChoiceDto {
-  deckId: string;
-  reason?: string;
-}
-
-/**
- * PRD #1260 — the agent the voice panel is in the dictation mode for, declared
- * with each utterance while the mode is on and absent otherwise —
- * `voice::VoiceDictationTarget`. Its presence is the whole signal: Rust then
- * answers the utterance locally (the reserved phrases, or the words typed
- * whole) and calls no Commands backend.
- */
-export interface VoiceDictationTargetDto {
-  deckId: string;
-  agentId: string;
-}
-
-/**
- * PRD #1497 — reading mode and the app's own speech, declared with each
- * utterance — `voice::VoiceReadingState`. `speaking` is whether the app's
- * speech overlapped the recording the utterance came from: while it did, Rust
- * answers only "stop" and "quiet" and drops everything else (D8).
- */
-export interface VoiceReadingStateDto {
-  reading: boolean;
-  speaking: boolean;
-}
-
-/**
- * PR #2491 (2026-11-25) — the agent dashboard as it stands, declared with
- * each utterance on it — `voice::VoiceDashboard`: which view shows and whether
- * Needs you only is on. The command model reads it, so "show all cards" turns
- * the filter off while it is on and switches to the Cards view while it is off.
- */
-export interface VoiceDashboardDto {
-  view: "table" | "cards" | "fleet";
-  needsYouOnly: boolean;
-}
-
-/**
- * What the New agent dialog shows BESIDES its browser, declared with an
- * utterance while the dialog is open (PRD #1223) — `voice::VoiceNewAgent`.
- *
- * `form` is present only while the form's fields are live — a deck and a
- * directory chosen, no start in flight, and no start confirmation open — and
- * carries the Mode chips and agent entries AS OFFERED: they vary by the
- * deck's capabilities and whether the directory is a project, and a spoken `mode_ref` or `agent_type_ref` resolves against these
- * and nothing else.
- */
-export interface VoiceNewAgentDto {
-  form?: {
-    deckId: string;
-    path: string;
-    modes: { id: string; label: string }[];
-    agentTypes: { id: string; label: string }[];
-    /**
-     * The chips the dialog knows and withholds on this form — never
-     * resolvable, declared so naming one is refused as not offered rather
-     * than answered with the nearest chip that is.
-     */
-    withheldModes?: { id: string; label: string }[];
-    /** PR #1451 round 3, change 4 — the Mode row's pages while it pages; `modes` is then the page showing. */
-    modePaging?: VoicePagingDto;
-  };
-}
-
-/**
- * One param of a resolved command, as the Rust side resolved it
- * (`voice::ResolvedParam`).
- *
- * `spoken` is what the MODEL supplied and `value` is what the action is
- * dispatched with. The `kind`s resolve against different things, and the
- * difference is worth knowing before reading either field:
- *
- * * `agent_ref` resolves against **live state** — `spoken` is what the user
- *   called an agent, `value` is that agent's id, and `label` is the name the
- *   deck shows for it.
- * * `deck_ref` resolves against **the observed fleet plus every deck the Deck
- *   selector lists** (PRD #1223, #1195) — `spoken` is what the user called a
- *   deck, `value` is that deck's `deckId`, and `label` is what the overview
- *   calls it ("Local deck", or `user@host`). On `switch_deck` alone `value` is
- *   the selector's stored token instead (`VoiceDispatchTarget.deckSelection`).
- * * `dir_ref` resolves against **the directory browser's children on screen**
- *   ({@link VoiceDirectoriesDto}, PRD #1223) — `spoken` is what the user called
- *   one, `value` is the deck's own path for it, and `label` its `displayName`.
- * * `mode_ref` and `agent_type_ref` resolve against **the New agent form's
- *   Mode chips and agents as offered** ({@link VoiceNewAgentDto}, PRD
- *   #1223) — `value` is the chip's or entry's id, `label` what it shows.
- * * `orchestration_ref` resolves against **the orchestrations among the live
- *   agents**, grouped as the overview's cards are (PRD #1223) — `value` is one
- *   member's agent id, which finds the card even when the daemon reported no
- *   orchestration id, and `label` is the card's title.
- * * `spoken_prefix` resolves against **the transcript** — `spoken` is the
- *   boundary the model marked, the words that introduced a dictation, and
- *   `value` is what the app resolved that boundary to: the rest of the
- *   transcript, verbatim. A boundary that is not genuinely the front of the
- *   transcript never becomes a dispatch at all (`param_unresolved` instead), so
- *   a `value` of this kind is the user's own words or nothing. The model never
- *   supplies text that reaches an agent's prompt.
- *
- * The surface renders neither `spoken` nor `value` as prose: the sentence it
- * shows already names what it needs to, which is what `label` was derived for.
- */
-export interface VoiceResolvedParamDto {
-  name: string;
-  kind: string;
-  spoken: string;
-  value: string;
-  label: string;
-  /**
-   * On `switch_deck` alone, and only for a remote deck: the address the Deck
-   * selector's row had when Rust resolved the switch (PRD #1195,
-   * `voice::VoiceDeckIdentity`), which `chooseDeckSelection` compares with the
-   * row before writing. Absent for the local deck, which has no remote address.
-   */
-  deckIdentity?: VoiceDeckIdentityDto;
-  /**
-   * PRD #1261 — on an offered candidate of a `param_ambiguous` outcome alone,
-   * every name the entry answers to, from the same per-kind list Rust's
-   * `voice::choice::answer` matches a spoken answer against
-   * (`ResolvedParam::names`). `answerChoiceLocally` reads these beside the
-   * label, never `value`. Rust omits it when empty.
-   */
-  names?: string[];
-  /**
-   * On an `agent_ref`: the deck that agent is on. Set for one chosen by its
-   * number on the dashboard (PR #1451 round 3, change 3), whose rows span every
-   * deck, and by Rust for one resolved while other daemons' agents were in
-   * reach under All daemons (PRD #2374, `ResolvedParam::deck_id`). Absent: the
-   * selected deck's agent.
-   */
-  deckId?: string;
-  /**
-   * PRD #1666 part 2 (G-fix7) — on an `agent_ref` or `orchestration_ref`: the
-   * daemon process that listed the agent `value` names when the utterance was
-   * declared, `undefined` for a deck that named none. Never sent by Rust: the
-   * voice panel binds it before dispatching (`bindAgentParams`), so the action
-   * reaches that process's agent or refuses, never a restarted deck's agent
-   * with the same id. The key is absent where the declaration did not list
-   * the agent.
-   */
-  incarnation?: string;
-}
-
-/**
- * A `[[endpoints.remote]]` row's address — its {@link REMOTE_ADDRESS_FIELDS} —
- * as Rust read it when resolving a spoken deck switch (PRD #1195). Rust omits
- * an optional field the row does not set, and {@link withDeckIdentityKeys}
- * gives every key back, as `undefined`, on the way in.
- *
- * `identity` and `jump` stay optional, as the row declares them, although that
- * function always sets them: they joined the address after a test typed its
- * identity against the other four, and optional keeps it compiling. The
- * guard it is carried to, `sameDeckIdentity`, compares an absent key and an
- * `undefined` one alike.
- */
-export interface VoiceDeckIdentityDto extends Pick<RemoteEndpointDto, RemoteAddressField> {
-  user: string | undefined;
-  socket: string | undefined;
-}
-
-/**
- * {@link VoiceResultDto} with every `deckIdentity` given every
- * {@link VoiceDeckIdentityDto} key, an absent or `null` one as `undefined`.
- * Everything else passes through untouched.
- *
- * The guard that reads it (`sameDeckIdentity`) compares with `===`, so the one
- * spelling of "unset" matters: a `null` would never equal the row's absent
- * field and would refuse every switch to that row.
- */
-function withDeckIdentityKeys(result: VoiceResultDto): VoiceResultDto {
-  const keyed = (param: VoiceResolvedParamDto): VoiceResolvedParamDto => {
-    const identity = param.deckIdentity;
-    if (!identity) return param;
-    const sent = identity as Partial<Record<RemoteAddressField, unknown>>;
-    const deckIdentity = Object.fromEntries(REMOTE_ADDRESS_FIELDS.map((field) => [field, sent[field] ?? undefined])) as unknown as VoiceDeckIdentityDto;
-    return { ...param, deckIdentity };
-  };
-  /* PRD #1261 — a switch offered as a choice carries each candidate's
-     identity too, and the chosen one reaches the same guard. */
-  if (result.outcome.kind === "param_ambiguous" && result.outcome.candidates) {
-    return { ...result, outcome: { ...result.outcome, candidates: result.outcome.candidates.map(keyed) } };
-  }
-  /* PRD #1184 — and so does a chain's switch step. */
-  if (result.outcome.kind === "chain") {
-    return { ...result, outcome: { ...result.outcome, steps: result.outcome.steps.map((step) => ({
-      ...step,
-      params: step.params.map(keyed),
-      ...(step.choice ? { choice: { ...step.choice, candidates: step.choice.candidates?.map(keyed) } } : {}),
-    })) } };
-  }
-  if (result.outcome.kind !== "dispatch") return result;
-  return { ...result, outcome: { ...result.outcome, params: result.outcome.params.map(keyed) } };
-}
-
-/**
- * The closed set of situations one utterance can end in (`voice::VoiceOutcome`).
- *
- * **Every variant carries its own `sentence`, and that sentence is the only
- * thing the surface prints.** The panel never composes wording from `kind`,
- * `action`, `param` or `matches`: Rust renders each situation once, from the
- * table, so two surfaces cannot phrase the same situation differently. The
- * other fields are here because the shape is the wire's, not because the panel
- * reads them — `dispatch` is the one variant it does read, for `invoke` and
- * `params`.
- */
-export type VoiceOutcomeDto =
-  /*
-    PR #1451 round 3 — `thenSubmit` is set on a dictation dispatch made in
-    typing mode whose utterance ended with a separate send sentence ("… Send
-    it."): the panel types `params`' text and then presses Enter, once that
-    write has landed. Absent everywhere else.
-  */
-  | { kind: "dispatch"; transcript: string; action: string; invoke: string; params: VoiceResolvedParamDto[]; sentence: string; thenSubmit?: boolean }
-  | { kind: "unavailable"; transcript: string; action: string; hint: string; sentence: string }
-  | { kind: "no_match"; transcript: string; sentence: string }
-  | { kind: "unknown_action"; transcript: string; action: string; sentence: string }
-  | { kind: "action_ungrounded"; transcript: string; action: string; sentence: string }
-  | { kind: "param_missing"; transcript: string; action: string; param: string; sentence: string }
-  | { kind: "param_unresolved"; transcript: string; action: string; param: string; spoken: string; sentence: string }
-  /*
-    PRD #1261 — `candidates` is the tie as something to choose from, in the
-    order offered, and `params`, `invoke` and `reports` are what a chosen one is
-    dispatched with and reported as. Empty `candidates` means no choice is
-    offered (a tie beyond `VOICE_CHOICE_MAX`), and the four are optional
-    because a fixture written before them carries none.
-  */
-  | { kind: "param_ambiguous"; transcript: string; action: string; invoke?: string; param: string; spoken: string; matches: string[]; candidates?: VoiceResolvedParamDto[]; params?: VoiceResolvedParamDto[]; reports?: string[]; sentence: string }
-  | { kind: "resolution_failed"; transcript: string; detail: string; sentence: string }
-  | { kind: "transcription_failed"; detail: string; sentence: string }
-  /** PRD #1497 D8 — heard while the app was speaking and not a way of
-      silencing it: nothing ran and nothing was sent anywhere. */
-  | { kind: "dropped"; transcript: string; sentence: string }
-  /** PRD #1184 — an utterance answered as two or three steps that the app
-      would not run: a chain rule refused it, or one of its steps could not
-      run on the screen the earlier steps would leave. Nothing ran. */
-  | { kind: "chain_refused"; transcript: string; sentence: string }
-  /** PRD #1184 — two or three steps that passed every check, run in order by
-      the panel (`runChain`). `sentence` reports them all; a step that cannot
-      run when its turn comes stops the chain, and the panel says which. */
-  | { kind: "chain"; transcript: string; steps: VoiceChainStepDto[]; sentence: string };
-
-/**
- * PRD #1184 — one step of a `chain` outcome: a dispatch, the user's words for
- * it (`said`, quoted when it stops the chain) and the screen it was judged on,
- * which the panel holds the screen to before running any step after the first.
- */
-interface VoiceChainStepDto {
-  said: string;
-  action: string;
-  invoke: string;
-  params: VoiceResolvedParamDto[];
-  sentence: string;
-  screen: VoiceScreen;
-  /** A step that matched several things: the numbered choice the chain
-      pauses on when this step's turn comes. At most one step carries one. */
-  choice?: Extract<VoiceOutcomeDto, { kind: "param_ambiguous" }>;
-}
-
-/**
- * One utterance's outcome, plus what it cost (`voice::VoiceResult`).
- *
- * `resolveMs` is `null` when no backend was called — silence short-circuits
- * before the call — and the surface renders **no** timing for it rather than
- * `0 ms`, which would claim a measurement nobody took. `backend` is present
- * either way, because it names what *would* have answered.
- */
-export interface VoiceResultDto {
-  outcome: VoiceOutcomeDto;
-  resolveMs: number | null;
-  backend: string;
-}
-
-/** What the microphone is doing (`voice::CaptureState`). */
-type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
-
-/**
- * What the webview is told about the microphone (`lib.rs`'s `VoiceStatus`).
- *
- * `available` is **always true from the Tauri app** since `Speech = off` went:
- * every speech backend it ships can run, so no settings document can turn the
- * stage off, and *nothing is set up* is reported where it bites instead — as a
- * `not_configured` transcription outcome naming the container to start or the
- * key to paste. Two other runtimes still answer `false`: one with no microphone
- * verbs at all, and the browser fixture, which has no Rust side to transcribe
- * with. The panel renders the Voice button either way — neither hidden nor
- * disabled, because a control that is not there says nothing and a greyed-out
- * one reads as a fault. What `false` changes is what the press does: it reports
- * `VOICE_UNAVAILABLE`, naming Settings → Voice, rather than turning voice on.
- *
- * `capped` is why the panel polls this between a start and a stop. From the
- * user's side the microphone simply stopped, and a surface that did not know
- * why would go on rendering *listening…* over a closed device.
- */
-/**
- * One command as the discovery overlay lists it (PRD #802 D7).
- *
- * The **same** shape `desktop_voice_commands` hands the intent backend —
- * `voice::AnnotatedCommand`, field for field — because the overlay's
- * requirement is that it be generated from the table rather than maintained
- * beside it. A prettier projection for the webview would be that maintained
- * list under a better name, and the wordings would part company the first time
- * a row changed.
- *
- * `unavailable_hint` keeps its Rust spelling for the same reason: this struct
- * carries no `rename_all`, so what arrives is what Rust sends. Renaming it here
- * would be a translation layer with one member and one job, which is a place
- * for a mistake to live.
- *
- * So `description` is a PROMPT. It is written for a model, and it reads as one;
- * the trade is stated at `desktop_voice_commands` and at `commands.toml`'s own
- * column.
- */
-export interface VoiceCommandDto {
-  id: string;
-  description: string;
-  /** Whether the screen this was asked for can run it. */
-  callable: boolean;
-  unavailable_hint: string;
-  params: { name: string; kind: string }[];
-}
-
-/**
- * How reading mode's next sentence is to be spoken (PRD #1497 D9), as
- * `desktop_voice_speech_plan` answers: `voice::speech::SpeechPlan`, field for
- * field.
- */
-export type SpeechPlanDto =
-  | { kind: "provider"; fallbackToSystem: boolean }
-  | { kind: "system" }
-  | { kind: "unavailable"; reason: string };
-
-export interface VoiceStatusDto {
-  state: VoiceCaptureState;
-  capturedMs: number;
-  maxMs: number;
-  capped: boolean;
-  /**
-   * Whether anybody has SPOKEN since this recording opened — PRD #802's
-   * dictation countdown, and the only field on this status that can answer it.
-   *
-   * `capturedMs` counts audio rather than speech, so it grows in a silent room;
-   * `state: "done"` arrives only after the silence hold past the end of a
-   * sentence, which for a long one is well after a five-second countdown would
-   * have fired. So a surface waiting to send what it has typed reads THIS to
-   * know the user is still talking.
-   *
-   * **Optional because a producer may not report it, and absence means exactly
-   * that** — not "nobody is speaking". Both shipped bridges send it: the Tauri
-   * one flattens `voice::CaptureStatus`, which carries it, and the browser
-   * fixture sets it. A runtime that omits it is one that does no speech
-   * detection, and dictation against such a runtime falls back to the timer
-   * alone.
-   */
-  speech?: boolean;
-  available: boolean;
-  /**
-   * Which transcriber would answer — `TranscriptionBackend::as_token`, which
-   * is the same vocabulary the document and the Voice panel use.
-   *
-   * **It was typed `"off" | "remote"`, and `off` has not been on this wire
-   * since PRD #802's provider work deleted the variant** — `voice_status` in
-   * `lib.rs` reads the settings token, and the settings token is `local` or
-   * `remote`. The union therefore named a value nothing could send and omitted
-   * the one that is sent by default, which is worse than a plain `string`:
-   * `backend === "off"` type-checked and could never be true.
-   */
-  backend: "local" | "remote";
-}
-
-/**
- * The closed set of situations transcribing one utterance can end in
- * (`voice::TranscriptionOutcome`).
- *
- * Four rather than two, and the two additions are the point: `not_configured`
- * is neither a transcript nor a failure, and neither is `silent`. Rendering
- * either as an error is the mistake calling `off` a product statement exists to
- * avoid. A noise ends a segment far more often than a sentence does, and a
- * whisper-family model handed the quiet room that follows answers with its own
- * training artefacts; refusing to call one is what stops the report claiming
- * the user said something they did not.
- *
- * **`silent` carries a `detail` and this comment used to say it carried none,
- * "because there is nothing to diagnose".** PRD #802's product owner met that
- * outcome with a real microphone, about words he had said, and its sentence
- * named no threshold and no measurement — so a quiet input, a short utterance
- * and a bug were indistinguishable from outside the app. The `detail` is the
- * measurement behind the sentence (`voice::transcribe::not_enough_speech`) and
- * is about the AUDIO, never about the device.
- *
- * Only `heard` continues the pipeline. `VoiceControlPanel` branches on that one
- * kind and prints `sentence` for every other, so a fifth situation would render
- * correctly here and cost no resolver call.
- */
-export type VoiceTranscriptionOutcomeDto =
-  | { kind: "heard"; transcript: string; sentence: string }
-  | { kind: "not_configured"; detail: string; sentence: string }
-  | { kind: "silent"; detail: string; sentence: string }
-  | { kind: "failed"; detail: string; sentence: string };
-
-/**
- * One recording's transcription, plus what it cost
- * (`voice::VoiceTranscription`).
- *
- * The mirror of {@link VoiceResultDto} for the stage in front of it: a user who
- * waited six seconds is owed the split between transcribing and resolving, so
- * each stage reports its own number.
- */
-export interface VoiceTranscriptionDto {
-  outcome: VoiceTranscriptionOutcomeDto;
-  transcribeMs: number | null;
-  backend: string;
-  audioMs: number;
-}
 
 /**
  * Mirrors `DesktopSettings::default()`; used when nothing is stored yet.
@@ -1665,7 +813,6 @@ export function normalizeDesktopSettings(value: unknown): DesktopSettingsDto {
     version: typeof record.version === "number" && Number.isFinite(record.version) ? record.version : DEFAULT_DESKTOP_SETTINGS.version,
     appearance: { mode },
     endpoints: normalizeEndpointSettings(record.endpoints),
-    voice: normalizeVoiceSettings(record.voice),
     zoom: { level: clampZoom(zoom.level) },
     questions: normalizeQuestionSettings(record.questions),
     revision: settingsRevision(record.revision),
@@ -1678,8 +825,9 @@ function settingsRevision(value: unknown): number | undefined {
 }
 
 /**
- * Coerce the `[questions]` section (issue #2075), **preserving absence** for
- * `normalizeVoiceSettings`' reason. A present section is rebuilt field by
+ * Coerce the `[questions]` section (issue #2075), **preserving absence**: an
+ * absent section stays absent, so a save does not write one the user never
+ * set. A present section is rebuilt field by
  * field; a `notify` that is not a whole number of minutes from 0 to the `u32`
  * ceiling reads as the default, as Rust's deserializer would refuse it.
  */
@@ -1688,157 +836,6 @@ function normalizeQuestionSettings(value: unknown): QuestionSettingsDto | undefi
   const notify = (value as Record<string, unknown>).notify;
   const valid = typeof notify === "number" && Number.isInteger(notify) && notify >= 0 && notify <= 0xffff_ffff;
   return { notify: valid ? notify : DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES };
-}
-
-/**
- * Coerce the `[voice]` section, **preserving absence** (PRD #802 M4).
- *
- * The same shape as `normalizeEndpointSettings` and for the same reason:
- * `undefined` in, `undefined` out, because `normalizeDesktopSettings` builds a
- * fresh object with a fixed key set and a section this function fabricated
- * would be merged over the user's file by `desktop_set_settings`. A section
- * that IS present is rebuilt field by field — no spread, which
- * `xtask/linkage-check` refuses here for the credential reason the parent has
- * one.
- *
- * An unrecognised token falls back to this build's default rather than
- * propagating, matching the folding deserializers on the Rust side. The cost is
- * the same one those carry and is worth knowing: a token a NEWER build wrote is
- * replaced rather than preserved.
- */
-function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const record = value as Record<string, unknown>;
-  const activation = VOICE_ACTIVATION_MODES.find((candidate) => candidate === record.activation)
-    ?? DEFAULT_VOICE_SETTINGS.activation;
-  const labels = VOICE_LABEL_SHARING.find((candidate) => candidate === record.labels)
-    ?? DEFAULT_VOICE_SETTINGS.labels;
-  const speech = VOICE_SPEECH_SOURCES.find((candidate) => candidate === record.speech)
-    ?? DEFAULT_VOICE_SETTINGS.speech;
-  const readAloud = normalizeVoiceReadAloud(record.read_aloud);
-  const reading = VOICE_READING_CONSENT.find((candidate) => candidate === record.reading)
-    ?? DEFAULT_VOICE_SETTINGS.reading;
-  const readingNotice = VOICE_READING_NOTICE.find((candidate) => candidate === record.reading_notice)
-    ?? DEFAULT_VOICE_SETTINGS.reading_notice;
-  return {
-    activation,
-    intent: normalizeVoiceIntentStage(record.intent),
-    transcription: normalizeVoiceTranscriptionStage(record.transcription),
-    labels,
-    speech,
-    read_aloud: readAloud,
-    reading,
-    reading_notice: readingNotice,
-  };
-}
-
-/**
- * The read-aloud section (issue #2538), rebuilt key by key for the parent's
- * reason. An unknown route folds to `auto`, as Rust's `ReadAloudRoute` folds
- * it; the model and the voice are carried through as written, or `null` for
- * the route's default, since Rust is the boundary that refuses a bad one.
- */
-function normalizeVoiceReadAloud(value: unknown): VoiceReadAloudDto {
-  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
-  const route = VOICE_READ_ALOUD_ROUTES.find((candidate) => candidate === record.route)
-    ?? DEFAULT_VOICE_SETTINGS.read_aloud.route;
-  return {
-    route,
-    model: typeof record.model === "string" && record.model ? record.model : null,
-    voice: typeof record.voice === "string" && record.voice ? record.voice : null,
-  };
-}
-
-/**
- * One stage, rebuilt key by key — never spread, for the parent's reason.
- *
- * An unrecognised backend token falls back to this build's default, matching
- * the folding deserializer Rust-side. The endpoint and the model do **not**
- * fold: they are free-form on this side and are carried through as written,
- * because coercing an endpoint is how a user's own URL silently becomes
- * somebody else's service. Rust refuses an invalid one at the document seam
- * with a diagnostic the settings footer shows, which is the version of that
- * outcome a person can act on.
- *
- * A stage that is absent or not an object — which is what a document written
- * before the stages were nested looks like — becomes the preset for whichever
- * backend ends up chosen, so an older document upgrades rather than failing.
- */
-function normalizeVoiceStage(
-  value: unknown,
-  backends: readonly string[],
-  fallback: VoiceStageDto,
-  presets: Record<string, VoiceStageDto>,
-): VoiceStageDto {
-  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
-  const backend = backends.find((candidate) => candidate === record.backend) ?? fallback.backend;
-  const preset = presets[backend] ?? fallback;
-  return {
-    backend,
-    endpoint: typeof record.endpoint === "string" && record.endpoint ? record.endpoint : preset.endpoint,
-    model: typeof record.model === "string" && record.model ? record.model : preset.model,
-  };
-}
-
-/**
- * The speech stage, which is `normalizeVoiceStage` plus the language (issue
- * #1458). Rebuilt key by key for the parent's reason. A language this build
- * does not offer folds to English, as Rust's `SpeechLanguage` folds it — so a
- * document that names none, which is every one written before the setting,
- * reads as the English pin it always had.
- */
-function normalizeVoiceTranscriptionStage(value: unknown): VoiceTranscriptionStageDto {
-  const stage = normalizeVoiceStage(
-    value,
-    VOICE_TRANSCRIPTION_BACKENDS,
-    DEFAULT_VOICE_SETTINGS.transcription,
-    VOICE_STAGE_PRESETS.transcription,
-  );
-  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
-  const language = SPEECH_LANGUAGE_TOKENS.find((candidate) => candidate === record.language)
-    ?? DEFAULT_SPEECH_LANGUAGE;
-  return {
-    backend: stage.backend,
-    endpoint: stage.endpoint,
-    model: stage.model,
-    language,
-  };
-}
-
-/**
- * The command stage, which is `normalizeVoiceStage` plus the answer ceiling.
- *
- * Rebuilt key by key rather than spread over the base, for the parent's
- * credential reason: a spread here would carry an undeclared field into the
- * document exactly as one in the parent would.
- *
- * The ceiling is coerced to an integer inside the bounds and otherwise falls
- * back to the chosen backend's preset. That is the opposite of what the
- * endpoint and the model do — they are carried through as written, because
- * coercing an endpoint is how a user's own URL silently becomes somebody
- * else's service. A number has no such hazard: there is no third party for a
- * ceiling to point at, and a value Rust would refuse costs the whole `[voice]`
- * section rather than the one field. Rust is still the boundary; this is the
- * webview declining to send a number it already knows is out of range.
- */
-function normalizeVoiceIntentStage(value: unknown): VoiceIntentStageDto {
-  const stage = normalizeVoiceStage(
-    value,
-    VOICE_INTENT_BACKENDS,
-    DEFAULT_VOICE_SETTINGS.intent,
-    VOICE_STAGE_PRESETS.intent,
-  );
-  const preset = VOICE_STAGE_PRESETS.intent[stage.backend] ?? DEFAULT_VOICE_SETTINGS.intent;
-  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
-  const raw = record.max_tokens;
-  const inRange = typeof raw === "number" && Number.isInteger(raw)
-    && raw >= MIN_TOKEN_CEILING && raw <= MAX_TOKEN_CEILING;
-  return {
-    backend: stage.backend,
-    endpoint: stage.endpoint,
-    model: stage.model,
-    max_tokens: inRange ? raw as number : preset.max_tokens,
-  };
 }
 
 /**
@@ -2086,16 +1083,6 @@ interface PendingTerminalAttachment {
   activated: boolean;
 }
 
-/**
- * PRD #1541 — a terminal write whose precondition answered false when its
- * turn came, so nothing was written (see {@link DeckBridge.sendTerminalInput}).
- */
-export class TerminalInputCancelled extends Error {
-  constructor() {
-    super("Nothing was sent — the write was called off before it went out.");
-    this.name = "TerminalInputCancelled";
-  }
-}
 
 export interface DeckBridge {
   readonly mode: RuntimeMode;
@@ -2144,15 +1131,8 @@ export interface DeckBridge {
    * [#1116](https://github.com/vfarcic/dot-agent-deck/issues/1116)'s open item
    * 2. The target is matched BY VALUE (see {@link AgentTarget}); an
    * unattached target rejects rather than writing anywhere.
-   *
-   * PRD #1541 — `precondition`, when given, is asked once, immediately before
-   * the write is handed to the daemon (after every earlier write to the same
-   * terminal has settled). Answering false writes nothing and rejects with
-   * {@link TerminalInputCancelled}; later input to that terminal is not held
-   * up by it. Voice's prompt commands use it so a key accepted for a turn,
-   * a typing mode or a prompt that has since changed is never sent late.
    */
-  sendTerminalInput(target: AgentTarget, data: string, precondition?: () => boolean): Promise<void>;
+  sendTerminalInput(target: AgentTarget, data: string): Promise<void>;
   /** This pane's measured grid, for the agent named by the composite identity. */
   resizeTerminal(target: AgentTarget, cols: number, rows: number): Promise<void>;
   /**
@@ -2249,228 +1229,6 @@ export interface DeckBridge {
    */
   checkDeckName(name: string, id?: string): Promise<string | null>;
   /**
-   * Whether a credential is stored under `id`, without reading it (PRD #802 M4).
-   *
-   * Never rejects for "I could not find out": that comes back as
-   * `problem`, because it is a different answer from "nothing is stored" and a
-   * panel has to be able to tell them apart.
-   */
-  secretStatus(id: VoiceSecretId): Promise<SecretStatusDto>;
-  /**
-   * Replace the credential stored under `id`, resolving with the new status.
-   *
-   * **Rejects when the store failed.** The outcome PRD #802 designs against is a
-   * user who thinks their key is stored and finds voice broken tomorrow, so a
-   * failure is never a resolved promise carrying `stored: false` — the caller's
-   * `catch` is what shows the sentence.
-   */
-  storeSecret(id: VoiceSecretId, secret: string): Promise<SecretStatusDto>;
-  /** Forget the credential stored under `id`. Rejects when the store failed. */
-  forgetSecret(id: VoiceSecretId): Promise<SecretStatusDto>;
-  /**
-   * State which screen is mounted, so the next {@link resolveVoice} is
-   * validated against it (PRD #802 M6).
-   *
-   * **It is a declaration rather than an argument of `resolveVoice`, and that is
-   * the whole shape of the resolve seam.** An utterance is resolved against the
-   * live state the app already holds, and every piece of that state is read
-   * where it already lives: the agent list Rust-side from the deck's own
-   * snapshot, the command table from the binary it was embedded in. The mounted
-   * screen is the one piece that lives ONLY in the webview — it is React state,
-   * a `useState<DeckView>` in `DeckShell` — so it is the one piece the webview
-   * has to state. `resolveVoice` then takes the utterance and nothing else.
-   *
-   * Synchronous, and called immediately before each resolve rather than from an
-   * effect: a declaration that lagged a navigation would validate the next
-   * utterance against the screen the user just left, which is exactly the
-   * `unavailable` outcome misfiring.
-   *
-   * `directories` is the second piece that lives only in the webview (PRD
-   * #1223): what the New agent dialog's directory browser is showing, or
-   * `undefined` when it is showing nothing. It rides the same declaration for
-   * the same reason, and is what makes the directory rows callable at all.
-   * `newAgent` is the third: the New agent dialog's form, present while the
-   * dialog is open ({@link VoiceNewAgentDto}). `deckStep` is the fourth: the
-   * dialog's deck step for the fleet as it stands ({@link VoiceDeckChoiceDto}),
-   * which the runtime adds to every declaration because the row it matters to
-   * opens the dialog. `endpoints` is the fifth (PRD #1195): the `[endpoints]`
-   * section the Deck selector is rendering. `useDesktopSettings.save` applies
-   * an edit at once and writes it behind, so this — not `desktop.toml` — is
-   * the list "switch deck to …" has to resolve against, or a deck the selector
-   * already shows is refused until the write lands. `dictation` is the sixth
-   * (PRD #1260): the agent the panel is typing to while the dictation mode is
-   * on ({@link VoiceDictationTargetDto}), which keeps that utterance off the
-   * Commands backend entirely. `reading` is the seventh (PRD #1497): whether
-   * reading mode is on and whether the app was speaking while the utterance
-   * was recorded ({@link VoiceReadingStateDto}). `dashboard` is the eighth
-   * (PR #2491, 2026-11-25): the agent dashboard's view and whether Needs you
-   * only is on, while the dashboard is the screen ({@link VoiceDashboardDto}).
-   */
-  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, deckStep?: VoiceDeckChoiceDto[], endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, dashboard?: VoiceDashboardDto): void;
-  /**
-   * Take one utterance — transcribed from the microphone — to an outcome
-   * carrying the sentence to show (PRD #802 M6).
-   *
-   * **Plain text in, outcome out, and nothing about a microphone in the
-   * signature.** A transcript from {@link voiceStop} goes in here as a string
-   * like any other, which is what lets the fixture bridge and the vitest suites
-   * drive the whole resolve path with no device anywhere near them. Since the
-   * M6 rewrite {@link voiceStop} is the only producer of one — the panel has no
-   * typed box — but this call does not know that and does not need to.
-   *
-   * Never rejects for a refusal: an action outside the table, an action this
-   * screen cannot run, a param that resolves to nothing — each is a classified
-   * outcome with its own rendered sentence, because each is something the user
-   * has to be told rather than a fault of the call. It rejects only when the
-   * call itself could not be made.
-   */
-  resolveVoice(utterance: string): Promise<VoiceResultDto>;
-  /**
-   * PRD #1261 — answer a pending numbered choice (`desktop_voice_choice`):
-   * `offered` is the list on screen, `action` the row it completes. Judged
-   * against the declaration {@link declareVoiceScreen} last stated, so the
-   * panel declares immediately before, exactly as it does for a resolve.
-   *
-   * **No Commands backend call**: the answer is a cancel phrase, an ordinal or
-   * a name among the offered entries, decided by `voice::choice::answer`, and
-   * a selected entry is re-checked against what the app observes now. What
-   * runs is the panel's to dispatch, through the same checks a resolved
-   * dispatch meets.
-   */
-  answerVoiceChoice(utterance: string, action: string, offered: VoiceResolvedParamDto[]): Promise<VoiceChoiceAnswerDto>;
-  /**
-   * PR #1451 round 3, change 3 — answer a bare number said against the
-   * numbered list on screen (`desktop_voice_number`): `heard` is the list as
-   * it stood when the user began to speak, `generation` the list's generation
-   * on screen now. **No Commands backend call**: `voice::numbers::answer`
-   * decides it, and what runs is the panel's to dispatch.
-   */
-  answerVoiceNumber(utterance: string, heard: VoiceNumberedListDto, generation: number): Promise<VoiceNumberAnswerDto>;
-  /**
-   * PRD #1631 — one utterance said on an agent's own screen while it waits on
-   * a question (`desktop_voice_question`): which options it picks, merged
-   * into `form`, or `not_answer`, which the panel then resolves as a command.
-   * The question is read Rust-side from the deck's snapshot; `target` names
-   * the one the panel saw.
-   */
-  resolveVoiceQuestion(target: VoiceQuestionTarget, utterance: string, form: QuestionSelectionDto[], awaitingText?: QuestionTextSlotDto, localOnly?: boolean): Promise<QuestionResultDto>;
-  /**
-   * PRD #1631 — send a whole answered form once the countdown ran out
-   * (`desktop_voice_answer_question`), under `lease`, which
-   * {@link cancelVoiceAnswer} cancels. Every outcome, a refusal included, is
-   * a sentence for the panel's row.
-   */
-  sendVoiceAnswer(target: VoiceQuestionTarget, form: QuestionSelectionDto[], confirmedAlways: boolean, lease: string): Promise<AnswerOutcomeDto>;
-  /**
-   * PRD #1631 (audit A8) — the panel no longer wants the answer sent under
-   * `lease` (`desktop_voice_answer_cancel`). Rust holds the request back if it
-   * has not been written yet, and reports "too late" if it has. Never refused.
-   */
-  cancelVoiceAnswer(lease: string): Promise<void>;
-  /**
-   * Every row of the command table, annotated for `screen`
-   * (`desktop_voice_commands`).
-   *
-   * The screen is an ARGUMENT here where {@link resolveVoice} takes it as a
-   * separate declaration, and the difference is deliberate: the declaration
-   * exists so one utterance is judged against exactly the screen it was
-   * declared with, which is a property of a pipeline. This is a query with no
-   * pipeline behind it and no round trip to order against, so the parameter is
-   * simply the honest shape.
-   *
-   * Reaches no daemon, no model and no device: the table is compiled into the
-   * binary. Safe to ask every time the overlay opens, which is what keeps it
-   * from being cached into something that can go stale.
-   *
-   * `directories` is what the directory browser shows, when it shows anything
-   * (PRD #1223), so the overlay flags the directory rows exactly as a resolve
-   * right now would — and `newAgent` likewise for the form rows.
-   */
-  voiceCommands(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto): Promise<VoiceCommandDto[]>;
-  /**
-   * Open the microphone (PRD #802 M7's `desktop_voice_start`).
-   *
-   * **Rejects with the not-configured sentence when transcription is `off`**,
-   * even though {@link voiceStatus} already said so: a user can change the
-   * setting between the two calls, so the refusal is where the guarantee is and
-   * the status is only what decides whether to offer the control.
-   */
-  voiceStart(): Promise<VoiceStatusDto>;
-  /**
-   * Close the microphone and transcribe what it heard
-   * (`desktop_voice_stop`).
-   *
-   * Stop transcribes rather than handing back a buffer, so no audio crosses the
-   * IPC boundary — see the Rust command's own note. What arrives here is a
-   * transcript and nothing else.
-   *
-   * `onSplit` is called once the backend has split the recording — the audio
-   * this stop transcribes ends there, and anything heard afterwards is the next
-   * utterance's — before transcription starts (PRD #1631). A runtime that
-   * cannot say when it split need not call it; the caller then treats the
-   * split as happening when this resolves.
-   */
-  voiceStop(onSplit?: () => void): Promise<VoiceTranscriptionDto>;
-  /**
-   * What the microphone is doing, and whether one is offered at all
-   * (`desktop_voice_status`).
-   *
-   * Polled between a start and a stop, because it is the only way the surface
-   * learns the length cap ended the recording on its own.
-   */
-  voiceStatus(): Promise<VoiceStatusDto>;
-  /**
-   * Abandon a recording without transcribing it (`desktop_voice_cancel`).
-   *
-   * Idempotent and never refused, because a closed panel, an escape key and a
-   * failed start can each arrive in any state and a caller that had to know
-   * which one it was in would get it wrong.
-   */
-  voiceCancel(): Promise<VoiceStatusDto>;
-  /**
-   * Issue #2740 — a fresh capture boundary (`desktop_voice_boundary`): start
-   * the next utterance on the open microphone, dropping what it holds so far,
-   * only when not one frame of it has risen out of the room. Answers whether
-   * it did; `false` with no microphone open. Never refused.
-   */
-  voiceBoundary(): Promise<boolean>;
-  /**
-   * How reading mode's next sentence is to be spoken
-   * (`desktop_voice_speech_plan`, PRD #1497 D9). Read per sentence, so a
-   * changed Speech source applies to the next one.
-   */
-  voiceSpeechPlan(): Promise<SpeechPlanDto>;
-  /**
-   * The Commands connection's text-to-speech audio for `text`, as MP3 bytes
-   * (`desktop_voice_speech_audio`). Rejects with a sentence when the
-   * connection has no speech, no key, or the request fails.
-   */
-  voiceSpeechAudio(text: string): Promise<ArrayBuffer>;
-  /**
-   * PRD #1497 M5 — start reading one agent, `target`
-   * (`desktop_voice_reading_start`): each finished turn's summary, and each
-   * permission prompt or error, arrives on `onSentence` until
-   * {@link voiceReadingStop}. The agent's reply stays Rust-side; only the
-   * sentence crosses. Answers a refusal sentence when the Settings switch is
-   * off on disk or reading is not available for the agent or its deck. Many
-   * run at once: one per agent on the deck being read.
-   */
-  voiceReadingStart(target: import("./reading").ReadingTarget, onSentence: (sentence: import("./reading").ReadingSentenceDto) => void): Promise<import("./reading").ReadingStartDto>;
-  /** End the reading session `voiceReadingStart` answered (`desktop_voice_reading_stop`). Idempotent. */
-  voiceReadingStop(session: number): Promise<void>;
-  /**
-   * PRD #1497 — be told when a settings save, from any window of this app,
-   * turned reading's Settings switch off (`desktop://reading-consent-off`),
-   * so a start in progress here is ended too. Answers the unsubscribe.
-   */
-  onVoiceReadingConsentOff(listener: () => void): Promise<() => void>;
-  /**
-   * PRD #1497 — be told when a settings save left the switch on and in force
-   * (`desktop://reading-consent-on`), so a start refused because it read the
-   * settings before that save reached the disk is tried again.
-   */
-  onVoiceReadingConsentOn(listener: () => void): Promise<() => void>;
-  /**
    * States the WHOLE set of agents whose terminal is on screen right now
    * (PRD #745 M7). Attach follows this and nothing else — not `connect()`, not
    * a snapshot event — because an attach costs one daemon socket and one full
@@ -2542,8 +1300,6 @@ export interface DeckBridge {
    * good. Optional so a test double need not serve it.
    */
   answerAgentPermission?(deckId: string, requestId: string, allow: boolean): Promise<AgentPermissionAnswer>;
-  /** PRD #1886 part B — tell voice whether the question's dialog is open. Optional for the reason the one above is. */
-  declareAgentPermissionDialog?(open: boolean): Promise<void>;
   /**
    * PRD #2174 — whether this launch of the app shows the star reminder. The
    * crate counts one launch per app process however often it is asked, in the
@@ -3148,8 +1904,6 @@ const WAKE_HOLDS = new Set([
 const HOLD_CAUSES = new Set(["filesystem", "writable_directory", "foreign_owner", "acl", "export_file", "io"]);
 /** PRD #1666 part 3 (Q35): the held-input causes this build names; any other reads as `unknown`. */
 const INPUT_HELD_CAUSES = new Set(["checking", "check_not_opened", "check_not_returned", "after_your_ctrl_g", "queue_full", "check_blocked"]);
-/** PRD #1666 part 3 (Q35): the settlement outcomes this build names; any other reads as `unknown`. */
-const SETTLEMENT_OUTCOMES = new Set(["written", "partial", "superseded", "retired", "write_failed"]);
 
 /**
  * PRD #1666 part 3 (Q35): a hold detail as the snapshot (`pathComponent`) or a
@@ -3180,21 +1934,6 @@ function inputHeldFromDto(held: DesktopAgentDto["inputHeld"]): InputHeldCause | 
   return INPUT_HELD_CAUSES.has(held.cause) ? held.cause as InputHeldCause : "unknown";
 }
 
-/** PRD #1666 part 3 (Q35): the settlements a snapshot carries, each checked; an unknown outcome reads as `unknown`. */
-function answerSettlementsFromDto(settlements: DesktopAgentDto["answerSettlements"]): AnswerSettlement[] {
-  if (!Array.isArray(settlements)) return [];
-  return settlements.flatMap((settlement) => {
-    if (!settlement || typeof settlement !== "object") return [];
-    const { questionId, revision, clientToken, outcome } = settlement;
-    if (typeof questionId !== "string" || !Number.isSafeInteger(revision) || !Number.isSafeInteger(clientToken) || typeof outcome !== "string") return [];
-    return [{
-      questionId,
-      revision,
-      clientToken,
-      outcome: SETTLEMENT_OUTCOMES.has(outcome) ? outcome as AnswerSettlement["outcome"] : "unknown",
-    }];
-  });
-}
 
 /** PRD #1666 §6.5: the listed items the crate sent, an unknown kind dropped. */
 function attentionFromDto(items: NonNullable<NonNullable<DesktopAgentDto["inbox"]>["attention"]>): InboxAttentionItem[] {
@@ -3333,7 +2072,6 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
   const orchestration = agent.tab.kind === "orchestration" ? agent.tab : undefined;
   const pullRequest = pullRequestFromDto(agent.pullRequest);
   const inputHeld = inputHeldFromDto(agent.inputHeld);
-  const answerSettlements = answerSettlementsFromDto(agent.answerSettlements);
   return {
     id: agent.id,
     daemonId,
@@ -3355,13 +2093,8 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     // — the load-bearing part — it means there is no local table left to fall
     // back to, which is the whole point of the issue.
     cli: agent.cliName,
-    // PRD #1541 — what the voice surface needs to press keys at this agent:
-    // its type (for naming it in a refusal), whether it is mid-turn (the
-    // interrupt guard), and the deck's own keys for it. Copied through; no
-    // local table fills an absent `promptKeys` (the #856 principle).
+    // Issue #1496 — the agent's type, for the dashboard filter.
     agentType: agent.agentType,
-    turn: agentTurn(agent.status),
-    promptKeys: agent.promptKeys,
     model: UNREPORTED,
     status,
     // Issue #1496 — the word `status` merged, kept for the dashboard filter.
@@ -3401,7 +2134,6 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(agent.pendingQuestion ? { pendingQuestion: agent.pendingQuestion } : {}),
     ...(inputHeld ? { inputHeld } : {}),
     ...(agent.inputDiscarded === true ? { inputDiscarded: true } : {}),
-    ...(answerSettlements.length > 0 ? { answerSettlements } : {}),
     // PRD #1401 — the badge. Checked, not copied: see `pullRequestFromDto`.
     ...(pullRequest ? { pullRequest } : {}),
     // PRD #2119 — only a boolean the daemon sent; anything else is unknown.
@@ -3701,7 +2433,7 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
  * reachable from the URL — the previous inline `||` chain had to be edited in
  * lockstep with the fixture and was not.
  */
-const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "docs-added", "voice-pages", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
+const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "docs-added", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
 
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
@@ -4277,8 +3009,7 @@ class FixtureDeckBridge implements DeckBridge {
    * the selected deck's key is the same wrong-producer stamp issue #1116's open
    * item 1 describes, reproduced in the fixture.
    */
-  async sendTerminalInput(target: AgentTarget, data: string, precondition?: () => boolean): Promise<void> {
-    if (precondition && !precondition()) throw new TerminalInputCancelled();
+  async sendTerminalInput(target: AgentTarget, data: string): Promise<void> {
     this.terminalListeners.forEach((listener) => listener({ agentId: target.agentId, deckId: target.deckId, ...(target.incarnation === undefined ? {} : { incarnation: target.incarnation }), data: new TextEncoder().encode(data), stream: "output", operation: "append" }));
     await Promise.resolve();
   }
@@ -4395,285 +3126,40 @@ class FixtureDeckBridge implements DeckBridge {
     return null;
   }
 
-  /**
-   * The browser preview has no OS keychain, and it deliberately does not
-   * pretend otherwise (PRD #802 M4).
-   *
-   * There is no in-memory stand-in here, which is the whole point: a preview
-   * that "stored" a key would put a real credential somewhere — this class's
-   * only persistence is `localStorage`, which is the exact half of PRD #803's
-   * rule the settings-secret guard pins. So the preview reports the same
-   * situation a headless Linux box does, the panel renders the same sentence,
-   * and the browser tier gets to drive that state without a keychain anywhere
-   * near it.
-   */
-  async secretStatus(): Promise<SecretStatusDto> {
-    await Promise.resolve();
-    return {
-      stored: false,
-      problem: "Browser preview — it has no OS credential store, so no key can be saved here.",
-    };
-  }
 
-  async storeSecret(): Promise<SecretStatusDto> {
-    await Promise.resolve();
-    throw new Error("Browser preview — it has no OS credential store, so no key can be saved here.");
-  }
 
-  async forgetSecret(): Promise<SecretStatusDto> {
-    await Promise.resolve();
-    throw new Error("Browser preview — it has no OS credential store, so there is nothing to forget.");
-  }
 
-  /**
-   * PRD #802 M6 — the screen the next resolve is validated against.
-   *
-   * Held rather than acted on, exactly as the live bridge holds it: a
-   * declaration is not a request, and the only thing that reads it is the next
-   * `resolveVoice`.
-   */
-  private voiceScreen: VoiceScreen = "overview";
 
-  /** PRD #1260 — the dictation mode declared with that screen, if it is on. */
-  private voiceDictation: VoiceDictationTargetDto | undefined;
 
-  /** Whether a directory listing was declared with that screen (PR #1451 round 3, change 5). */
-  private voiceDirectoryListing = false;
 
-  /** Whether the New agent dialog's live form was declared with it (PR #1451 round 4, D8). */
-  private voiceNewAgentForm = false;
 
-  /** Whether the New agent dialog was declared open at all, which the scroll rows need closed (issue #1492). */
-  private voiceNewAgentDialog = false;
 
   /* The preview's directory rows (the Filter box's two) and its Command row
      need only to know a listing or a live form is showing; the rows
-     themselves feed nothing here. */
-  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, _deckStep?: VoiceDeckChoiceDto[], _endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, _dashboard?: VoiceDashboardDto): void {
-    this.voiceScreen = screen;
-    this.voiceDirectoryListing = directories !== undefined;
-    this.voiceNewAgentForm = newAgent?.form !== undefined;
-    this.voiceNewAgentDialog = newAgent !== undefined;
-    this.voiceDictation = dictation;
-    this.voiceReading = reading;
-  }
 
-  /** PRD #1497 — reading mode and the app's speech, as last declared. */
-  private voiceReading: VoiceReadingStateDto | undefined;
 
-  /** The preview's reading sessions, so a stop is answered like the real one. */
-  private readingSession = 0;
 
-  /**
-   * The preview has no daemon turn events, so reading starts — the indicator
-   * and the switch can be exercised — and never speaks a turn.
-   */
-  async voiceReadingStart(): Promise<import("./reading").ReadingStartDto> {
-    await Promise.resolve();
-    this.readingSession += 1;
-    return { kind: "started", session: this.readingSession };
-  }
 
-  async voiceReadingStop(): Promise<void> {
-    await Promise.resolve();
-  }
 
-  /** The preview has one window and saves nothing elsewhere, so this is never told. */
-  async onVoiceReadingConsentOff(): Promise<() => void> {
-    await Promise.resolve();
-    return () => undefined;
-  }
 
-  /** The preview's starts never read a stale document, so this is never told. */
-  async onVoiceReadingConsentOn(): Promise<() => void> {
-    await Promise.resolve();
-    return () => undefined;
-  }
 
-  /**
-   * The whole voice backend, deterministically (PRD #802 M6).
-   *
-   * The vocabulary and every sentence it renders live in `data/fixture.ts` with
-   * the snapshots, because in this mode they ARE fixture data — see the note
-   * there for why a panel carrying its own would undo the property the pipeline
-   * is built on.
-   */
-  async resolveVoice(utterance: string): Promise<VoiceResultDto> {
-    await Promise.resolve();
-    return resolveFixtureVoice(utterance, this.voiceScreen, this.voiceDictation !== undefined, this.voiceDirectoryListing, this.voiceNewAgentForm, this.voiceNewAgentDialog, this.voiceReading);
-  }
 
-  /** PRD #1261 — the preview has no Rust side, so the webview's own port answers. */
-  async answerVoiceChoice(utterance: string, _action: string, offered: VoiceResolvedParamDto[]): Promise<VoiceChoiceAnswerDto> {
-    await Promise.resolve();
-    return answerChoiceLocally(utterance, offered);
-  }
 
-  /** PR #1451 round 3 — likewise for a spoken number, against the numbered list on screen. */
-  async answerVoiceNumber(utterance: string, heard: VoiceNumberedListDto, generation: number): Promise<VoiceNumberAnswerDto> {
-    await Promise.resolve();
-    return answerNumberLocally(utterance, heard, generation);
-  }
 
-  /**
-   * PRD #1631 — the question the agent waits on, answered by the preview's
-   * canned replies (`resolveFixtureQuestion`). Only the `docs-question` state
-   * has an agent waiting on one; everywhere else nothing said is an answer.
-   */
-  async resolveVoiceQuestion(target: VoiceQuestionTarget, utterance: string): Promise<QuestionResultDto> {
-    await Promise.resolve();
-    return resolveFixtureQuestion(this.pendingQuestionOf(target), utterance);
-  }
 
-  /** PRD #1631 — the preview answers no agent, so it says so rather than pretending it did. */
-  async sendVoiceAnswer(target: VoiceQuestionTarget): Promise<AnswerOutcomeDto> {
-    await Promise.resolve();
-    if (this.pendingQuestionOf(target)?.id !== target.questionId) {
-      return { kind: "refused", code: "no_pending_question", sentence: "No question is waiting in this agent." };
-    }
-    return { kind: "refused", code: "unsupported", sentence: "The preview cannot answer an agent — nothing was sent." };
-  }
 
-  /** PRD #1631 — the preview sends no answer, so there is nothing to cancel. */
-  async cancelVoiceAnswer(): Promise<void> {
-    await Promise.resolve();
-  }
 
-  private pendingQuestionOf(target: VoiceQuestionTarget): PendingQuestionDto | undefined {
-    const deck = this.fleet.find((candidate) => candidate.connection.deckId === target.deckId);
-    return deck?.agents.find((agent) => agent.id === target.agentId)?.pendingQuestion;
-  }
 
-  /**
-   * The preview's vocabulary, annotated the way Rust annotates the real one.
-   *
-   * Built from the same `FIXTURE_VOICE_COMMANDS` the preview resolves against,
-   * so the overlay in the browser lists exactly what the browser can actually
-   * run — which is fewer rows than a live build has, and saying so is the point
-   * of a preview rather than a shortcoming of one.
-   */
-  async voiceCommands(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto): Promise<VoiceCommandDto[]> {
-    await Promise.resolve();
-    return fixtureVoiceCommands(screen, directories !== undefined, newAgent?.form !== undefined, newAgent !== undefined);
-  }
 
-  /**
-   * The preview's simulated microphone (PRD #802 M6).
-   *
-   * `recording` is whether a start has been accepted and not yet released;
-   * `delivered` latches once this activation's utterance has been handed over,
-   * so the preview says **one thing per activation** and is then quiet. A
-   * stand-in that spoke every quarter second would be a loop that overwrote its
-   * own report before anyone could read it.
-   *
-   * `spoken` counts how far through {@link fixtureVoiceScript} the session has
-   * got, and — unlike `delivered` — it is NOT reset by `voiceCancel`. The
-   * script is the whole session's lines rather than one activation's, so a
-   * preview that rewound on every stop could never be driven past its first
-   * utterance: *"voice off"* would turn voice off, and the next press would say
-   * it again. With no `?voice=` parameter the script is one line, which is the
-   * behaviour this had before the parameter existed.
-   */
-  private microphone = { recording: false, delivered: false, spoken: 0 };
 
-  /** What this preview's microphone will say, in order. */
-  private readonly voiceScript = fixtureVoiceScript(window.location.search);
 
-  /**
-   * Whether the preview offers a microphone path.
-   *
-   * **The preview transcribes nothing, ever** — it has no Rust side, no
-   * container, and `tauri.conf.json`'s CSP leaves the webview unable to reach a
-   * network origin anyway. So this is a preview switch rather than a reading of
-   * the settings, and it says so: a document that names no `[voice]` section is
-   * a fresh install, and drives the unavailable path; one that names a section
-   * drives the other. It used to read `transcription !== "off"`, which was the
-   * same kind of switch over a token that no longer exists.
-   *
-   * Read through `getSettings` rather than from a field, because the browser
-   * tier sets the document in `localStorage` before the page loads and the
-   * bridge may not have been asked for it yet.
-   */
-  private async voiceAvailable(): Promise<boolean> {
-    const { settings } = await this.getSettings();
-    return settings.voice !== undefined;
-  }
 
-  /**
-   * What the preview's microphone is doing.
-   *
-   * With no `[voice]` section it reports what a runtime with no microphone
-   * reports, so this tier drives the *unavailable* path with no device anywhere
-   * near it. With one it drives the other path: the first poll after a start
-   * reports the utterance over, which is the boundary `voice::Vad` produces
-   * live.
-   */
-  async voiceStatus(): Promise<VoiceStatusDto> {
-    if (!(await this.voiceAvailable())) return fixtureVoiceStatus();
-    const speaking = { available: true, backend: "remote" as const };
-    const more = this.microphone.spoken < this.voiceScript.length;
-    if (this.microphone.recording && more && !this.microphone.delivered) {
-      this.microphone.delivered = true;
-      return fixtureVoiceStatus({ ...speaking, state: "done", capturedMs: 1_200 });
-    }
-    return fixtureVoiceStatus({ ...speaking, state: this.microphone.recording ? "recording" : "idle" });
-  }
 
-  /**
-   * Refused, with the sentence rather than a silence — the live command refuses
-   * the same way when transcription is `off`.
-   */
-  async voiceStart(): Promise<VoiceStatusDto> {
-    if (!(await this.voiceAvailable())) {
-      throw new Error("Nothing to listen with — the browser preview has no microphone.");
-    }
-    this.microphone.recording = true;
-    return fixtureVoiceStatus({ state: "recording", available: true, backend: "remote" });
-  }
 
-  async voiceStop(onSplit?: () => void): Promise<VoiceTranscriptionDto> {
-    const available = await this.voiceAvailable();
-    this.microphone.recording = false;
-    onSplit?.();
-    // Re-armed for the NEXT activation, which the pipeline opens by itself: the
-    // cycle ends by listening again, so this is what lets the script's second
-    // line be heard without a second press.
-    this.microphone.delivered = false;
-    if (!available) return fixtureVoiceTranscription();
-    const line = this.voiceScript[this.microphone.spoken];
-    // A stop with the script exhausted is not reachable through the surface —
-    // `voiceStatus` reports `done` only while a line is left — so this is the
-    // defensive arm rather than a path. An empty transcript resolves to
-    // no-match, which is the honest answer to a microphone that heard nothing.
-    this.microphone.spoken = Math.min(this.microphone.spoken + 1, this.voiceScript.length);
-    return fixtureVoiceHeard(line ?? "");
-  }
 
-  /** The preview records no audio, so there is never anything heard to keep: each boundary starts afresh. */
-  async voiceBoundary(): Promise<boolean> {
-    await Promise.resolve();
-    return true;
-  }
 
-  /** Idempotent and never refused, for the reason the live one is not. */
-  async voiceCancel(): Promise<VoiceStatusDto> {
-    await Promise.resolve();
-    // `spoken` survives: see the field's own note. A cancel releases the
-    // device; it does not rewind the session's script.
-    this.microphone = { ...this.microphone, recording: false, delivered: false };
-    return fixtureVoiceStatus();
-  }
 
-  /** The preview has no Commands connection, so it speaks with the system voice. */
-  async voiceSpeechPlan(): Promise<SpeechPlanDto> {
-    await Promise.resolve();
-    return { kind: "system" };
-  }
 
-  async voiceSpeechAudio(): Promise<ArrayBuffer> {
-    await Promise.resolve();
-    throw new Error("the preview has no speech service");
-  }
 
   /**
    * Fixture mode owns no PTYs, so there is nothing to attach or evict — but the
@@ -4698,7 +3184,7 @@ class FixtureDeckBridge implements DeckBridge {
     if (path !== undefined && !fixtureAcceptsPath(path)) throw new Error(FIXTURE_PASTED_PATH_REFUSAL);
     const home = FIXTURE_HOMES[deckId] ?? "/home/dev";
     const wanted = path === undefined ? home : path.replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
-    const directory = (this.fixtureState === "voice-pages" ? voicePagesDirectory(wanted) : undefined) ?? fixtureDirectoryTree(home).get(wanted);
+    const directory = fixtureDirectoryTree(home).get(wanted);
     if (!directory) throw new Error(FIXTURE_UNRESOLVED_REFUSAL);
     return {
       kind: "listing",
@@ -5003,7 +3489,7 @@ class FixtureDeckBridge implements DeckBridge {
     if (this.withholdsConfiguredRoles(deckId)) return { kind: "unsupported", reason: FIXTURE_CONFIGURED_ROLES_UNSUPPORTED };
     const home = FIXTURE_HOMES[deckId] ?? "/home/dev";
     const docsTrust = this.docsTrustReview && path === `${home}/demo-project` ? [DOCS_TRUST_ORCHESTRATION] : undefined;
-    const orchestrations = docsTrust ?? (this.fixtureState === "voice-pages" ? voicePagesOrchestrations(path) : undefined) ?? fixtureProjectOrchestrations(home, path);
+    const orchestrations = docsTrust ?? fixtureProjectOrchestrations(home, path);
     if (!orchestrations) return { kind: "not_project" };
     return { kind: "project", path, displayPath: path, displayName: path.split("/").at(-1) ?? path, orchestrations, configRevision: "fixture-revision" };
   }
@@ -6601,200 +5087,28 @@ export class TauriDeckBridge implements DeckBridge {
     return typeof refusal === "string" && refusal ? refusal : null;
   }
 
-  /**
-   * The three credential commands (PRD #802 M4), and the one that is absent.
-   *
-   * There is no `loadSecret` and there must not be. The crate exposes no
-   * command that returns a stored credential to this side, because a value
-   * reaching here is one `JSON.stringify` from the `localStorage` half of PRD
-   * #803's rule. `SecretStore::load` exists Rust-side, where M5's and M7's
-   * backends make their network call — which is where the CSP already forces
-   * every network hop, so nothing over here needs the value.
-   *
-   * Nothing is normalised on the way back: `SecretStatusDto` is a boolean plus
-   * a sentence the crate has already scrubbed, and there is no field a
-   * malformed value could reach state or storage through. The panel bounds what
-   * it renders.
-   */
-  async secretStatus(id: VoiceSecretId): Promise<SecretStatusDto> {
-    const invoke = await this.getInvoke();
-    return invoke<SecretStatusDto>("desktop_secret_status", { id });
-  }
 
-  async storeSecret(id: VoiceSecretId, secret: string): Promise<SecretStatusDto> {
-    const invoke = await this.getInvoke();
-    return invoke<SecretStatusDto>("desktop_store_secret", { id, secret });
-  }
 
-  async forgetSecret(id: VoiceSecretId): Promise<SecretStatusDto> {
-    const invoke = await this.getInvoke();
-    return invoke<SecretStatusDto>("desktop_forget_secret", { id });
-  }
 
-  /**
-   * PRD #802 M6 — the screen the webview has stated, held until the next
-   * resolve reads it.
-   *
-   * Held here rather than sent as its own IPC call: a declaration that crossed
-   * the boundary on every navigation would be a message per screen change to
-   * serve one message per utterance, and the Rust command takes the screen as a
-   * parameter anyway. What the seam buys is that `resolveVoice` has one
-   * argument — see `DeckBridge.declareVoiceScreen`.
-   */
-  private voiceScreen: VoiceScreen = "overview";
-  /** PRD #1223 — the directory browser declared with that screen, if any. */
-  private voiceDirectories: VoiceDirectoriesDto | undefined;
-  /** PRD #1223 — the New agent dialog declared with it, while it is open. */
-  private voiceNewAgent: VoiceNewAgentDto | undefined;
-  /** PRD #1223 — the dialog's deck step for the fleet as it stood. */
-  private voiceDeckStep: VoiceDeckChoiceDto[] | undefined;
-  /** PRD #1195 — the Deck selector's section as it was rendered. */
-  private voiceEndpoints: EndpointSettingsDto | undefined;
-  /** PRD #1260 — the dictation mode's target, while the mode is on. */
-  private voiceDictation: VoiceDictationTargetDto | undefined;
-  /** PRD #1497 — reading mode and the app's speech, as declared. */
-  private voiceReading: VoiceReadingStateDto | undefined;
-  /** PR #2491 — the agent dashboard's view and Needs you only, as declared. */
-  private voiceDashboard: VoiceDashboardDto | undefined;
 
-  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, deckStep?: VoiceDeckChoiceDto[], endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, dashboard?: VoiceDashboardDto): void {
-    this.voiceReading = reading;
-    this.voiceDashboard = dashboard;
-    this.voiceScreen = screen;
-    this.voiceDirectories = directories;
-    this.voiceNewAgent = newAgent;
-    this.voiceDeckStep = deckStep;
-    this.voiceEndpoints = endpoints;
-    this.voiceDictation = dictation;
-  }
 
-  async answerVoiceChoice(utterance: string, action: string, offered: VoiceResolvedParamDto[]): Promise<VoiceChoiceAnswerDto> {
-    const invoke = await this.getInvoke();
-    const answer = await invoke<VoiceChoiceAnswerDto>("desktop_voice_choice", { utterance, action, offered, directories: this.voiceDirectories ?? null, newAgent: this.voiceNewAgent ?? null, deckStep: this.voiceDeckStep ?? null, endpoints: this.voiceEndpoints ?? null });
-    /* Rust hands back the entry exactly as offered; the offered one is
-       returned, so its identity keeps the keys it was given on the way in. */
-    if (answer.kind !== "selected") return answer;
-    /* PRD #2374 (PR #2378 review): two offered agents can share an id on two daemons. */
-    const candidate = offered.find((entry) => entry.value === answer.candidate.value && entry.deckId === answer.candidate.deckId);
-    return candidate ? { kind: "selected", candidate } : { kind: "refused" };
-  }
 
-  async answerVoiceNumber(utterance: string, heard: VoiceNumberedListDto, generation: number): Promise<VoiceNumberAnswerDto> {
-    const invoke = await this.getInvoke();
-    return invoke<VoiceNumberAnswerDto>("desktop_voice_number", { utterance, heard, generation });
-  }
 
-  async resolveVoiceQuestion(target: VoiceQuestionTarget, utterance: string, form: QuestionSelectionDto[], awaitingText?: QuestionTextSlotDto, localOnly = false): Promise<QuestionResultDto> {
-    const invoke = await this.getInvoke();
-    /* PRD #1666 part 2 (G-fix6): the daemon process that listed the agent, so
-       a restarted deck's agent under the same id is not read as this one. */
-    return invoke<QuestionResultDto>("desktop_voice_question", { deckId: target.deckId, agentId: target.agentId, agent: target.agent, questionId: target.questionId, utterance, form, awaitingText: awaitingText ?? null, localOnly, incarnation: target.incarnation ?? null });
-  }
 
-  async sendVoiceAnswer(target: VoiceQuestionTarget, form: QuestionSelectionDto[], confirmedAlways: boolean, lease: string): Promise<AnswerOutcomeDto> {
-    const invoke = await this.getInvoke();
-    return invoke<AnswerOutcomeDto>("desktop_voice_answer_question", { deckId: target.deckId, agentId: target.agentId, agent: target.agent, questionId: target.questionId, form, confirmedAlways, lease, revision: target.revision ?? null, incarnation: target.incarnation ?? null });
-  }
 
-  async cancelVoiceAnswer(lease: string): Promise<void> {
-    const invoke = await this.getInvoke();
-    await invoke<void>("desktop_voice_answer_cancel", { lease });
-  }
 
-  async resolveVoice(utterance: string): Promise<VoiceResultDto> {
-    const invoke = await this.getInvoke();
-    return withDeckIdentityKeys(await invoke<VoiceResultDto>("desktop_voice_resolve", { utterance, screen: this.voiceScreen, directories: this.voiceDirectories ?? null, newAgent: this.voiceNewAgent ?? null, deckStep: this.voiceDeckStep ?? null, endpoints: this.voiceEndpoints ?? null, dictation: this.voiceDictation ?? null, reading: this.voiceReading ?? null, dashboard: this.voiceDashboard ?? null }));
-  }
 
-  /**
-   * The screen is passed rather than read off {@link declareVoiceScreen}'s
-   * held value, which is the one place these two verbs differ deliberately.
-   *
-   * The declaration exists to fix which screen ONE utterance is judged against
-   * across a round trip nobody can order from the webview. A list has no such
-   * round trip to be wrong about — the caller knows the screen it is asking for
-   * and wants that one — so borrowing the held value would couple the overlay
-   * to whether an utterance happened to be in flight.
-   */
-  async voiceCommands(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto): Promise<VoiceCommandDto[]> {
-    const invoke = await this.getInvoke();
-    return invoke<VoiceCommandDto[]>("desktop_voice_commands", { screen, directories: directories ?? null, newAgent: newAgent ?? null });
-  }
 
-  async voiceStart(): Promise<VoiceStatusDto> {
-    const invoke = await this.getInvoke();
-    return invoke<VoiceStatusDto>("desktop_voice_start");
-  }
 
-  async voiceStop(onSplit?: () => void): Promise<VoiceTranscriptionDto> {
-    const invoke = await this.getInvoke();
-    const { Channel } = await import("@tauri-apps/api/core");
-    const channel = new Channel<null>();
-    channel.onmessage = () => onSplit?.();
-    return invoke<VoiceTranscriptionDto>("desktop_voice_stop", { onSplit: channel });
-  }
 
-  async voiceStatus(): Promise<VoiceStatusDto> {
-    const invoke = await this.getInvoke();
-    return invoke<VoiceStatusDto>("desktop_voice_status");
-  }
 
-  async voiceCancel(): Promise<VoiceStatusDto> {
-    const invoke = await this.getInvoke();
-    return invoke<VoiceStatusDto>("desktop_voice_cancel");
-  }
 
-  async voiceBoundary(): Promise<boolean> {
-    const invoke = await this.getInvoke();
-    return invoke<boolean>("desktop_voice_boundary");
-  }
 
-  async voiceSpeechPlan(): Promise<SpeechPlanDto> {
-    const invoke = await this.getInvoke();
-    return invoke<SpeechPlanDto>("desktop_voice_speech_plan");
-  }
 
-  async voiceSpeechAudio(text: string): Promise<ArrayBuffer> {
-    const invoke = await this.getInvoke();
-    // A raw `tauri::ipc::Response` arrives as an ArrayBuffer.
-    try {
-      return await invoke<ArrayBuffer>("desktop_voice_speech_audio", { text });
-    } catch (cause) {
-      // A refusal is told apart from a failure, so Auto never answers it
-      // with the system voice.
-      throw speechAudioError(cause);
-    }
-  }
 
-  async voiceReadingStart(target: import("./reading").ReadingTarget, onSentence: (sentence: import("./reading").ReadingSentenceDto) => void): Promise<import("./reading").ReadingStartDto> {
-    const invoke = await this.getInvoke();
-    const { Channel } = await import("@tauri-apps/api/core");
-    const channel = new Channel<import("./reading").ReadingSentenceDto>();
-    channel.onmessage = onSentence;
-    return invoke<import("./reading").ReadingStartDto>("desktop_voice_reading_start", {
-      deckId: target.deckId,
-      agentId: target.agentId,
-      agentLabel: target.label,
-      onSentence: channel,
-      /* PRD #1666 part 2 (G-fix6): see `resolveVoiceQuestion`. */
-      incarnation: target.deckProcess ?? null,
-    });
-  }
 
-  async voiceReadingStop(session: number): Promise<void> {
-    const invoke = await this.getInvoke();
-    await invoke<null>("desktop_voice_reading_stop", { session });
-  }
 
-  async onVoiceReadingConsentOff(listener: () => void): Promise<() => void> {
-    const { listen } = await import("@tauri-apps/api/event");
-    return listen<null>("desktop://reading-consent-off", () => listener());
-  }
 
-  async onVoiceReadingConsentOn(listener: () => void): Promise<() => void> {
-    const { listen } = await import("@tauri-apps/api/event");
-    return listen<null>("desktop://reading-consent-on", () => listener());
-  }
 
   /**
    * Resolved by composite VALUE, never by object identity: the caller allocates
@@ -6827,13 +5141,8 @@ export class TauriDeckBridge implements DeckBridge {
    * into it — which reject as not attached once their turn comes — and never
    * the session that replaced it. A re-attach that is handed the same
    * `sessionId` back shares that session's queue, so its order is kept.
-   *
-   * PRD #1541 — a chunk with a `precondition` asks it when its turn comes,
-   * after the previous chunk settled and before `desktop_terminal_write` is
-   * invoked; a false answer rejects it with {@link TerminalInputCancelled} and
-   * writes nothing, and the chunks behind it go on as usual.
    */
-  async sendTerminalInput(target: AgentTarget, data: string, precondition?: () => boolean): Promise<void> {
+  async sendTerminalInput(target: AgentTarget, data: string): Promise<void> {
     /* PRD #1666 part 2 (G-fix6): the session installed for THIS target's
        incarnation, or none — a session attached for a restarted deck's
        successor under the same id is not this agent's terminal. */
@@ -6846,7 +5155,6 @@ export class TauriDeckBridge implements DeckBridge {
     const write = previous.then(async () => {
       const invoke = await this.getInvoke();
       if (this.sessions.get(key) !== accepted) throw notAttached();
-      if (precondition && !precondition()) throw new TerminalInputCancelled();
       await invoke("desktop_terminal_write", { sessionId: accepted.result.sessionId, data: Array.from(new TextEncoder().encode(data)) });
     });
     const tail = write.catch(() => undefined);
@@ -7322,11 +5630,6 @@ export class TauriDeckBridge implements DeckBridge {
     return invoke<AgentPermissionAnswer>("desktop_answer_agent_permission", { deckId, requestId, allow });
   }
 
-  /** PRD #1886 part B — whether the question's dialog is open, for voice. */
-  async declareAgentPermissionDialog(open: boolean): Promise<void> {
-    const invoke = await this.getInvoke();
-    await invoke<null>("desktop_declare_agent_permission_dialog", { open });
-  }
 
   async starPromptLaunch(): Promise<boolean> {
     const invoke = await this.getInvoke();

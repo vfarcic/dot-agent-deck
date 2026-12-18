@@ -120,7 +120,7 @@ permissions:
 env:
   DESKTOP_BUILD_DEBS: >-
     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
-    librsvg2-dev libxdo-dev libasound2-dev
+    librsvg2-dev libxdo-dev
 
 # Rust caches are SAVED only from `main` (`save-if` on every
 # `Swatinem/rust-cache` step) and RESTORED everywhere. A cache saved by a PR or
@@ -829,11 +829,7 @@ jobs:
       # (dot-agent-deck-desktop). Without them that crate fails to build on this
       # runner at all.
       #
-      # The first five are Tauri's. `libasound2-dev` is PRD #802 M7's: the crate
-      # declares `cpal` for microphone capture, and on Linux its `alsa-sys`
-      # build script resolves `alsa` through pkg-config. macOS needs nothing for
-      # CoreAudio and Windows nothing for WASAPI, so this line is Linux-shaped.
-      # The set is `DESKTOP_BUILD_DEBS` at the top of this file, which
+      # All five are Tauri's. The set is `DESKTOP_BUILD_DEBS` at the top of this file, which
       # `build-release`, `test`, `release-lib`, `e2e-build` and the `e2e` shards
       # install too, and `desktop-driver` installs it with its own additions.
       # It is also declared in `tauri-deps/flake.nix` for a devbox shell and in
@@ -1249,7 +1245,6 @@ jobs:
       # this runner at all. Locally the devbox shell lacks them too, which is
       # issue #771 and why a local run needs `--exclude dot-agent-deck-desktop`;
       # installing them here is the fix rather than narrowing the CI gate.
-      # `libasound2-dev` is PRD #802 M7's `cpal` — see `clippy`'s copy.
       - uses: ./.github/actions/apt-install
         with:
           cache-name: desktop-build

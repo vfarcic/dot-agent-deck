@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { actionLabel, cardPressCancellable, cardTarget, spokenLabelMatch, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
+import { actionLabel, cardTarget, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
 import { boundOpenCards, cardTree, openableReference, pathTo, pruneOpenCards, readOpenCards, writeOpenCards } from "../lib/agentCardsTree";
 import { newCardRequestId } from "../lib/bridge";
 import type { CardReferenceTarget } from "../lib/prBrowser";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
-import type { AgentCardRef, VoiceActionContext } from "../lib/voiceActions";
+import { type AppControls, type AgentCardRef } from "../lib/appControls";
 import type { AgentCardAction, CardBatchOutcome, CardTabSection, DeckRuntimeState } from "../types";
 
 /** What a card member says when the cards are not shown (this connection offers no cards). */
@@ -14,40 +14,20 @@ const CARDS_HIDDEN = "Agent cards are not available here.";
 const FLEET_HIDDEN = "The Fleet view is not available here.";
 /** …when the card it names is not on the dashboard any more. */
 const CARD_GONE = "That agent has no card on the dashboard any more, so nothing was done.";
-/** Issue #2620 — "cancel my press" with no agent named and no agent's pane open. */
-const CANCEL_CARD_UNNAMED = "Say whose press to cancel, such as “cancel my press to the coder”, so nothing was cancelled.";
 /** …when the single-action review is asked to close with none open. */
 const NO_REVIEW_OPEN = "No action is waiting for you to review it.";
 /** …when no agent needs the user. */
 const NO_CARD_NEEDS_YOU = "No other agent needs you right now.";
 /** …when there are no agents with cards to move between. */
 const NO_CARDS = "There are no agents with cards to move between.";
-/** …when voice named an action whose text the agent wrote: it opens for review instead of sending. */
+/** …when an action whose text the agent wrote was pressed without its version: it opens for review instead of sending. */
 const agentWrittenReview = (label: string, name: string) => `${name} wrote the text of ${label}, so it is shown for you to read first: press Send to send it.`;
 
-/** …when a spoken label names more than one of a card's buttons (PR #2491 review J3, audit K2). */
-const ambiguousLabel = (name: string, label: string) => `${name}'s card has more than one action called "${displayText(label, DISPLAY_LIMITS.name)}", so nothing was sent.`;
-
-/**
- * The batch action a spoken label names: the first card, in order, whose
- * buttons it names gives it; a card on which it names more than one button
- * makes it `ambiguous`, refused rather than read as another card's.
- */
-function spokenChoice(cards: readonly PlacedCard[], choices: readonly CardBatchChoice[], label: string): CardBatchChoice | "ambiguous" | undefined {
-  for (const each of cards) {
-    const spoken = spokenLabelMatch(each.entry, label);
-    if (spoken.outcome === "ambiguous") return "ambiguous";
-    const choice = spoken.outcome === "found" ? choices.find((candidate) => candidate.id === spoken.action.id) : undefined;
-    if (choice) return choice;
-  }
-  return undefined;
-}
-
-/** …when voice asks for a card's tree on a card with nothing under it. */
+/** …when a card's tree is asked for on a card with nothing under it. */
 const nothingUnder = (name: string) => `${name} has no cards under it.`;
-/** …when voice opens a tree whose card the dashboard filter hides. */
+/** …when a tree opens whose card the dashboard filter hides. */
 const treeHiddenByFilter = (name: string) => `${name}'s tree is open, but the dashboard filter hides ${name}: clear the filter to see it.`;
-/** …when voice opens a tree all of whose cards the dashboard filter hides. */
+/** …when a tree opens all of whose cards the dashboard filter hides. */
 const treeEmptiedByFilter = (name: string) => `${name}'s tree is open, but the dashboard filter hides every card under it: clear the filter to see them.`;
 /** …when a reference is asked for and this window cannot open GitHub pages. */
 const NO_REFERENCE_OPENER = "This window cannot open GitHub pages.";
@@ -59,7 +39,7 @@ const NO_BATCH_BRIDGE = "This window cannot send an action to several agents at 
 /** …when a selection batch is asked for with nothing selected. */
 const NOTHING_SELECTED = "No card is selected.";
 /** …when the batch on screen is asked to close while it is being sent: its results would be lost while the daemons still act. */
-export const BATCH_STILL_SENDING = "The batch is still being sent, so it stays open: the result for each agent shows here when every daemon has answered.";
+const BATCH_STILL_SENDING = "The batch is still being sent, so it stays open: the result for each agent shows here when every daemon has answered.";
 /** What follows the error on each agent's row when a batch's execution failed in a way the desktop could not place before or after the request left. */
 export const BATCH_NOT_KNOWN = "it is not known whether this agent got it. Check the agent before sending again";
 /**
@@ -73,10 +53,10 @@ export const BATCH_DAEMON_UNREACHABLE = "its daemon could not be reached or did 
 /** The code such a skipped agent carries. */
 const CODE_BATCH_DAEMON_UNREACHABLE = "daemon_unreachable";
 /** …when another batch is asked for while one is being sent. */
-export const ANOTHER_BATCH_SENDING = "A batch is still being sent; wait for its results before starting another.";
+const ANOTHER_BATCH_SENDING = "A batch is still being sent; wait for its results before starting another.";
 
 /** The card members the overview serves, every one of them. */
-type AgentCardControls = Pick<VoiceActionContext, "setOverviewMode" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "cancelCardPress" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch">;
+type AgentCardControls = Pick<AppControls, "setOverviewMode" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch">;
 
 /**
  * Issue #2399 — an action a batch can send: its id and the label and icon its
@@ -181,13 +161,6 @@ function cardSubtree(listed: readonly PlacedCard[], card: PlacedCard, tree: bool
   return sameDaemon.filter((other) => keys.has(placedCardKey(other)));
 }
 
-/** What a batch reaching `cards` from `top` is called on screen. */
-function subtreeScope(top: PlacedCard, cards: readonly PlacedCard[]): string {
-  const name = displayText(top.entry.name, DISPLAY_LIMITS.name);
-  const under = cards.length - 1;
-  return under === 0 ? name : `${name} and the ${under} ${under === 1 ? "agent" : "agents"} under it`;
-}
-
 /**
  * PR #2491 decision 2026-11-25 — the single-action review on screen: the card
  * and the version (`token`) of the action it shows, and whether Send was
@@ -240,12 +213,9 @@ export interface AgentCardsView {
   controls: AgentCardControls;
   /**
    * {@link controls} for the cards' and the Card tab's own controls, which
-   * report a refusal in {@link notice}. Kept apart from `controls`, which is
-   * also published to voice, where the voice panel reports refusals itself.
+   * report a refusal in {@link notice}.
    */
-  clickControls: AgentCardControls & Pick<VoiceActionContext, "reportRefused">;
-  /** The members published to voice: `closeCardReview` only while a review is open. */
-  voice: Partial<AgentCardControls>;
+  clickControls: AgentCardControls & Pick<AppControls, "reportRefused">;
   /** The card of one dashboard agent, when it has one. */
   cardFor: (deckId: string, agentId: string, incarnation?: string) => PlacedCard | undefined;
   /** The last answer to each action pressed on one card. */
@@ -276,7 +246,7 @@ function sameIncarnation(card: PlacedCard, incarnation: string | undefined): boo
 /**
  * PRD #2374 — the dashboard's cards view: which view is on screen, the Needs
  * you filter, the single-action review, each table row's menu, and the card
- * members every control and voice dispatch through. It renders and sends what
+ * members every control dispatches through. It renders and sends what
  * the daemon decided; the only things decided here are the user's own choices
  * (view, filter, which review is open). A card itself is shown in its agent's
  * pane (PR #2491 decision 2026-11-25), which `openAgent` opens.
@@ -308,7 +278,6 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
   const reviewRun = useRef(0);
   const [results, setResults] = useState<Readonly<Record<string, CardResults>>>({});
   const [rowMenu, setRowMenu] = useState<string>();
-  // voice-registry-exempt: why a press on a card did nothing, written by the controls that refused it; it opens nothing
   const [notice, setNotice] = useState<string>();
   const placed = useMemo(() => (shown ? placeCards(decks, runtime.agentCards) : []), [decks, runtime.agentCards, shown]);
   const decksWithCards = useMemo(() => new Set(shown ? Object.keys(runtime.agentCards ?? {}) : []), [runtime.agentCards, shown]);
@@ -325,7 +294,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
      a new batch asked for before the next render is refused too. */
   const batchSending = useRef(false);
   /* The latest committed state, for members a dispatch calls after a render. */
-  /* Issue #2620 — Cancel on a card's waiting press, by voice. */
+  /* Issue #2620 — Cancel on a card's waiting press. */
   const cancelTyped = runtime.cancelTypedPress;
   const latest = useRef({ placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor, fleetShown });
   latest.current = { placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor, fleetShown };
@@ -500,9 +469,8 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       if (!card) return CARD_GONE;
       setRowMenu(undefined);
       /* PR #2491 decision 2026-11-26 — on Terminal unless the user asked for
-         the card itself: a spoken "show its card", or a `+N` naming the part
-         of the Card tab it counted. */
-      openAgent(card, opensOn === "terminal" ? {} : { cardTab: true, ...(opensOn === "card" ? {} : { cardSection: opensOn }) });
+         the card itself: a `+N` naming the part of the Card tab it counted. */
+      openAgent(card, opensOn === "terminal" ? {} : { cardTab: true, cardSection: opensOn });
       return undefined;
     },
     stepAgentCard: (step: CardStep) => {
@@ -529,35 +497,13 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       setNotice(undefined);
       return undefined;
     },
-    /* Issue #2620 — "cancel my press to <agent>": the one press of that agent's card still waiting to be typed is taken off its queue, and nothing of it is sent. */
-    cancelCardPress: async (ref) => {
-      if (!latest.current.shown) return CARDS_HIDDEN;
-      if (ref === undefined || ref.agentId === "") return CANCEL_CARD_UNNAMED;
-      const card = find(ref);
-      if (!card) return CARD_GONE;
-      if (!cancelTyped) return "This window cannot cancel a press, so nothing was cancelled.";
-      const name = displayText(card.entry.name, DISPLAY_LIMITS.name) || "that agent";
-      const waiting = (card.entry.recent_deliveries ?? []).filter(cardPressCancellable);
-      if (waiting.length === 0) return `Nothing was cancelled: no press to ${name} is waiting to be typed.`;
-      if (waiting.length > 1) return `Nothing was cancelled: ${waiting.length} presses to ${name} are waiting. Press Cancel beside the one you mean in ${name}'s Card tab.`;
-      try {
-        await cancelTyped(waiting[0].message_id, card.deckId);
-      } catch (error) {
-        return `Not cancelled: ${error instanceof Error ? error.message : String(error)}`;
-      }
-      return undefined;
-    },
     runCardAction: (ref, wanted) => {
       if (!latest.current.shown) return CARDS_HIDDEN;
       const card = find(ref);
       if (!card) return CARD_GONE;
       const name = displayText(card.entry.name, DISPLAY_LIMITS.name);
-      const spoken = wanted.actionId === undefined ? spokenLabelMatch(card.entry, wanted.label ?? "") : undefined;
-      if (spoken?.outcome === "ambiguous") return ambiguousLabel(name, wanted.label ?? "");
-      const action = wanted.actionId !== undefined
-        ? card.entry.actions.find((candidate) => candidate.id === wanted.actionId)
-        : spoken?.outcome === "found" ? spoken.action : undefined;
-      if (!action) return wanted.label !== undefined ? `${name}'s card has no single action called "${displayText(wanted.label, DISPLAY_LIMITS.name)}", so nothing was sent.` : CARD_GONE;
+      const action = card.entry.actions.find((candidate) => candidate.id === wanted.actionId);
+      if (!action) return CARD_GONE;
       setRowMenu(undefined);
       if (!action.enabled) return `${displayText(action.label, DISPLAY_LIMITS.name)} is disabled: ${disabledReasonSentence(action.disabled_reason)}.`;
       /* Open is the pane itself, and a reply is the user's own words, typed
@@ -581,7 +527,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       // so the token is never a reason to skip this step; only the prompt's
       // source is.
       if (!sendableUnread(action)) {
-        // A button press sees the review open; voice is told why it did.
+        // The review opens; a press without the version is told why.
         return reviewIt(wanted.token === undefined ? agentWrittenReview(displayText(action.label, DISPLAY_LIMITS.name), name) : undefined);
       }
       send(card, action, wanted.token !== undefined ? { token: wanted.token } : {});
@@ -606,29 +552,12 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       });
     },
     toggleOverviewRowMenu: (rowKey) => setRowMenu((current) => (current === rowKey ? undefined : rowKey)),
-    runCardActionBatch: (ref, wanted) => {
-      if (!latest.current.shown) return CARDS_HIDDEN;
-      const card = find(ref);
-      if (!card) return CARD_GONE;
-      const name = displayText(card.entry.name, DISPLAY_LIMITS.name);
-      if (!latest.current.batchFor(card.deckId)) return noBatches(name);
-      const cards = cardSubtree(latest.current.placed, card, latest.current.treeFor(card.deckId));
-      const choices = batchChoices(cards);
-      let choice = wanted.actionId !== undefined ? choices.find((candidate) => candidate.id === wanted.actionId) : undefined;
-      if (wanted.actionId === undefined && wanted.label !== undefined) {
-        const spoken = spokenChoice(cards, choices, wanted.label);
-        if (spoken === "ambiguous") return ambiguousLabel(name, wanted.label);
-        choice = spoken;
-      }
-      if (!choice) return wanted.label !== undefined ? `Neither ${name} nor any card under it has an action called "${displayText(wanted.label, DISPLAY_LIMITS.name)}", so nothing was sent.` : CARD_GONE;
-      return startBatch(cards, choice.id, choice.label, subtreeScope(card, cards));
-    },
     clearCardSelection: () => {
       if (latest.current.selected.size === 0) return NOTHING_SELECTED;
       setSelected(new Set());
       return undefined;
     },
-    toggleCardSelected: (ref, want) => {
+    toggleCardSelected: (ref) => {
       if (!latest.current.shown) return CARDS_HIDDEN;
       const card = find(ref);
       if (!card) return CARD_GONE;
@@ -637,13 +566,12 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       /* A closed card stands for everything under it, so it takes its whole tree along; an open one is itself. */
       const closed = !latest.current.openCards.has(cardKey);
       const keys = (closed ? cardSubtree(latest.current.placed, card, latest.current.treeFor(card.deckId)) : [card]).map(placedCardKey);
-      /* The selection is the Cards view's: selecting by voice from the table shows that view. */
+      /* The selection is the Cards view's: selecting shows that view. */
       remember("cards");
       setLastToggled(cardKey);
       setSelected((current) => {
         const next = new Set(current);
-        /* A checkbox flips; voice says which it wants ("select", "unselect"), so saying it twice changes nothing. */
-        if (want ?? !current.has(cardKey)) keys.forEach((each) => next.add(each));
+        if (!current.has(cardKey)) keys.forEach((each) => next.add(each));
         else keys.forEach((each) => next.delete(each));
         return next;
       });
@@ -655,14 +583,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       const cards = selectedBatchCards(listed, chosen, does);
       if (cards.length === 0) return NOTHING_SELECTED;
       const choices = batchChoices(cards);
-      let choice = wanted.actionId !== undefined ? choices.find((candidate) => candidate.id === wanted.actionId) : undefined;
-      /* A spoken label is matched the way a single card's is, against each selected card's own buttons. */
-      if (wanted.actionId === undefined && wanted.label !== undefined) {
-        const spoken = spokenChoice(cards, choices, wanted.label);
-        if (spoken === "ambiguous") return `A selected card has more than one action called "${displayText(wanted.label, DISPLAY_LIMITS.name)}", so nothing was sent.`;
-        choice = spoken;
-        if (!choice) return `None of the selected cards has an action called "${displayText(wanted.label, DISPLAY_LIMITS.name)}", so nothing was sent.`;
-      }
+      const choice = choices.find((candidate) => candidate.id === wanted.actionId);
       if (!choice) return "None of the selected cards offers that action any more, so nothing was sent.";
       return startBatch(cards, choice.id, choice.label, `${cards.length} selected ${cards.length === 1 ? "agent" : "agents"}`);
     },
@@ -700,7 +621,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     },
     closeCardBatch: () => {
       /* Refused while it is being sent, by every route that comes here
-         (Cancel is disabled; Escape and voice's `close` get this sentence):
+         (Cancel is disabled; Escape gets this sentence):
          the daemons go on acting, and closing would lose the result for each
          agent. */
       if (batchSending.current) {
@@ -774,11 +695,6 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     return { card, lastName: review.name, actionId: review.actionId, token: review.token, sent: review.sent === true, results: results[review.key] ?? {}, ...(review.reviewed ? { reviewed: review.reviewed } : {}) };
   }, [placed, results, review, shown]);
 
-  const reviewOpen = reviewView !== undefined;
-  const voice = useMemo<Partial<AgentCardControls>>(() => (
-    reviewOpen ? controls : { ...controls, closeCardReview: undefined }
-  ), [controls, reviewOpen]);
-
   const clickControls = useMemo(() => ({ ...controls, reportRefused: setNotice }), [controls]);
   const dismissNotice = useCallback(() => setNotice(undefined), []);
 
@@ -792,5 +708,5 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     const reachable = cards.length === selected.size ? selected : new Set(cards.map(placedCardKey));
     return { selected: reachable, last: lastToggled, choices: batchChoices(cards), deckIds: [...new Set(cards.map((card) => card.deckId))] };
   }, [anyBatches, batchFor, placed, selected, lastToggled]);
-  return { shown, mode, needsYouOnly, placed, decksWithCards, openCards, treeFor, review: reviewView, notice, dismissNotice, rowMenu, controls, clickControls, voice, cardFor, resultsFor, batchFor, selection, batch: shown ? batch : undefined };
+  return { shown, mode, needsYouOnly, placed, decksWithCards, openCards, treeFor, review: reviewView, notice, dismissNotice, rowMenu, controls, clickControls, cardFor, resultsFor, batchFor, selection, batch: shown ? batch : undefined };
 }

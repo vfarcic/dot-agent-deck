@@ -3,8 +3,8 @@ import { boundAgentKey } from "./agentKey";
 
 /**
  * Live xterm instances by the composite `(deckId, agentId)`, for the readers
- * outside `TerminalViewport`: voice's scroll of the open pane, the bridge
- * applying an attach's grid, and the driver seam below.
+ * outside `TerminalViewport`: the bridge applying an attach's grid, and the
+ * driver seam below.
  *
  * # Why this is no longer keyed by the bare agent id
  *
@@ -57,8 +57,7 @@ export function getTerminal(deckId: string | undefined, agentId: string, incarna
  *
  * The registration is separate from `registerTerminal` even though both happen
  * in the same effect, because the two have different consumers and one of them
- * is allowed to be absent: voice's scroll needs the terminal and does not
- * care about fitting, and a future read-only pane could register a terminal
+ * is allowed to be absent: a future read-only pane could register a terminal
  * with no fit at all.
  */
 const refits = new Map<string, () => void>();

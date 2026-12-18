@@ -88,6 +88,16 @@ path = ".claude/skills/issue-queue/SKILL.md"
 contains = "text-to-speech replacement"
 reason = "a dated cost measurement used as an example"
 
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = "&[\"voice\"]"
+reason = "settings migration: the retired `[voice]` table the next save removes from desktop.toml"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = "[voice"
+reason = "settings migration: the doc and unit test of removing the retired `[voice]` table and its sub-tables"
+
 # ---- The guard itself (permanent) --------------------------------------------
 
 [[allow]]

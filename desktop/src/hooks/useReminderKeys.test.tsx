@@ -5,12 +5,12 @@ import { AntigravityNoticeDialog } from "../components/AntigravityNoticeDialog";
 import { StarPromptDialog } from "../components/StarPromptDialog";
 import { NOTICE_KEYS_ARM_MS } from "../lib/antigravityNotice";
 import { STAR_KEYS_ARM_MS } from "../lib/starPrompt";
-import { OVERLAY_LAYER, useInertBackground, VOICE_PEER_PROPS } from "./useInertBackground";
+import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
 
 /**
  * PRD #211 — regressions for `useReminderKeys`, the keyboard the Antigravity
- * notice and the star reminder share: the two exceptions to its window-wide
- * fence (an overlay drawn over the reminder, and the voice surface), and that
+ * notice and the star reminder share: the exception to its window-wide fence
+ * (an overlay drawn over the reminder), and that
  * reminders shown one after another leave no window listener behind.
  */
 
@@ -23,11 +23,6 @@ async function keysReady(dialog: HTMLElement): Promise<void> {
 function Above({ onKey }: { onKey: (key: string) => void }) {
   const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.dialog);
   return <div ref={ref} data-testid="above"><input data-testid="above-field" onKeyDown={(event) => onKey(event.key)} /></div>;
-}
-
-/** A control in the voice surface, which handles its own keys. */
-function VoicePeer({ onKey }: { onKey: (key: string) => void }) {
-  return <div {...VOICE_PEER_PROPS}><button data-testid="voice-choice" onKeyDown={(event) => onKey(event.key)}>1 choice</button></div>;
 }
 
 describe("a reminder's keyboard", () => {
@@ -50,20 +45,6 @@ describe("a reminder's keyboard", () => {
     const field = screen.getByTestId("above-field");
     for (const key of ["d", "l", "Escape"]) fireEvent.keyDown(field, { key });
     expect(onKey.mock.calls.map(([key]) => key)).toEqual(["d", "l", "Escape"]);
-    expect(onChoose).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: the star reminder is open and armed while the voice surface shows a numbered choice. The user presses `1` and `d` on that choice's button: both reach it, and the reminder makes no choice. */
-  it("lets a key reach a voice surface control", async () => {
-    const onChoose = vi.fn();
-    const onKey = vi.fn();
-    render(<><StarPromptDialog onChoose={onChoose} /><VoicePeer onKey={onKey} /></>);
-    const dialog = screen.getByRole("alertdialog");
-    await keysReady(dialog);
-    const choice = screen.getByTestId("voice-choice");
-    fireEvent.keyDown(choice, { key: "1" });
-    fireEvent.keyDown(choice, { key: "d" });
-    expect(onKey.mock.calls.map(([key]) => key)).toEqual(["1", "d"]);
     expect(onChoose).not.toHaveBeenCalled();
   });
 

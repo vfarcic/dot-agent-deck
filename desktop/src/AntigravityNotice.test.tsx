@@ -3,14 +3,9 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
-import { OVERLAY_LAYER, topmostOverlayClose, useInertBackground } from "./hooks/useInertBackground";
 import {
   announceNewAgentStart,
-  antigravityNoticeIsShown,
-  ANTIGRAVITY_NOTICE_COVERED,
-  chooseShownAntigravityNotice,
   DONT_SHOW_AGAIN,
-  NO_ANTIGRAVITY_NOTICE,
   NOTICE_BODY,
   NOTICE_ISSUES_DISPLAY,
   NOTICE_KEYS_ARM_MS,
@@ -22,7 +17,6 @@ import {
   useAntigravityNotice,
   type NoticeChoice,
 } from "./lib/antigravityNotice";
-import { VOICE_ACTIONS } from "./lib/voiceActions";
 import { AntigravityNoticeDialog } from "./components/AntigravityNoticeDialog";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "./types";
 
@@ -62,12 +56,6 @@ function runtimeOf(extra: Partial<DeckRuntimeState>): DeckRuntimeState {
 /** Wait until the dialog's keys choose (`NOTICE_KEYS_ARM_MS` after it is drawn). */
 async function keysReady(dialog: HTMLElement): Promise<void> {
   await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"), { timeout: NOTICE_KEYS_ARM_MS * 5 });
-}
-
-/** An overlay drawn over the notice, standing in for any dialog opened after it. */
-function Above() {
-  const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.dialog);
-  return <div ref={ref} data-testid="above">above</div>;
 }
 
 describe("the Antigravity notice dialog", () => {
@@ -189,50 +177,6 @@ describe("the Antigravity notice dialog", () => {
     expect(screen.getByRole("alertdialog")).toHaveFocus();
   });
 
-  /** Scenario: the notice is on the overlay stack, so voice's `close` ("cancel", "never mind") closes it as Esc does: Later. */
-  it("is Later for voice's close", () => {
-    const onChoose = vi.fn();
-    render(<AntigravityNoticeDialog onChoose={onChoose} />);
-    act(() => { topmostOverlayClose()?.(); });
-    expect(onChoose).toHaveBeenCalledExactlyOnceWith("later");
-  });
-});
-
-describe("the Antigravity notice by voice", () => {
-  /** Scenario: with no notice showing, the user says "open issues" or "don't show again". Nothing is chosen, and the app says the notice is not showing. */
-  it("does nothing while the notice is not showing", () => {
-    expect(antigravityNoticeIsShown()).toBe(false);
-    for (const choice of ["open", "later", "dismiss"] as const) expect(chooseShownAntigravityNotice(choice)).toBe(NO_ANTIGRAVITY_NOTICE);
-    const reportRefused = vi.fn();
-    VOICE_ACTIONS.openAntigravityIssues.run({ openAntigravityIssues: () => chooseShownAntigravityNotice("open"), reportRefused });
-    VOICE_ACTIONS.dismissAntigravityNotice.run({ dismissAntigravityNotice: () => chooseShownAntigravityNotice("dismiss"), reportRefused });
-    expect(reportRefused.mock.calls).toEqual([[NO_ANTIGRAVITY_NOTICE], [NO_ANTIGRAVITY_NOTICE]]);
-  });
-
-  /** Scenario: with the notice showing, each spoken choice makes that choice; once the dialog closes, the same words do nothing again. */
-  it.each<NoticeChoice>(["open", "later", "dismiss"])("chooses %s while the notice is showing", (choice) => {
-    const onChoose = vi.fn();
-    const { unmount } = render(<AntigravityNoticeDialog onChoose={onChoose} />);
-    expect(chooseShownAntigravityNotice(choice)).toBeUndefined();
-    expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
-    unmount();
-    expect(chooseShownAntigravityNotice(choice)).toBe(NO_ANTIGRAVITY_NOTICE);
-  });
-
-  /** Scenario: something is drawn over the notice when the user speaks a choice. Nothing is chosen, and the app says why. */
-  it("chooses nothing while something covers the notice", () => {
-    const onChoose = vi.fn();
-    render(<><AntigravityNoticeDialog onChoose={onChoose} /><Above /></>);
-    expect(chooseShownAntigravityNotice("dismiss")).toBe(ANTIGRAVITY_NOTICE_COVERED);
-    expect(onChoose).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: Later has no voice row of its own: voice's `close` answers it, and the registry says so. */
-  it("leaves Later to close", () => {
-    expect(VOICE_ACTIONS.remindAntigravityLater.no_voice).toMatch(/close/);
-    expect(VOICE_ACTIONS.openAntigravityIssues.voice).toBe(true);
-    expect(VOICE_ACTIONS.dismissAntigravityNotice.voice).toBe(true);
-  });
 });
 
 describe("the Antigravity notice's flow", () => {

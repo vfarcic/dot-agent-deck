@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 import { cardStatusClass, cardStatusLabel, disabledReasonSentence, exactTextSegments, hasMarkers, MARKER_CLOSE, MARKER_OPEN, markerTitle, resultSentence, type CardResults, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
 import { cardTone, issueLabels, referenceUrl, referenceView, rollupSegments, rollupSentence, type CardKind, type IssueLabelView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle, domIdentity } from "../lib/displayText";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, cardRefOf, type AppControls } from "../lib/appControls";
 import { CardActionIcon, cardActionHover, cardIconName, hoverCutsPrompt } from "../lib/cardIcons";
 import { endedRoleLine } from "../lib/endedRoles";
 import type { AgentCardAction, AgentCardCheckedRef, AgentCardEntry, AgentCardRollup, EndedRole } from "../types";
@@ -17,7 +17,7 @@ import { PullRequestBadge } from "./PullRequestBadge";
  * optional `revealAgent`) are the dashboard's, so the card's name opens the
  * agent through `openAgent` exactly as a table row does (issue #2418, D12).
  */
-export type CardControls = Pick<VoiceActionContext, "showAgentCard" | "runCardAction" | "setCardTree" | "openCardReference" | "navigate"> & Partial<Pick<VoiceActionContext, "reportRefused" | "revealAgent" | "toggleCardSelected">>;
+export type CardControls = Pick<AppControls, "showAgentCard" | "runCardAction" | "setCardTree" | "openCardReference" | "navigate"> & Partial<Pick<AppControls, "reportRefused" | "revealAgent" | "toggleCardSelected">>;
 
 /** The card a control names: its deck, agent and the daemon process that listed it. */
 export function cardRef(card: PlacedCard): { deckId: string; agentId: string; incarnation: string } {
@@ -63,7 +63,7 @@ const ISSUE_STATE_ICON: Record<string, Icon> = {
 };
 
 /** The members a reference's link dispatches through. */
-export type ReferenceControls = Pick<VoiceActionContext, "openCardReference"> & Partial<Pick<VoiceActionContext, "reportRefused">>;
+export type ReferenceControls = Pick<AppControls, "openCardReference"> & Partial<Pick<AppControls, "reportRefused">>;
 
 /**
  * Issue #2418 — one reference the agent reported, drawn from the deck's check
@@ -84,14 +84,14 @@ export function CardReference({ card, reference, controls, scope = "card", hidde
   if (view.status === "checked" || view.status === "stale") {
     if (view.kind === "pull_request" && "pullRequest" in view) {
       opensPage = Boolean(url);
-      body = <PullRequestBadge pullRequest={view.pullRequest} testId={`${id}-pr`} onOpen={url ? () => VOICE_ACTIONS.openCardPullRequest.run(controls, { ...cardRef(card), referenceUrl: url }) : undefined} />;
+      body = <PullRequestBadge pullRequest={view.pullRequest} testId={`${id}-pr`} onOpen={url ? () => reportRefusal(controls.openCardReference(cardRefOf(cardRef(card)), "pull_request", url), controls.reportRefused) : undefined} />;
     } else if ("number" in view) {
       const StateIcon = ISSUE_STATE_ICON[view.state] ?? QuestionIcon;
       const label = `Issue #${view.number}: ${view.state}`;
       const content = <><StateIcon className="pr-badge-state" size={11} aria-hidden="true" /><span className="pr-badge-number">#{view.number}</span></>;
       opensPage = Boolean(url);
       body = url
-        ? <button type="button" className={`pr-badge issue-badge issue-state-${domIdentity(view.state)}`} data-testid={`${id}-issue`} data-issue-state={view.state} aria-label={label} title={`${label} — open it in the app`} onMouseDown={(event) => event.stopPropagation()} onClick={() => VOICE_ACTIONS.openCardIssue.run(controls, { ...cardRef(card), referenceUrl: url })}>{content}</button>
+        ? <button type="button" className={`pr-badge issue-badge issue-state-${domIdentity(view.state)}`} data-testid={`${id}-issue`} data-issue-state={view.state} aria-label={label} title={`${label} — open it in the app`} onMouseDown={(event) => event.stopPropagation()} onClick={() => reportRefusal(controls.openCardReference(cardRefOf(cardRef(card)), "issue", url), controls.reportRefused)}>{content}</button>
         : <span className={`pr-badge issue-badge issue-state-${domIdentity(view.state)}`} data-testid={`${id}-issue`} data-issue-state={view.state} role="img" aria-label={label}>{content}</span>;
     }
   } else if ("text" in view) {
@@ -169,7 +169,7 @@ function CardReferences({ card, refs, name, controls }: { card: PlacedCard; refs
             aria-label={`${more} more: ${label}`}
             title={`${more} more that do not fit here. ${label}`}
             onMouseDown={(event) => event.stopPropagation()}
-            onClick={() => VOICE_ACTIONS.showAgentCard.run(controls, { ...cardRef(card), opensOn: "references" })}
+            onClick={() => reportRefusal(controls.showAgentCard(cardRefOf(cardRef(card)), "references"), controls.reportRefused)}
           >+{more}</button>
         </span>
       )}
@@ -264,7 +264,7 @@ export function panelIconActions(entry: AgentCardEntry): AgentCardAction[] {
  * when it asks first, its text is the agent's, or its hover could not show
  * the text whole, the single-action review opens instead (audit 1).
  */
-export function CardActionIconRow({ card, actions, controls, label, children }: { card: PlacedCard; actions: readonly AgentCardAction[]; controls: Pick<VoiceActionContext, "runCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>; label: string; children?: ReactNode }) {
+export function CardActionIconRow({ card, actions, controls, label, children }: { card: PlacedCard; actions: readonly AgentCardAction[]; controls: Pick<AppControls, "runCardAction"> & Partial<Pick<AppControls, "reportRefused">>; label: string; children?: ReactNode }) {
   const ref = cardRef(card);
   return (
     <ActionIconGroup className="agent-card-action-icons" label={label}>
@@ -278,7 +278,7 @@ export function CardActionIconRow({ card, actions, controls, label, children }: 
           aria-label={displayText(action.label, DISPLAY_LIMITS.name)}
           tip={actionHover(action)}
           unavailable={!action.enabled}
-          onClick={(_, shown) => VOICE_ACTIONS.runCardAction.run(controls, { ...ref, cardActionId: action.id, cardActionToken: action.token, ...(hoverCutsPrompt(action.prompt) || !shown.whole ? { cardActionReview: true } : {}) })}
+          onClick={(_, shown) => reportRefusal(controls.runCardAction(cardRefOf(ref), { actionId: action.id, token: action.token, ...(hoverCutsPrompt(action.prompt) || !shown.whole ? { review: true } : {}) }), controls.reportRefused)}
         ><CardActionIcon name={action.icon} /></ActionTipButton>
       ))}
       {children}
@@ -397,7 +397,7 @@ export function AgentCard({ card, controls, results, place, ended }: {
       data-tone={tone}
       data-faded={place.faded ? "true" : undefined}
       aria-label={`${name}${entry.needs_you ? ", needs you" : ""}`}
-      onClick={() => VOICE_ACTIONS.showAgentCard.run(controls, { ...ref, opensOn: "terminal" })}
+      onClick={() => reportRefusal(controls.showAgentCard(cardRefOf(ref), "terminal"), controls.reportRefused)}
     >
       <header className="agent-card-header">
         {place.selected !== undefined && controls.toggleCardSelected && (
@@ -408,7 +408,7 @@ export function AgentCard({ card, controls, results, place, ended }: {
               aria-label={`Select ${name}`}
               title={place.hasChildren && !place.open ? `Select ${name} and every card under it` : `Select ${name}`}
               checked={place.selected}
-              onChange={() => VOICE_ACTIONS.toggleCardSelected.run(controls as Pick<VoiceActionContext, "toggleCardSelected">, ref)}
+              onChange={() => reportRefusal((controls as Pick<AppControls, "toggleCardSelected">).toggleCardSelected(cardRefOf(ref)), controls.reportRefused)}
             />
           </span>
         )}
@@ -419,7 +419,7 @@ export function AgentCard({ card, controls, results, place, ended }: {
             data-testid="agent-card-open-agent"
             aria-label={`Open ${name}`}
             title={`Open ${name}`}
-            onClick={() => VOICE_ACTIONS.showAgentCard.run(controls, { ...ref, opensOn: "terminal" })}
+            onClick={() => reportRefusal(controls.showAgentCard(cardRefOf(ref), "terminal"), controls.reportRefused)}
           >{name}</button>
         </span>
         {/* Issue #2399 re-review N6, PR #2491 review: Needs you is its bell alone on every card, so the name keeps its room beside the checkbox; its words stay its tooltip and what a screen reader reads. */}
@@ -433,7 +433,7 @@ export function AgentCard({ card, controls, results, place, ended }: {
               aria-expanded={place.open}
               aria-label={`${place.open ? "Close" : "Open"} ${name}'s tree`}
               title={place.open ? "Hide the agents under it" : "Show the agents under it"}
-              onClick={() => VOICE_ACTIONS[place.open ? "closeCardTree" : "openCardTree"].run(controls, ref)}
+              onClick={() => reportRefusal(controls.setCardTree(cardRefOf(ref), !place.open), controls.reportRefused)}
             >{place.open ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}</button>
           </span>
         )}
@@ -446,14 +446,14 @@ export function AgentCard({ card, controls, results, place, ended }: {
               aria-label={`Close ${name}`}
               title={displayTitle(closeTitle ?? "")}
               disabled={!close.enabled}
-              onClick={() => VOICE_ACTIONS.runCardAction.run(controls, { ...ref, cardActionId: close.id, cardActionToken: close.token })}
+              onClick={() => reportRefusal(controls.runCardAction(cardRefOf(ref), { actionId: close.id, token: close.token }), controls.reportRefused)}
             ><X size={14} aria-hidden="true" /></button>
           </span>
         )}
       </header>
       <div className="agent-card-meta-row">
         {/* No handler of its own: its click (a press of Enter or Space included) is the card's, which opens the agent's pane on its Terminal tab.
-            Its name starts with the kind and status it shows, so a screen reader announces them and a spoken label of what is visible matches it (round 2 review). */}
+            Its name starts with the kind and status it shows, so a screen reader announces them (round 2 review). */}
         <button type="button" className="agent-card-meta" data-testid="agent-card-details" aria-label={`${place.kind} ${statusText}${endedText ? `, ${endedText}` : ""}: open ${name}`} title={displayTitle(metaTitle)}>
           <span className="agent-card-kind" data-testid="agent-card-kind">{place.kind}</span>
           <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-status">{statusText}</span>
@@ -479,7 +479,7 @@ export function AgentCard({ card, controls, results, place, ended }: {
                   data-testid="agent-card-actions-more"
                   aria-label={`${moreActions} more actions: show ${name}'s card`}
                   title={displayTitle(`${moreActions} more ${moreActions === 1 ? "action" : "actions"}: ${iconActions.slice(CARD_ICON_LIMIT).map((action) => action.label).join(", ")}. Opens the agent's Card tab, where every action is.`)}
-                  onClick={() => VOICE_ACTIONS.showAgentCard.run(controls, { ...ref, opensOn: "actions" })}
+                  onClick={() => reportRefusal(controls.showAgentCard(cardRefOf(ref), "actions"), controls.reportRefused)}
                 >+{moreActions}</button>
               )}
             </CardActionIconRow>

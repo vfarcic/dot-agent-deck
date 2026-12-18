@@ -237,79 +237,6 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
-  /// Scenario: a keyboard write holds the real per-session input queue while a control key is accepted. Idle or Stop typing invalidates the control's precondition before the keyboard write settles, so no stale control reaches Tauri and later keyboard input still flows.
-  it.each([
-    { name: "interrupt after idle", control: "\x1b" },
-    { name: "interrupt after Stop typing", control: "\x1b" },
-    { name: "clear after Stop typing", control: "\x15".repeat(32) },
-  ])("cancels queued terminal input at the invoke boundary: $name", async ({ control }) => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    await bridge.subscribe(vi.fn(), vi.fn());
-    await bridge.connect();
-    await bridge.setShownTerminals([on("agent-1")]);
-    let release!: () => void;
-    invoke.mockImplementation((command: string, args?: { data?: number[] }) => {
-      if (command === "desktop_terminal_write" && args?.data?.[0] === 107) {
-        return new Promise<void>((resolve) => { release = resolve; });
-      }
-      return Promise.resolve({ ok: true });
-    });
-    const keyboard = bridge.sendTerminalInput(on("agent-1"), "k");
-    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
-    let allowed = true;
-    const precondition = vi.fn(() => allowed);
-    // The third argument is the proposed API; the cast keeps RED executable
-    // against the current two-argument implementation without production edits.
-    const guardedInput = bridge.sendTerminalInput.bind(bridge) as
-      (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
-    const queued = guardedInput(on("agent-1"), control, precondition).catch(() => undefined);
-    const laterKeyboard = bridge.sendTerminalInput(on("agent-1"), "z");
-    expect(precondition, "precondition must wait until the real input queue drains").not.toHaveBeenCalled();
-    expect(invoke.mock.calls.filter(([command]) => command === "desktop_terminal_write")).toHaveLength(1);
-    allowed = false;
-    release();
-    await Promise.all([keyboard, queued, laterKeyboard]);
-    try {
-      const writes = invoke.mock.calls.filter(([command]) => command === "desktop_terminal_write").map(([, args]) => args.data);
-      expect(writes, "cancelled control must never invoke desktop_terminal_write").toEqual([[107], [122]]);
-      expect(precondition).toHaveBeenCalledTimes(1);
-    } finally {
-      await bridge.dispose();
-    }
-  });
-
-  /// Scenario: a valid guarded control waits behind a held keyboard write, then dispatches once the queue drains. The precondition is evaluated immediately before its own invoke and ordinary keyboard order remains intact.
-  it("delivers valid guarded input only after evaluating its precondition at invoke", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    await bridge.subscribe(vi.fn(), vi.fn());
-    await bridge.connect();
-    await bridge.setShownTerminals([on("agent-1")]);
-    const events: string[] = [];
-    let release!: () => void;
-    invoke.mockImplementation((command: string, args?: { data?: number[] }) => {
-      if (command !== "desktop_terminal_write") return Promise.resolve({ ok: true });
-      events.push(`invoke:${args?.data?.join(",")}`);
-      if (args?.data?.[0] === 107) return new Promise<void>((resolve) => { release = resolve; });
-      return Promise.resolve();
-    });
-    const keyboard = bridge.sendTerminalInput(on("agent-1"), "k");
-    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
-    const guardedInput = bridge.sendTerminalInput.bind(bridge) as
-      (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
-    const queued = guardedInput(on("agent-1"), "\x1b", () => { events.push("precondition"); return true; });
-    const laterKeyboard = bridge.sendTerminalInput(on("agent-1"), "z");
-    expect(events).toEqual(["invoke:107"]);
-    release();
-    await Promise.all([keyboard, queued, laterKeyboard]);
-    try {
-      expect(events).toEqual(["invoke:107", "precondition", "invoke:27", "invoke:122"]);
-    } finally {
-      await bridge.dispose();
-    }
-  });
-
   it("clears sessions synchronously so StrictMode replay can reattach while detach is pending", async () => {
     const { TauriDeckBridge } = await import("./bridge");
     const bridge = new TauriDeckBridge();
@@ -589,179 +516,6 @@ describe("TauriDeckBridge", () => {
   });
 
   /**
-   * PRD #819 M6: the two project verbs go straight to the daemon through their
-   * own Tauri commands, with the path passed through verbatim. There is no
-   * client-side list behind them and no local fallback when the daemon does not
-   * answer — a fallback is exactly what would reinstate the
-   * silently-wrong-filesystem behaviour on the least tested path.
-   */
-  /**
-   * Scenario (PRD #1223): the New agent dialog's deck step declared with an
-   * utterance travels to `desktop_voice_resolve` as `deckStep`, beside the
-   * screen and the dialog declarations; with none declared it is `null`, which
-   * Rust reads as "every deck eligible".
-   */
-  it("sends the declared deck step with the utterance it was declared for", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
-
-    const deckStep = [{ deckId: "deck-local" }, { deckId: "deck-build", reason: "No daemon is listening on the configured socket." }];
-    bridge.declareVoiceScreen("overview", undefined, undefined, deckStep);
-    await bridge.resolveVoice("new agent on the build box");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "new agent on the build box", screen: "overview", directories: null, newAgent: null, deckStep, endpoints: null, dictation: null, reading: null, dashboard: null });
-
-    bridge.declareVoiceScreen("overview");
-    await bridge.resolveVoice("new agent");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "new agent", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
-  });
-
-  /**
-   * Scenario (PRD #1195): the Deck selector's section declared with an
-   * utterance travels to `desktop_voice_resolve` as `endpoints`, which is what
-   * Rust resolves "switch deck to …" against instead of reading `desktop.toml`,
-   * so a deck added and not yet written is still one voice can name.
-   */
-  it("sends the declared Deck selector section with the utterance it was declared for", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
-
-    const endpoints = { remote: [{ id: "newbox01", host: "new-box", port: 22 }], selection: "local" };
-    bridge.declareVoiceScreen("overview", undefined, undefined, undefined, endpoints);
-    await bridge.resolveVoice("switch deck to the new box");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "switch deck to the new box", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints, dictation: null, reading: null, dashboard: null });
-  });
-
-  /**
-   * Scenario (PRD #1260): the dictation mode's target declared with an
-   * utterance travels to `desktop_voice_resolve` as `dictation`, which is what
-   * keeps that utterance off the Commands backend; the next declaration made
-   * without one sends `null` again, so the mode never outlives the panel's own
-   * state.
-   */
-  it("sends the declared dictation target with the utterance it was declared for", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
-
-    const dictation = { deckId: "deck-local", agentId: "coder" };
-    bridge.declareVoiceScreen("agent", undefined, undefined, undefined, undefined, dictation);
-    await bridge.resolveVoice("run the tests");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "run the tests", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation, reading: null, dashboard: null });
-
-    bridge.declareVoiceScreen("agent");
-    await bridge.resolveVoice("type on");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "type on", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
-  });
-
-  /**
-   * Scenario (PRD #1497): reading mode and whether the app was speaking,
-   * declared with an utterance, travel to `desktop_voice_resolve` as
-   * `reading`; a declaration without them sends `null` again.
-   */
-  it("sends the declared reading state with the utterance it was declared for", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
-
-    const reading = { reading: true, speaking: true };
-    bridge.declareVoiceScreen("agent", undefined, undefined, undefined, undefined, undefined, reading);
-    await bridge.resolveVoice("stop");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "stop", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading, dashboard: null });
-
-    bridge.declareVoiceScreen("agent");
-    await bridge.resolveVoice("stop");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "stop", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
-  });
-
-  /** Scenario (PR #2491, 2026-11-25): the agent dashboard's view and Needs you only, declared with an utterance on it, are sent with that utterance, and not with the next one declared without them. */
-  it("sends the declared dashboard with the utterance it was declared for", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
-
-    const dashboard = { view: "table" as const, needsYouOnly: true };
-    bridge.declareVoiceScreen("overview", undefined, undefined, undefined, undefined, undefined, undefined, dashboard);
-    await bridge.resolveVoice("show all cards");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "show all cards", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard });
-
-    bridge.declareVoiceScreen("overview");
-    await bridge.resolveVoice("show all cards");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "show all cards", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
-  });
-
-  /**
-   * Scenario (PRD #1261): answering a numbered choice sends the utterance, the
-   * row it completes and the offered list to `desktop_voice_choice` with the
-   * declaration last stated — and hands back the OFFERED entry Rust selected,
-   * so the deck identity keeps the keys it was given on the way in.
-   */
-  it("answers a numbered choice through desktop_voice_choice", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    const offered = [
-      { name: "agent", kind: "agent_ref", spoken: "atlas", value: "atlas-a", label: "Atlas" },
-      { name: "agent", kind: "agent_ref", spoken: "atlas", value: "atlas-b", label: "Atlas" },
-    ];
-    invoke.mockResolvedValue({ kind: "selected", candidate: { ...offered[1] } });
-
-    bridge.declareVoiceScreen("overview");
-    const answer = await bridge.answerVoiceChoice("two", "open_agent", offered);
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_choice", { utterance: "two", action: "open_agent", offered, directories: null, newAgent: null, deckStep: null, endpoints: null });
-    expect(answer).toEqual({ kind: "selected", candidate: offered[1] });
-    expect(answer.kind === "selected" && answer.candidate).toBe(offered[1]);
-
-    invoke.mockResolvedValue({ kind: "not_answer" });
-    expect(await bridge.answerVoiceChoice("open the tester", "open_agent", offered)).toEqual({ kind: "not_answer" });
-  });
-
-  /**
-   * Scenario (PRD #2374, PR #2378 review): two offered agents share an id on
-   * two daemons. Rust selects the build box's, and the bridge hands back that
-   * offered entry, not the first one with the same id.
-   */
-  it("hands back the chosen daemon's entry when two offered agents share an id", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    const offered = [
-      { name: "agent", kind: "agent_ref", spoken: "coder", value: "1", label: "Coder on Local daemon", deckId: "deck-local" },
-      { name: "agent", kind: "agent_ref", spoken: "coder", value: "1", label: "Coder on build box", deckId: "deck-build" },
-    ];
-    invoke.mockResolvedValue({ kind: "selected", candidate: { ...offered[1] } });
-    bridge.declareVoiceScreen("overview");
-    const answer = await bridge.answerVoiceChoice("two", "open_agent", offered);
-    expect(answer.kind === "selected" && answer.candidate).toBe(offered[1]);
-  });
-
-  /**
-   * Scenario (PRD #1195): Rust resolves "switch deck to the build box", whose
-   * row reaches it through a jump host, and omits the row's absent SSH user,
-   * socket and key from the deck identity. The bridge hands the webview every
-   * address key, the absent ones as `undefined` and the jump host as sent, and
-   * leaves a param with no identity as it came.
-   */
-  it("gives a switch's deck identity every address key", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    const plain = { name: "agent", kind: "agent_ref", spoken: "coder", value: "a-1", label: "coder" };
-    invoke.mockResolvedValue({
-      outcome: {
-        kind: "dispatch", transcript: "switch deck to the build box", action: "switch_deck", invoke: "switchDeck", sentence: "Showing build-box.",
-        params: [{ name: "deck", kind: "deck_ref", spoken: "build box", value: "buildbox01", label: "build-box", deckIdentity: { host: "build-box", port: 22, jump: "bastion" } }, plain],
-      },
-      resolveMs: 1,
-      backend: "stub",
-    });
-    const result = await bridge.resolveVoice("switch deck to the build box");
-    if (result.outcome.kind !== "dispatch") throw new Error(result.outcome.kind);
-    const identity = result.outcome.params[0].deckIdentity!;
-    expect(identity).toEqual({ host: "build-box", user: undefined, port: 22, socket: undefined, identity: undefined, jump: "bastion" });
-    expect(Object.keys(identity).sort()).toEqual(["host", "identity", "jump", "port", "socket", "user"]);
-    expect(result.outcome.params[1]).toEqual(plain);
-  });
-
-  /**
    * Scenario (issue #1198): the live bridge asks the crate's `desktop_features`
    * command which experimental surfaces to show and passes its answer through;
    * a field the reply leaves out, or carries as anything but `true`, reads as
@@ -780,7 +534,7 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
-  /// Scenario: Stop a daemon, then send Stop, orchestration close and a voice answer from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
+  /// Scenario: Stop a daemon, then send Stop and orchestration close from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
   it("sends stop_daemon and preserves the listed incarnation on card actions through the live bridge", async () => {
     const { TauriDeckBridge, mapDesktopSnapshot } = await import("./bridge");
     const bridge = new TauriDeckBridge();
@@ -798,11 +552,6 @@ describe("TauriDeckBridge", () => {
       await bridge.runAction(action);
       expect(invoke).toHaveBeenLastCalledWith("desktop_run_action", { action });
     }
-    await bridge.sendVoiceAnswer({ deckId: listed.daemonId, agentId: listed.id, agent: listed.role, questionId: "q-1", incarnation: listed.incarnation }, [], false, "lease-test");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_answer_question", {
-      deckId: listed.daemonId, agentId: listed.id, agent: listed.role, questionId: "q-1", incarnation: "listed-process-a",
-      form: [], confirmedAlways: false, lease: "lease-test", revision: null,
-    });
     await bridge.dispose();
   });
 
@@ -1694,38 +1443,6 @@ describe("TauriDeckBridge", () => {
     expect(mapDesktopSnapshot(unnamed).agents[0]?.cli).toBeUndefined();
   });
 
-  /**
-   * PRD #1541. What the voice surface needs to press keys at an agent reaches
-   * the agent model: its type, whether it is mid-turn, and the DECK's prompt
-   * keys — copied through, and absent where the daemon sent none even for a
-   * type this app knows keys for (the #856 principle: no local table).
-   */
-  it("carries the agent type, turn and the deck's prompt keys, and absent keys as absent", async () => {
-    const { mapDesktopSnapshot } = await import("./bridge");
-    const keys = {
-      interrupt: [{ bytes: "\u001b", pauseAfterMs: 300 }, { bytes: "\u001b", pauseAfterMs: 0 }],
-      clear: { bytes: "\u0015", presses: "per_line" as const },
-      deleteChar: { bytes: "\u007f" },
-    };
-    const reported = structuredClone(snapshot);
-    reported.agents[0].agentType = "open_code";
-    reported.agents[0].status = "thinking";
-    reported.agents[0].promptKeys = keys;
-    const agent = mapDesktopSnapshot(reported).agents[0];
-    expect(agent?.agentType).toBe("open_code");
-    expect(agent?.turn).toBe("working");
-    expect(agent?.promptKeys).toEqual(keys);
-
-    const keyless = structuredClone(snapshot);
-    keyless.agents[0].agentType = "claude_code";
-    keyless.agents[0].status = "running";
-    delete keyless.agents[0].promptKeys;
-    const bare = mapDesktopSnapshot(keyless).agents[0];
-    expect(bare?.promptKeys).toBeUndefined();
-    // `running` is the crate's word for "no hook state": not evidence of a turn.
-    expect(bare?.turn).toBeUndefined();
-  });
-
   /// Scenario: A connected deck's reply lists an orchestration role whose agent exited; the mapped snapshot carries it for the
   /// overview to draw. A deck that is not connected, and a reply that lists none, carry none.
   it("carries the exited orchestration roles of a connected deck only (issue #1965)", async () => {
@@ -1962,36 +1679,6 @@ describe("FixtureDeckBridge scenarios", () => {
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=0");
     await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
-  });
-
-  /**
-   * Scenario: the preview's microphone, scripted from the URL. A `?voice=`
-   * holding only blank phrases is a microphone that hears nothing, so polls
-   * after a start keep reporting `recording` and never an utterance. A real
-   * phrase is heard on the first poll, and no `?voice=` at all still says the
-   * one canned utterance.
-   */
-  it("hears nothing from a ?voice= script that holds only blank phrases", async () => {
-    const { createDeckBridge, FIXTURE_SETTINGS_KEY } = await import("./bridge");
-    const { fixtureVoiceScript, FIXTURE_VOICE_UTTERANCE } = await import("../data/fixture");
-    expect(fixtureVoiceScript("?fixture=1")).toEqual([FIXTURE_VOICE_UTTERANCE]);
-    expect(fixtureVoiceScript("?fixture=1&voice=%20%20%20%20")).toEqual([]);
-    expect(fixtureVoiceScript("?fixture=1&voice=&voice=send%20it")).toEqual(["send it"]);
-
-    window.localStorage.setItem(FIXTURE_SETTINGS_KEY, JSON.stringify({ version: 1, voice: { activation: "toggle", intent: "claude", transcription: "remote" } }));
-    try {
-      window.history.replaceState({}, "", "/?fixture=1&voice=%20%20%20%20");
-      const silent = createDeckBridge("fixture");
-      await silent.voiceStart();
-      for (let poll = 0; poll < 3; poll += 1) expect((await silent.voiceStatus()).state).toBe("recording");
-
-      window.history.replaceState({}, "", "/?fixture=1&voice=send%20it");
-      const speaking = createDeckBridge("fixture");
-      await speaking.voiceStart();
-      expect((await speaking.voiceStatus()).state).toBe("done");
-    } finally {
-      window.localStorage.removeItem(FIXTURE_SETTINGS_KEY);
-    }
   });
 
   it("treats ?state=empty as a healthy daemon owning nothing, not as a disconnected one", async () => {
@@ -3299,10 +2986,10 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
   });
 
   /**
-   * Scenario: a keyboard write and guarded Escape are queued behind an unresolved
+   * Scenario: a keyboard write and an Escape are queued behind an unresolved
    * old-session write when the daemon ends that session and the pane reattaches.
    * Fresh keyboard input invokes through the new session without waiting for the
-   * old acknowledgement. The obsolete keyboard write and control reject without
+   * old acknowledgement. The obsolete keyboard write and Escape reject without
    * crossing into the replacement, including after the old write finally settles.
    */
   it("never writes a keystroke queued for an ended session through the session that replaced it", async () => {
@@ -3327,8 +3014,7 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
     const slow = bridge.sendTerminalInput(on("agent-1"), "a");
     const queued = bridge.sendTerminalInput(on("agent-1"), "b");
     queued.catch(() => undefined);
-    const precondition = vi.fn(() => true);
-    const obsoleteControl = bridge.sendTerminalInput(on("agent-1"), "\x1b", precondition);
+    const obsoleteControl = bridge.sendTerminalInput(on("agent-1"), "\x1b");
     obsoleteControl.catch(() => undefined);
     await vi.waitFor(() => expect(release).toBeDefined());
 
@@ -3350,7 +3036,6 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
         ["desktop_terminal_write", { sessionId: `session-agent-1-${reattachGeneration}`, data: [102, 114, 101, 115, 104] }],
       ]);
       await fresh;
-      expect(precondition, "obsolete control must not evaluate its guard or cross into the replacement").not.toHaveBeenCalled();
     } finally {
       release?.();
       await slow;
@@ -4015,99 +3700,6 @@ describe("desktop settings (PRD 803)", () => {
   });
 });
 
-/**
- * Issue #827: the frontend half of PRD #803's rule that a secret goes in
- * neither `desktop.toml` nor `localStorage`.
- *
- * These are the RUNTIME proofs; the structural ones — that
- * `normalizeDesktopSettings` never spreads its input, that the DTOs carry only
- * the pinned fields, and that the `localStorage` key set cannot grow unnoticed
- * — live in `xtask/linkage-check/src/desktop_settings_secrets.rs`, because
- * `desktop-web` is advisory and a guard that can be merged past is not a
- * boundary. Read the two together: the structural half is what makes these
- * hard to defeat quietly, and these are what prove the behaviour a text scan
- * cannot.
- */
-describe("the command stage's answer ceiling (PRD #802)", () => {
-  /**
-   * The ceiling is the one voice coordinate that is a number, and the only one
-   * this side coerces rather than carrying through verbatim. The endpoint and
-   * the model are carried as written because silently moving an endpoint sends
-   * a user's audio somewhere they did not choose; a ceiling has no third party
-   * to point at, and a value Rust would refuse costs the whole `[voice]`
-   * section rather than the one field.
-   */
-  it("defaults to 4096, keeps a value inside the bounds, and folds one outside them", async () => {
-    const { normalizeDesktopSettings, DEFAULT_TOKEN_CEILING, MIN_TOKEN_CEILING, MAX_TOKEN_CEILING } =
-      await import("./bridge");
-
-    const ceilingOf = (intent: unknown) =>
-      normalizeDesktopSettings({ version: 1, voice: { intent } }).voice?.intent.max_tokens;
-
-    // Absent, and the section-was-a-bare-token shape an older document wrote.
-    expect(ceilingOf({ backend: "anthropic" })).toBe(DEFAULT_TOKEN_CEILING);
-    expect(ceilingOf(undefined)).toBe(DEFAULT_TOKEN_CEILING);
-    expect(DEFAULT_TOKEN_CEILING).toBe(4096);
-
-    // Inside the bounds, including both ends of them.
-    for (const kept of [MIN_TOKEN_CEILING, 256, 8192, MAX_TOKEN_CEILING]) {
-      expect(ceilingOf({ backend: "openai_compatible", max_tokens: kept })).toBe(kept);
-    }
-
-    // Outside them, or not an integer at all — the shapes a hand-edited
-    // document and a hostile webview payload can both produce. Each falls back
-    // to the chosen backend's preset rather than propagating.
-    for (const refused of [
-      0,
-      -1,
-      MIN_TOKEN_CEILING - 1,
-      MAX_TOKEN_CEILING + 1,
-      4096.5,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      "4096",
-      null,
-      { valueOf: () => 4096 },
-    ]) {
-      expect(ceilingOf({ backend: "anthropic", max_tokens: refused })).toBe(DEFAULT_TOKEN_CEILING);
-    }
-  });
-
-  /**
-   * The panel writes a whole preset when the backend changes, so a preset that
-   * did not carry a ceiling would write `undefined` into the document. Pinned
-   * against Rust by `the_voice_presets_match_the_frontends_copy`.
-   */
-  it("carries the ceiling on every command preset and on none of the speech ones", async () => {
-    const { VOICE_STAGE_PRESETS, VOICE_INTENT_BACKENDS, DEFAULT_TOKEN_CEILING } = await import("./bridge");
-    for (const backend of VOICE_INTENT_BACKENDS) {
-      expect(VOICE_STAGE_PRESETS.intent[backend].max_tokens).toBe(DEFAULT_TOKEN_CEILING);
-    }
-    for (const preset of Object.values(VOICE_STAGE_PRESETS.transcription)) {
-      // A transcription is as long as the audio was, so a ceiling on it would
-      // bound nothing the user chose — and Rust has no field to receive one.
-      expect(preset).not.toHaveProperty("max_tokens");
-    }
-  });
-
-  /**
-   * Issue #1458: the speech language is carried when it is one this build
-   * offers and folds to English otherwise, as Rust's `SpeechLanguage` folds
-   * it — and a document written before the setting reads as English.
-   */
-  it("keeps an offered speech language and folds anything else to English", async () => {
-    const { normalizeDesktopSettings } = await import("./bridge");
-    const languageOf = (transcription: unknown) =>
-      normalizeDesktopSettings({ version: 1, voice: { transcription } }).voice?.transcription.language;
-    expect(languageOf({ backend: "remote", language: "sr" })).toBe("sr");
-    expect(languageOf({ backend: "local", language: "auto" })).toBe("auto");
-    expect(languageOf({ backend: "local" })).toBe("en");
-    expect(languageOf({ backend: "local", language: "serbian" })).toBe("en");
-    expect(languageOf({ backend: "local", language: 7 })).toBe("en");
-    expect(languageOf("remote")).toBe("en");
-  });
-});
-
 describe("desktop settings hold no credential (issue 827)", () => {
   /** Credential-shaped and unique, so finding it in any sink is unambiguous. */
   const SENTINEL = "sk-live-827-DO-NOT-STORE-e3b0c44298fc1c149afb";
@@ -4144,13 +3736,6 @@ describe("desktop settings hold no credential (issue 827)", () => {
       { value: SENTINEL },
       { authorization: `Bearer ${SENTINEL}` },
       { appearance: { mode: "dark", apiKey: SENTINEL } },
-      { voice: { api_key: SENTINEL, endpoint: SENTINEL } },
-      // PRD #802's provider work nested the two stages, which is a second
-      // depth a credential-shaped key can arrive at and the normaliser has to
-      // rebuild rather than spread.
-      { voice: { transcription: { backend: "remote", api_key: SENTINEL, authorization: SENTINEL } } },
-      { voice: { intent: { backend: "remote", key: SENTINEL, token: SENTINEL } } },
-      { voice: { transcription: SENTINEL, intent: SENTINEL } },
       { zoom: { level: 1.25, token: SENTINEL } },
       // Issue #2075: the `[questions]` section is rebuilt field by field too.
       { questions: { notify: 7, token: SENTINEL } },
@@ -4174,34 +3759,10 @@ describe("desktop settings hold no credential (issue 827)", () => {
       // `Option<EndpointSettings>` reads as `None`, because `JSON.stringify`
       // drops an `undefined` value on the way to the bridge. The assertion
       // below pins that it carries no *value*.
-      expect(Object.keys(normalized).sort()).toEqual(["appearance", "endpoints", "questions", "revision", "version", "voice", "zoom"]);
+      expect(Object.keys(normalized).sort()).toEqual(["appearance", "endpoints", "questions", "revision", "version", "zoom"]);
       expect(normalized.endpoints).toBeUndefined();
       expect(normalized.revision).toBeUndefined();
       expect(JSON.parse(JSON.stringify(normalized))).not.toHaveProperty("endpoints");
-      // PRD #802 M4's `voice` takes the same shape for the same reason, and the
-      // `{ voice: { api_key, endpoint } }` payload above is the one that
-      // exercises the present case: a section that IS there is rebuilt field by
-      // field from the closed token sets, so the credential-shaped keys inside
-      // it are gone rather than carried. The sentinel assertion above is what
-      // proves the value went; this pins the key set it was rebuilt to.
-      if (normalized.voice) {
-        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "read_aloud", "reading", "reading_notice", "speech", "transcription"]);
-        expect(Object.keys(normalized.voice.read_aloud).sort()).toEqual(["model", "route", "voice"]);
-        // Each stage is rebuilt to its own declared keys, so a key smuggled
-        // one level down is gone with the rest. `endpoint` and `model` ARE
-        // declared and are carried verbatim — deliberately, because coercing
-        // an endpoint is how a user's own URL silently becomes somebody else's
-        // service, and Rust refuses an invalid one at the document seam with a
-        // diagnostic instead. Each stage declares a fourth of its own: the
-        // command stage its answer ceiling, the speech stage its language,
-        // which folds to a closed set of codes.
-        expect(Object.keys(normalized.voice.transcription).sort())
-          .toEqual(["backend", "endpoint", "language", "model"]);
-        expect(Object.keys(normalized.voice.intent).sort())
-          .toEqual(["backend", "endpoint", "max_tokens", "model"]);
-      } else {
-        expect(JSON.parse(JSON.stringify(normalized))).not.toHaveProperty("voice");
-      }
     }
     // A wrongly-typed known field falls back rather than propagating, the same
     // way `AppearanceMode::from_str_lossy` does Rust-side.
@@ -4226,7 +3787,7 @@ describe("desktop settings hold no credential (issue 827)", () => {
       zoom: { level: 1.25 },
       // A panel that spread its own state, which is the realistic mistake.
       apiKey: SENTINEL,
-      voice: { api_key: SENTINEL, transcription: { backend: "remote", api_key: SENTINEL } },
+      zoomSecret: { api_key: SENTINEL, nested: { api_key: SENTINEL } },
     };
     const saved = await bridge.saveSettings(hostile as never);
     expect(JSON.stringify(saved)).not.toContain(SENTINEL);

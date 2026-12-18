@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type RefObject } from "react";
 import { History, X } from "lucide-react";
-import { OVERLAY_LAYER, overlayAbove, useInertBackground } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { InterruptedDeck, InterruptedWorkRuntime } from "../hooks/useInterruptedWork";
 import {
   DAEMON_FAILED, DISMISS_ACTION, DISMISS_ALL_ACTION, INTERRUPTED_NO_NEXT_PAGE, INTERRUPTED_UNREAD, INTERRUPTED_NO_PREVIOUS_PAGE, INTERRUPTED_NO_REPORTS, INTERRUPTED_WAIT, INTERRUPTED_WORK_TITLE, ITEM_CUT, LABEL_BRANCH, LABEL_GIT,
   LABEL_LAST_ENTRY, LABEL_NESTED_WORKTREE, LABEL_PROGRESS, LABEL_REPORT, LABEL_STARTED_BY, LABEL_WORKTREE, LIST_INCOMPLETE, LIST_REFRESH_FAILED, MAX_SHOWN_REPORTS, NOTHING_INTERRUPTED, OTHER_AGENTS_GROUP, RECLAIM_ACTION, RECLAIM_EXPLANATION,
   REFUSED_NOT_LISTED, REFUSED_PLAIN_AGENT, REPORT_CUT, REPORT_UNREADABLE, UNSUPPORTED,
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
-  detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, dismissOneQuestion, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
-  progressLine, publishInterruptedDialog, reclaimMessage, reportLines, reportRangeSentence, resolveSpokenItem, unpushedSentence, wouldRemove,
+  detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
+  progressLine, reclaimMessage, reportLines, reportRangeSentence, unpushedSentence, wouldRemove,
   agentName, agentsOmittedSentence, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
   type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, type AppControls } from "../lib/appControls";
 
 /**
  * PRD #1790 stage 2 — the banner on a deck's section of the dashboard while
@@ -22,13 +22,13 @@ import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
  * work may not be listed (verification finding N4), so with several such
  * daemons each still has a Show to open it by.
  */
-export function InterruptedWorkBanner({ deckId, count, controls }: { deckId: string; count: number; controls: Pick<VoiceActionContext, "showInterruptedWork" | "hideInterruptedWork"> }) {
+export function InterruptedWorkBanner({ deckId, count, controls }: { deckId: string; count: number; controls: Pick<AppControls, "showInterruptedWork" | "hideInterruptedWork"> & Partial<Pick<AppControls, "reportRefused">> }) {
   return (
     <div className="interrupted-banner" data-testid="interrupted-banner" data-deck-id={deckId} role="status">
       <History size={14} aria-hidden="true" />
       <span data-testid="interrupted-banner-message">{count > 0 ? interruptedFooter(count) : INTERRUPTED_UNREAD}</span>
-      <button type="button" className="button secondary compact" data-testid="interrupted-banner-show" onClick={() => VOICE_ACTIONS.showInterruptedWork.run(controls, { preselectDeckId: deckId })}>Show</button>
-      <button type="button" className="button secondary compact" data-testid="interrupted-banner-hide" onClick={() => VOICE_ACTIONS.hideInterruptedWork.run(controls, deckId)}>Hide</button>
+      <button type="button" className="button secondary compact" data-testid="interrupted-banner-show" onClick={() => reportRefusal(controls.showInterruptedWork(deckId || undefined), controls.reportRefused)}>Show</button>
+      <button type="button" className="button secondary compact" data-testid="interrupted-banner-hide" onClick={() => controls.hideInterruptedWork(deckId)}>Hide</button>
     </div>
   );
 }
@@ -38,7 +38,6 @@ type View =
   | { kind: "list" }
   | { kind: "details"; id: string; show?: InterruptedShow; asked: boolean; failed?: string; trail: number[] }
   | { kind: "reclaim"; id: string; dry?: ReclaimOutcome }
-  | { kind: "dismissOne"; id: string }
   | { kind: "dismissAll"; ids: string[] }
   /* PRD #1790 stage 3 — the restore question about item `id`'s agent `attempt` (none from a daemon that lists no agents). */
   | { kind: "restore"; id: string; attempt?: string; name: string; verdict: RestoreVerdict };
@@ -64,9 +63,6 @@ const QUESTION_PRESENTED_MS = 300;
 
 /** How far one `j` or `k` scrolls the dialog outside the list: about two lines of its text. */
 const SCROLL_STEP_PX = 40;
-
-/** Each opening of a dialog, so voice can tell a reopened one from the one it spoke to. */
-let openings = 0;
 
 /** Whether `element` is fully inside its dialog's visible box and the window. */
 function fullyShown(element: HTMLElement): boolean {
@@ -206,7 +202,6 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   /* The dry run in flight, by its op: abandoned by Back and Close, as the TUI abandons one. */
   const [dryRun, setDryRun] = useState<number | undefined>();
   const ops = useRef({ last: 0, dry: undefined as number | undefined, mutation: undefined as number | undefined, show: undefined as number | undefined });
-  const [opening] = useState(() => ++openings);
   /* Set on every mount, StrictMode's second one included (reviewer 1). */
   const mounted = useRef(false);
   useEffect(() => {
@@ -222,7 +217,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   const item = (id: string) => deck.list?.items.find((candidate) => candidate.id === id);
   const busy = dryRun !== undefined || runtime.busy(target);
   /* An item that is no longer listed takes its details or confirmation with it, unless an action on it is in flight. */
-  const gone = (view.kind === "details" || view.kind === "reclaim" || view.kind === "dismissOne" || view.kind === "restore") && item(view.id) === undefined;
+  const gone = (view.kind === "details" || view.kind === "reclaim" || view.kind === "restore") && item(view.id) === undefined;
   useEffect(() => {
     if (!gone || busy) return;
     ops.current.show = undefined;
@@ -235,12 +230,12 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     setDryRun(undefined);
   };
 
-  /** The item `said` names, or the selected one; see `resolveSpokenItem`. */
-  const resolve = (said?: string): InterruptedItem | string => resolveSpokenItem(ordered, selected, said);
+  /** The selected item, or why there is none. */
+  const resolve = (): InterruptedItem | string => selected ?? REFUSED_NOT_LISTED;
 
-  const reclaim = (said?: string): string | Promise<string | undefined> => {
+  const reclaim = (): string | Promise<string | undefined> => {
     if (busy) return INTERRUPTED_WAIT;
-    const chosen = resolve(said);
+    const chosen = resolve();
     if (typeof chosen === "string") return chosen;
     if (chosen.kind === "agent") return REFUSED_PLAIN_AGENT;
     setSelectedId(chosen.id);
@@ -312,24 +307,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     return sendDismiss([selected.id]);
   };
 
-  const askDismiss = (said?: string): string | undefined => {
-    if (busy) return INTERRUPTED_WAIT;
-    const chosen = resolve(said);
-    if (typeof chosen === "string") return chosen;
-    setSelectedId(chosen.id);
-    setMessage(undefined);
-    ops.current.show = undefined;
-    setView({ kind: "dismissOne", id: chosen.id });
-    return undefined;
-  };
 
-  const confirmDismiss = (): string | undefined => {
-    if (view.kind !== "dismissOne" || busy) return "There is nothing to dismiss.";
-    const ids = [view.id];
-    setView(LIST);
-    void sendDismiss(ids);
-    return undefined;
-  };
 
   const dismissAll = (): string | undefined => {
     if (busy) return INTERRUPTED_WAIT;
@@ -349,15 +327,15 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   };
 
   /**
-   * PRD #1790 stage 3 — open the restore question about the item `said`
-   * names, or the selected one (the details' item in its details), as the
+   * PRD #1790 stage 3 — open the restore question about the selected item
+   * (the details' item in its details), as the
    * TUI's `s`: about its first agent that is offered a choice, else its first
    * agent. Nothing is sent. A daemon that answered it does not restore
    * agents is asked nothing again.
    */
-  const askRestore = (said?: string): string | undefined => {
+  const askRestore = (): string | undefined => {
     if (busy) return INTERRUPTED_WAIT;
-    const chosen = resolve(said);
+    const chosen = resolve();
     if (typeof chosen === "string") return chosen;
     /*
      * PR #2497 review: every refusal is decided before anything changes, as
@@ -438,9 +416,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     });
   };
 
-  const showReports = (said?: string): string | undefined => {
-    const named = said !== undefined && said.trim() !== "";
-    const chosen = named || view.kind !== "details" ? resolve(said) : item(view.id) ?? REFUSED_NOT_LISTED;
+  const showReports = (): string | undefined => {
+    const chosen = view.kind !== "details" ? resolve() : item(view.id) ?? REFUSED_NOT_LISTED;
     if (typeof chosen === "string") return chosen;
     if (chosen.reports.length === 0) return INTERRUPTED_NO_REPORTS;
     abandonDryRun();
@@ -478,8 +455,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     abandonDryRun();
     runtime.closeDialog();
   };
-  const openDetails = (which?: { item?: string; id?: string }): string | undefined => {
-    const chosen = which?.id !== undefined ? item(which.id) ?? REFUSED_NOT_LISTED : resolve(which?.item);
+  const openDetails = (id: string): string | undefined => {
+    const chosen = item(id) ?? REFUSED_NOT_LISTED;
     if (typeof chosen === "string") return chosen;
     abandonDryRun();
     setSelectedId(chosen.id);
@@ -489,25 +466,23 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   };
   const select = (id: string) => setSelectedId(id);
 
-  const controls: InterruptedDialogControls = { reclaim, confirmReclaim, dismiss, askDismiss, confirmDismiss, dismissAll, confirmDismissAll, select, openDetails, showReports, nextReports, previousReports, askRestore, restoreAndContinue, restoreOnly, startOver, back, close };
+  const controls: InterruptedDialogControls = { reclaim, confirmReclaim, dismiss, dismissAll, confirmDismissAll, select, openDetails, showReports, nextReports, previousReports, askRestore, restoreAndContinue, restoreOnly, startOver, back, close };
   const latest = useRef(controls);
   latest.current = controls;
   useEffect(() => {
     if (!controlsRef) return;
     controlsRef.current = {
-      reclaim: (said) => latest.current.reclaim(said),
+      reclaim: () => latest.current.reclaim(),
       confirmReclaim: () => latest.current.confirmReclaim(),
       dismiss: () => latest.current.dismiss(),
-      askDismiss: (said) => latest.current.askDismiss(said),
-      confirmDismiss: () => latest.current.confirmDismiss(),
       dismissAll: () => latest.current.dismissAll(),
       confirmDismissAll: () => latest.current.confirmDismissAll(),
       select: (id) => latest.current.select(id),
-      openDetails: (which) => latest.current.openDetails(which),
-      showReports: (said) => latest.current.showReports(said),
+      openDetails: (id) => latest.current.openDetails(id),
+      showReports: () => latest.current.showReports(),
       nextReports: () => latest.current.nextReports(),
       previousReports: () => latest.current.previousReports(),
-      askRestore: (said) => latest.current.askRestore(said),
+      askRestore: () => latest.current.askRestore(),
       restoreAndContinue: () => latest.current.restoreAndContinue(),
       restoreOnly: () => latest.current.restoreOnly(),
       startOver: () => latest.current.startOver(),
@@ -521,19 +496,9 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     if (view.kind === "list") latest.current.close();
     else latest.current.back();
   }, [view.kind]);
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, escape);
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   useEffect(() => { ref.current?.focus(); }, [ref]);
 
-  /*
-    Auditor 2 — what voice binds an utterance to: this opening of this deck's
-    dialog for this daemon process, the items as listed, the selection and
-    what is open. Published from a layout effect, so it is current when an
-    utterance is declared after the commit that changed it.
-  */
-  const viewKey = view.kind === "list" || view.kind === "dismissAll" ? view.kind : view.kind === "details" ? `details:${view.id}:${view.show?.reports_from ?? "-"}` : `${view.kind}:${view.id}`;
-  const token = [target.deckId, target.instance, opening, ordered.map((candidate) => candidate.id).join(","), selected?.id ?? "", viewKey].join("\u0000");
-  const dialog = [target.deckId, target.instance, opening].join("\u0000");
-  useLayoutEffect(() => publishInterruptedDialog({ token, dialog, covered: () => overlayAbove(ref.current) }), [ref, token, dialog]);
 
   /* Reviewer 5 — the selected row stays in view; a key that moved the selection from a row moves focus with it. */
   const listRef = useRef<HTMLUListElement>(null);
@@ -550,26 +515,24 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   /* Reviewer 8 — the y/n question on screen, and whether it has been presented. */
   const question = useRef<HTMLParagraphElement>(null);
   const asking = view.kind === "dismissAll" ? `dismissAll:${view.ids.join(",")}`
-    : view.kind === "dismissOne" ? `dismissOne:${view.id}`
-      : view.kind === "reclaim" && view.dry && wouldRemove(view.dry) && !busy ? `reclaim:${view.id}` : undefined;
+    : view.kind === "reclaim" && view.dry && wouldRemove(view.dry) && !busy ? `reclaim:${view.id}` : undefined;
   const presented = usePresented(asking, question);
   /* PRD #1790 stage 3 — the restore question, while it offers a choice and nothing is in flight: its choices act only once it has been presented, as `y` does. */
   const restoreAsk = useRef<HTMLDivElement>(null);
   const restoreAsking = view.kind === "restore" && offersChoice(view.verdict) && !busy ? `restore:${view.id}:${view.attempt ?? ""}` : undefined;
   const restorePresented = usePresented(restoreAsking, restoreAsk, true);
 
-  const registry = { interruptedDialog: controls };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const from = event.target instanceof HTMLElement ? event.target : undefined;
     const onSurface = from === event.currentTarget;
     /* A text field keeps every key but Escape. */
     if (from && !onSurface && from.matches(TEXT_FIELD) && event.key !== "Escape") return;
-    const confirming = view.kind === "dismissAll" || view.kind === "dismissOne" || view.kind === "reclaim";
+    const confirming = view.kind === "dismissAll" || view.kind === "reclaim";
     const handled = (() => {
       switch (event.key) {
         case "Escape": case "q": escape(); return true;
-        case "I": if (view.kind !== "list") return false; VOICE_ACTIONS.closeInterruptedWork.run(registry); return true;
+        case "I": if (view.kind !== "list") return false; controls.close(); return true;
         /*
           PR #2431 review (CLAUDE.md rule 22) — `X`, the TUI's Hide, from
           every view of the dialog as the TUI's overlay offers it: hides this
@@ -578,7 +541,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
         */
         case "X":
           if (!mayHaveInterrupted(deck.list) || runtime.hidden(target.deckId)) return false;
-          VOICE_ACTIONS.hideInterruptedWork.run({ hideInterruptedWork: runtime.hide }, target.deckId);
+          runtime.hide(target.deckId);
           return true;
         case "ArrowDown": case "j": case "ArrowUp": case "k": {
           /*
@@ -594,7 +557,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
           const step = event.key === "ArrowDown" || event.key === "j" ? 1 : -1;
           const next = ordered[Math.min(Math.max(selectedIndex + step, 0), ordered.length - 1)];
           focusRow.current = from?.dataset.testid === "interrupted-row";
-          VOICE_ACTIONS.selectInterruptedItem.run(registry, next.id);
+          controls.select(next.id);
           return true;
         }
         case "Enter": {
@@ -602,23 +565,22 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
           if (!onSurface) {
             const row = from?.closest<HTMLElement>("[data-testid='interrupted-row']");
             if (view.kind !== "list" || !row?.dataset.itemId) return false;
-            VOICE_ACTIONS.showInterruptedDetails.run(registry, { itemId: row.dataset.itemId });
+            void (controls.openDetails(row.dataset.itemId));
             return true;
           }
-          if (view.kind === "list" && selected) { VOICE_ACTIONS.showInterruptedDetails.run(registry, { itemId: selected.id }); return true; }
-          if (view.kind === "details" && !view.asked && (item(view.id)?.reports.length ?? 0) > 0) { VOICE_ACTIONS.showInterruptedReports.run(registry, {}); return true; }
+          if (view.kind === "list" && selected) { void (controls.openDetails(selected.id)); return true; }
+          if (view.kind === "details" && !view.asked && (item(view.id)?.reports.length ?? 0) > 0) { void (controls.showReports()); return true; }
           return false;
         }
-        case "r": if (view.kind !== "list" || !selected || selected.kind === "agent") return false; VOICE_ACTIONS.reclaimInterrupted.run(registry, {}); return true;
-        case "d": if (view.kind !== "list") return false; VOICE_ACTIONS.dismissSelectedInterrupted.run(registry); return true;
-        case "D": if (view.kind !== "list") return false; VOICE_ACTIONS.dismissAllInterrupted.run(registry); return true;
+        case "r": if (view.kind !== "list" || !selected || selected.kind === "agent") return false; void (controls.reclaim()); return true;
+        case "d": if (view.kind !== "list") return false; void controls.dismiss(); return true;
+        case "D": if (view.kind !== "list") return false; void (controls.dismissAll()); return true;
         case "y": case "Y": {
           if (!confirming) return false;
           /* Only a question that has been presented: a `y` typed in the burst that asked it answers nothing. */
           if (!presented) return true;
-          if (view.kind === "dismissAll") VOICE_ACTIONS.confirmDismissAllInterrupted.run(registry);
-          else if (view.kind === "dismissOne") VOICE_ACTIONS.confirmDismissInterrupted.run(registry);
-          else VOICE_ACTIONS.confirmReclaimInterrupted.run(registry);
+          if (view.kind === "dismissAll") controls.confirmDismissAll();
+          else controls.confirmReclaim();
           return true;
         }
         /*
@@ -630,21 +592,21 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
         case "s":
           if (view.kind !== "list" && view.kind !== "details") return false;
           if (!hasRestoreAgent(view.kind === "list" ? selected : item(view.id))) return false;
-          VOICE_ACTIONS.askRestoreInterrupted.run(registry, {});
+          void (controls.askRestore());
           return true;
         case "c": case "o": case "w": {
           if (view.kind !== "restore") return false;
           if (!restorePresented) return true;
-          if (event.key === "c" && view.verdict.kind === "resume") VOICE_ACTIONS.restoreAndContinueInterrupted.run(registry);
-          else if (event.key === "o" && view.verdict.kind === "resume") VOICE_ACTIONS.restoreOnlyInterrupted.run(registry);
-          else if (event.key === "w" && view.verdict.kind === "start_over") VOICE_ACTIONS.startOverInterrupted.run(registry);
+          if (event.key === "c" && view.verdict.kind === "resume") controls.restoreAndContinue();
+          else if (event.key === "o" && view.verdict.kind === "resume") controls.restoreOnly();
+          else if (event.key === "w" && view.verdict.kind === "start_over") controls.startOver();
           return true;
         }
         case "n": case "N":
-          if (confirming || view.kind === "restore") { VOICE_ACTIONS.backInterruptedWork.run(registry); return true; }
-          if (event.key === "n" && view.kind === "details" && typeof view.show?.next_reports_from === "number") { VOICE_ACTIONS.nextInterruptedReports.run(registry); return true; }
+          if (confirming || view.kind === "restore") { controls.back(); return true; }
+          if (event.key === "n" && view.kind === "details" && typeof view.show?.next_reports_from === "number") { void (controls.nextReports()); return true; }
           return false;
-        case "p": if (view.kind !== "details" || !view.show?.reports_from) return false; VOICE_ACTIONS.previousInterruptedReports.run(registry); return true;
+        case "p": if (view.kind !== "details" || !view.show?.reports_from) return false; void (controls.previousReports()); return true;
         default: return false;
       }
     })();
@@ -654,9 +616,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     }
   };
 
-  const confirmItem = view.kind === "dismissOne" ? item(view.id) : undefined;
   return (
-    <div className="dialog-backdrop" role="presentation" onMouseDown={() => VOICE_ACTIONS.closeInterruptedWork.run(registry)}>
+    <div className="dialog-backdrop" role="presentation" onMouseDown={() => controls.close()}>
       <section
         ref={ref}
         tabIndex={-1}
@@ -671,28 +632,19 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
         <header className="interrupted-dialog-header">
           <h2 id="interrupted-dialog-title">{INTERRUPTED_WORK_TITLE}</h2>
           <span className="interrupted-dialog-deck">{deckLabel}</span>
-          <button type="button" className="icon-button" aria-label="Close" title="Close (Escape)" data-testid="interrupted-close" onClick={() => VOICE_ACTIONS.closeInterruptedWork.run(registry)}><X size={15} /></button>
+          <button type="button" className="icon-button" aria-label="Close" title="Close (Escape)" data-testid="interrupted-close" onClick={() => controls.close()}><X size={15} /></button>
         </header>
         {message && <p className="interrupted-message" role="status" data-testid="interrupted-message">{message}</p>}
-        {view.kind === "list" && <ListView deck={deck} ordered={ordered} selected={selected} busy={busy} registry={registry} listRef={listRef} />}
-        {view.kind === "details" && <DetailsView view={view} item={detailsItem(view.show?.item, item(view.id))} outcomes={deck.list?.auto_restore?.process === deck.instance ? deck.list?.auto_restore?.outcomes : undefined} busy={busy} registry={registry} />}
-        {view.kind === "restore" && <RestoreView view={view} item={item(view.id)} busy={busy} registry={registry} question={restoreAsk} presented={restorePresented} />}
-        {view.kind === "reclaim" && <ReclaimView view={view} item={item(view.id)} busy={busy} registry={registry} question={question} presented={presented} />}
-        {view.kind === "dismissOne" && confirmItem && (
-          <div className="interrupted-confirm" role="alertdialog" aria-labelledby="interrupted-dismiss-question" data-testid="interrupted-dismiss-one" data-presented={presented ? "true" : undefined}>
-            <p ref={question} id="interrupted-dismiss-question" data-testid="interrupted-dismiss-question">{dismissOneQuestion(confirmItem)}</p>
-            <div className="interrupted-actions">
-              <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => VOICE_ACTIONS.backInterruptedWork.run(registry)}>Back</button>
-              <button type="button" className="button danger" data-testid="interrupted-dismiss-confirm" disabled={busy} onClick={() => VOICE_ACTIONS.confirmDismissInterrupted.run(registry)}>{DISMISS_ACTION}</button>
-            </div>
-          </div>
-        )}
+        {view.kind === "list" && <ListView deck={deck} ordered={ordered} selected={selected} busy={busy} controls={controls} listRef={listRef} />}
+        {view.kind === "details" && <DetailsView view={view} item={detailsItem(view.show?.item, item(view.id))} outcomes={deck.list?.auto_restore?.process === deck.instance ? deck.list?.auto_restore?.outcomes : undefined} busy={busy} controls={controls} />}
+        {view.kind === "restore" && <RestoreView view={view} item={item(view.id)} busy={busy} controls={controls} question={restoreAsk} presented={restorePresented} />}
+        {view.kind === "reclaim" && <ReclaimView view={view} item={item(view.id)} busy={busy} controls={controls} question={question} presented={presented} />}
         {view.kind === "dismissAll" && (
           <div className="interrupted-confirm" role="alertdialog" aria-labelledby="interrupted-dismiss-all-question" data-testid="interrupted-dismiss-all" data-presented={presented ? "true" : undefined}>
             <p ref={question} id="interrupted-dismiss-all-question" data-testid="interrupted-dismiss-all-question">{dismissAllQuestion(view.ids.length)}</p>
             <div className="interrupted-actions">
-              <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => VOICE_ACTIONS.backInterruptedWork.run(registry)}>Back</button>
-              <button type="button" className="button danger" data-testid="interrupted-dismiss-all-confirm" disabled={busy} onClick={() => VOICE_ACTIONS.confirmDismissAllInterrupted.run(registry)}>{DISMISS_ALL_ACTION}</button>
+              <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => controls.back()}>Back</button>
+              <button type="button" className="button danger" data-testid="interrupted-dismiss-all-confirm" disabled={busy} onClick={() => controls.confirmDismissAll()}>{DISMISS_ALL_ACTION}</button>
             </div>
           </div>
         )}
@@ -701,9 +653,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   );
 }
 
-type Registry = { interruptedDialog: InterruptedDialogControls };
 
-function ListView({ deck, ordered, selected, busy, registry, listRef }: { deck: InterruptedDeck; ordered: InterruptedItem[]; selected?: InterruptedItem; busy: boolean; registry: Registry; listRef: RefObject<HTMLUListElement | null> }) {
+function ListView({ deck, ordered, selected, busy, controls, listRef }: { deck: InterruptedDeck; ordered: InterruptedItem[]; selected?: InterruptedItem; busy: boolean; controls: InterruptedDialogControls; listRef: RefObject<HTMLUListElement | null> }) {
   /* Reviewer 7, auditor 4: the daemon's error text is escaped like every other failure. */
   if (!deck.list) return <p className="interrupted-note" data-testid="interrupted-unavailable">{deck.failed !== undefined ? failure(new Error(deck.failed)) : UNSUPPORTED}</p>;
   const firstAgent = ordered.findIndex((candidate) => candidate.kind === "agent");
@@ -719,7 +670,7 @@ function ListView({ deck, ordered, selected, busy, registry, listRef }: { deck: 
             {ordered.map((candidate, at) => (
               <li key={candidate.id} className="interrupted-list-entry">
                 {at === firstAgent && <h3 className="interrupted-group" data-testid="interrupted-other-agents">{OTHER_AGENTS_GROUP}</h3>}
-                <ItemRow item={candidate} selected={candidate.id === selected?.id} registry={registry} />
+                <ItemRow item={candidate} selected={candidate.id === selected?.id} controls={controls} />
               </li>
             ))}
           </ul>
@@ -727,11 +678,11 @@ function ListView({ deck, ordered, selected, busy, registry, listRef }: { deck: 
       {(deck.list.omitted ?? 0) > 0 && <p className="interrupted-note">{omittedSentence(deck.list.omitted ?? 0)}</p>}
       {selected && (
         <div className="interrupted-actions">
-          <button type="button" className="button secondary compact" data-testid="interrupted-details" onClick={() => VOICE_ACTIONS.showInterruptedDetails.run(registry, { itemId: selected.id })}>Details</button>
-          {hasRestoreAgent(selected) && <RestoreButton busy={busy} registry={registry} />}
-          {selected.kind !== "agent" && <button type="button" className="button secondary compact" data-testid="interrupted-reclaim" disabled={busy} title={`${RECLAIM_ACTION}: ${RECLAIM_EXPLANATION}`} onClick={() => VOICE_ACTIONS.reclaimInterrupted.run(registry, {})}>{RECLAIM_ACTION}</button>}
-          <button type="button" className="button secondary compact" data-testid="interrupted-dismiss" disabled={busy} onClick={() => VOICE_ACTIONS.dismissSelectedInterrupted.run(registry)}>{DISMISS_ACTION}</button>
-          <button type="button" className="button secondary compact" data-testid="interrupted-dismiss-all-open" disabled={busy} onClick={() => VOICE_ACTIONS.dismissAllInterrupted.run(registry)}>{DISMISS_ALL_ACTION}</button>
+          <button type="button" className="button secondary compact" data-testid="interrupted-details" onClick={() => void (controls.openDetails(selected.id))}>Details</button>
+          {hasRestoreAgent(selected) && <RestoreButton busy={busy} controls={controls} />}
+          {selected.kind !== "agent" && <button type="button" className="button secondary compact" data-testid="interrupted-reclaim" disabled={busy} title={`${RECLAIM_ACTION}: ${RECLAIM_EXPLANATION}`} onClick={() => void (controls.reclaim())}>{RECLAIM_ACTION}</button>}
+          <button type="button" className="button secondary compact" data-testid="interrupted-dismiss" disabled={busy} onClick={() => void controls.dismiss()}>{DISMISS_ACTION}</button>
+          <button type="button" className="button secondary compact" data-testid="interrupted-dismiss-all-open" disabled={busy} onClick={() => void (controls.dismissAll())}>{DISMISS_ALL_ACTION}</button>
         </div>
       )}
     </>
@@ -739,7 +690,7 @@ function ListView({ deck, ordered, selected, busy, registry, listRef }: { deck: 
 }
 
 /** One item's row, with the same fields the TUI's list shows. */
-function ItemRow({ item, selected, registry }: { item: InterruptedItem; selected: boolean; registry: Registry }) {
+function ItemRow({ item, selected, controls }: { item: InterruptedItem; selected: boolean; controls: InterruptedDialogControls }) {
   const facts = [item.launcher ? `${LABEL_STARTED_BY}: ${displayValue(item.launcher)}` : undefined, lastEntryLine(item)].filter((fact): fact is string => fact !== undefined);
   return (
     <button
@@ -748,7 +699,7 @@ function ItemRow({ item, selected, registry }: { item: InterruptedItem; selected
       data-testid="interrupted-row"
       data-item-id={item.id}
       aria-pressed={selected}
-      onClick={() => VOICE_ACTIONS.selectInterruptedItem.run(registry, item.id)}
+      onClick={() => controls.select(item.id)}
     >
       <strong>{itemName(item)} · {kindLabel(item.kind)}{item.name && item.branch ? ` · ${displayValue(item.branch)}` : ""}</strong>
       {item.worktree && <span>{directoryLabel(item)}: {displayValue(item.worktree)}</span>}
@@ -764,8 +715,8 @@ function hasRestoreAgent(item?: InterruptedItem): boolean {
 }
 
 /** PRD #1790 stage 3 — Restore, in the list and in an item's details: opens the restore question, as `s` does. Shown only for an item with an agent. */
-function RestoreButton({ busy, registry }: { busy: boolean; registry: Registry }) {
-  return <button type="button" className="button secondary compact" data-testid="interrupted-restore" disabled={busy} onClick={() => VOICE_ACTIONS.askRestoreInterrupted.run(registry, {})}>{RESTORE_ACTION}</button>;
+function RestoreButton({ busy, controls }: { busy: boolean; controls: InterruptedDialogControls }) {
+  return <button type="button" className="button secondary compact" data-testid="interrupted-restore" disabled={busy} onClick={() => void (controls.askRestore())}>{RESTORE_ACTION}</button>;
 }
 
 /** PRD #1790 stage 3 — each of an item's agents and whether it can come back, as the TUI's details and the CLI's `interrupted show` list them. */
@@ -786,7 +737,7 @@ function AgentFacts({ item, outcomes }: { item: InterruptedItem; outcomes?: read
   );
 }
 
-function DetailsView({ view, item, outcomes, busy, registry }: { view: Extract<View, { kind: "details" }>; item?: InterruptedItem; outcomes?: readonly AutoOutcome[]; busy: boolean; registry: Registry }) {
+function DetailsView({ view, item, outcomes, busy, controls }: { view: Extract<View, { kind: "details" }>; item?: InterruptedItem; outcomes?: readonly AutoOutcome[]; busy: boolean; controls: InterruptedDialogControls }) {
   if (!item) return null;
   const show = view.asked ? view.show : undefined;
   const total = item.reports.length + (item.reports_omitted ?? 0);
@@ -809,11 +760,11 @@ function DetailsView({ view, item, outcomes, busy, registry }: { view: Extract<V
       {item.cut && <p className="interrupted-note">{ITEM_CUT}</p>}
       {view.failed && <p className="interrupted-message" role="status" data-testid="interrupted-report-failed">{view.failed}</p>}
       <div className="interrupted-actions">
-        <button type="button" className="button secondary compact" data-testid="interrupted-back" onClick={() => VOICE_ACTIONS.backInterruptedWork.run(registry)}>Back</button>
-        {hasRestoreAgent(item) && <RestoreButton busy={busy} registry={registry} />}
-        {!view.asked && item.reports.length > 0 && <button type="button" className="button secondary compact" data-testid="interrupted-show-reports" onClick={() => VOICE_ACTIONS.showInterruptedReports.run(registry, {})}>Show reports</button>}
-        {show && from > 0 && <button type="button" className="button secondary compact" data-testid="interrupted-previous-reports" onClick={() => VOICE_ACTIONS.previousInterruptedReports.run(registry)}>Previous reports</button>}
-        {show && typeof show.next_reports_from === "number" && <button type="button" className="button secondary compact" data-testid="interrupted-next-reports" onClick={() => VOICE_ACTIONS.nextInterruptedReports.run(registry)}>Next reports</button>}
+        <button type="button" className="button secondary compact" data-testid="interrupted-back" onClick={() => controls.back()}>Back</button>
+        {hasRestoreAgent(item) && <RestoreButton busy={busy} controls={controls} />}
+        {!view.asked && item.reports.length > 0 && <button type="button" className="button secondary compact" data-testid="interrupted-show-reports" onClick={() => void (controls.showReports())}>Show reports</button>}
+        {show && from > 0 && <button type="button" className="button secondary compact" data-testid="interrupted-previous-reports" onClick={() => void (controls.previousReports())}>Previous reports</button>}
+        {show && typeof show.next_reports_from === "number" && <button type="button" className="button secondary compact" data-testid="interrupted-next-reports" onClick={() => void (controls.nextReports())}>Next reports</button>}
       </div>
       {show?.reports.map((report) => (
         <section key={report.report_id} className="interrupted-report" data-testid="interrupted-report" aria-label={`${LABEL_REPORT} ${displayValue(report.report_id)}`}>
@@ -827,7 +778,7 @@ function DetailsView({ view, item, outcomes, busy, registry }: { view: Extract<V
   );
 }
 
-function ReclaimView({ view, item, busy, registry, question, presented }: { view: Extract<View, { kind: "reclaim" }>; item?: InterruptedItem; busy: boolean; registry: Registry; question: RefObject<HTMLParagraphElement | null>; presented: boolean }) {
+function ReclaimView({ view, item, busy, controls, question, presented }: { view: Extract<View, { kind: "reclaim" }>; item?: InterruptedItem; busy: boolean; controls: InterruptedDialogControls; question: RefObject<HTMLParagraphElement | null>; presented: boolean }) {
   const dry = view.dry;
   const asks = dry !== undefined && wouldRemove(dry) && !busy;
   return (
@@ -844,8 +795,8 @@ function ReclaimView({ view, item, busy, registry, question, presented }: { view
         </div>
       )}
       <div className="interrupted-actions">
-        <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => VOICE_ACTIONS.backInterruptedWork.run(registry)}>Back</button>
-        {asks && <button type="button" className="button danger" data-testid="interrupted-reclaim-confirm" onClick={() => VOICE_ACTIONS.confirmReclaimInterrupted.run(registry)}>{RECLAIM_ACTION}</button>}
+        <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => controls.back()}>Back</button>
+        {asks && <button type="button" className="button danger" data-testid="interrupted-reclaim-confirm" onClick={() => controls.confirmReclaim()}>{RECLAIM_ACTION}</button>}
       </div>
     </div>
   );
@@ -859,7 +810,7 @@ function ReclaimView({ view, item, busy, registry, question, presented }: { view
  * item's branch, as the list's Git facts say, is named. A choice stays on
  * screen, disabled, while its answer is awaited.
  */
-function RestoreView({ view, item, busy, registry, question, presented }: { view: Extract<View, { kind: "restore" }>; item?: InterruptedItem; busy: boolean; registry: Registry; question: RefObject<HTMLDivElement | null>; presented: boolean }) {
+function RestoreView({ view, item, busy, controls, question, presented }: { view: Extract<View, { kind: "restore" }>; item?: InterruptedItem; busy: boolean; controls: InterruptedDialogControls; question: RefObject<HTMLDivElement | null>; presented: boolean }) {
   const { verdict, name } = view;
   const note = offersChoice(verdict) ? restoreGitNote(item?.git) : undefined;
   return (
@@ -870,11 +821,11 @@ function RestoreView({ view, item, busy, registry, question, presented }: { view
           <>
             <p className="interrupted-verdict">{restoreQuestion(name)}</p>
             <div className="interrupted-restore-choice">
-              <button type="button" className="button primary" data-testid="interrupted-restore-continue" disabled={busy} onClick={() => VOICE_ACTIONS.restoreAndContinueInterrupted.run(registry)}>{RESTORE_AND_CONTINUE}</button>
+              <button type="button" className="button primary" data-testid="interrupted-restore-continue" disabled={busy} onClick={() => controls.restoreAndContinue()}>{RESTORE_AND_CONTINUE}</button>
               <p className="interrupted-note">{RESTORE_AND_CONTINUE_EXPLANATION}</p>
             </div>
             <div className="interrupted-restore-choice">
-              <button type="button" className="button secondary" data-testid="interrupted-restore-only" disabled={busy} onClick={() => VOICE_ACTIONS.restoreOnlyInterrupted.run(registry)}>{RESTORE_ONLY}</button>
+              <button type="button" className="button secondary" data-testid="interrupted-restore-only" disabled={busy} onClick={() => controls.restoreOnly()}>{RESTORE_ONLY}</button>
               <p className="interrupted-note">{RESTORE_ONLY_EXPLANATION}</p>
             </div>
           </>
@@ -884,7 +835,7 @@ function RestoreView({ view, item, busy, registry, question, presented }: { view
             <p className="interrupted-verdict">{startOverQuestion(name)}</p>
             <p>{restoreReasonSentence(verdict.reason)}</p>
             <div className="interrupted-restore-choice">
-              <button type="button" className="button secondary" data-testid="interrupted-start-over" disabled={busy} onClick={() => VOICE_ACTIONS.startOverInterrupted.run(registry)}>{START_OVER}</button>
+              <button type="button" className="button secondary" data-testid="interrupted-start-over" disabled={busy} onClick={() => controls.startOver()}>{START_OVER}</button>
             </div>
           </>
         )}
@@ -897,7 +848,7 @@ function RestoreView({ view, item, busy, registry, question, presented }: { view
         {note && <p className="interrupted-note" data-testid="interrupted-restore-pr-open">{note}</p>}
       </div>
       <div className="interrupted-actions">
-        <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => VOICE_ACTIONS.backInterruptedWork.run(registry)}>Back</button>
+        <button type="button" className="button secondary" data-testid="interrupted-back" onClick={() => controls.back()}>Back</button>
       </div>
     </div>
   );

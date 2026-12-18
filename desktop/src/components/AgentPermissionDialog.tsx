@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ShieldQuestion } from "lucide-react";
 
-import { insideVoicePeer, overlayAbove, OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import {
   AGENT_PERMISSION_ALLOW,
   AGENT_PERMISSION_BODY,
-  AGENT_PERMISSION_COVERED,
   AGENT_PERMISSION_KEEP,
   AGENT_PERMISSION_KEYS_ARM_MS,
-  AGENT_PERMISSION_NOT_SHOWN,
   AGENT_PERMISSION_TITLE,
   AGENT_PERMISSION_TOO_SMALL,
   answeredMessage,
@@ -21,12 +19,10 @@ import {
   labelLine,
   paneLabel,
   paneParts,
-  publishAgentPermission,
   shortPaneParts,
   type LabelParts,
 } from "../lib/agentPermissions";
 import { deckName } from "../lib/displayText";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentPermissionAnswer, AgentPermissionRequest, ConnectionView, DeckFleet } from "../types";
 
 /** The key that makes each choice, the TUI prompt's: `k` keeps, `a` allows, `Esc` decides later. */
@@ -114,7 +110,7 @@ export function pendingAgentPermission(fleet: DeckFleet, skip: (question: Omit<P
 /**
  * PRD #1886 part B — the shell's half of the question: shows the first deck's
  * waiting question over whatever is open, since an agent is waiting on the
- * answer. `Esc` (and voice's `close`) puts it away until an agent asks again;
+ * answer. `Esc` puts it away until an agent asks again;
  * an answer goes to the deck, which stores it for good and tells the agents.
  */
 export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: AgentPermissionRuntime; fleet: DeckFleet; onNotice: (notice: AgentPermissionNotice) => void }) {
@@ -123,7 +119,6 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
   const dismissed = useRef(new Map<string, number>());
   /* A question answered here, hidden until the deck's snapshot drops it. */
   const answered = useRef(new Set<string>());
-  // voice-registry-exempt: re-renders the gate after a dismissal or an answer recorded in the refs above; set only by the dialog's own answers
   const [, setTick] = useState(0);
   /* Skipping the put-away and answered questions in the search, rather than
      after it, lets the next deck's question show (review R2). */
@@ -163,7 +158,7 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
   }, [answer, key, onNotice, pending]);
 
   if (!shown || !pending) return null;
-  return <AgentPermissionDialog key={key} token={key} request={pending.request} deck={pending.deck} onAnswer={(allow) => choose(allow ? "allow" : "keep")} onDismiss={() => choose("later")} />;
+  return <AgentPermissionDialog key={key} request={pending.request} deck={pending.deck} onAnswer={(allow) => choose(allow ? "allow" : "keep")} onDismiss={() => choose("later")} />;
 }
 
 /**
@@ -174,16 +169,10 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
  *
  * The pane name and folder come from the deck and are shown as text nodes
  * only, through `paneLabel` and `folderLabel` (one line, no control, bidi or
- * invisible characters, cut to a budget with an ellipsis). Each answer button dispatches through the
- * voice action registry (CLAUDE.md rule 23): `keepDeckStopToMe` and
- * `letAgentsStopDeck` are the `keep_deck_stop_to_me` and
- * `let_agents_stop_deck` rows, which answer only while this dialog is on
- * screen and nothing is drawn over it.
+ * invisible characters, cut to a budget with an ellipsis).
  */
-export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismiss }: { request: AgentPermissionRequest; deck?: AskingDeck; token?: string; onAnswer: (allow: boolean) => void; onDismiss: () => void }) {
-  const [inVoicePeer, setInVoicePeer] = useState<boolean>();
-  const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
-  const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, onDismiss);
+export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { request: AgentPermissionRequest; deck?: AskingDeck; onAnswer: (allow: boolean) => void; onDismiss: () => void }) {
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const keepButton = useRef<HTMLButtonElement>(null);
   const allowButton = useRef<HTMLButtonElement>(null);
   const deckRow = useRef<HTMLParagraphElement>(null);
@@ -221,7 +210,7 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
   const shortPaneAt = useRef<number | undefined>(undefined);
   /* Whether the question was all in view when last measured, taken as in
      view until the first measurement. Only the two answers wait on it (their
-     keys, keyboard presses of their buttons and spoken answers; a pointer
+     keys and keyboard presses of their buttons; a pointer
      click on a visible button still answers); Esc and the keys' arm delay do not, and
      the question coming back into view starts the arm delay again. */
   const [whole, setWhole] = useState(true);
@@ -251,7 +240,7 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
     if (now) rearm.current();
   }, [shown]);
 
-  /** Whether a key or a spoken answer may answer now: the question was in view before this moment and still is. One that has just come back into view arms afresh instead. */
+  /** Whether a key may answer now: the question was in view before this moment and still is. One that has just come back into view arms afresh instead. */
   const answerable = useCallback(() => {
     const before = wholeNow.current;
     settle();
@@ -262,23 +251,6 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
     if (choice === "later") onDismiss();
     else if (answerable()) onAnswer(choice === "allow");
   }, [answerable, onAnswer, onDismiss]);
-
-  /* Voice's two answers, published while the dialog is on screen. A LAYOUT
-     effect, so they are published in the commit that draws the dialog and
-     taken back in the one that removes it. The token is the deck and the
-     question (the gate's key), so a spoken answer is refused when another
-     question took this one's place after the words were spoken (PRD #1886
-     review, Qodo 1 / Greptile P1); a dialog shown alone names its request. */
-  const published = token ?? request.requestId;
-  useLayoutEffect(() => publishAgentPermission({
-    token: published,
-    answer: (allow) => {
-      if (overlayAbove(ref.current)) return AGENT_PERMISSION_COVERED;
-      if (!answerable()) return AGENT_PERMISSION_NOT_SHOWN;
-      onAnswer(allow);
-      return undefined;
-    },
-  }), [answerable, onAnswer, published, ref]);
 
   /* The keys answer only after a pause as long as the TUI's arm delay, each
      key held back before then starting the wait again (audit A3): it opens on
@@ -316,7 +288,7 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
     return undefined;
   };
 
-  return <div ref={placed} className="dialog-backdrop agent-permission-backdrop" role="presentation">
+  return <div className="dialog-backdrop agent-permission-backdrop" role="presentation">
     <section
       ref={ref}
       tabIndex={-1}
@@ -342,8 +314,8 @@ export function AgentPermissionDialog({ request, deck, token, onAnswer, onDismis
       </div>
       <p id="agent-permission-body">{AGENT_PERMISSION_BODY}</p>
       <div className="agent-permission-choices">
-        <button ref={keepButton} className="button primary" onClick={(event) => VOICE_ACTIONS.keepDeckStopToMe.run({ keepDeckStopToMe: here(false, event) })}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
-        <button ref={allowButton} className="button secondary" onClick={(event) => VOICE_ACTIONS.letAgentsStopDeck.run({ letAgentsStopDeck: here(true, event) })}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
+        <button ref={keepButton} className="button primary" onClick={(event) => here(false, event)()}><kbd>k</kbd> {AGENT_PERMISSION_KEEP}</button>
+        <button ref={allowButton} className="button secondary" onClick={(event) => here(true, event)()}><kbd>a</kbd> {AGENT_PERMISSION_ALLOW}</button>
       </div>
       {!whole && <p className="agent-permission-too-small" role="status" data-testid="agent-permission-too-small">{AGENT_PERMISSION_TOO_SMALL}</p>}
     </section>

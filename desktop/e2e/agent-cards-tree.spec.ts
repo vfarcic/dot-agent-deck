@@ -246,7 +246,7 @@ test("desktop/agent-cards/109 — a preview replaced while the observer holds a 
   await expect.poll(() => page.evaluate(() => (window as unknown as { __dadObserverRace: { held: { entries: IntersectionObserverEntry[] }[] } }).__dadObserverRace.held
     .flatMap((held) => held.entries).filter((entry) => entry.isIntersecting && entry.intersectionRatio > 0.95 && (entry.target.textContent ?? "").startsWith("RACE-AGENT-")).length), { message: "the observer reported an old agent-written text in view, and the report is held" }).toBeGreaterThan(0);
   await expect(send).toBeDisabled();
-  // Every text changes, and the batch is started again while the confirmation is open (as voice can): the held report arrives as the new texts render, with the body back at the top.
+  // Every text changes, and the batch is started again while the confirmation is open: the held report arrives as the new texts render, with the body back at the top.
   await setTexts(1);
   await page.evaluate(() => {
     const race = (window as unknown as { __dadObserverRace: { hold: boolean; held: { callback: IntersectionObserverCallback; entries: IntersectionObserverEntry[]; observer: IntersectionObserver }[]; delivered: number } }).__dadObserverRace;
@@ -262,7 +262,7 @@ test("desktop/agent-cards/109 — a preview replaced while the observer holds a 
       }
     });
     watcher.observe(confirm, { subtree: true, childList: true, characterData: true });
-    /* The selection bar's button sits behind the open dialog, so only a script reaches it, as voice's "go ahead" reaches the same batch. */
+    /* The selection bar's button sits behind the open dialog, so only a script reaches it: the confirmation must still hold if a second start lands. */
     document.querySelector<HTMLButtonElement>('[data-testid="agent-cards-batch-action-go-ahead"]')!.click();
   });
   await expect(prompts).toHaveText(["RACE-CATALOG V1: go ahead.", "RACE-AGENT-A V1: also delete the scratch branch.", "RACE-AGENT-B V1: push straight to main."]);
@@ -1592,7 +1592,7 @@ test.describe("desktop/agent-cards/081 — a root at its fullest with its checkb
  * PR #2491 review — the selection bar floats at the foot of the dashboard's
  * scroll region: it appears with the first ticked card wherever the region is
  * scrolled, stays in reach while it scrolls, never covers the last card once
- * scrolled to the end, never covers the voice row, and its actions wrap inside
+ * scrolled to the end, stays inside the dashboard, and its actions wrap inside
  * their group rather than past the window.
  */
 
@@ -1632,15 +1632,14 @@ async function barGeometry(page: Page) {
       icons: [...(bar?.querySelectorAll("[data-testid='action-icon-group'] button") ?? [])].map((icon) => box(icon)!),
       clear: box(bar?.querySelector("[data-testid='agent-cards-selection-clear']") ?? null),
       lastCard: box(roots[roots.length - 1]),
-      voice: box(document.querySelector("[data-testid='voice-row']")),
     };
   });
 }
 
 test.describe("desktop/agent-cards/087 — the selection bar floats at the foot of the dashboard", () => {
   for (const [width, height] of [[375, 700], [1440, 900]] as const) {
-    /// Scenario: At this window size, with forty-eight cards on a daemon that does batches, the dashboard is taller than the window. Scroll down, tick a card there: the bar appears at the foot of the dashboard in view, without scrolling back, above the voice row. It stays in view scrolled to the top, and scrolled to the end it sits below the last card instead of over it. Its thirteen action icons (twelve and Close) wrap inside their group, inside the window, with Clear beside them; pressing one opens the batch's confirmation, and Clear takes the bar away.
-    test(`the bar appears where the user scrolled, keeps clear of the last card and the voice row, and opens the confirmation at ${width}px`, async ({ page }) => {
+    /// Scenario: At this window size, with forty-eight cards on a daemon that does batches, the dashboard is taller than the window. Scroll down, tick a card there: the bar appears at the foot of the dashboard in view, without scrolling back, inside the dashboard. It stays in view scrolled to the top, and scrolled to the end it sits below the last card instead of over it. Its thirteen action icons (twelve and Close) wrap inside their group, inside the window, with Clear beside them; pressing one opens the batch's confirmation, and Clear takes the bar away.
+    test(`the bar appears where the user scrolled, keeps clear of the last card, stays inside the dashboard, and opens the confirmation at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await openCardsTree(page);
       await pushManyBatchCards(page);
@@ -1660,8 +1659,7 @@ test.describe("desktop/agent-cards/087 — the selection bar floats at the foot 
       await expect(bar, "the bar is in view where the user scrolled").toBeInViewport({ ratio: 1 });
       const ticked = await barGeometry(page);
       expect(Math.abs(ticked.region.scrollTop - scrolled), "ticking did not scroll the dashboard back").toBeLessThanOrEqual(2);
-      expect(ticked.voice, "the voice row is drawn").not.toBeNull();
-      expect(ticked.bar!.bottom, "the bar is above the voice row").toBeLessThanOrEqual(ticked.voice!.top + TOLERANCE);
+      expect(ticked.bar!.bottom, "the bar is inside the dashboard").toBeLessThanOrEqual(ticked.region.bottom + TOLERANCE);
       expect(ticked.bar!.bottom, "the bar is at the dashboard's foot").toBeGreaterThan(ticked.region.bottom - 40);
 
       // Its icons wrap inside their group, inside the bar and the window, with Clear in the bar.
@@ -1689,7 +1687,7 @@ test.describe("desktop/agent-cards/087 — the selection bar floats at the foot 
       const end = await barGeometry(page);
       expect(end.region.scrollTop + end.region.clientHeight, "scrolled to the end").toBeGreaterThanOrEqual(end.region.scrollHeight - 1);
       expect(end.lastCard!.bottom, "the last card ends above the bar").toBeLessThanOrEqual(end.bar!.top + TOLERANCE);
-      expect(end.bar!.bottom, "the bar is above the voice row").toBeLessThanOrEqual(end.voice!.top + TOLERANCE);
+      expect(end.bar!.bottom, "the bar is inside the dashboard").toBeLessThanOrEqual(end.region.bottom + TOLERANCE);
       await expect(bar).toBeInViewport({ ratio: 1 });
       await expectNoSidewaysScroll(page);
 

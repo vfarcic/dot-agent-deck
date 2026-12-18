@@ -28,7 +28,7 @@
  * component — learning that endpoints or credentials exist.
  */
 import { createContext, useContext } from "react";
-import type { DesktopSettingsDto, EndpointTestReportDto, SecretStatusDto, VoiceSecretId } from "./bridge";
+import type { DesktopSettingsDto, EndpointTestReportDto } from "./bridge";
 
 export interface SettingsBridge {
   /**
@@ -38,24 +38,6 @@ export interface SettingsBridge {
    * have just typed; the Rust side reads no file for it.
    */
   testEndpoint: (settings: DesktopSettingsDto, selection: string) => Promise<EndpointTestReportDto>;
-  /**
-   * The three credential actions (PRD #802 M4), and the reason they are here
-   * rather than on `SettingsPanelProps`.
-   *
-   * They are **actions, not state** — the rule this context was created with.
-   * A credential is deliberately not part of the settings document, so it
-   * cannot travel the one way the document travels; the panel asks the store
-   * what it holds and tells it what to hold.
-   *
-   * There is no `loadSecret`, and adding one would defeat the seam: PRD #803's
-   * rule is that a secret goes in neither `desktop.toml` nor `localStorage`,
-   * and a value reaching the webview is one `JSON.stringify` from the second
-   * half of that. `storeSecret` and `forgetSecret` **reject** when the store
-   * failed, so a panel cannot render a failure as a saved key.
-   */
-  secretStatus: (id: VoiceSecretId) => Promise<SecretStatusDto>;
-  storeSecret: (id: VoiceSecretId, secret: string) => Promise<SecretStatusDto>;
-  forgetSecret: (id: VoiceSecretId) => Promise<SecretStatusDto>;
   /**
    * Deck naming (issue #1426) — actions, like the rest of this context.
    *

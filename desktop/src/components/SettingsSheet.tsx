@@ -60,7 +60,7 @@ interface SettingsSheetProps {
 
 export function SettingsSheet({ open, onClose, settings, onSave, saveError, path, problem, loaded, mode, sections = SETTINGS_SECTIONS }: SettingsSheetProps) {
   const [activeId, setActiveId] = useState(sections[0]?.id ?? "");
-  const sheet = useOverlaySheet<HTMLElement>(open, onClose);
+  const sheet = useOverlaySheet<HTMLElement>(open);
   if (!open) return null;
 
   const active = sections.find((section) => section.id === activeId) ?? sections[0];

@@ -365,23 +365,11 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Issue #1450: the desktop's voice check (`desktop/src-tauri/src/voice/human_voice.rs`)
-# runs `earshot`, a small neural network, over every utterance before it is
-# transcribed. Unoptimised it scores 30 s of audio in about 4 s, which in a
-# `tauri dev` build is latency added to every spoken command and in
-# `cargo test-fast` is seconds per test; optimised it is milliseconds. This
-# optimises that one dependency in debug builds and changes nothing else —
-# release builds are optimised already, and this crate's own code still builds
-# at the dev profile's settings.
-[profile.dev.package.earshot]
-opt-level = 3
-
 # PRD #1666 part 3: `inbox/doorbell/044` replays recorded agent runs through
 # the doorbell's evidence parser one byte per push, so a PTY read cut at any
 # byte is covered; unoptimised, `vt100` makes each replay take minutes in
-# `cargo test-fast`. Like `earshot` above, this optimises that one dependency
-# in debug builds; this crate's own code still builds at the dev profile's
-# settings.
+# `cargo test-fast`. This optimises that one dependency in debug builds; this
+# crate's own code still builds at the dev profile's settings.
 [profile.dev.package.vt100]
 opt-level = 3
 

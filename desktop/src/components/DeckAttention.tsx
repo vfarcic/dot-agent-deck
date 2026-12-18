@@ -1,15 +1,13 @@
 import { Fragment } from "react";
 import { DECK_ATTENTION_MAX_NAMES, deckAttentionNamesText, heldAgents, INBOX_WORDS } from "../lib/inboxWords";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { openAgentView, type AppControls } from "../lib/appControls";
 import type { AgentSession } from "../types";
 
 /**
  * Issue #2387: the header's deck-wide attention item, inline in the
  * overview's top bar. It names the agents whose tile or row
  * carries the `held` marker (`heldAgents`) — exactly those, on every daemon
- * the screen shows — and each name opens its agent through `openAgent`, the
- * registry entry "open the tester agent" already reaches by voice (CLAUDE.md
- * rule 23). Past `DECK_ATTENTION_MAX_NAMES` it counts them. The item gives
+ * the screen shows — and each name opens its agent through `openAgent`. Past `DECK_ATTENTION_MAX_NAMES` it counts them. The item gives
  * every held agent and its hold's words on hover, and each name its own;
  * each name is cut to a width of its own, so the top bar can shorten a name
  * but never drop one. It is derived from the snapshot each
@@ -19,7 +17,7 @@ import type { AgentSession } from "../types";
  */
 export function DeckAttention({ agents, context }: {
   agents: readonly AgentSession[];
-  context?: Pick<VoiceActionContext, "navigate"> & Partial<Pick<VoiceActionContext, "revealAgent">>;
+  context?: Pick<AppControls, "navigate"> & Partial<Pick<AppControls, "revealAgent">>;
 }) {
   const held = heldAgents(agents);
   const text = deckAttentionNamesText(held.map((entry) => entry.name));
@@ -46,7 +44,7 @@ export function DeckAttention({ agents, context }: {
               className="deck-attention-name"
               title={`${entry.fullName}: ${entry.words}`}
               aria-label={`Open ${entry.fullName}`}
-              onClick={() => VOICE_ACTIONS.openAgent.run(context, { deckId: entry.agent.daemonId, agentId: entry.agent.id, from: "overview", incarnation: entry.agent.incarnation })}
+              onClick={() => openAgentView(context, { deckId: entry.agent.daemonId, agentId: entry.agent.id, from: "overview", incarnation: entry.agent.incarnation })}
             >{entry.name}</button>
           ) : <span className="deck-attention-name" title={`${entry.fullName}: ${entry.words}`}>{entry.name}</span>}
         </Fragment>

@@ -37,7 +37,6 @@ function fakeHost() {
     setBounds: vi.fn(async () => undefined),
     setVisible: vi.fn(async () => undefined),
     back: vi.fn(async () => undefined),
-    scroll: vi.fn(async () => undefined),
     openExternal: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
     signOut: vi.fn(async () => undefined),
@@ -131,7 +130,7 @@ function cardOf(agentId: string): HTMLElement {
   return found;
 }
 
-/** Click a card's badge. The browser over the dashboard makes it inert to a person; `fireEvent` reaches it anyway, standing in for a voice open that settles after another (the review's case). */
+/** Click a card's badge. The browser over the dashboard makes it inert to a person; `fireEvent` reaches it anyway, standing in for an open that settles after another (the review's case). */
 async function clickCardBadge(agentId: string, testId: "agent-card-issue" | "agent-card-pr") {
   await act(async () => { fireEvent.click(within(cardOf(agentId)).getAllByTestId(testId)[0]); });
 }

@@ -749,10 +749,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # only main's caches are readable by other runs; see ci.yml's cache note
-      # The first six are ci.yml's compile set, needed because this job builds
-      # `dot-agent-deck-desktop` — five for Tauri and `libasound2-dev` for PRD
-      # #802 M7's `cpal`, whose `alsa-sys` build script resolves `alsa` through
-      # pkg-config on Linux. The rest are needed only by the bundlers:
+      # The first five are ci.yml's compile set, needed because this job builds
+      # `dot-agent-deck-desktop`, all five for Tauri. The rest are needed only
+      # by the bundlers:
       # producing a .deb and an AppImage shells out to them, and ci.yml has
       # never needed them because it only ever compiles the crate.
       #
@@ -771,7 +770,7 @@ jobs:
           cache-name: desktop-build
           packages: >-
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
-            librsvg2-dev libxdo-dev libasound2-dev
+            librsvg2-dev libxdo-dev
             patchelf fakeroot file desktop-file-utils
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1464,11 +1463,6 @@ jobs:
           #   because omitting it risks a signed release that cannot start,
           #   while including it only loosens one hardened-runtime restriction
           #   on this process.
-          # - com.apple.security.device.audio-input: voice capture (PRD #802
-          #   M7, desktop/src-tauri/src/voice/capture.rs) opens the microphone
-          #   through CoreAudio. The hardened runtime denies audio input to a
-          #   process that lacks this entitlement, independently of the
-          #   Info.plist usage string and of the user's permission.
           #
           # Deliberately absent: allow-unsigned-executable-memory (the legacy
           # form of JIT, superseded by allow-jit), disable-library-validation
@@ -1484,8 +1478,6 @@ jobs:
           <dict>
             <key>com.apple.security.cs.allow-jit</key>
             <true/>
-            <key>com.apple.security.device.audio-input</key>
-            <true/>
           </dict>
           </plist>
           PLIST
@@ -1499,9 +1491,8 @@ jobs:
           # linker already put on each binary.
           #
           # Nested code gets the hardened runtime and NO entitlements. Today
-          # that is the `dot-agent-deck` daemon sidecar, which needs neither
-          # JIT nor the microphone; an entitlement it does not need is only
-          # attack surface. tauri#11992 reports notarization failing when
+          # that is the `dot-agent-deck` daemon sidecar, which does not need
+          # JIT; an entitlement it does not need is only attack surface. tauri#11992 reports notarization failing when
           # `externalBin` is configured, which is this sidecar -- the
           # `--verify --deep --strict` below is the first check of that class.
           find "$APP/Contents" -type f -print0 > "$RUNNER_TEMP/bundle-files.list"
