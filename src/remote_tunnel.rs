@@ -1022,8 +1022,9 @@ pub const PROXY_PROBE_OPTIONS: &[&str] = &[
 /// inherits none of these `-o` options, only `-F`, and on Unix a generated
 /// `-F` config carries them there. This client writes no such config, so a
 /// probe that would go through a jump host is refused before it runs:
-/// [`proxy_jump_check_args`] and [`resolved_proxy_jump`] find one, whether
-/// the deck's row or the user's ssh config names it.
+/// [`proxy_jump_check_args`], given the same destination and remote command,
+/// and [`resolved_proxy_jump`] find one, whether the deck's row or the user's
+/// ssh config names it.
 #[cfg(not(unix))]
 pub fn proxy_command_args(destination: &SshDestination, command: &str) -> Vec<String> {
     let mut args = Vec::new();
@@ -1036,19 +1037,24 @@ pub fn proxy_command_args(destination: &SshDestination, command: &str) -> Vec<St
     args
 }
 
-/// The argv for `ssh -G` with the proxy probe's options and destination: what
-/// the probe's `ssh` would resolve, printed without connecting anywhere.
+/// The argv for `ssh -G` with the proxy probe's options, destination and
+/// remote `command`: what the probe's `ssh` running `command` would resolve,
+/// printed without connecting anywhere.
 ///
-/// Its `proxyjump` line is the jump route the probe would take, from the
-/// row's `-J` or from the user's own config ([`resolved_proxy_jump`]).
+/// Its `proxyjump` line is the jump route that exec would take, from the
+/// row's `-J` or from the user's own config ([`resolved_proxy_jump`]). The
+/// command is part of the resolution (PRD #164 SEC-1 residual): OpenSSH's
+/// `Match command` and `Match sessiontype` read it, so a config can add a
+/// jump for one remote command and not for another, or not for none.
 #[cfg_attr(unix, allow(dead_code))]
-pub fn proxy_jump_check_args(destination: &SshDestination) -> Vec<String> {
+pub fn proxy_jump_check_args(destination: &SshDestination, command: &str) -> Vec<String> {
     let mut args = vec!["-G".to_string()];
     for option in PROXY_PROBE_OPTIONS {
         args.push("-o".to_string());
         args.push((*option).to_string());
     }
     args.extend(destination_args(destination));
+    args.push(command.to_string());
     args
 }
 
@@ -4088,9 +4094,10 @@ mod tests {
         }
     }
 
-    /// SEC-1: the jump-route check asks `ssh -G` about the probe's own options
-    /// and destination, row jump included, and its dump's `proxyjump` line is
-    /// read as the route; `none` and no line are no jump.
+    /// SEC-1: the jump-route check asks `ssh -G` about the probe's own options,
+    /// destination, row jump included, and remote command (the SEC-1
+    /// residual), and its dump's `proxyjump` line is read as the route; `none`
+    /// and no line are no jump.
     #[test]
     fn the_jump_route_check_reads_the_probes_own_resolution() {
         let destination = SshDestination::with_parts(
@@ -4102,8 +4109,22 @@ mod tests {
         );
         let mut expected = vec!["-G".to_string()];
         expected.extend(proxy_option_pairs());
-        expected.extend(["-p", "22", "-J", "bastion", "--", "box.example"].map(String::from));
-        assert_eq!(proxy_jump_check_args(&destination), expected);
+        expected.extend(
+            [
+                "-p",
+                "22",
+                "-J",
+                "bastion",
+                "--",
+                "box.example",
+                "dot-agent-deck daemon proxy-stdio",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(
+            proxy_jump_check_args(&destination, "dot-agent-deck daemon proxy-stdio"),
+            expected
+        );
 
         assert_eq!(
             resolved_proxy_jump("user dev\nproxyjump deploy@bastion:2222\nport 22\n").as_deref(),

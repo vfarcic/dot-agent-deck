@@ -671,14 +671,18 @@ fn report(
             crate::remote::HostPlatform::Windows => "a Windows host".to_string(),
             _ => format!("a Unix host ({platform})"),
         };
+        // Re-check C2: `connect` reads the platform from the row, so a run
+        // that could not record it fails, as one whose socket could not be
+        // recorded does.
+        let what_failed = format!("that {name} is {what}");
         match record_platform(remotes_path, entry, platform, probe.learned_binary.as_ref()) {
             Ok(SocketRecord::Recorded) => {
                 apply_relearned(&mut started, platform, probe.learned_binary.as_ref());
                 let _ = writeln!(out, "Recorded that {name} is {what}.");
             }
-            Ok(SocketRecord::RouteChanged | SocketRecord::Gone) => {}
-            Err(error) => {
-                let _ = writeln!(out, "Could not record that {name} is {what}: {error}");
+            other => {
+                outcome.record_failed = true;
+                say_unrecorded(out, name, &what_failed, other);
             }
         }
     } else if let Some(binary) = probe
@@ -686,21 +690,19 @@ fn report(
         .as_ref()
         .filter(|_| daemon_answered(state))
     {
-        // Review R5, a row already tagged Windows: a failed probe leaves the
-        // deck list as it was, so a binary is recorded only once a daemon
-        // answered through it.
+        // Review R5, a row already tagged Windows: a test that receives no
+        // daemon reply records no binary, so one is recorded only once a
+        // daemon answered through it. Re-check C2: `connect` runs the binary
+        // the row records, so a run that could not record it fails.
         match record_windows_binary(remotes_path, entry, binary) {
             Ok(SocketRecord::Recorded) => {
                 started.windows_binary = Some(binary.clone());
                 let _ = writeln!(out, "Recorded the deck at {} for {name}.", binary.as_str());
             }
-            Ok(SocketRecord::RouteChanged | SocketRecord::Gone) => {}
-            Err(error) => {
-                let _ = writeln!(
-                    out,
-                    "Could not record the deck at {} for {name}: {error}",
-                    binary.as_str()
-                );
+            other => {
+                outcome.record_failed = true;
+                let what_failed = format!("the deck at {} for {name}", binary.as_str());
+                say_unrecorded(out, name, &what_failed, other);
             }
         }
     }
@@ -756,6 +758,29 @@ fn report(
         }
     }
     outcome
+}
+
+/// Say why `what` (a platform or a deck binary the run learned, naming the
+/// row) was not recorded in the row `name`: it moved or went while the test
+/// ran, or the deck list could not be written.
+fn say_unrecorded(
+    out: &mut dyn std::io::Write,
+    name: &str,
+    what: &str,
+    result: Result<SocketRecord, crate::remote::RemoteConfigError>,
+) {
+    let _ = match result {
+        Ok(SocketRecord::Recorded) => Ok(()),
+        Ok(SocketRecord::RouteChanged) => writeln!(
+            out,
+            "Did not record {what}: {name} was changed while the test ran. Run `remote test {name}` again."
+        ),
+        Ok(SocketRecord::Gone) => writeln!(
+            out,
+            "Did not record {what}: {name} was removed while the test ran."
+        ),
+        Err(error) => writeln!(out, "Could not record {what}: {error}"),
+    };
 }
 
 /// Whether a daemon answered the `Hello`, whatever it then said.
@@ -1030,8 +1055,8 @@ fn proxy_stdio_command(host: crate::remote::HostPlatform, entry: &RemoteEntry) -
     match host {
         // The binary `remote add` (or a `remote test` that learned the host
         // is Windows) recorded, in `cmd.exe` form, pointed at the row's named
-        // pipe when it records one (review R4). A row with no binary leaves
-        // `cmd.exe` to find `dot-agent-deck.exe` by name on the user's `Path`.
+        // pipe when it records one (review R4). A row with no binary runs the
+        // one `connect` runs for it, `WINDOWS_DEFAULT_BINARY` (re-check C1).
         // `run` refused a pipe `windows_attach_pipe` does not take, so one that
         // reaches here goes inside the quotes `cmd_line` writes as it is.
         crate::remote::HostPlatform::Windows => {
@@ -1043,15 +1068,13 @@ fn proxy_stdio_command(host: crate::remote::HostPlatform, entry: &RemoteEntry) -
                 .map(|pipe| ("DOT_AGENT_DECK_ATTACH_SOCKET", pipe))
                 .into_iter()
                 .collect();
-            match (&entry.windows_binary, env.is_empty()) {
-                (Some(binary), _) => {
-                    crate::remote::cmd_line(&env, binary.as_str(), "daemon proxy-stdio")
-                }
-                (None, true) => "dot-agent-deck daemon proxy-stdio".to_string(),
-                (None, false) => {
-                    crate::remote::cmd_line(&env, "dot-agent-deck", "daemon proxy-stdio")
-                }
-            }
+            let binary = entry
+                .windows_binary
+                .as_ref()
+                .map_or(crate::remote::WINDOWS_DEFAULT_BINARY, |binary| {
+                    binary.as_str()
+                });
+            crate::remote::cmd_line(&env, binary, "daemon proxy-stdio")
         }
         crate::remote::HostPlatform::Unix | crate::remote::HostPlatform::Unknown => {
             let env = entry
@@ -1177,8 +1200,9 @@ fn run_proxy_hello(
     })
 }
 
-/// How long the jump-route check's `ssh -G` may run. It parses config and
-/// connects nowhere, so this bounds only a blocking `Match exec`.
+/// How long the jump-route check's `ssh -G` may run. It opens no ssh
+/// connection, so this bounds the whole configuration-resolution command: reading the config
+/// files, canonicalising the host name and any `Match exec` included.
 #[cfg_attr(unix, allow(dead_code))]
 const JUMP_CHECK_SECS: u64 = 20;
 
@@ -1186,15 +1210,20 @@ const JUMP_CHECK_SECS: u64 = 20;
 #[cfg_attr(unix, allow(dead_code))]
 const JUMP_CHECK_CAP: usize = 256 * 1024;
 
-/// Run `ssh -G` with the proxy probe's options and return its dump, or why it
+/// Run `ssh -G` with the proxy probe's options, destination and the remote
+/// command `remote` the exec it guards runs, and return its dump, or why it
 /// could not be read.
 #[cfg(not(unix))]
 fn proxy_jump_dump(
     ssh: &std::path::Path,
     destination: &crate::remote_tunnel::SshDestination,
+    remote: &str,
 ) -> Result<String, String> {
     let mut command = std::process::Command::new(ssh);
-    command.args(crate::remote_tunnel::proxy_jump_check_args(destination));
+    command.args(crate::remote_tunnel::proxy_jump_check_args(
+        destination,
+        remote,
+    ));
     let capture = crate::remote::run_local_bounded(&mut command, JUMP_CHECK_SECS, JUMP_CHECK_CAP)
         .map_err(|error| format!("`ssh -G` could not be started ({error})"))?;
     if capture.timed_out {
@@ -1218,8 +1247,9 @@ fn proxy_jump_dump(
 /// The probe's `-o` options do not reach a `ProxyJump` hop's `ssh`, so a
 /// probe through a jump host would hand that host whatever the user's config
 /// delegates to it, agent forwarding included. `row_jump` is the jump host
-/// the deck's row names; `dump` is the `ssh -G` output for the probe, which
-/// shows a jump route the user's own config adds. A dump that could not be
+/// the deck's row names; `dump` is the `ssh -G` output for the exec about to
+/// run, its remote command included, which shows a jump route the user's own
+/// config adds for that exec. A dump that could not be
 /// read refuses too: the check failing closed is the point of it.
 #[cfg_attr(unix, allow(dead_code))]
 fn jump_refusal(row_jump: Option<&str>, dump: Result<String, String>) -> Option<String> {
@@ -1283,34 +1313,63 @@ fn proxy_probe_with(
             return probe;
         }
     };
+    // The argv for one exec of `command`, or why it may not run.
     #[cfg(unix)]
-    let args_for = |command: &str| {
-        crate::remote_tunnel::proxy_command_args(destination, config.path(), command)
+    let args_for = |command: &str| -> Result<Vec<String>, String> {
+        Ok(crate::remote_tunnel::proxy_command_args(
+            destination,
+            config.path(),
+            command,
+        ))
     };
+    // SEC-1: each exec is checked for a jump route with its own remote
+    // command, which a user's `Match command` or `Match sessiontype` reads,
+    // right before it runs.
     #[cfg(not(unix))]
-    let args_for = {
-        let dump = match destination.jump() {
+    let args_for = |command: &str| -> Result<Vec<String>, String> {
+        let row_jump = destination.jump().map(|jump| jump.as_str());
+        let dump = match row_jump {
             Some(_) => Err(String::new()),
-            None => proxy_jump_dump(ssh.path(), destination),
+            None => proxy_jump_dump(ssh.path(), destination, command),
         };
-        if let Some(refusal) = jump_refusal(destination.jump().map(|j| j.as_str()), dump) {
-            probe.state = Some(EndpointTestState::TransportFailed);
-            probe.detail = Some(strip_control_and_bidi(&refusal, false));
-            return probe;
+        match jump_refusal(row_jump, dump) {
+            Some(refusal) => Err(refusal),
+            None => Ok(crate::remote_tunnel::proxy_command_args(
+                destination,
+                command,
+            )),
         }
-        |command: &str| crate::remote_tunnel::proxy_command_args(destination, command)
+    };
+    let refused = |mut probe: Probe, refusal: &str| {
+        probe.state = Some(EndpointTestState::TransportFailed);
+        probe.detail = Some(strip_control_and_bidi(refusal, false));
+        probe
     };
 
-    // Review R5: a Windows row that records no deck asks the host for one, as
-    // `remote add` does, and runs the proxy through what it finds; `report`
-    // records it. Nothing found leaves `cmd.exe` to find the deck by name.
+    // Review R5 and re-check C1: a Windows row that records no deck asks the
+    // host for one, as `remote add` does, and runs the proxy through what it
+    // finds, which `report` records. A path `remote add` would refuse fails
+    // the test with its refusal; nothing found runs the deck `connect` runs
+    // for the row, Scoop's default, and records nothing.
     let mut found = entry.clone();
     if host == crate::remote::HostPlatform::Windows && entry.windows_binary.is_none() {
-        probe.learned_binary =
-            locate_windows_deck(ssh.path(), &args_for(crate::remote::WHERE_DECK));
-        found.windows_binary = probe.learned_binary.clone();
+        let args = match args_for(crate::remote::WHERE_DECK) {
+            Ok(args) => args,
+            Err(refusal) => return refused(probe, &refusal),
+        };
+        match locate_windows_deck(ssh.path(), &args) {
+            DeckLookup::Found(binary) => {
+                found.windows_binary = Some(binary.clone());
+                probe.learned_binary = Some(binary);
+            }
+            DeckLookup::Unusable(refusal) => return refused(probe, &refusal),
+            DeckLookup::Nothing => {}
+        }
     }
-    let args = args_for(&proxy_stdio_command(host, &found));
+    let args = match args_for(&proxy_stdio_command(host, &found)) {
+        Ok(args) => args,
+        Err(refusal) => return refused(probe, &refusal),
+    };
 
     let run = match run_proxy_hello(ssh.path(), &args, hello_timeout) {
         Ok(run) => run,
@@ -1438,23 +1497,40 @@ fn probe_host_platform(
     }
 }
 
+/// What [`locate_windows_deck`] found.
+#[derive(Debug)]
+enum DeckLookup {
+    /// The deck's path, as `remote add` records it.
+    Found(crate::remote::WindowsBinaryPath),
+    /// A path `remote add` refuses, with its refusal.
+    Unusable(String),
+    /// Nothing usable: the exec failed, timed out or overflowed, or found no
+    /// deck.
+    Nothing,
+}
+
 /// The deck on a Windows host, as `remote add` finds it: `ssh <args>`
 /// running [`crate::remote::WHERE_DECK`], over the same options as the proxy
-/// probe, read by [`crate::remote::windows_binary_from_where`] (review R5).
-/// `None` when the exec failed, timed out, found nothing, or named a path that
-/// type refuses.
-fn locate_windows_deck(
-    ssh: &std::path::Path,
-    args: &[String],
-) -> Option<crate::remote::WindowsBinaryPath> {
+/// probe, read by [`crate::remote::windows_binary_from_where`] (review R5,
+/// re-check C1).
+fn locate_windows_deck(ssh: &std::path::Path, args: &[String]) -> DeckLookup {
     let mut command = std::process::Command::new(ssh);
     command.args(args);
-    let capture =
-        crate::remote::run_local_bounded(&mut command, WHERE_DECK_SECS, WHERE_DECK_CAP).ok()?;
+    let Ok(capture) =
+        crate::remote::run_local_bounded(&mut command, WHERE_DECK_SECS, WHERE_DECK_CAP)
+    else {
+        return DeckLookup::Nothing;
+    };
     if capture.timed_out || capture.truncated || capture.status.and_then(|s| s.code()) != Some(0) {
-        return None;
+        return DeckLookup::Nothing;
     }
-    crate::remote::windows_binary_from_where(&String::from_utf8_lossy(&capture.stdout)).ok()
+    match crate::remote::windows_binary_from_where(&String::from_utf8_lossy(&capture.stdout)) {
+        Ok(binary) => DeckLookup::Found(binary),
+        Err(error @ crate::remote::RemoteAddError::UnusableWindowsBinary { .. }) => {
+            DeckLookup::Unusable(error.to_string())
+        }
+        Err(_) => DeckLookup::Nothing,
+    }
 }
 
 /// How long [`locate_windows_deck`]'s exec may run.
@@ -1527,10 +1603,10 @@ fn probe(
                     Transport::ProxyStdio => proxy_probe(name, row, destination, host),
                 }
             };
-        // Review R6: a forward to a recorded socket comes up whatever the
-        // host is, because ssh binds the local end before the host is asked
-        // for the channel; a Windows host refuses that channel only when the
-        // Hello uses it, which reads as a deck not answering.
+        // Review R6: a local forward can come up before the remote socket
+        // has been checked, because ssh binds the local end before the host
+        // is asked for the channel; a Windows host refuses that channel only
+        // when the Hello uses it, which reads as a deck not answering.
         let tunnel_to_recorded_socket =
             transport_for(cfg!(windows), host) == Transport::Tunnel && stored.is_some();
         let mut first = attempt(entry, stored.clone());
@@ -1868,16 +1944,17 @@ mod tests {
         }
     }
 
-    /// The remote command: by name in `cmd.exe` on a Windows host, and on a
-    /// Unix host the recorded binary with the recorded socket, as `connect`
-    /// and the daemon verbs run it.
+    /// The remote command: on a Windows host the binary `connect` runs, in
+    /// `cmd.exe` form, Scoop's default when the row records none (re-check
+    /// C1), and on a Unix host the recorded binary with the recorded socket,
+    /// as `connect` and the daemon verbs run it.
     #[test]
     fn the_proxy_stdio_command_is_spelled_for_the_hosts_shell() {
         use crate::remote::HostPlatform;
         let plain = entry("box", None);
         assert_eq!(
             proxy_stdio_command(HostPlatform::Windows, &plain),
-            "dot-agent-deck daemon proxy-stdio"
+            r#"""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio""#
         );
         // A row `remote add` registered runs its recorded binary, in
         // `cmd.exe` form.
