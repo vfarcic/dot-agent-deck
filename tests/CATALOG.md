@@ -22594,6 +22594,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a private repository's credential refusal.
 - **Platform coverage:** linux.
 
+##### substrate/start/009 — An agent whose start failed is not shown as working, in either client.
+- **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_does_not_map_to_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start does not read as working` and `substrate/start/009: the pane header of a failed start does not read as working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_does_not_read_as_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
+- **Agent:** none.
+- **Asserts:** a listed record whose placement reads start failed and which sent no hook maps to the webview with its `Did not start:` line and its `Substrate · start failed` badge, and with a status that is not `running`, `thinking`, `working` or `compacting`; through the live projection, with the status the desktop crate gives a record without hook state, the Dashboard row's status word and mark and the pane header's status word and mark read none of Running, Working, Thinking or Compacting, and the deck's status column for it is not `running`; in the TUI, once the card reads `Substrate · start failed` with `Did not start:` and the pane reads disconnected, nothing on the screen reads `Thinking`, `Working`, `Compacting` or `Running`.
+- **Does not assert:** which word the clients show instead, which the fix chooses (the TUI and the desktop must agree on it, CLAUDE.md rule 22); the Cards view, whose status is the daemon's card word (`unknown`, shown as Idle, for a record without hook state) rather than the desktop's mapping; an ordinary agent that has sent no hook yet, which still reads as running (`record_without_hook_state_is_still_running`).
+- **Platform coverage:** mac+linux+windows for the desktop units; linux for the TUI half.
+
 
 #### substrate/restart
 

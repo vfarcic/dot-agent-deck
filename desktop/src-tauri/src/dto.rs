@@ -5578,6 +5578,7 @@ mod tests {
     use dot_agent_deck::agent_pty::PTY_RESIZE_DIM_MAX;
     use dot_agent_deck::event::{LiveTarget, TargetKind};
     use dot_agent_deck::state::{ActiveTool, SessionSnapshot};
+    use spec::spec;
 
     fn fixture_record() -> AgentRecord {
         AgentRecord {
@@ -6335,6 +6336,42 @@ mod tests {
         // `agent_mapping_surfaces_the_spawn_instant_unchanged` for the present
         // case, which keeps `live` untouched).
         assert!(mapped.spawned_at_ms.is_none());
+    }
+
+    /// Scenario: A cluster deck lists an agent whose start failed for good: its placement reads start failed with the cluster's reason, and it never sent a hook. The desktop maps it to the webview with its `Did not start:` line and a status that is not `running` (nor any of the working words), because an agent that never started is not working, and the TUI's card does not say it is.
+    #[spec("substrate/start/009")]
+    #[test]
+    fn start_009_a_failed_start_does_not_map_to_running() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let mut record = fixture_record();
+        // A start that failed never ran its agent, so no hook ever came.
+        record.live = None;
+        record.placement = Some(PlacementView {
+            link: LinkView::StartFailed,
+            start_error: Some(
+                "the cluster has no room for the agent: [UNTRUSTED-SUBSTRATE-TEXT: no worker has room for the actor :END-UNTRUSTED-SUBSTRATE-TEXT]"
+                    .into(),
+            ),
+            ..PlacementView::default()
+        });
+        let mapped = map_agent(record);
+        // The record is the failed start the tile shows (the precondition).
+        assert_eq!(
+            mapped.start_failed_line.as_deref(),
+            Some(
+                "Did not start: the cluster has no room for the agent: no worker has room for the actor"
+            )
+        );
+        assert_eq!(
+            mapped.placement.as_deref(),
+            Some("Substrate · start failed")
+        );
+        for working in ["running", "thinking", "working", "compacting"] {
+            assert_ne!(
+                mapped.status, working,
+                "an agent whose start failed must not reach the webview as `{working}`"
+            );
+        }
     }
 
     /// Issue #714: a quota-blocked session maps to its own `"blocked"` status,
