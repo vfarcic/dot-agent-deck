@@ -987,16 +987,24 @@ fn run_proxy_hello(
         .await;
         drop(stdin);
         let mut run = ProxyRun::default();
+        // Whether this run killed the child. A killed child reports no status:
+        // on Windows a process ended by `TerminateProcess` exits 1, which would
+        // otherwise read as the deck's own exit 1 (PRD #164).
+        let mut killed = false;
         match exchange {
             Ok(Ok(reply)) => run.reply = Some(reply),
             Ok(Err(error)) => run.error = Some(error.to_string()),
             Err(_) => {
                 run.timed_out = true;
-                let _ = child.start_kill();
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    killed = true;
+                    let _ = child.start_kill();
+                }
             }
         }
         run.status = match tokio::time::timeout(PROXY_EXIT_WAIT, child.wait()).await {
-            Ok(Ok(status)) => status.code(),
+            Ok(Ok(status)) if !killed => status.code(),
+            Ok(Ok(_)) => None,
             _ => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
@@ -1018,11 +1026,24 @@ fn proxy_probe(
     destination: &crate::remote_tunnel::SshDestination,
     host: crate::remote::HostPlatform,
 ) -> Probe {
+    proxy_probe_with(name, entry, destination, host, resolve_ssh(), HELLO_TIMEOUT)
+}
+
+/// [`proxy_probe`] with the `ssh` it runs and the `Hello` deadline given, so a
+/// test can stand in for ssh on every platform, Windows included.
+fn proxy_probe_with(
+    name: &str,
+    entry: &RemoteEntry,
+    destination: &crate::remote_tunnel::SshDestination,
+    host: crate::remote::HostPlatform,
+    ssh: Result<crate::remote_tunnel::SshProgram, crate::remote_tunnel::TunnelError>,
+    hello_timeout: std::time::Duration,
+) -> Probe {
     let mut probe = Probe {
         windows_host: host == crate::remote::HostPlatform::Windows,
         ..Probe::default()
     };
-    let ssh = match resolve_ssh() {
+    let ssh = match ssh {
         Ok(ssh) => ssh,
         Err(error) => {
             probe.state = Some(EndpointTestState::SshUnavailable);
@@ -1047,7 +1068,7 @@ fn proxy_probe(
     #[cfg(not(unix))]
     let args = crate::remote_tunnel::remote_command_args(destination, &command);
 
-    let run = match run_proxy_hello(ssh.path(), &args, HELLO_TIMEOUT) {
+    let run = match run_proxy_hello(ssh.path(), &args, hello_timeout) {
         Ok(run) => run,
         Err(source) => {
             let error = crate::remote_tunnel::TunnelError::Spawn {
@@ -1090,7 +1111,7 @@ fn proxy_probe(
         probe.state = Some(EndpointTestState::DeckNotAnswering);
         probe.detail = Some(format!(
             "the daemon did not answer within {} seconds",
-            HELLO_TIMEOUT.as_secs()
+            hello_timeout.as_secs()
         ));
         return probe;
     }
@@ -1665,6 +1686,134 @@ mod tests {
         assert!(run.timed_out, "{run:?}");
         assert_eq!(run.status, None, "killed, not exited: {run:?}");
         assert!(started.elapsed() < deadline + PROXY_EXIT_WAIT + PROXY_EXIT_WAIT);
+    }
+
+    /// PRD #164 item 5 (gap 3): on Windows too, a child that never answers
+    /// is killed once the `Hello` deadline passes, and a killed child reports
+    /// no status. `TerminateProcess` leaves exit code 1, which read as the
+    /// deck's own exit 1 (Untrusted) before the run dropped it. PowerShell is
+    /// the child itself, so nothing it started outlives it.
+    #[cfg(windows)]
+    #[test]
+    fn a_proxy_child_that_never_answers_is_killed_on_windows() {
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let program = std::path::Path::new(&system)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let args = [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 600",
+        ]
+        .map(str::to_string);
+        let deadline = std::time::Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let run = run_proxy_hello(&program, &args, deadline).unwrap();
+        assert!(run.timed_out, "{run:?}");
+        assert_eq!(run.status, None, "killed, not exited: {run:?}");
+        assert!(started.elapsed() < deadline + PROXY_EXIT_WAIT + PROXY_EXIT_WAIT);
+    }
+
+    /// A batch file standing in for a Windows client's `ssh`: it ignores its
+    /// arguments, prints `stderr` on its stderr and exits `code`, or never
+    /// exits when `code` is `None`. It runs in `cmd.exe` itself with no child
+    /// of its own, so a kill leaves nothing holding its pipes.
+    #[cfg(windows)]
+    fn ssh_stand_in(
+        dir: &std::path::Path,
+        stderr: &str,
+        code: Option<i32>,
+    ) -> crate::remote_tunnel::SshProgram {
+        let tail = match code {
+            Some(code) => format!("@exit /b {code}\r\n"),
+            None => ":spin\r\n@goto spin\r\n".to_string(),
+        };
+        let echo = if stderr.is_empty() {
+            String::new()
+        } else {
+            format!("@echo {stderr} 1>&2\r\n")
+        };
+        let path = dir.join("ssh.cmd");
+        std::fs::write(&path, format!("{echo}{tail}")).unwrap();
+        crate::remote_tunnel::SshProgram::at(path).unwrap()
+    }
+
+    /// PRD #164 item 5 (gap 2): the `daemon proxy-stdio` probe, the only one
+    /// a Windows client runs, against a stand-in `ssh`: a deck too old for
+    /// the command is told to upgrade, ssh's own refusal is ssh's state, a
+    /// deck that never answers is reported as not answering once the deadline
+    /// passes, and no `ssh` at all is SshUnavailable. A batch file stands in
+    /// for ssh.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_proxy_stdio_probe_classifies_what_its_ssh_did() {
+        use crate::remote::HostPlatform;
+        let row = entry("prod", None);
+        let destination = crate::deck_list::ssh_destination(&row).unwrap();
+        let run = |ssh, timeout| {
+            proxy_probe_with("prod", &row, &destination, HostPlatform::Unix, ssh, timeout)
+        };
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let too_old = run(
+            Ok(ssh_stand_in(
+                dir.path(),
+                "error: unrecognized subcommand 'proxy-stdio'",
+                Some(2),
+            )),
+            HELLO_TIMEOUT,
+        );
+        assert_eq!(
+            too_old.state,
+            Some(EndpointTestState::TransportFailed),
+            "{too_old:?}"
+        );
+        assert_eq!(
+            too_old.remedy.as_deref(),
+            Some("dot-agent-deck remote upgrade prod"),
+            "{too_old:?}"
+        );
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let refused = run(
+            Ok(ssh_stand_in(
+                dir.path(),
+                "dev@box: Permission denied (publickey).",
+                Some(255),
+            )),
+            HELLO_TIMEOUT,
+        );
+        assert_eq!(
+            refused.state,
+            Some(EndpointTestState::AuthFailed),
+            "{refused:?}"
+        );
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let silent = run(
+            Ok(ssh_stand_in(dir.path(), "", None)),
+            std::time::Duration::from_millis(500),
+        );
+        assert_eq!(
+            silent.state,
+            Some(EndpointTestState::DeckNotAnswering),
+            "{silent:?}"
+        );
+
+        let missing = run(
+            Err(crate::remote_tunnel::TunnelError::SshNotFound {
+                searched: "nowhere".to_string(),
+            }),
+            HELLO_TIMEOUT,
+        );
+        assert_eq!(
+            missing.state,
+            Some(EndpointTestState::SshUnavailable),
+            "{missing:?}"
+        );
     }
 
     fn entry(name: &str, socket: Option<&str>) -> RemoteEntry {

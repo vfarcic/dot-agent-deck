@@ -1232,6 +1232,32 @@ fn exit_code_from_status(status: &std::process::ExitStatus) -> i32 {
     1
 }
 
+/// What `dot-agent-deck connect` exits with for the code its ssh child
+/// exited with ([`exit_code_from_status`]), decided by [`connect_exit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectExit {
+    /// A code that fits a byte, through `ExitCode::from`.
+    Byte(u8),
+    /// The whole code, through `std::process::exit`: a Windows status such as
+    /// `0xC000013A` (the session ended by Ctrl-C or a closed console) is
+    /// passed on as it is, rather than cut to a byte or clamped to 0, which
+    /// would report a session ended that way as a success.
+    Whole(i32),
+}
+
+/// [`ConnectExit`] for `code` on a Windows client (`windows`) or not (PRD
+/// #164 item 5). A code in `0..=255` is that byte on either. Off Windows ssh's
+/// code is always in that range (a signal is mapped to 128 + its number), so
+/// anything else falls back to 255, ssh's own failure code; on Windows a
+/// process exits with 32 bits, and every one of them is kept.
+pub fn connect_exit(code: i32, windows: bool) -> ConnectExit {
+    match u8::try_from(code) {
+        Ok(byte) => ConnectExit::Byte(byte),
+        Err(_) if windows => ConnectExit::Whole(code),
+        Err(_) => ConnectExit::Byte(255),
+    }
+}
+
 /// Bump `last_connected` on the registry entry whose name matches `name`.
 /// Returns the new timestamp on success; absent entry is a silent no-op
 /// (the entry could have been removed concurrently — better to skip than to
@@ -2216,6 +2242,37 @@ mod tests {
         assert_eq!(exit_code_from_status(&sigterm), 143);
         let sigkill = std::process::ExitStatus::from_raw(9);
         assert_eq!(exit_code_from_status(&sigkill), 137);
+    }
+
+    /// PRD #164 item 5 (gap 5): on a Windows client ssh's exit code passes
+    /// through whole, a 32-bit status included.
+    #[cfg(windows)]
+    #[test]
+    fn exit_code_from_status_passes_a_windows_status_through_whole() {
+        use std::os::windows::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(17);
+        assert_eq!(exit_code_from_status(&status), 17);
+        let ctrl_c = std::process::ExitStatus::from_raw(0xC000_013A);
+        assert_eq!(exit_code_from_status(&ctrl_c), 0xC000_013A_u32 as i32);
+        assert_eq!(exit_code_from_status(&ctrl_c), -1_073_741_510);
+    }
+
+    /// PRD #164 item 5 (gap 5): what `connect` exits with. A byte stays a
+    /// byte on both; a Windows status such as `0xC000013A` is kept whole on a
+    /// Windows client, never cut to a byte or clamped to 0 (a success); off
+    /// Windows, where ssh's code is always a byte, anything else is 255.
+    #[test]
+    fn connect_exits_with_a_windows_status_whole() {
+        let ctrl_c = 0xC000_013A_u32 as i32;
+        for windows in [false, true] {
+            assert_eq!(connect_exit(0, windows), ConnectExit::Byte(0));
+            assert_eq!(connect_exit(17, windows), ConnectExit::Byte(17));
+            assert_eq!(connect_exit(255, windows), ConnectExit::Byte(255));
+        }
+        assert_eq!(connect_exit(ctrl_c, true), ConnectExit::Whole(ctrl_c));
+        assert_eq!(connect_exit(256, true), ConnectExit::Whole(256));
+        assert_eq!(connect_exit(ctrl_c, false), ConnectExit::Byte(255));
+        assert_eq!(connect_exit(-1, false), ConnectExit::Byte(255));
     }
 
     // ----- PRD #148: auto-reconnect state machine -----

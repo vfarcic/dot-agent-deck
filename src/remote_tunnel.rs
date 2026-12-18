@@ -3926,6 +3926,75 @@ mod tests {
     /// refused — holds everywhere and is worth running everywhere. It failed on
     /// `build-windows` on the Unix literal, and only became visible once the
     /// workspace compiled there again.
+    /// PRD #164 item 5 (gap 1): a Windows client's one-shot ssh forces batch
+    /// mode and the host-key check, names no generated config (`-F`), carries
+    /// the destination half the tunnel uses, and hands the remote command over
+    /// as one argument, last.
+    #[cfg(not(unix))]
+    #[test]
+    fn a_windows_clients_one_shot_ssh_argv_forces_batch_mode_and_names_no_config() {
+        let command = "dot-agent-deck daemon proxy-stdio";
+        let plain = SshDestination::new(Hostname::parse("box.example").unwrap());
+        assert_eq!(
+            remote_command_args(&plain, command),
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-p",
+                "22",
+                "--",
+                "box.example",
+                command,
+            ]
+        );
+        let full = SshDestination::with_parts(
+            Hostname::parse("box.example").unwrap(),
+            Some(SshUser::parse("deploy").unwrap()),
+            2222,
+            None,
+            None,
+        );
+        let args = remote_command_args(&full, command);
+        assert!(!args.iter().any(|arg| arg == "-F"), "{args:?}");
+        assert_eq!(
+            args[4..],
+            ["-p", "2222", "--", "deploy@box.example", command],
+            "{args:?}"
+        );
+    }
+
+    /// PRD #164 item 5 (gap 4): on Windows the first candidate that is a file
+    /// is the `ssh` the deck runs, a folder at a candidate path is skipped, and
+    /// none present is `SshNotFound` naming what was searched. The predicate is
+    /// the real one, whose non-Unix arm takes any regular file.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_ssh_is_the_first_candidate_that_is_a_file() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let folder = dir.path().join("folder-ssh.exe");
+        std::fs::create_dir(&folder).unwrap();
+        let file = dir.path().join("ssh.exe");
+        std::fs::write(&file, b"MZ").unwrap();
+        let later = dir.path().join("later-ssh.exe");
+        std::fs::write(&later, b"MZ").unwrap();
+        let missing = dir.path().join("missing-ssh.exe");
+        let names =
+            [&missing, &folder, &file, &later].map(|path| path.to_str().unwrap().to_string());
+        let candidates: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found = SshProgram::resolve_among(&candidates, &is_executable_file).unwrap();
+        assert_eq!(found.path(), file.as_path());
+
+        let none = [names[0].as_str(), names[1].as_str()];
+        match SshProgram::resolve_among(&none, &is_executable_file) {
+            Err(TunnelError::SshNotFound { searched }) => {
+                assert_eq!(searched, none.join(", "));
+            }
+            other => panic!("expected SshNotFound, got {other:?}"),
+        }
+    }
+
     #[test]
     fn an_explicitly_chosen_ssh_must_be_absolute() {
         #[cfg(unix)]

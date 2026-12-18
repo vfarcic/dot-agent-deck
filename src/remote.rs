@@ -679,9 +679,9 @@ impl SystemSshExecutor {
     }
 
     /// Run `program` instead of `ssh` — a test's stand-in for a misbehaving
-    /// remote. Everything else about the executor stays as built.
+    /// remote, a shell script on Unix and a batch file on Windows. Everything
+    /// else about the executor stays as built.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn with_program(mut self, program: impl Into<std::ffi::OsString>) -> Self {
         self.program = program.into();
         self
@@ -6275,6 +6275,84 @@ pub(crate) mod homebrew_remote_tests {
 mod windows_host_tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// A batch file standing in for the Windows client's `ssh.exe`, holding
+    /// `body`, in a scratch folder the caller keeps alive.
+    #[cfg(windows)]
+    fn ssh_cmd(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let path = dir.join("ssh.cmd");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[cfg(windows)]
+    fn target() -> SshTarget {
+        SshTarget {
+            host: "box.example".to_string(),
+            user: Some("deck".to_string()),
+            port: 22,
+            key: None,
+            jump: None,
+        }
+    }
+
+    /// PRD #164 item 5 (gap 6): from a Windows client the deck's own ssh
+    /// executor runs the `ssh` it is given and reads a deck's version back,
+    /// for a Windows host's `cmd.exe` command line and a Unix host's alike,
+    /// with batch mode forced on the command line it hands ssh.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_ssh_reads_a_decks_version_for_either_host() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let log = dir.path().join("argv.log");
+        let ssh = ssh_cmd(
+            dir.path(),
+            &format!(
+                "@>>\"{log}\" echo %*\r\n@echo dot-agent-deck 1.2.3\r\n@exit /b 0\r\n",
+                log = log.display()
+            ),
+        );
+        for shell in [RemoteShell::Cmd, RemoteShell::Posix] {
+            let executor = SystemSshExecutor::with_wallclock_timeout(10).with_program(&ssh);
+            let version =
+                crate::connect::probe_remote_version_in(&executor, &target(), "box", SHIM, shell);
+            assert_eq!(version.ok().as_deref(), Some("1.2.3"), "{shell:?}");
+        }
+        let sent = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = sent.lines().collect();
+        assert_eq!(lines.len(), 2, "{sent}");
+        for line in lines {
+            assert!(line.contains("BatchMode=yes"), "{line}");
+            assert!(line.contains("deck@box.example"), "{line}");
+            assert!(line.contains("--version"), "{line}");
+        }
+    }
+
+    /// PRD #164 item 5 (gap 7): on a Windows client an ssh that outlives the
+    /// executor's wallclock deadline is killed and the call returns, naming the
+    /// deadline. The stand-in spins inside `cmd.exe` itself, so it has no child
+    /// that could hold the call's pipes open past the kill.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_ssh_past_its_deadline_is_killed() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let ssh = ssh_cmd(dir.path(), ":spin\r\n@goto spin\r\n");
+        let executor = SystemSshExecutor::with_wallclock_timeout(1).with_program(&ssh);
+        let deadline = executor.kill_deadline_secs().expect("a wallclock deadline");
+        let started = std::time::Instant::now();
+        let result = executor.run(&target(), "dot-agent-deck --version");
+        let took = started.elapsed();
+        match result {
+            Err(SshError::Other { detail, .. }) => {
+                assert!(detail.contains("wallclock deadline"), "{detail}");
+            }
+            other => panic!("expected the deadline's error, got {other:?}"),
+        }
+        assert!(
+            took < std::time::Duration::from_secs(deadline + 10),
+            "took {took:?} against a {deadline}s deadline"
+        );
+    }
 
     const SHIM: &str = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
 

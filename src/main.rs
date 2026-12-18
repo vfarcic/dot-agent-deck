@@ -4550,13 +4550,19 @@ fn run_connect(name: Option<String>) -> ExitCode {
 
     let local_version = env!("DAD_VERSION");
     match dot_agent_deck::connect::run_connect_default(&entry, &registry_path, local_version) {
-        Ok(0) => ExitCode::SUCCESS,
-        // ExitCode::from(u8) is the closest we can get to "propagate ssh's
-        // exit code." Codes outside 0..=255 saturate to 255, which is also
-        // the value ssh itself uses for its own transport errors — that
-        // collision is harmless because we already classified those as
-        // typed RemoteConnectError before reaching the spawn.
-        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        // Propagate ssh's exit code. A byte goes through `ExitCode`; a code
+        // outside 0..=255 (a Windows status, PRD #164) is kept whole on
+        // Windows and is 255 elsewhere, ssh's own failure code — a collision
+        // that is harmless because those were already classified as typed
+        // RemoteConnectError before reaching the spawn.
+        Ok(code) => match dot_agent_deck::connect::connect_exit(code, cfg!(windows)) {
+            dot_agent_deck::connect::ConnectExit::Byte(byte) => ExitCode::from(byte),
+            dot_agent_deck::connect::ConnectExit::Whole(code) => {
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code)
+            }
+        },
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
