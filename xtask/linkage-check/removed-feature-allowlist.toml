@@ -1,17 +1,21 @@
 # What may still name voice control after PRD #2875 removed it. Linkage-check
 # rule 21 (`src/removed_feature_guard.rs`) reads every tracked file and fails on
-# a voice word that no entry here covers, and on an entry credited with no hit,
-# so this list only shrinks. A hit several entries cover is credited to the most
-# specific one only: an entry with `contains` before one without, then the
-# longer literal path before the first `*` or `?`, then the longer `contains`.
+# each occurrence of a voice word that no entry here covers, and on an entry
+# credited with no hit, so this list only shrinks. A hit several entries cover
+# is credited to the most specific one only: an entry with `contains` before
+# one without, then the longer literal path before the first `*` or `?`, then
+# the longer `contains`.
 # The one exception to "stale fails" is `consumed_by_release` below.
 #
 # Each `[[allow]]` entry has:
 #   path     — repo-relative; `*` matches within one path component, `**` across them
 #   reason   — why this may stay; required and non-empty
-#   contains — optional; narrows the entry to the lines (or the file name) that
-#              hold this text, so one allowed sentence does not let new voice
-#              code into the rest of the file. Prefer it for anything but history.
+#   contains — optional; narrows the entry to the voice words that lie inside
+#              this text where it appears on a line (or in the file name), so
+#              one allowed sentence does not let new voice code into the rest
+#              of the file, nor a new voice word onto its own line. It must
+#              span every voice word it allows. Prefer it for anything but
+#              history.
 #   consumed_by_release — optional, `true` only on a literal
 #              `changelog.d/<name>.md` path: a release deletes that fragment
 #              and commits the deletion to `main`, moving its text into the
@@ -41,12 +45,12 @@ reason = "migration note: the heading of the section telling users who had voice
 
 [[allow]]
 path = "docs/desktop/settings.md"
-contains = "The desktop app no longer has voice control. If you used it in an earlier version"
+contains = "The desktop app no longer has voice control. If you used it in an earlier version, the app removes the old `[voice]` table from the settings file the next time it saves a setting. It does not delete the API keys voice control stored in your operating system's keychain, under the service `dot-agent-deck-desktop` with the accounts `voice-intent` (the Commands key) and `voice-transcription` (the Speech key)"
 reason = "migration note: the opening sentence of that section, which names the leftover table and keys"
 
 [[allow]]
 path = "docs/desktop/settings.md"
-contains = "voice-intent"
+contains = "`voice-intent` and `voice-transcription`"
 reason = "migration note: the keychain account names that identify the leftover API keys in the macOS step"
 
 [[allow]]
@@ -56,12 +60,12 @@ reason = "the settings page's description, so an agent looking for how to remove
 
 [[allow]]
 path = "docs/desktop/index.md"
-contains = "**Voice control is gone:**"
+contains = "**Voice control is gone:** the desktop app no longer has it. To delete the API keys an earlier version stored in your keychain, see [Settings → Settings and keys left by voice control](settings.md#settings-and-keys-left-by-voice-control)"
 reason = "migration note: the troubleshooting entry pointing users at the leftover keys"
 
 [[allow]]
 path = "docs/configuration.md"
-contains = "A `[voice]` table left by an earlier version"
+contains = "A `[voice]` table left by an earlier version is removed the next time the app saves ([Settings → Settings and keys left by voice control](desktop/settings.md#settings-and-keys-left-by-voice-control))"
 reason = "migration note: what happens to the old `[voice]` settings table"
 
 [[allow]]
@@ -71,12 +75,12 @@ reason = "RETIRED_PAGES: redirects for the deleted voice pages, which CHANGELOG.
 
 [[allow]]
 path = "xtask/site/src/lib.rs"
-contains = "(PRD #2875)"
+contains = "voice control (PRD #2875)"
 reason = "the comment on RETIRED_PAGES' voice redirects"
 
 [[allow]]
 path = "xtask/site/src/tests.rs"
-contains = "(PRD #2875)"
+contains = "The voice pages went with the desktop's voice control (PRD #2875)"
 reason = "the comment on the test of the voice pages' redirects"
 
 [[allow]]
@@ -91,12 +95,12 @@ reason = "legacy URLs the site must keep answering; these resolve through the vo
 
 [[allow]]
 path = "xtask/site/tests/fixtures/legacy-anchors.txt"
-contains = "PRD #2875 removed"
+contains = "PRD #2875 removed the desktop/voice page and the two by-voice sections"
 reason = "the baseline's note on why the voice anchors left it"
 
 [[allow]]
 path = ".claude/skills/dispatch-shape/SKILL.md"
-contains = "a voice-control PRD (PRD #802"
+contains = "a voice-control PRD (PRD #802: a Rust-side command table, a frontend action registry, a linkage-check guard, a settings section and microphone capture"
 reason = "a dated worked example of a past dispatch decision"
 
 [[allow]]
@@ -161,7 +165,7 @@ reason = "this file, whose entries quote what they allow"
 
 [[allow]]
 path = "docs/develop/linkage-check-rules.md"
-contains = "Rule 21, `voice-stays-removed`"
+contains = "Rule 21, `voice-stays-removed`, keeps the feature PRD #2875 removed out of the tree: it reads every file `git ls-files` lists and fails on a voice word — `voice`, `voices`, `speech`, `tts`, `microphone` or `dictation`, matched as a word after splitting identifiers on `_`, `-` and case, so `VOICE_ACTIONS` and `voiceState` match"
 reason = "the maintainer docs of the guard"
 
 # ---- Not voice control (permanent) -------------------------------------------
@@ -203,7 +207,7 @@ reason = "OpenAI model names in the pricing table"
 
 [[allow]]
 path = "src/telemetry/accounting.rs"
-contains = "preview-tts"
+contains = "live|tts|preview-tts"
 reason = "Gemini model names in the pricing table"
 
 [[allow]]
@@ -356,5 +360,5 @@ reason = "removed in PR 2 (#2875)"
 
 [[allow]]
 path = "CONTRIBUTING.md"
-contains = "[Turn replies]"
+contains = "[Turn replies](docs/develop/turn-replies.md) — the daemon side of the desktop's voice reading mode"
 reason = "removed in PR 2 (#2875)"

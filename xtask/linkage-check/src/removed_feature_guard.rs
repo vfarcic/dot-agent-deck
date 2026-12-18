@@ -33,9 +33,11 @@
 //! about the feature at all, and — temporarily — the daemon side PR 2 removes.
 //! Each entry is `path` (a repo-relative path, where `*` matches within one
 //! path component and `**` across them), a non-empty `reason`, and optionally
-//! `contains`, which narrows the entry to the lines (or the file name) holding
-//! that text, so an entry for one sentence of a file does not let new voice
-//! code into the rest of it. A hit several entries cover is credited to the
+//! `contains`, which narrows the entry to the voice words lying inside that
+//! text where it appears on a line (or in the file name). A hit is one
+//! occurrence of a listed word, so an entry for one sentence of a file lets
+//! no new voice code into the rest of it, nor a second voice word onto the
+//! sentence's own line. A hit several entries cover is credited to the
 //! most specific of them only, and an entry credited with no hit is a failure
 //! too, so the list only shrinks and a broad entry cannot stay alive on hits
 //! narrower entries already allow.
@@ -91,13 +93,18 @@ const WORDS: &[&str] = &[
 /// The longest excerpt of a line a finding quotes, in characters.
 const EXCERPT_CHARS: usize = 120;
 
-/// One voice reference: a line of a file, or (`line == 0`) the file's name.
+/// One voice reference: one occurrence of a listed word on a line of a file,
+/// or (`line == 0`) in the file's name. A line naming voice twice is two hits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub path: String,
     pub line: usize,
     pub word: String,
+    /// The whole line (or file name) the occurrence is on.
     pub text: String,
+    /// The occurrence's byte span in `text`.
+    pub start: usize,
+    pub end: usize,
 }
 
 /// One allowlist entry, parsed.
@@ -118,12 +125,16 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether this entry allows `hit`: its path matches, and, for an entry
+    /// with `contains`, the occurrence lies inside one of the places that text
+    /// appears on the line, so a new voice word added beside an allowed
+    /// sentence is not covered by it.
     fn covers(&self, hit: &Hit) -> bool {
         self.pattern.is_match(&hit.path)
             && self
                 .contains
                 .as_deref()
-                .is_none_or(|needle| hit.text.contains(needle))
+                .is_none_or(|needle| spans_occurrence(&hit.text, needle, hit.start, hit.end))
     }
 
     /// How narrowly this entry names what it allows, for crediting a hit that
@@ -150,6 +161,13 @@ impl Entry {
     }
 }
 
+/// Whether some place `needle` appears in `text` (overlapping places
+/// included) holds the byte span `start..end`.
+fn spans_occurrence(text: &str, needle: &str, start: usize, end: usize) -> bool {
+    text.char_indices()
+        .any(|(at, _)| at <= start && end <= at + needle.len() && text[at..].starts_with(needle))
+}
+
 /// The ASCII-alphanumeric runs of `text`, each cut further at a lowercase →
 /// uppercase step, a letter ↔ digit step, and before the last capital of a
 /// capital run that a lowercase letter follows (`TTSEngine` → `TTS`, `Engine`).
@@ -157,6 +175,21 @@ fn segments(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|token| !token.is_empty())
         .flat_map(split_case)
+}
+
+/// Every listed word in `text`, lowercase, with its byte span in `text`.
+fn listed_words(text: &str) -> Vec<(usize, usize, &'static str)> {
+    segments(text)
+        .filter_map(|segment| {
+            let word = WORDS
+                .iter()
+                .copied()
+                .find(|word| segment.eq_ignore_ascii_case(word))?;
+            // `segments` yields subslices of `text`, so the offset is exact.
+            let start = segment.as_ptr() as usize - text.as_ptr() as usize;
+            Some((start, start + segment.len(), word))
+        })
+        .collect()
 }
 
 fn split_case(token: &str) -> Vec<&str> {
@@ -180,37 +213,32 @@ fn split_case(token: &str) -> Vec<&str> {
 }
 
 /// The first listed word in `text`, lowercase, if any.
-pub fn listed_word(text: &str) -> Option<&'static str> {
-    segments(text).find_map(|segment| {
-        WORDS
-            .iter()
-            .copied()
-            .find(|word| segment.eq_ignore_ascii_case(word))
-    })
+#[cfg(test)]
+fn listed_word(text: &str) -> Option<&'static str> {
+    listed_words(text).first().map(|&(_, _, word)| word)
 }
 
-/// The hits in one file: its name, then each line of `content` when the file
-/// was read as text (`None` for a binary or unread file).
+/// The hits in one file: each listed word in its name, then each in every
+/// line of `content` when the file was read as text (`None` for a binary or
+/// unread file), one hit per occurrence.
 pub fn hits_in_file(path: &str, content: Option<&str>) -> Vec<Hit> {
     let mut hits = Vec::new();
-    if let Some(word) = listed_word(path) {
-        hits.push(Hit {
-            path: path.to_string(),
-            line: 0,
-            word: word.to_string(),
-            text: path.to_string(),
-        });
-    }
+    let mut push = |line: usize, text: &str| {
+        for (start, end, word) in listed_words(text) {
+            hits.push(Hit {
+                path: path.to_string(),
+                line,
+                word: word.to_string(),
+                text: text.to_string(),
+                start,
+                end,
+            });
+        }
+    };
+    push(0, path);
     if let Some(content) = content {
         for (index, line) in content.lines().enumerate() {
-            if let Some(word) = listed_word(line) {
-                hits.push(Hit {
-                    path: path.to_string(),
-                    line: index + 1,
-                    word: word.to_string(),
-                    text: line.to_string(),
-                });
-            }
+            push(index + 1, line);
         }
     }
     hits
@@ -595,6 +623,49 @@ reason = "grammatical voice"
         let out = check(&hits, &entries, &[]);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out[0].starts_with("src/state.rs:2:"), "{out:?}");
+    }
+
+    /// Qodo on PR #2891: a `contains` entry covers the voice words inside its
+    /// text, not every voice word on a line that holds it.
+    #[test]
+    fn a_new_voice_word_beside_an_allowed_phrase_fails() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "docs/a.md"
+contains = "Voice control is gone"
+reason = "migration note"
+"#,
+        );
+        let allowed = hits_in_file("docs/a.md", Some("Voice control is gone.\n"));
+        assert_eq!(allowed.len(), 1, "{allowed:?}");
+        assert!(check(&allowed, &entries, &[]).is_empty());
+
+        let added = hits_in_file(
+            "docs/a.md",
+            Some("Voice control is gone. Use the microphone button instead.\n"),
+        );
+        assert_eq!(added.len(), 2, "one hit per occurrence: {added:?}");
+        let out = check(&added, &entries, &[]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].starts_with("docs/a.md:1:"), "{out:?}");
+        assert!(out[0].contains("`microphone`"), "{out:?}");
+
+        // The same word a second time on the line, outside the phrase, fails too.
+        let twice = hits_in_file("docs/a.md", Some("Voice control is gone; voice is not.\n"));
+        let out = check(&twice, &entries, &[]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("`voice`"), "{out:?}");
+    }
+
+    #[test]
+    fn hits_carry_each_occurrences_span() {
+        let hits = hits_in_file("src/voice.rs", Some("let tts = speechRate;\n"));
+        let spans: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.line, &hit.text[hit.start..hit.end]))
+            .collect();
+        assert_eq!(spans, [(0, "voice"), (1, "tts"), (1, "speech")]);
     }
 
     #[test]
