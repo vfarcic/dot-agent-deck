@@ -328,18 +328,21 @@ fn run_console(
     emitter: &Arc<Emitter>,
     pinned_codex_home: Option<&std::path::Path>,
 ) -> i32 {
-    use crate::platform::console::{ConsoleModes, window_size};
+    use crate::platform::console::ConsoleModes;
     use portable_pty::{CommandBuilder, PtyPair, PtySize, native_pty_system};
 
     // The child's console is drawn on the wrapper's stdout when that is a
     // console, else on its stderr when that is one, else on stdout.
     let on_stderr = !std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
-    let outer_size = move || {
-        if on_stderr {
-            window_size(&std::io::stderr())
-        } else {
-            window_size(&std::io::stdout())
-        }
+    // The visible window of the console the wrapper is attached to, read
+    // through `CONOUT$` rather than a standard handle: in a deck pane the
+    // standard handles are the ones the console handed out, which need not
+    // be readable.
+    let outer_size = || {
+        crossterm::terminal::size()
+            .ok()
+            .map(|(cols, rows)| (rows, cols))
+            .filter(|&(rows, cols)| rows > 0 && cols > 0)
     };
     let pty_size = |(rows, cols): (u16, u16)| PtySize {
         rows,
@@ -356,6 +359,14 @@ fn run_console(
         }
     };
     let mut cmd = CommandBuilder::new(&launch.program);
+    // The wrapper's own environment, exactly: on Windows `portable-pty` starts
+    // from the process's variables and then lays the registry's System and
+    // User ones over them, which would put back the registry's `PATH` in
+    // place of the one the pane gave the wrapper.
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        cmd.env(name, value);
+    }
     cmd.args(&launch.args);
     for (name, value) in &launch.env {
         cmd.env(name, value);

@@ -1,6 +1,6 @@
 //! The Windows console calls `dot-agent-deck wrap` makes when it runs an agent
 //! on a console of its own (PRD #164 item 6): its own console's modes, raw
-//! keystrokes read from it, its size, and its answer to Ctrl-C.
+//! keystrokes read from it, and its answer to Ctrl-C.
 //!
 //! `wrap`'s inner console is a pseudoconsole `portable-pty` creates; this
 //! module covers only the console the wrapper itself was started on, so the
@@ -11,10 +11,9 @@ use std::os::windows::io::{AsRawHandle, RawHandle};
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Console::{
-    CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_ECHO_INPUT,
-    ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleScreenBufferInfo, ReadConsoleW,
-    SetConsoleCtrlHandler, SetConsoleMode,
+    CONSOLE_MODE, CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+    ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    GetConsoleMode, ReadConsoleW, SetConsoleCtrlHandler, SetConsoleMode,
 };
 
 fn handle_of(stream: &impl AsRawHandle) -> HANDLE {
@@ -141,23 +140,6 @@ impl ConsoleInput {
         }
         Ok(String::from_utf16_lossy(&text).into_bytes())
     }
-}
-
-/// The size, in rows and columns, of the visible window of the console that
-/// `stream` writes to, or `None` when it is not a console.
-pub fn window_size(stream: &impl AsRawHandle) -> Option<(u16, u16)> {
-    // SAFETY: a plain-old-data struct of integers, for which all zeroes is a
-    // valid value.
-    let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: `info` is a valid out-pointer; a handle that is not a console
-    // makes the call fail.
-    if unsafe { GetConsoleScreenBufferInfo(handle_of(stream), &mut info) } == 0 {
-        return None;
-    }
-    let window = info.srWindow;
-    let rows = i32::from(window.Bottom) - i32::from(window.Top) + 1;
-    let cols = i32::from(window.Right) - i32::from(window.Left) + 1;
-    Some((u16::try_from(rows).ok()?, u16::try_from(cols).ok()?)).filter(|(r, c)| *r > 0 && *c > 0)
 }
 
 /// Answers Ctrl-C and Ctrl-Break for this process by doing nothing, and every
