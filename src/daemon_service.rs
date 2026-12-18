@@ -875,8 +875,10 @@ fn systemd_fragment_path() -> Result<String, String> {
 /// is the message the caller prints before exiting non-zero.
 pub async fn run_install() -> Result<(), String> {
     let manager = ServiceManager::for_this_platform().ok_or_else(unsupported)?;
-    let binary = crate::platform::paths::durable_binary_path()
-        .map_err(|e| format!("could not find an installed dot-agent-deck to run: {e}"))?;
+    let binary = crate::platform::paths::durable_binary_path_for(
+        crate::platform::paths::PinPurpose::Service,
+    )
+    .map_err(|e| format!("could not find an installed dot-agent-deck to run: {e}"))?;
     let home = crate::platform::paths::home_dir();
     let spec = ServiceSpec {
         binary,
