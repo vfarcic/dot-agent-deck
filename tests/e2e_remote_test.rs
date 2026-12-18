@@ -64,6 +64,15 @@ def watchdog():
 
 threading.Thread(target=watchdog, daemon=True).start()
 args = sys.argv[1:]
+# A host that answers as Linux or macOS does (`UNAME` set): `uname -s -m`
+# names its platform, and a line for a Windows deck is a command its POSIX
+# shell cannot find.
+if UNAME is not None and args and args[-1] == 'uname -s -m':
+    print(UNAME)
+    sys.exit(0)
+if UNAME is not None and args and 'proxy-stdio' in args[-1]:
+    sys.stderr.write('sh: 1: C:Usersdeckscoopshimsdot-agent-deck.exe: not found\n')
+    sys.exit(127)
 if '-L' not in args:
     print(REMOTE_SOCKET)
     sys.exit(0)
@@ -154,19 +163,39 @@ impl Fixture {
     /// [`Fixture::new`] with the stand-in's [`ORPHAN_GRACE`] replaced by
     /// `orphan_grace`.
     fn with_grace(remote_socket: &Path, incompatible: bool, orphan_grace: Duration) -> Self {
+        Self::unix_standin(SANDBOX_ROW, remote_socket, incompatible, orphan_grace, None)
+    }
+
+    /// A fixture whose ssh is the Unix stand-in, answering `uname -s -m` with
+    /// `uname` as a Linux or macOS host does, and failing a Windows deck's
+    /// `daemon proxy-stdio` line as a POSIX shell does. `registry` is the
+    /// deck list's text.
+    fn unix_host(registry: &str, remote_socket: &Path, uname: &str) -> Self {
+        Self::unix_standin(registry, remote_socket, false, ORPHAN_GRACE, Some(uname))
+    }
+
+    fn unix_standin(
+        registry: &str,
+        remote_socket: &Path,
+        incompatible: bool,
+        orphan_grace: Duration,
+        uname: Option<&str>,
+    ) -> Self {
         let root = common::harness_tempdir().expect("remote test fixture");
         let remotes = root.path().join(".config/dot-agent-deck/remotes.toml");
         fs::create_dir_all(remotes.parent().unwrap()).unwrap();
-        fs::write(&remotes, SANDBOX_ROW).unwrap();
+        fs::write(&remotes, registry).unwrap();
         let ssh = root.path().join("ssh");
         let pid_log = root.path().join("ssh-pids");
         let definitions = format!(
-            "PID_LOG = {}\nREMOTE_SOCKET = {}\nINCOMPATIBLE = {}\nORPHAN_GRACE = {}\nSTANDIN_LIFETIME = {}\n",
+            "PID_LOG = {}\nREMOTE_SOCKET = {}\nINCOMPATIBLE = {}\nORPHAN_GRACE = {}\nSTANDIN_LIFETIME = {}\nUNAME = {}\n",
             serde_json::to_string(&pid_log).unwrap(),
             serde_json::to_string(remote_socket).unwrap(),
             if incompatible { "True" } else { "False" },
             orphan_grace.as_secs(),
             STANDIN_LIFETIME.as_secs(),
+            uname.map_or("None".to_string(), |uname| serde_json::to_string(uname)
+                .unwrap()),
         );
         let script = SSH_STANDIN.replacen(
             "import json, os, socket, struct, sys, threading\n",
@@ -542,6 +571,125 @@ fn remote_test_009_a_legacy_row_on_a_windows_host_is_retried_and_recorded() {
             "key `{key}` changed:\n{registry}"
         );
     }
+    assert!(
+        row.get("socket").is_none(),
+        "a socket was recorded for a deck reached over proxy-stdio:\n{registry}"
+    );
+    fixture.assert_ssh_reaped();
+}
+
+/// A deck recorded as a Windows host, with the deck binary `remote add` found
+/// there, a comment above the row and a key this build does not know: the row
+/// an older writer leaves when it moves a Windows deck's row to a host that
+/// is not Windows without forgetting what it learned about the old one.
+const STALE_WINDOWS_ROW: &str = "# Decks this machine reaches.\n[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\nplatform = \"windows-amd64\"\nwindows_binary = 'C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe'\nnote_from_a_newer_build = \"kept\"\n";
+
+/// A deck recorded as a Linux host, with a comment above the row and a key
+/// this build does not know.
+const STALE_UNIX_ROW: &str = "# Decks this machine reaches.\n[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\nplatform = \"linux-amd64\"\nnote_from_a_newer_build = \"kept\"\n";
+
+/// Assert every key of `before` other than `except` is in `after` unchanged,
+/// and the comment above the row is still in `registry`.
+fn assert_row_kept(before: &toml::Value, after: &toml::Value, except: &[&str], registry: &str) {
+    assert!(
+        registry.contains("# Decks this machine reaches."),
+        "the comment above the row was lost:\n{registry}"
+    );
+    for (key, value) in before.as_table().unwrap() {
+        if except.contains(&key.as_str()) {
+            continue;
+        }
+        assert_eq!(
+            after.get(key),
+            Some(value),
+            "key `{key}` changed:\n{registry}"
+        );
+    }
+}
+
+/// Scenario: Register a deck recorded as a Windows host (`platform = "windows-amd64"` and a `windows_binary`) whose host is really a Linux machine with a running sandbox daemon, as a row moved by an older writer would be. The `daemon proxy-stdio` line fails in the host's POSIX shell, the platform probe finds `linux-arm64`, and remote test rewrites the row's platform, drops its `windows_binary`, retries over the ssh tunnel, reports Reachable, exits 0, and records the daemon's socket, keeping the row's other keys and the comment above it.
+#[spec("remote/test/010")]
+#[test]
+fn remote_test_010_a_stale_windows_tag_on_a_unix_host_is_relearned() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture = Fixture::unix_host(STALE_WINDOWS_ROW, &daemon.attach_socket, "Linux aarch64");
+    let before_row = sandbox_row(&fixture);
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    assert!(
+        text.contains("Recorded that sandbox is a Unix host (linux-arm64)."),
+        "{text}"
+    );
+    assert!(
+        text.contains("sandbox is on the desktop app's Dashboard"),
+        "{text}"
+    );
+
+    let registry = fixture.registry();
+    let row = sandbox_row(&fixture);
+    assert_eq!(
+        row["platform"].as_str(),
+        Some("linux-arm64"),
+        "the probed platform did not replace the stale one:\n{registry}"
+    );
+    assert!(
+        row.get("windows_binary").is_none(),
+        "the old Windows host's deck binary was kept:\n{registry}"
+    );
+    assert_row_kept(
+        &before_row,
+        &row,
+        &["platform", "windows_binary", "socket"],
+        &registry,
+    );
+    fixture.assert_recorded(&daemon.attach_socket);
+    fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Register a deck recorded as a Linux host (`platform = "linux-amd64"`, no socket, a comment above the row) whose host is really a cmd.exe Windows host with a running sandbox daemon. The ssh-tunnel path fails, the platform probe finds Windows, and remote test retries over `daemon proxy-stdio`: it reports Reachable, exits 0, and rewrites the row's platform to `windows-amd64` while keeping its other keys and the comment.
+#[spec("remote/test/011")]
+#[test]
+fn remote_test_011_a_stale_unix_tag_on_a_windows_host_is_relearned() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture = Fixture::windows_host(STALE_UNIX_ROW, &daemon.attach_socket, RemoteDeck::Current);
+    let before_row = sandbox_row(&fixture);
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    assert!(
+        text.contains("Recorded that sandbox is a Windows host."),
+        "{text}"
+    );
+    assert!(
+        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        "{text}"
+    );
+
+    let commands = fixture.assert_proxy_stdio_transport(&text);
+    let position = |what: &str| {
+        commands
+            .iter()
+            .position(|argv| remote_command(argv).contains(what))
+    };
+    let windows_probe = position("%OS%")
+        .unwrap_or_else(|| panic!("the Windows platform probe never ran: {commands:?}\n{text}"));
+    let proxy = position("daemon proxy-stdio").unwrap();
+    assert!(
+        windows_probe < proxy,
+        "proxy-stdio ran before the probe that found Windows: {commands:?}"
+    );
+
+    let registry = fixture.registry();
+    let row = sandbox_row(&fixture);
+    assert_eq!(
+        row["platform"].as_str(),
+        Some("windows-amd64"),
+        "the probed platform did not replace the stale one:\n{registry}"
+    );
+    assert_row_kept(&before_row, &row, &["platform"], &registry);
     assert!(
         row.get("socket").is_none(),
         "a socket was recorded for a deck reached over proxy-stdio:\n{registry}"

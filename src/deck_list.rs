@@ -1639,6 +1639,50 @@ mod tests {
         assert_eq!(renamed.platform.as_deref(), Some("windows-amd64"));
     }
 
+    /// PRD #164: a row moved to another machine forgets the deck binary
+    /// recorded on the old Windows host, as it forgets any other install,
+    /// unless the same edit records a new one; a rename keeps it.
+    #[test]
+    fn a_moved_row_forgets_its_windows_binary() {
+        let binary = |path: &str| crate::remote::WindowsBinaryPath::try_from(path.to_string()).ok();
+        let before = RemoteEntry {
+            platform: Some("windows-amd64".to_string()),
+            windows_binary: binary(r"C:\Users\me\scoop\shims\dot-agent-deck.exe"),
+            ..entry("box", "me@one.example.com")
+        };
+        assert!(before.windows_binary.is_some());
+
+        let mut moved = RemoteEntry {
+            port: 2222,
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut moved);
+        assert_eq!(moved.windows_binary, None);
+        assert_eq!(moved.platform, None);
+
+        let mut reinstalled = RemoteEntry {
+            host: "me@two.example.com".to_string(),
+            windows_binary: binary(r"D:\tools\dot-agent-deck.exe"),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut reinstalled);
+        assert_eq!(
+            reinstalled
+                .windows_binary
+                .as_ref()
+                .map(crate::remote::WindowsBinaryPath::as_str),
+            Some(r"D:\tools\dot-agent-deck.exe")
+        );
+
+        let mut renamed = RemoteEntry {
+            name: "other".to_string(),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut renamed);
+        assert_eq!(renamed.windows_binary, before.windows_binary);
+        assert_eq!(renamed.platform, before.platform);
+    }
+
     #[test]
     fn keys_this_build_does_not_know_survive_an_update_and_a_remove() {
         let dir = tempfile::tempdir().unwrap();

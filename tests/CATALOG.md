@@ -10192,6 +10192,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a PowerShell host or an ARM64 answer (PRD #164 item 4 and unit tests), or `remote upgrade` recording `platform`.
 - **Platform coverage:** mac+linux (needs Python 3).
 
+##### remote/test/010 — A stale Windows tag on a Unix host is re-learned.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the Unix ssh stand-in answers `uname -s -m` with `Linux aarch64`, fails a `daemon proxy-stdio` line with a POSIX shell's `not found` (exit 127), discovers the sandbox daemon's socket and forwards `-L` to it.
+- **Asserts:** for a row with `platform = "windows-amd64"`, a `windows_binary`, a key this build does not know and a comment above it, `remote test` reports Reachable, exits 0, prints `Recorded that sandbox is a Unix host (linux-arm64).` and the Dashboard success line, rewrites `platform` to `linux-arm64`, drops `windows_binary`, keeps every other key and the comment, records the daemon's socket, and reaps the stand-in.
+- **Does not assert:** the order of the ssh runs (the Unix stand-in logs no argv), or a probe that agrees with the record leaving it as it was.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/011 — A stale Unix tag on a Windows host is re-learned.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in fails socket discovery and `uname` as cmd.exe does, answers the `%OS%` probe with `Windows_NT:AMD64:$PSEdition:`, and relays `daemon proxy-stdio` to a sandbox daemon.
+- **Asserts:** for a row with `platform = "linux-amd64"`, a key this build does not know and a comment above it, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the connect-only success line and `Recorded that sandbox is a Windows host.`, exits 0, rewrites `platform` to `windows-amd64` while keeping every other key and the comment, records no socket, and reaps the stand-in.
+- **Does not assert:** a PowerShell host behind a Unix tag, or `windows_binary` being learned (it stays unset, so the default Scoop shim is run).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/proxy-stdio
 
 ##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.
