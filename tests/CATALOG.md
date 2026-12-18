@@ -10845,10 +10845,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** anything about a remote that cannot answer `daemon hello` at all — that floor is kept and is unit-covered by `connect::tests::unanswerable_handshake_stays_fatal_without_naming_versions`.
 - **Platform coverage:** mac+linux (Unix-only `sh` + `PATH` executable seam).
 
-##### remote/doctor/013 — A Windows host skips the forwarding checks and checks the deck in cmd.exe form.
+##### remote/doctor/013 — A Windows host skips the forwarding checks, keeps the ForwardAgent advisory, and checks the deck in cmd.exe form.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it parses each line as `cmd /c` does (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
-- **Asserts:** `remote doctor sandbox` for a row recording only `platform = "windows-amd64"` reads `SKIP` (or `SKIPPED`) with a non-empty reason for `RemoteForward`, `DynamicForward`, `ExitOnForwardFailure`, `AllowTcpForwarding`, `ClientAliveInterval`, `ForwardBound` and `ForwardAgent`; `HostReachable`, `RemoteBinary` and `ProtocolCompatible` read `PASS`; it exits 0; the host is sent `""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version"` and no line containing `sshd -T`, `/dev/tcp` or `~/.local/bin`; the deck list is unchanged and the stand-in is reaped.
+- **Asserts:** `remote doctor sandbox` for a row recording only `platform = "windows-amd64"` reads `SKIP` (or `SKIPPED`) with a non-empty reason for `RemoteForward`, `DynamicForward`, `ExitOnForwardFailure`, `AllowTcpForwarding`, `ClientAliveInterval` and `ForwardBound`; `ForwardAgent` reads `PASS`, its advisory kept on a Windows host (SEC-4), for the stand-in's `ssh -G` that says `forwardagent no`; `HostReachable`, `RemoteBinary` and `ProtocolCompatible` read `PASS`; it exits 0; the host is sent `""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version"` and no line containing `sshd -T`, `/dev/tcp` or `~/.local/bin`; the deck list is unchanged and the stand-in is reaped.
 - **Does not assert:** whether `ProtocolCompatible` uses `daemon hello` or `daemon proxy-stdio` (the stand-in answers both), the skip reasons' wording, or a real Windows sshd.
 - **Platform coverage:** mac+linux (needs Python 3).
 

@@ -35,6 +35,8 @@ const WINDOWS_ROW_WITH_BINARY: &str = "[[remotes]]\nname = \"sandbox\"\ntype = \
 
 /// The checks `remote doctor` skips on a Windows host: forwarding and the
 /// remote `sshd -T` policy, which the proxy-stdio transport does not use.
+/// `ForwardAgent` is not one of them (SEC-4): an ssh session such as
+/// `connect`'s forwards the agent whenever the user's config asks.
 const SKIPPED_ON_WINDOWS: &[&str] = &[
     "RemoteForward",
     "DynamicForward",
@@ -42,7 +44,6 @@ const SKIPPED_ON_WINDOWS: &[&str] = &[
     "AllowTcpForwarding",
     "ClientAliveInterval",
     "ForwardBound",
-    "ForwardAgent",
 ];
 
 /// The checks `remote doctor` still runs on a Windows host.
@@ -351,7 +352,7 @@ fn doctor_line<'a>(text: &'a str, check: &str) -> (&'a str, &'a str) {
     (verdict, reason)
 }
 
-/// Scenario: Run `remote doctor sandbox` for a deck recorded as a Windows host, whose cmd.exe shell runs Scoop's deck and relays to a sandbox daemon. The forwarding and `sshd -T` checks read SKIP with a reason, the deck's version is checked with a cmd.exe command line, the remaining checks pass, and the run exits 0.
+/// Scenario: Run `remote doctor sandbox` for a deck recorded as a Windows host, whose cmd.exe shell runs Scoop's deck and relays to a sandbox daemon, with an ssh configuration that does not forward the agent. The forwarding and `sshd -T` checks read SKIP with a reason, ForwardAgent still reads PASS, the deck's version is checked with a cmd.exe command line, the remaining checks pass, and the run exits 0.
 #[spec("remote/doctor/013")]
 #[test]
 fn remote_doctor_013_a_windows_host_skips_the_forwarding_checks() {
@@ -379,6 +380,14 @@ fn remote_doctor_013_a_windows_host_skips_the_forwarding_checks() {
         let (verdict, _) = doctor_line(&text, check);
         assert_eq!(verdict, "PASS", "{check}\n{text}");
     }
+    // SEC-4: the stand-in's `ssh -G` says `forwardagent no`, so the advisory
+    // is read, not skipped, and finds nothing to warn about.
+    let (verdict, _) = doctor_line(&text, "ForwardAgent");
+    assert_eq!(
+        verdict, "PASS",
+        "ForwardAgent keeps its advisory on a Windows host and the config does not forward \
+         the agent\n{text}"
+    );
     assert_eq!(output.status.code(), Some(0), "{text}");
 
     host.assert_sent(&deck_line(DEFAULT_WINDOWS_BINARY, "--version"), &text);
