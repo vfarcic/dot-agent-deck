@@ -478,7 +478,13 @@ fn codex_wrap_010_redirected_streams_stay_separate_and_unchanged() {
 
 /// Stands in for an interactive Codex: says whether it has a console and its
 /// size, says so again whenever the width changes, and echoes each line typed.
+/// It reads its keys raw, as Codex does: Node in line mode is told of a
+/// resize only through a console-layout WinEvent, which a pseudoconsole on the
+/// CI runner does not raise even with no wrapper, while in raw mode it reads
+/// the resize from the console's input records. Raw keys arrive one by one,
+/// with Enter as `\r`, so a line is gathered until then.
 const CONSOLE_CHILD_JS: &str = "const size = () => process.stdout.isTTY ? process.stdout.getWindowSize() : [0, 0];\n\
+     if (process.stdin.isTTY) process.stdin.setRawMode(true);\n\
      const [cols, rows] = size();\n\
      console.log(`W4:tty=${process.stdout.isTTY},stdin=${process.stdin.isTTY},size=${cols}x${rows}`);\n\
      let last = cols;\n\
@@ -487,13 +493,22 @@ const CONSOLE_CHILD_JS: &str = "const size = () => process.stdout.isTTY ? proces
        if (now !== last) { last = now; console.log(`W4:cols=${now}`); }\n\
      }, 100);\n\
      process.stdin.setEncoding('utf8');\n\
-     process.stdin.on('data', (d) => console.log('W4:got=' + d.trim()));\n";
+     let typed = '';\n\
+     process.stdin.on('data', (d) => {\n\
+       typed += d;\n\
+       let end;\n\
+       while ((end = typed.search(/[\\r\\n]/)) >= 0) {\n\
+         const line = typed.slice(0, end);\n\
+         typed = typed.slice(end + 1);\n\
+         if (line) console.log('W4:got=' + line);\n\
+       }\n\
+     });\n";
 
 /// Scenario: Start a Codex pane, through the registry as the daemon does, whose
-/// command is a Node script. The script must find a console as its stdin and
-/// stdout, of the pane's 80x24 size, and its output must reach the pane; after
-/// the pane is resized to 100 columns the script must see 100 columns, and a
-/// line typed into the pane must reach it.
+/// command is a Node script reading its keys raw, as Codex does. The script
+/// must find a console as its stdin and stdout, of the pane's 80x24 size, and
+/// its output must reach the pane; after the pane is resized to 100 columns the
+/// script must see 100 columns, and a line typed into the pane must reach it.
 #[spec("codex/wrap/011")]
 #[test]
 fn codex_wrap_011_a_codex_pane_gets_a_console_its_size_and_its_keys() {

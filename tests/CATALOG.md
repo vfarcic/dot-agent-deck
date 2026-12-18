@@ -10917,7 +10917,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 ##### codex/wrap/011 — On native Windows, a Codex pane runs its command through the wrapper in a console of the pane's size, with resizes and keys passed through (PRD #164 item 6).
 - **Layer:** L1/fast in-process `AgentPtyRegistry` spawn in a real ConPTY, the daemon's own spawn path, so the command is rewritten to `dot-agent-deck wrap --agent codex -- …` and run by `cmd.exe`; no daemon process or LLM.
-- **Agent:** a Node script reporting whether stdin and stdout are consoles and their size, polling the width, and echoing typed lines.
+- **Agent:** a Node script reporting whether stdin and stdout are consoles and their size, polling the width, and echoing typed lines; it reads keys in raw mode, as Codex does, because Node in line mode is not told of a resize under a pseudoconsole on the CI runner even with no wrapper.
 - **Asserts:** the script sees consoles of the pane's 80x24 size and its output reaches the pane; after a registry resize to 100 columns it reports 100; a line typed into the pane reaches it.
 - **Does not assert:** VT sequences for arrow and function keys, or paste (the PRD's VM checklist).
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
