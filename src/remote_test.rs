@@ -1798,7 +1798,17 @@ mod tests {
             out.contains("Recorded the daemon's socket /run/user/1000/live.sock for box."),
             "{out}"
         );
-        assert!(out.contains("Dashboard"), "{out}");
+        // PRD #164: on Windows there is no desktop app to promise (#2829), so
+        // the success line names `connect` alone there.
+        if cfg!(windows) {
+            assert!(!out.contains("Dashboard"), "{out}");
+            assert!(
+                out.contains("`dot-agent-deck connect box` reaches it"),
+                "{out}"
+            );
+        } else {
+            assert!(out.contains("Dashboard"), "{out}");
+        }
     }
 
     /// Issue #2663: an unknown name and a row the app cannot represent are
