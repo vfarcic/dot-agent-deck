@@ -16,7 +16,7 @@ The command-line deck (the TUI, the daemon and the CLI) builds, runs and is test
 ### What has to work first
 
 - **Orchestrations, workflows and restore after a daemon restart** on a Windows daemon: [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828).
-- **Codex**: `dot-agent-deck wrap` is a stub on Windows (PRD #164's `wrap` milestone).
+- **Codex** on a Windows desktop: `dot-agent-deck wrap` runs on Windows and its CI tests pass (`tests/windows_wrap.rs`), with stand-ins for Codex. A real Codex has not been run under it yet: in a pane in Windows Terminal and in conhost, with arrow keys, paste and Ctrl-C, closing the window, and a deck installed under a folder with a space in its name.
 - **The desktop checklist**, gone through by a person on a real Windows desktop. It is in the body of PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857), under "For a person with a Windows desktop". Its items marked (release) need a published release, so a pre-release is the way to do those.
 - **`build-windows-release` green** on a fresh dispatch. Nothing runs it in between, so this is the first step: it is the one job that builds ARM64 and links the C runtime in.
 
@@ -102,14 +102,14 @@ None of these has been tried on a Windows desktop yet. "Should" means the deck i
 | Claude Code | Should | Should, with Claude Code 2.1.139 or newer |
 | OpenCode | Should | Should |
 | Pi | Should | Only after you [set `PI_CODING_AGENT_DIR`](#pi-on-native-windows) |
-| Codex | **No** | No |
+| Codex | Should | Should |
 | Devin | Should | **No** |
 | Antigravity | Should | **No** |
 
 An agent without status still has its card and its pane, and you can work with it there. The card does not tell you when the agent is working, waiting for you or finished.
 
 - **Claude Code**: `claude --version` shows which one you have. If it is older than 2.1.139, update it and run `dot-agent-deck hooks install --agent claude-code` once.
-- **Codex**: its pane ends with ``Error: `dot-agent-deck wrap` is not supported on this platform yet.`` Use WSL.
+- **Codex**: the deck runs it through `dot-agent-deck wrap`, as on macOS and Linux. Two things differ. When you run `dot-agent-deck wrap -- codex` yourself with some of its output redirected to a file, Codex's console takes all three streams and the redirected one does not stay apart. And the deck learns that Codex's screen is up only from its output going quiet, not from its terminal mode.
 - **Devin and Antigravity**: the deck does not install their hooks on Windows.
 
 #### An agent does not start
