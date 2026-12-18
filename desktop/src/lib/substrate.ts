@@ -207,8 +207,8 @@ const FIXTURE_KEYS: ReadonlyArray<[string, string | undefined, string]> = [
   ["network.allow", undefined, "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."],
   ["network.defaults", "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."],
   // The fixture deck was installed with 2 CPU and 4Gi as its first default size.
-  ["size.cpu", "2", "The CPU of each agent, in cores (2) or millicores (500m). Unset, the size the deck was installed with."],
-  ["size.memory", "4Gi", "The memory of each agent (4Gi). Unset, the size the deck was installed with."],
+  ["size.cpu", "2", "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."],
+  ["size.memory", "4Gi", "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."],
   ["sleep_after", "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
@@ -219,6 +219,12 @@ const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "ope
 
 /** The keys that take a size in bytes. */
 const SIZES = new Set(["size.memory"]);
+
+/** The daemon's `CPU_PATTERN`, `CPU_ZERO_PATTERN`, `MEMORY_PATTERN` and `MEMORY_ZERO_PATTERN` (`src/substrate/settings.rs`), which the chart's schema carries too. */
+const FIXTURE_CPU = /^([0-9]{1,15}(\.[0-9]{1,3})?|[0-9]{1,18}m)$/;
+const FIXTURE_CPU_ZERO = /^0+(\.0+)?m?$/;
+const FIXTURE_MEMORY = /^([0-9]{1,18}|[0-9]{1,15}(\.[0-9]{1,3})?(Ki|K|k)|[0-9]{1,12}(\.[0-9]{1,3})?(Mi|M)|[0-9]{1,9}(\.[0-9]{1,3})?(Gi|G)|[0-9]{1,6}(\.[0-9]{1,3})?(Ti|T))$/;
+const FIXTURE_MEMORY_ZERO = /^0+(\.0+)?[A-Za-z]*$/;
 
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
@@ -233,9 +239,10 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if (FIXTURE_INSTALL.some(([k]) => k === key)) return `${key} is fixed when the deck is installed in its cluster`;
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   // The daemon never repeats a value it refuses (MD1 fix round 3), and neither does the fixture: the person's field shows what they typed.
-  if (SIZES.has(key) && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar";
-  if (SIZES.has(key) && Number.parseFloat(value) === 0) return "it is not a usable size";
-  if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)";
+  if (SIZES.has(key) && !FIXTURE_MEMORY.test(value)) return "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar";
+  if (SIZES.has(key) && FIXTURE_MEMORY_ZERO.test(value)) return "it is not a usable size";
+  if (key === "size.cpu" && !FIXTURE_CPU.test(value)) return "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)";
+  if (key === "size.cpu" && FIXTURE_CPU_ZERO.test(value)) return "it is not more than zero";
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);
   if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return "it takes api_key or subscription";
@@ -484,6 +491,9 @@ export function fixtureSubstrateApi(
         if (refusal) throw new Error(refusal);
         // The daemon stores a sign-in word in lower case.
         of(deckId).set(key, key === "claude_sign_in" ? trimmed.toLowerCase() : trimmed);
+      } else if (key === "size.cpu" || key === "size.memory") {
+        // As the daemon's `cluster_deck_edit_refusal`: the deck always has a default size.
+        throw new Error(`${key} is the deck's default size, which it always has: give it a new value instead of clearing it`);
       } else {
         of(deckId).delete(key);
       }

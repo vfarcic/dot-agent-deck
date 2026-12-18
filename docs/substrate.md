@@ -43,7 +43,8 @@ These commands talk to the deck's running daemon and never start one:
 ```bash
 dot-agent-deck substrate show                     # each setting and where its value comes from
 dot-agent-deck substrate set sleep_after 10m
-dot-agent-deck substrate set size.memory ""       # an empty value clears it
+dot-agent-deck substrate set size.memory 16Gi
+dot-agent-deck substrate set image ""             # an empty value clears it
 dot-agent-deck substrate test                     # the connection check
 ```
 
@@ -53,7 +54,7 @@ The Substrate settings are for a person: run from an agent's pane, `substrate sh
 
 ## The settings
 
-Every client shows where each value comes from: **installed** (decided when the deck was installed in its cluster, and not changed here), **set** (stored in the file), **default** (not stored; the deck's default applies), or **unset** (not stored, no default). No setting is required: unset, `image` and the size are the installation's.
+Every client shows where each value comes from: **installed** (decided when the deck was installed in its cluster, and not changed here), **set** (stored in the file), **default** (not stored; the deck's default applies), or **unset** (not stored, no default). No setting is required: unset, `image` is the installation's `agent_image`.
 
 | Setting | Set by | Default | What it is |
 | --- | --- | --- | --- |
@@ -64,9 +65,11 @@ Every client shows where each value comes from: **installed** (decided when the 
 | `image` | you | `agent_image` | A project's own container image for its agents, in place of `agent_image`, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | you | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | you | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
-| `size.cpu` | you | the installation's | An agent's CPU, in cores (`2`) or millicores (`500m`), unless its start names another. |
-| `size.memory` | you | the installation's | An agent's memory, unless its start names another. |
+| `size.cpu` | you | the installation's, saved at the first start | An agent's CPU, in cores (`2`, `1.5`, `0.001`) or millicores (`500m`), unless its start names another. |
+| `size.memory` | you | the installation's, saved at the first start | An agent's memory, as whole bytes or with a unit and up to three decimals (`8Gi`, `1.5Gi`, `512Mi`), unless its start names another. |
 | `sleep_after` | you | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
+
+**The default size is the deck's own.** At its first start the deck saves the size it was installed with as `size.cpu` and `size.memory`, shown as **set**. From then on it changes only through the deck's settings: a later `helm upgrade` with another size does not change it. It cannot be cleared, only replaced with a new value.
 
 ## The connection check
 

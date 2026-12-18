@@ -13,8 +13,10 @@ deck:
   id: ""
 
 # The size an agent gets until someone chooses another, as CPU and memory.
-# Required: a deck never starts with a size nobody chose. After the first
-# start it is the deck's own setting, changed from either client.
+# Required: a deck never starts with a size nobody chose. The deck saves it
+# at its first start; after that it is the deck's own setting, changed from
+# either client, and a new value here does not change it. Cores (2, "1.5",
+# "0.001") or millicores ("500m"); memory as 8Gi, 1.5Gi, 512Mi.
 defaultSize:
   cpu: ""
   memory: ""

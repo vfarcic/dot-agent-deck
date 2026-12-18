@@ -25,7 +25,7 @@ pub mod prepare;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// The environment variable naming the `kubectl` to run, when it is not the
 /// one on `PATH`. The link's client reads the same one.
@@ -108,24 +108,23 @@ pub struct Target {
 }
 
 impl Target {
-    /// Each part checked for its form. A refusal never repeats the value: a
-    /// value typed into the wrong field may be a credential.
+    /// Each part checked through [`field`]. A refusal never repeats the
+    /// value: a value typed into the wrong field may be a credential.
     pub fn validated(self) -> Result<Self, String> {
-        if self.context.is_empty() || self.context.chars().any(unsafe_char) {
-            return Err(
-                "--context: give the name of a context in your kubeconfig (kubectl config get-contexts)"
-                    .into(),
-            );
+        field("--context", &self.context, |context| {
+            if context.is_empty() {
+                return Err(
+                    "give the name of a context in your kubeconfig (kubectl config get-contexts)"
+                        .into(),
+                );
+            }
+            Ok(())
+        })?;
+        if let Some(path) = &self.kubeconfig {
+            field("--kubeconfig", &path.to_string_lossy(), |_| Ok(()))?;
         }
-        if let Some(path) = &self.kubeconfig
-            && path.to_string_lossy().chars().any(unsafe_char)
-        {
-            return Err("--kubeconfig: the path holds a control or direction character".into());
-        }
-        dns_label(&self.namespace, 63).map_err(|why| format!("--namespace: {why}"))?;
-        dns_label(&self.name, MAX_NAME).map_err(|why| format!("--name: {why}"))?;
-        refuse_credential(&self.context, "--context")?;
-        refuse_credential(&self.name, "--name")?;
+        field("--namespace", &self.namespace, |v| dns_label(v, 63))?;
+        field("--name", &self.name, |v| dns_label(v, MAX_NAME))?;
         Ok(self)
     }
 
@@ -175,13 +174,27 @@ fn dns_label(value: &str, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn refuse_credential(value: &str, flag: &str) -> Result<(), String> {
+/// The one check every value typed into a `cluster-deck` command goes through
+/// before anything uses, repeats or passes it on: refused when it holds a
+/// control or direction character or looks like a credential (a value typed
+/// into the wrong field may be one), then checked for its own form by
+/// `form`. No refusal repeats the value, and each names `flag`.
+pub fn field(
+    flag: &str,
+    value: &str,
+    form: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if value.chars().any(unsafe_char) {
+        return Err(format!(
+            "{flag}: it holds a control or direction character. Nothing was run."
+        ));
+    }
     if crate::substrate::settings::looks_like_credential(value) {
         return Err(format!(
             "{flag}: that looks like a credential, not a name. Nothing was run."
         ));
     }
-    Ok(())
+    form(value).map_err(|why| format!("{flag}: {why}"))
 }
 
 /// `value` as one word of a POSIX shell command: unchanged when it holds only
@@ -224,18 +237,42 @@ pub struct Kubectl {
 impl Kubectl {
     /// Run `kubectl` with `args` after the cluster options, `stdin` written
     /// to its standard input, and answer its standard output. Every value
-    /// reaches it as one argument, never through a shell.
+    /// reaches it as one argument, never through a shell. A failure says
+    /// what kubectl said, escaped and cut.
     pub fn run(&self, args: &[String], stdin: Option<&[u8]>) -> Result<String, KubectlError> {
-        self.run_raw(args, stdin).map_err(|e| match e {
-            KubectlError::Failed(said) => KubectlError::Failed(outside_text(&said)),
-            other => other,
-        })
+        let out = self.exec(args, stdin)?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        Err(KubectlError::Failed(if said.trim().is_empty() {
+            format!("kubectl exited with {}", out.status)
+        } else {
+            outside_text(said.trim())
+        }))
     }
 
-    /// [`Kubectl::run`], with what `kubectl` said on failure as it said it:
-    /// for a caller that must look at all of it before anything is cut or
-    /// shown, as the request holding the link's keys does.
-    pub fn run_raw(&self, args: &[String], stdin: Option<&[u8]>) -> Result<String, KubectlError> {
+    /// [`Kubectl::run`] for a request that holds a secret: a failure is what
+    /// `explain` makes of kubectl's exit code and what it said, and nothing
+    /// kubectl said is passed on, since an error about a request can quote
+    /// any part of it.
+    pub fn run_withholding(
+        &self,
+        args: &[String],
+        stdin: Option<&[u8]>,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<String, KubectlError> {
+        let out = self.exec(args, stdin)?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        Err(KubectlError::Failed(explain(
+            out.status.code(),
+            &String::from_utf8_lossy(&out.stderr),
+        )))
+    }
+
+    fn exec(&self, args: &[String], stdin: Option<&[u8]>) -> Result<Output, KubectlError> {
         let mut command = Command::new(&self.program);
         if let Some(path) = &self.kubeconfig {
             let mut flag = OsString::from("--kubeconfig=");
@@ -264,19 +301,9 @@ impl Kubectl {
             // pipe; its own error says why.
             let _ = pipe.write_all(input);
         }
-        let out = child
+        child
             .wait_with_output()
-            .map_err(|e| KubectlError::Failed(format!("kubectl did not finish: {e}")))?;
-        if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        let said = String::from_utf8_lossy(&out.stderr);
-        let said = if said.trim().is_empty() {
-            format!("kubectl exited with {}", out.status)
-        } else {
-            said.trim().to_string()
-        };
-        Err(KubectlError::Failed(said))
+            .map_err(|e| KubectlError::Failed(format!("kubectl did not finish: {e}")))
     }
 }
 

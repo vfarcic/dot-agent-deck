@@ -14,7 +14,10 @@ use std::process::Output;
 /// `calls`; its standard input in `stdin-<n>`. The pretend cluster: `ns` (the
 /// namespace exists), `label` (its api-access label), `secrets` (the Secrets'
 /// names), `ids` (the deck ids the labels name). `fail-create` makes the
-/// Secrets' create fail repeating its input, as a server error might.
+/// Secrets' create fail: with the server's refusal it names (`forbidden`,
+/// `exists`, `notfound`, `unauthorized`, `connect`), or else repeating its
+/// input, as a server error might. `with-key` adds to that refusal excerpts
+/// of the private key it was sent, of every length and in three forms.
 const STUB: &str = r#"#!/bin/bash
 dir="$(dirname "$0")/../cluster"
 n=$(ls "$dir"/stdin-* 2>/dev/null | wc -l)
@@ -30,7 +33,25 @@ case "$args" in
   *" create --filename=- "*)
     cat > "$dir/stdin-$n"
     if [ -e "$dir/fail-create" ]; then
-      echo "Error from server: $(cat "$dir/stdin-$n")" >&2
+      case "$(cat "$dir/fail-create")" in
+        forbidden) said='Error from server (Forbidden): error when creating "STDIN": secrets is forbidden: User "kind-dev" cannot create resource "secrets" in API group "" in the namespace "team-a"' ;;
+        exists) said='Error from server (AlreadyExists): error when creating "STDIN": secrets "dot-agent-deck-k7m2q4xa-link-server" already exists' ;;
+        notfound) said='Error from server (NotFound): error when creating "STDIN": namespaces "team-a" not found' ;;
+        unauthorized) said='error: You must be logged in to the server (Unauthorized)' ;;
+        connect) said='The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?' ;;
+        *) said="Error from server: $(cat "$dir/stdin-$n")" ;;
+      esac
+      if [ -e "$dir/with-key" ]; then
+        key=$(grep -o '"tls.key":"[^"]*"' "$dir/stdin-$n" | head -1 | sed 's/^"tls.key":"//; s/"$//')
+        body=${key#*KEY-----\\n}
+        body=${body%%\\n-----END*}
+        flat=${body//\\n/}
+        spaced=$(printf '%s' "$flat" | sed 's/..../& /g')
+        for form in "$body" "$flat" "$spaced"; do
+          for len in $(seq 1 ${#form}); do said="$said; ${form:3:$len}"; done
+        done
+      fi
+      printf '%s\n' "$said" >&2
       exit 1
     fi
     grep -o '"name":"dot-agent-deck-[a-z2-7]*-link-[a-z]*"' "$dir/stdin-$n" | sed 's/"name":"//; s/"$//' >> "$dir/secrets"
@@ -190,11 +211,11 @@ fn install_003_prepare_creates_what_the_chart_needs_and_keys_go_only_to_stdin() 
 
     let values = std::fs::read_to_string(cluster.values()).unwrap();
     for line in [
-        "name: team-deck",
-        &format!("id: {id}"),
+        "name: \"team-deck\"",
+        &format!("id: \"{id}\""),
         "cpu: \"2\"",
         "memory: \"8Gi\"",
-        "className: fast-ssd",
+        "className: \"fast-ssd\"",
     ] {
         assert!(values.contains(line), "{line}:\n{values}");
     }
@@ -429,4 +450,219 @@ fn install_006_owner_commands_name_the_context_and_the_decks_id() {
         "{}",
         text(&out)
     );
+}
+
+/// Whether `said` holds any eight characters in a row of a line of `keys`.
+fn repeats_a_key(said: &str, keys: &[String]) -> bool {
+    keys.iter().any(|line| {
+        line.as_bytes()
+            .windows(8)
+            .any(|w| said.contains(std::str::from_utf8(w).unwrap()))
+    })
+}
+
+/// Scenario: Run `cluster-deck prepare` where the cluster refuses the link's Secrets as forbidden, as already existing, for a namespace not found, as unauthorized, where kubectl cannot reach the cluster, and with an error of no known kind, each once as the server says it and once with excerpts of the private key it was sent added, of every length and in three forms. Each run exits 1 naming the cause in the deck's own words and kubectl's exit status, and the two runs print exactly the same text: nothing kubectl said reaches the output.
+#[spec("substrate/install/009")]
+#[test]
+fn install_009_a_refused_key_request_is_told_in_the_decks_own_words() {
+    for (cause, says) in [
+        ("forbidden", "the cluster refused: forbidden"),
+        (
+            "exists",
+            "the cluster refused: one of the link's Secrets already exists",
+        ),
+        ("notfound", "the cluster refused: not found"),
+        ("unauthorized", "the cluster refused: unauthorized"),
+        ("connect", "kubectl could not reach the cluster"),
+        ("other", "what kubectl said is not shown"),
+    ] {
+        let run = |with_key: bool| {
+            let cluster = Cluster::new();
+            std::fs::write(cluster.state("fail-create"), cause).unwrap();
+            if with_key {
+                std::fs::write(cluster.state("with-key"), "").unwrap();
+            }
+            let out = cluster.prepare(&[]);
+            (out, cluster)
+        };
+        let (plain, _) = run(false);
+        let (keyed, cluster) = run(true);
+        let said = text(&keyed);
+        assert_eq!(keyed.status.code(), Some(1), "{cause}: {said}");
+        assert!(said.contains(says), "{cause}: {said}");
+        assert!(said.contains("kubectl exited with 1"), "{cause}: {said}");
+        assert_eq!(
+            said,
+            text(&plain),
+            "{cause}: the key's excerpts changed what is shown"
+        );
+        let keys = cluster.key_material();
+        assert!(!keys.is_empty());
+        assert!(
+            !repeats_a_key(&said, &keys),
+            "{cause}: a key excerpt in {said}"
+        );
+        assert!(!cluster.values().exists(), "{cause}: no values file");
+    }
+}
+
+/// Scenario: Type a made-up token that is also a valid Kubernetes name into each field of `cluster-deck prepare` and `owner-commands` in turn: the context, the namespace, the deck's name, the storage class, the kubeconfig and values-file paths, the chart, the sizes and a Secret namespace. Each run exits 1 saying that the field looks like a credential, repeats the token nowhere, runs no kubectl and writes no values file.
+#[spec("substrate/install/010")]
+#[test]
+fn install_010_a_credential_in_any_typed_field_is_refused_before_kubectl() {
+    // Made up, and a valid DNS label: lowercase letters, digits and `-`.
+    let token = format!("glpat-{}", "x7k2m9q4".repeat(3));
+    let cluster = Cluster::new();
+    let values = cluster.values();
+    let values = values.to_str().unwrap();
+    let in_path = format!("/home/me/{token}/values.yaml");
+    let kubeconfig = format!("/home/me/{token}/config");
+    let chart = format!("oci://ghcr.io/{token}/charts");
+    let prepare = |flag: &str, value: &str| {
+        let mut args: Vec<String> = [
+            "prepare",
+            "--context",
+            "kind-dev",
+            "--namespace",
+            "team-a",
+            "--name",
+            "team-deck",
+            "--cpu",
+            "2",
+            "--memory",
+            "8Gi",
+            "--values-file",
+            values,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        match args.iter().position(|a| a == flag) {
+            Some(i) => args[i + 1] = value.to_string(),
+            None => args.extend([flag.to_string(), value.to_string()]),
+        }
+        args
+    };
+    let mut runs: Vec<(String, Vec<String>)> = [
+        ("--context", token.as_str()),
+        ("--namespace", token.as_str()),
+        ("--name", token.as_str()),
+        ("--storage-class", token.as_str()),
+        ("--kubeconfig", kubeconfig.as_str()),
+        ("--values-file", in_path.as_str()),
+        ("--chart", chart.as_str()),
+        ("--cpu", token.as_str()),
+        ("--memory", token.as_str()),
+    ]
+    .iter()
+    .map(|(flag, value)| (flag.to_string(), prepare(flag, value)))
+    .collect();
+    for (flag, value) in [("--secret-namespace", &token), ("--namespace", &token)] {
+        let mut args: Vec<String> = [
+            "owner-commands",
+            "--context",
+            "kind-dev",
+            "--namespace",
+            "team-a",
+            "--name",
+            "team-deck",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        match args.iter().position(|a| a == flag) {
+            Some(i) => args[i + 1] = value.to_string(),
+            None => args.extend([flag.to_string(), value.to_string()]),
+        }
+        runs.push((format!("owner-commands {flag}"), args));
+    }
+    for (what, args) in runs {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = cluster.run(&args);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{what}: {said}");
+        assert!(said.contains("credential"), "{what}: {said}");
+        assert!(!said.contains(&token), "{what} repeated the token: {said}");
+        assert!(cluster.calls().is_empty(), "{what}: kubectl ran");
+        assert!(!cluster.values().exists(), "{what}: a values file");
+    }
+}
+
+/// The stand-in for the router step: `get` prints the router's arguments in
+/// `$STATE/args` as the jsonpath asks for them (one per line for a `range`,
+/// else a JSON list), and `patch` leaves `$STATE/patched`.
+const ROUTER_STUB: &str = r#"#!/bin/bash
+for a in "$@"; do
+  if [ "$a" = patch ]; then touch "$STATE/patched"; exit 0; fi
+done
+case " $* " in
+  *range*) cat "$STATE/args" ;;
+  *) printf '['; sed 's/.*/"&"/' "$STATE/args" | paste -sd, - | tr -d '\n'; printf ']' ;;
+esac
+"#;
+
+/// Scenario: Run the router step that `owner-commands` prints, through bash, against a stand-in router whose allow-list holds the deck's SPIFFE ID exactly, holds it in a comma-separated list, holds only a longer ID that begins with it, names it in another argument, or holds nothing. Only the first two skip the change; each of the others adds the deck's ID.
+#[spec("substrate/install/011")]
+#[test]
+fn install_011_the_router_step_matches_the_decks_id_exactly() {
+    let cluster = Cluster::new();
+    assert!(cluster.prepare(&[]).status.success());
+    let id = cluster.read("ids").trim().to_string();
+    let out = cluster.run(&[
+        "owner-commands",
+        "--context",
+        "kind-dev",
+        "--namespace",
+        "team-a",
+        "--name",
+        "team-deck",
+    ]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    let step = said
+        .lines()
+        .skip_while(|l| !l.starts_with("# 3."))
+        .find(|l| l.starts_with("kubectl"))
+        .unwrap_or_else(|| panic!("no router step in {said}"))
+        .to_string();
+    let spiffe = format!("spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-{id}");
+    let flag = "--ingress-allowed-spiffe-ids";
+    let bin = cluster.root.join("router-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("kubectl"), ROUTER_STUB).unwrap();
+    std::fs::set_permissions(bin.join("kubectl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (case, args, skips) in [
+        (
+            "exact",
+            vec!["--port=8444".to_string(), format!("{flag}={spiffe}")],
+            true,
+        ),
+        (
+            "listed",
+            vec![format!(
+                "{flag}=spiffe://cluster.local/ns/other/sa/x,{spiffe}"
+            )],
+            true,
+        ),
+        ("longer", vec![format!("{flag}={spiffe}-old")], false),
+        ("elsewhere", vec![format!("--note={spiffe}")], false),
+        ("none", vec![], false),
+    ] {
+        let state = cluster.root.join(format!("router-{case}"));
+        std::fs::create_dir_all(&state).unwrap();
+        let mut list = args.join("\n");
+        if !list.is_empty() {
+            list.push('\n');
+        }
+        std::fs::write(state.join("args"), list).unwrap();
+        let ran = std::process::Command::new("/bin/bash")
+            .args(["-c", &step])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("STATE", &state)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{case}: {}", text(&ran));
+        assert_eq!(!state.join("patched").exists(), skips, "{case}: {step}");
+    }
 }

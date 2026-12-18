@@ -12,8 +12,11 @@
 //! 5. let the deck read that one grant, which its connection check reads.
 //!
 //! The commands use `kubectl` and Substrate's `kubectl ate`, each naming the
-//! context, and each can be run again safely: a step already done is skipped
-//! or rewritten to the same thing. Nothing here runs them; the id comes from
+//! context, and each can be run again safely by one person at a time: a step
+//! already done is skipped or rewritten to the same thing. kubectl alone
+//! cannot make a guard and its change one step, so two runs at once can both
+//! make the change; for step 3 that lists the deck's ID twice, which the
+//! router treats as once. Nothing here runs them; the id comes from
 //! the deck's objects in the cluster, read through the user's `kubectl`.
 
 use super::{Target, existing_deck_id, shell_quote, spiffe_id, workload_name};
@@ -22,6 +25,9 @@ use super::{Target, existing_deck_id, shell_quote, spiffe_id, workload_name};
 pub const SUBSTRATE_NAMESPACE: &str = "ate-system";
 /// The router's Deployment, and its container (the first).
 pub const ROUTER: &str = "atenet-router";
+/// The router's flag that allows one more identity; it may be repeated, and
+/// each takes a comma-separated list.
+pub const ALLOW_FLAG: &str = "--ingress-allowed-spiffe-ids";
 /// The credential provider's grants of Secret namespaces to atespaces.
 pub const NAMESPACE_POLICY: &str = "k8s-credential-provider-namespace-policy";
 /// The credential provider, restarted to read a changed grant.
@@ -39,7 +45,7 @@ pub struct OwnerOptions {
 pub fn run(options: &OwnerOptions) -> Result<String, String> {
     let target = options.target.clone().validated()?;
     for namespace in &options.secret_namespaces {
-        super::dns_label(namespace, 63).map_err(|why| format!("--secret-namespace: {why}"))?;
+        super::field("--secret-namespace", namespace, |v| super::dns_label(v, 63))?;
     }
     let id = existing_deck_id(&target)?.ok_or_else(|| {
         format!(
@@ -71,13 +77,15 @@ pub fn commands(target: &Target, id: &str, secret_namespaces: &[String]) -> Stri
         shell_quote(&format!("  - user:{account}"))
     );
     let patch = format!(
-        r#"[{{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--ingress-allowed-spiffe-ids={spiffe}"}}]"#
+        r#"[{{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"{ALLOW_FLAG}={spiffe}"}}]"#
     );
     let read = format!("{atespace}-policy-read");
     let mut text = format!(
         "# The Substrate owner's step for deck {name} (id {id}) in namespace {ns}, on context {ctx}.\n\
-         # A Substrate owner runs these. Each can be run again safely. If your Substrate\n\
-         # identity is not the default one, add --token-file <file> to each `kubectl ate`.\n\n",
+         # A Substrate owner runs these. Each can be run again safely, by one person at a time:\n\
+         # two runs at once can both pass a guard, and step 3 then lists the deck's ID twice,\n\
+         # which the router treats as once. If your Substrate identity is not the default\n\
+         # one, add --token-file <file> to each `kubectl ate`.\n\n",
         name = target.name,
         ns = target.namespace,
         ctx = shell_quote(&target.context),
@@ -90,7 +98,10 @@ pub fn commands(target: &Target, id: &str, secret_namespaces: &[String]) -> Stri
         shell_quote(&format!("user:{account}")),
     ));
     text.push_str(&format!(
-        "# 3. Let the deck through the router, keeping the identities already allowed.\n{kubectl} get deployment {ROUTER} --output 'jsonpath={{.spec.template.spec.containers[0].args}}' | grep -qF {} || {kubectl} patch deployment {ROUTER} --type json --patch {}\n\n",
+        "# 3. Let the deck through the router, keeping the identities already allowed. The guard\n\
+         #    looks for the deck's SPIFFE ID as a whole value of the allow-list flag, given alone\n\
+         #    or in a comma-separated list.\n\
+         {kubectl} get deployment {ROUTER} --output 'jsonpath={{range .spec.template.spec.containers[0].args[*]}}{{@}}{{\"\\n\"}}{{end}}' | sed -n 's/^{ALLOW_FLAG}=//p' | tr ',' '\\n' | grep -qxF {} || {kubectl} patch deployment {ROUTER} --type json --patch {}\n\n",
         shell_quote(&spiffe),
         shell_quote(&patch),
     ));
@@ -160,7 +171,7 @@ mod tests {
             "create atespace dot-agent-deck-k7m2q4xa",
             "user:system:serviceaccount:team-a:dot-agent-deck-k7m2q4xa",
             "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa",
-            "grep -qF spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa",
+            "grep -qxF spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa",
             "get access-policy -a dot-agent-deck-k7m2q4xa --output yaml 2>/dev/null | grep -qF user:system:serviceaccount:team-a:dot-agent-deck-k7m2q4xa ||",
             "- atespace: dot-agent-deck-k7m2q4xa",
             "--serviceaccount team-a:dot-agent-deck-k7m2q4xa",

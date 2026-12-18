@@ -171,7 +171,8 @@ fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
 }
 
 /// Scenario: try to set each key to values the daemon must refuse (an image
-/// not pinned by digest, a zero or overflowing CPU, a size with no unit it
+/// not pinned by digest, a zero, overflowing, exponent or finer-than-a-
+/// millicore CPU, a memory finer than a byte, a size with no unit it
 /// knows, a key with no such setting, the installation's own among them) and
 /// see each refused with a reason and nothing changed; the accepted forms,
 /// an image pinned by digest among them, parse to Substrate's units, and a
@@ -214,7 +215,10 @@ fn settings_003_validation_refuses_with_a_reason() {
         ),
         ("size.cpu", "0", "more than zero"),
         ("size.cpu", "two", "CPU"),
-        ("size.cpu", "1e300", "more CPU than"),
+        ("size.cpu", "9999999999999999", "more CPU than"),
+        ("size.cpu", "1e3", "not a CPU amount"),
+        ("size.cpu", "0.0001", "finer than one millicore"),
+        ("size.memory", "0.1", "finer than one byte"),
         ("size.cpu", "-1", "more than zero"),
         ("size.memory", "4GB", "size"),
         ("size.memory", "0Gi", "usable"),
@@ -302,4 +306,71 @@ fn settings_003_validation_refuses_with_a_reason() {
     )
     .unwrap_err();
     assert!(broken.contains("fix it by hand first"), "{broken}");
+}
+
+fn install_sized(cpu: &str, memory: &str) -> Install {
+    let mut install = install();
+    install.default_size = InstallSize {
+        cpu: cpu.into(),
+        memory: memory.into(),
+    };
+    install
+}
+
+/// Scenario: start a cluster deck installed with 2 CPU and 8Gi on an empty settings file, then restart it after the chart moved to 4 CPU and 16Gi. The first start saves 2 and 8Gi as the deck's own size, shown as set; the restart keeps them, so agents still get 2 CPU and 8Gi; a size a person set is kept the same way, and clearing the deck's size is refused with a reason while its value stays.
+#[spec("substrate/settings/005")]
+#[test]
+fn settings_005_the_installations_size_is_saved_at_the_first_start_and_kept() {
+    let dir = test_temp::tempdir().unwrap();
+    let file = dir.path().join("substrate.toml");
+
+    settings::seed_default_size(&file, &install_sized("2", "8Gi")).unwrap();
+    let saved = settings::load_from(&file).unwrap();
+    assert_eq!(saved.get("size.cpu"), Some("2"));
+    assert_eq!(saved.get("size.memory"), Some("8Gi"));
+
+    let moved = install_sized("4", "16Gi");
+    settings::seed_default_size(&file, &moved).unwrap();
+    let saved = settings::load_from(&file).unwrap();
+    let r = resolve(&saved, &moved);
+    assert_eq!(
+        (r.cpu_millicores, r.memory_bytes),
+        (2000, 8 << 30),
+        "a chart change after the first start does not change the deck's size"
+    );
+    let shown = view(&saved, &file, &moved, Vec::new());
+    for (key, value) in [("size.cpu", "2"), ("size.memory", "8Gi")] {
+        let entry = shown.entry(key).unwrap();
+        assert_eq!(
+            (entry.value.as_deref(), entry.source),
+            (Some(value), SettingSource::Set),
+            "{key}"
+        );
+    }
+
+    let own = SubstrateSettingEdit {
+        key: "size.memory".into(),
+        value: "12Gi".into(),
+    };
+    settings::edit_at_checked(&file, &own, |_, _| Ok(())).unwrap();
+    settings::seed_default_size(&file, &moved).unwrap();
+    assert_eq!(
+        settings::load_from(&file).unwrap().get("size.memory"),
+        Some("12Gi")
+    );
+
+    for key in ["size.cpu", "size.memory"] {
+        let clear = SubstrateSettingEdit {
+            key: key.into(),
+            value: "  ".into(),
+        };
+        let why = settings::cluster_deck_edit_refusal(&clear)
+            .unwrap_or_else(|| panic!("clearing {key} is refused"));
+        assert!(why.contains(key) && why.contains("new value"), "{why}");
+    }
+    let other = SubstrateSettingEdit {
+        key: "image".into(),
+        value: String::new(),
+    };
+    assert_eq!(settings::cluster_deck_edit_refusal(&other), None);
 }

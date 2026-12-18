@@ -32,20 +32,20 @@
       "required": ["cpu", "memory"],
       "properties": {
         "cpu": {
-          "description": "Cores (2, \"1.5\") or millicores (\"500m\"): a whole number of cores, or a string.",
+          "description": "Cores (2, \"1.5\", \"0.001\") or millicores (\"500m\"), more than zero: a whole number of cores, or a string. The deck, cluster-deck prepare and this schema take the same amounts.",
           "oneOf": [
-            { "type": "integer", "minimum": 1 },
+            { "type": "integer", "minimum": 1, "maximum": 999999999999999 },
             {
               "type": "string",
-              "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$",
+              "pattern": "^([0-9]{1,15}(\\.[0-9]{1,3})?|[0-9]{1,18}m)$",
               "not": { "pattern": "^0+(\\.0+)?m?$" }
             }
           ]
         },
         "memory": {
-          "description": "A size as Kubernetes writes it: 8Gi, 512Mi.",
+          "description": "Whole bytes, or an amount with a unit and up to three decimals: 8Gi, 1.5Gi, 512Mi, 4G; more than zero. The deck, cluster-deck prepare and this schema take the same amounts.",
           "type": "string",
-          "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|K|k|M|G|T)?$",
+          "pattern": "^([0-9]{1,18}|[0-9]{1,15}(\\.[0-9]{1,3})?(Ki|K|k)|[0-9]{1,12}(\\.[0-9]{1,3})?(Mi|M)|[0-9]{1,9}(\\.[0-9]{1,3})?(Gi|G)|[0-9]{1,6}(\\.[0-9]{1,3})?(Ti|T))$",
           "not": { "pattern": "^0+(\\.0+)?[A-Za-z]*$" }
         }
       }

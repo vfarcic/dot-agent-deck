@@ -136,6 +136,49 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     }
 }
 
+/// Scenario: Start the daemon of a deck installed with 2 CPU and 4Gi on an empty settings file and show its settings through the CLI: the size reads 2 and 4Gi, set, and the deck's settings file holds them. Clearing the CPU is refused with a reason, and the file is unchanged.
+#[spec("substrate/cli/003")]
+#[test]
+fn cli_003_the_first_start_saves_the_installations_size() {
+    let mounts = common::harness_tempdir().expect("the deck's mounts");
+    cluster_deck_files::write(mounts.path(), &nothing_listens());
+    let daemon = common::spawn_cluster_daemon_serve(&[(
+        dot_agent_deck::substrate::cluster_deck::CLUSTER_DIR_ENV,
+        mounts.path().to_str().expect("a UTF-8 temp path"),
+    )]);
+    let cli = |args: &[&str]| daemon.run_deck_cli(&daemon.home, args);
+    let output = cli(&["substrate", "show", "--json"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let shown: serde_json::Value = serde_json::from_slice(&output.stdout).expect("show JSON");
+    let entry = |key: &str| {
+        shown["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["key"] == key)
+            .unwrap()
+            .clone()
+    };
+    for (key, value) in [("size.cpu", "2"), ("size.memory", "4Gi")] {
+        assert_eq!(entry(key)["value"], value, "{shown:#}");
+        assert_eq!(entry(key)["source"], "set", "{shown:#}");
+    }
+    let file = Path::new(shown["file"].as_str().expect("daemon settings path"));
+    let before = std::fs::read_to_string(file).expect("the first start wrote the file");
+    let saved = dot_agent_deck::substrate::settings::parse(&before).unwrap();
+    assert_eq!(saved.size.cpu.as_deref(), Some("2"));
+    assert_eq!(saved.size.memory.as_deref(), Some("4Gi"));
+
+    let refused = cli(&["substrate", "set", "size.cpu", ""]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("new value"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+}
+
 fn text(out: &std::process::Output) -> String {
     format!(
         "exit {:?}\nstdout:\n{}\nstderr:\n{}",

@@ -89,10 +89,10 @@ pub fn describe(key: &str) -> &'static str {
             "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."
         }
         "size.cpu" => {
-            "The CPU of each agent, in cores (2) or millicores (500m). Unset, the size the deck was installed with."
+            "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."
         }
         "size.memory" => {
-            "The memory of each agent (4Gi). Unset, the size the deck was installed with."
+            "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."
         }
         "sleep_after" => {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
@@ -638,34 +638,89 @@ pub fn validate_image(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// CPU as Kubernetes writes it — cores (`2`, `1.5`) or millicores (`500m`) —
-/// in millicores, the unit Substrate's API takes.
-pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
-    let refuse = || "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)".to_string();
-    let millicores = if let Some(milli) = value.strip_suffix('m') {
-        milli.parse::<i64>().map_err(|_| refuse())?
-    } else {
-        let cores = value.parse::<f64>().map_err(|_| refuse())?;
-        if !cores.is_finite() {
-            return Err(refuse());
-        }
-        let millicores = (cores * 1000.0).round();
-        if millicores >= i64::MAX as f64 {
-            return Err("it is more CPU than a size can hold".into());
-        }
-        millicores as i64
-    };
-    if millicores <= 0 {
-        return Err("it is not more than zero".into());
-    }
-    Ok(millicores)
+/// PRD #2662 M9b: the one definition of a CPU amount, which the deck,
+/// `cluster-deck prepare` and the chart's schema (`defaultSize.cpu`) all
+/// follow; `substrate/install/013` checks that the three agree. Cores with up
+/// to three decimals (`2`, `1.5`, `0.001`), or whole millicores (`500m`). The
+/// digit counts are what a size can hold in millicores, not a largest size.
+pub const CPU_PATTERN: &str = r"^([0-9]{1,15}(\.[0-9]{1,3})?|[0-9]{1,18}m)$";
+/// The amounts [`CPU_PATTERN`] matches that are zero, which nothing takes.
+pub const CPU_ZERO_PATTERN: &str = r"^0+(\.0+)?m?$";
+/// PRD #2662 M9b: the one definition of a memory amount, followed as
+/// [`CPU_PATTERN`] is (`defaultSize.memory`): whole bytes, or an amount with
+/// a unit and up to three decimals (`8Gi`, `1.5Gi`, `512Mi`, `4G`). The digit
+/// counts per unit are what a size can hold in bytes, not a largest size.
+pub const MEMORY_PATTERN: &str = r"^([0-9]{1,18}|[0-9]{1,15}(\.[0-9]{1,3})?(Ki|K|k)|[0-9]{1,12}(\.[0-9]{1,3})?(Mi|M)|[0-9]{1,9}(\.[0-9]{1,3})?(Gi|G)|[0-9]{1,6}(\.[0-9]{1,3})?(Ti|T))$";
+/// The amounts [`MEMORY_PATTERN`] matches that are zero.
+pub const MEMORY_ZERO_PATTERN: &str = r"^0+(\.0+)?[A-Za-z]*$";
+
+fn pattern(cell: &'static std::sync::OnceLock<regex::Regex>, text: &str) -> &'static regex::Regex {
+    cell.get_or_init(|| regex::Regex::new(text).expect("a size pattern compiles"))
 }
 
-/// A size as Kubernetes writes it (`4Gi`, `512Mi`, `1G`, or plain
-/// bytes), in bytes, the unit Substrate's API takes.
+/// The number and the decimals of `value`, a decimal of ASCII digits.
+fn whole_and_decimals(value: &str) -> (&str, &str) {
+    value.split_once('.').unwrap_or((value, ""))
+}
+
+/// `decimals` (at most three digits) of one `unit`, rounded to whole units:
+/// `5` of 1000 is 500.
+fn thousandths(decimals: &str, unit: i128) -> i128 {
+    if decimals.is_empty() {
+        return 0;
+    }
+    let scaled: i128 = format!("{decimals:0<3}").parse().unwrap_or(0);
+    (scaled * unit + 500) / 1000
+}
+
+/// CPU as [`CPU_PATTERN`] defines it, in millicores, the unit Substrate's
+/// API takes.
+pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
+    static CPU: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static ZERO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let refuse = || "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)".to_string();
+    if value.starts_with('-') {
+        return Err("it is not more than zero".into());
+    }
+    if !pattern(&CPU, CPU_PATTERN).is_match(value) {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let more = || "it is more CPU than a size can hold".to_string();
+        if let Some(milli) = value.strip_suffix('m') {
+            return Err(if digits(milli) { more() } else { refuse() });
+        }
+        let (whole, decimals) = whole_and_decimals(value);
+        if digits(whole) && !value.contains('.') {
+            return Err(more());
+        }
+        if digits(whole) && digits(decimals) {
+            return Err(if decimals.len() > 3 {
+                "it is finer than one millicore: give at most three decimals (0.001), or millicores (1m)".into()
+            } else {
+                more()
+            });
+        }
+        return Err(refuse());
+    }
+    if pattern(&ZERO, CPU_ZERO_PATTERN).is_match(value) {
+        return Err("it is not more than zero".into());
+    }
+    let millicores: i128 = match value.strip_suffix('m') {
+        Some(milli) => milli.parse().map_err(|_| refuse())?,
+        None => {
+            let (whole, decimals) = whole_and_decimals(value);
+            whole.parse::<i128>().map_err(|_| refuse())? * 1000 + thousandths(decimals, 1000)
+        }
+    };
+    i64::try_from(millicores).map_err(|_| "it is more CPU than a size can hold".to_string())
+}
+
+/// A size as [`MEMORY_PATTERN`] defines it, in bytes, the unit Substrate's
+/// API takes.
 pub fn parse_bytes(value: &str) -> Result<i64, String> {
+    static MEMORY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static ZERO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let refuse = || "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar".to_string();
-    const UNITS: &[(&str, i64)] = &[
+    const UNITS: &[(&str, i128)] = &[
         ("Ki", 1 << 10),
         ("Mi", 1 << 20),
         ("Gi", 1 << 30),
@@ -680,15 +735,24 @@ pub fn parse_bytes(value: &str) -> Result<i64, String> {
         .iter()
         .find_map(|(suffix, m)| value.strip_suffix(suffix).map(|n| (n, *m)))
         .unwrap_or((value, 1));
-    let amount = number.parse::<f64>().map_err(|_| refuse())?;
-    if !amount.is_finite() {
-        return Err(refuse());
+    if !pattern(&MEMORY, MEMORY_PATTERN).is_match(value) {
+        let (whole, decimals) = whole_and_decimals(number);
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(whole) || (number.contains('.') && !digits(decimals)) {
+            return Err(refuse());
+        }
+        if number.contains('.') && (multiplier == 1 || decimals.len() > 3) {
+            return Err("it is finer than one byte: give whole bytes, or at most three decimals with a unit (1.5Gi)".into());
+        }
+        return Err("it is more than a size can hold".into());
     }
-    let bytes = amount * multiplier as f64;
-    if bytes < 1.0 || bytes > i64::MAX as f64 {
+    if pattern(&ZERO, MEMORY_ZERO_PATTERN).is_match(value) {
         return Err("it is not a usable size".into());
     }
-    Ok(bytes.round() as i64)
+    let (whole, decimals) = whole_and_decimals(number);
+    let bytes = whole.parse::<i128>().map_err(|_| refuse())? * multiplier
+        + thousandths(decimals, multiplier);
+    i64::try_from(bytes).map_err(|_| "it is more than a size can hold".to_string())
 }
 
 /// Where the value a client sees for a key came from.
@@ -987,7 +1051,53 @@ pub fn edit_at_checked(
     edit: &SubstrateSettingEdit,
     check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
-    edit_at_with(path, |_| Ok(edit.clone()), check)
+    edit_at_with(path, |_| Ok(Some(edit.clone())), check)
+}
+
+/// PRD #2662 M9b: on a cluster deck's start, save the installation's default
+/// size as the deck's own setting, each number the settings file does not
+/// hold yet. A number it holds is kept, a saved one that is not valid
+/// included, so the chart's size seeds the deck's at its first start and a
+/// later change to the chart changes no size a deck has saved (design
+/// section 6). From then on the size changes through the deck's settings.
+pub fn seed_default_size(path: &Path, install: &Install) -> Result<(), String> {
+    for (key, value) in [
+        ("size.cpu", &install.default_size.cpu),
+        ("size.memory", &install.default_size.memory),
+    ] {
+        edit_at_with(
+            path,
+            |text| {
+                let current = parse(text).map_err(|why| {
+                    format!(
+                        "{} was not given the installation's size: {why}; fix it by hand first",
+                        path.display()
+                    )
+                })?;
+                let held =
+                    current.get(key).is_some() || current.withheld.iter().any(|(k, _)| k == key);
+                Ok((!held).then(|| SubstrateSettingEdit {
+                    key: key.to_string(),
+                    value: value.clone(),
+                }))
+            },
+            |_, _| Ok(()),
+        )?;
+    }
+    Ok(())
+}
+
+/// PRD #2662 M9b: why a cluster deck refuses `edit` whatever the file holds:
+/// clearing its default size, which it always has once its first start
+/// saved it ([`seed_default_size`]). A new value replaces it.
+pub fn cluster_deck_edit_refusal(edit: &SubstrateSettingEdit) -> Option<String> {
+    (matches!(edit.key.as_str(), "size.cpu" | "size.memory") && edit.value.trim().is_empty())
+        .then(|| {
+            format!(
+                "{} is the deck's default size, which it always has: give it a new value instead of clearing it",
+                edit.key
+            )
+        })
 }
 
 /// PRD #2662 M5a: add `host` (a host pattern) to `network.allow` in the
@@ -1021,10 +1131,10 @@ pub fn allow_at(
             if !hosts.contains(&host) {
                 hosts.push(host.clone());
             }
-            Ok(SubstrateSettingEdit {
+            Ok(Some(SubstrateSettingEdit {
                 key: "network.allow".to_string(),
                 value: hosts.join(","),
-            })
+            }))
         },
         |_, candidate| check(candidate),
     )
@@ -1032,10 +1142,10 @@ pub fn allow_at(
 
 /// [`edit_at_checked`] with the edit made from the file's text, read under the lock,
 /// and `check` asked about the settings before it and those it makes before
-/// they are written.
+/// they are written. No edit (`None`) writes nothing.
 fn edit_at_with(
     path: &Path,
-    make: impl FnOnce(&str) -> Result<SubstrateSettingEdit, String>,
+    make: impl FnOnce(&str) -> Result<Option<SubstrateSettingEdit>, String>,
     check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
@@ -1055,7 +1165,10 @@ fn edit_at_with(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let updated = apply_edit(&text, &make(&text)?).map_err(|refusal| match refusal {
+    let Some(edit) = make(&text)? else {
+        return parse(&text);
+    };
+    let updated = apply_edit(&text, &edit).map_err(|refusal| match refusal {
         EditRefusal::Value(why) => why,
         EditRefusal::File(why) => format!(
             "{} was not saved: {why}; fix it by hand first",

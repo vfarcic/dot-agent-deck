@@ -21209,7 +21209,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/tui/001 — The Substrate connection form saves valid edits and shows what the check found.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
 - **Agent:** none.
-- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
+- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset, and `size.memory` the installation's 4Gi as set, saved at the first start; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves the saved size unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file holds the accepted image and the first start's memory, and none of the refused values.
 - **Does not assert:** a real cluster, a real agent, a deck outside a cluster (`substrate/tui/002`), mouse input, terminal resizing or successful networking.
 - **Platform coverage:** mac+linux.
 
@@ -21234,6 +21234,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** show, set and test against a peer that does not advertise `cluster-deck` each exit 2 saying agents run in Substrate only on a deck installed in the cluster; only hello requests reach the peer.
 - **Does not assert:** a historical daemon binary, TUI routing or Substrate networking.
+- **Platform coverage:** mac+linux.
+
+##### substrate/cli/003 — The first start saves the installation's size as the deck's own.
+- **Layer:** L2 real cluster-deck daemon plus real CLI, lane 1 (`tests/e2e_substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** a deck installed with 2 CPU and 4Gi starting on an empty settings file shows `size.cpu` 2 and `size.memory` 4Gi as set, and its settings file holds them; clearing the CPU exits 1 asking for a new value, and the file is unchanged.
+- **Does not assert:** a restart after the chart changed (`substrate/settings/005`), or the clients' rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
 #### substrate/settings
@@ -21264,6 +21271,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** an address holding a line break or a direction character is refused and not stored; one already in the settings file resolves to nothing and is named by its setting and the reason, never by its value; `substrate show` prints the file's path and every problem escaped.
 - **Does not assert:** how the TUI or the desktop app draws the sentences.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/005 — The installation's size is saved at the first start and kept.
+- **Layer:** fast integration (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** seeding an empty settings file from an installation of 2 CPU and 8Gi saves both; seeding again after the installation moved to 4 CPU and 16Gi keeps them, so an agent resolves to 2 CPU and 8Gi and the view shows them as set; a size a person set is kept the same way; clearing either size is refused asking for a new value, and clearing another setting is not.
+- **Does not assert:** the daemon's start calling it (`substrate/cli/003`).
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/check
@@ -21343,7 +21357,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/005 — `prepare` refuses with a reason and never repeats a key.
 - **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
 - **Agent:** none.
-- **Asserts:** with no kubectl the command says kubectl was not found; with only one link Secret it refuses, naming the missing one and the delete command with the context, and writes no values file; a Secrets create whose error repeats its input is reported without that text and with what was already done; a CPU that is not a size and a credential given as the context are refused before any kubectl call, the credential not repeated.
+- **Asserts:** with no kubectl the command says kubectl was not found; with only one link Secret it refuses, naming the missing one and the delete command with the context, and writes no values file; a Secrets create whose error repeats its input is reported in the deck's own words, without that text, and with what was already done; a CPU that is not a size and a credential given as the context are refused before any kubectl call, the credential not repeated.
 - **Does not assert:** kubectl's own errors from a real cluster.
 - **Platform coverage:** mac+linux.
 
@@ -21366,6 +21380,48 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** a changed default size changes the pod's install checksum; a CPU written as a YAML number renders as the same text, a large one without an exponent; no default size, no agent image, an agent image by tag alone, a zero CPU, a deck id that is not one, an unknown key and an empty values file are each refused naming where.
 - **Does not assert:** helm versions other than the pinned one.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/009 — A refused key request is told in the deck's own words.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a Secrets create refused as forbidden, already existing, not found, unauthorized, unreachable or for no known reason exits 1 naming that cause in fixed words with kubectl's exit status; adding excerpts of the private key sent, of every length and in three forms, to kubectl's error changes nothing in what is printed, no eight characters of a key line appear, and no values file is written.
+- **Does not assert:** a real cluster's error texts beyond the ones the stand-in prints.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/010 — A credential in any typed field is refused before kubectl.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a made-up token that is a valid Kubernetes name, typed as the context, namespace, name, storage class, kubeconfig path, values-file path, chart, CPU, memory, or `owner-commands`' namespace or Secret namespace, exits 1 saying it looks like a credential, is repeated nowhere, runs no kubectl and writes no values file.
+- **Does not assert:** tokens of kinds the deck's detector does not know.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/011 — The router step matches the deck's ID exactly.
+- **Layer:** fast integration running the printed command through bash against a stand-in router (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** the step skips the change when the allow-list holds the deck's SPIFFE ID alone or in a comma-separated list, and adds it when the list holds only a longer ID beginning with it, names it in another argument, or is empty.
+- **Does not assert:** a real router, or two runs at once (documented as unsupported).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/012 — Names that read as other YAML types stay strings.
+- **Layer:** fast integration running the built `prepare` against a stand-in `kubectl`, then the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** decks named `team-deck`, `true`, `123` and `null`, the last with storage class `123`, prepare and render, and the name label and the storage class render as the strings typed.
+- **Does not assert:** helm versions other than the pinned one.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/013 — The deck, `prepare` and the chart take the same sizes.
+- **Layer:** fast integration: the deck's validator, the built `prepare` and the pinned `helm` (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** the chart's schema carries the deck's own CPU and memory patterns; for every CPU and memory amount of one table (fractions finer than a millicore or a byte, zero, an exponent, a sign, an unknown unit, more than a size can hold, and the forms each takes), the three accept or refuse alike, `prepare` refusing before kubectl.
+- **Does not assert:** the CPU written as a YAML number, which only the chart reads (`substrate/install/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/014 — The values-file write follows no planted link.
+- **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`).
+- **Agent:** none.
+- **Asserts:** with symlinks to a file of the user's planted at the temporary names a values-file write could use in its folder, writing the values file leaves that file unchanged and writes a file of its own holding the deck's values.
+- **Does not assert:** a folder the user cannot write, where the shared writer writes in place.
 - **Platform coverage:** mac+linux.
 
 #### substrate/deck
@@ -22182,7 +22238,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/011 — A setting's invalid value is never repeated, whatever the setting.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value; typing it into any setting is refused without repeating it; an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld required setting is not also reported as not set; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
+- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value; typing it into any setting is refused without repeating it; an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
 - **Does not assert:** the clients' rendering, which receives the daemon's text (`substrate/creds/015` and the client tests cover what they show while editing).
 - **Platform coverage:** mac+linux+windows.
 

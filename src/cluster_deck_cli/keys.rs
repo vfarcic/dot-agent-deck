@@ -18,7 +18,7 @@
 
 use serde_json::json;
 
-use super::{LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, Target};
+use super::{LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, Target, shell_quote};
 
 /// The deck's certificate, in the deck's Secret.
 pub const SERVER_CERT_KEY: &str = "tls.crt";
@@ -94,20 +94,6 @@ impl LinkKeys {
         })
     }
 
-    /// Every piece of key material, for a test or a filter that makes sure
-    /// none of it is shown: both private keys, and the body lines of each.
-    pub fn secrets(&self) -> Vec<String> {
-        let mut secrets = vec![self.deck.key.clone(), self.client.key.clone()];
-        for key in [&self.deck.key, &self.client.key] {
-            secrets.extend(
-                key.lines()
-                    .filter(|line| !line.starts_with("-----") && line.len() >= 16)
-                    .map(str::to_string),
-            );
-        }
-        secrets
-    }
-
     /// The `kubectl create -f -` request for both Secrets of `target`'s
     /// deck `id`: a List, as JSON. It holds the keys, so it goes to
     /// `kubectl`'s standard input and nowhere else.
@@ -150,26 +136,60 @@ impl LinkKeys {
     }
 }
 
-/// What `kubectl` said about the request that held `keys`, whole and before
-/// anything is cut, or a sentence in its place when it may repeat any of the
-/// request: a PEM marker, the request's `stringData`, a line of a key, or any
-/// run of 24 or more base64 characters, which a key cut short still leaves.
-/// A server's own refusal (`secrets is forbidden: User …`) holds none.
-pub fn without_keys(text: &str, keys: &LinkKeys) -> String {
-    let long_base64 = text
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '='))
-        .any(|run| run.len() >= 24);
-    if long_base64
-        || ["BEGIN", "PRIVATE", "stringData"]
-            .iter()
-            .any(|marker| text.contains(marker))
-        || keys.secrets().iter().any(|s| text.contains(s.as_str()))
-    {
-        return "kubectl refused the request that holds the link's keys; what it said is not \
-                shown, since it may repeat them"
-            .to_string();
-    }
-    text.to_string()
+/// kubectl's words for a cluster it could not reach.
+const UNREACHABLE: [&str; 9] = [
+    "Unable to connect to the server",
+    "The connection to the server",
+    "connection refused",
+    "no such host",
+    "i/o timeout",
+    "dial tcp",
+    "context deadline exceeded",
+    "TLS handshake timeout",
+    "x509:",
+];
+
+/// Why `kubectl` refused the request that held the link's keys, in the
+/// deck's own words: the cause it recognises in what kubectl said (forbidden,
+/// already exists, not found, unauthorized, unreachable), or none, and
+/// kubectl's exit status. Nothing of what kubectl said is in it, since an
+/// error about the request can quote any part of it and no pattern can tell
+/// a piece of a key from other text; the words that are in it are this
+/// function's and the `target`'s, which [`super::field`] checked.
+pub fn refusal(code: Option<i32>, said: &str, target: &Target) -> String {
+    let ctx = shell_quote(&target.context);
+    let ns = &target.namespace;
+    let check = format!("kubectl --context {ctx} get namespace {ns}");
+    let cause = if said.contains("(Forbidden)") || said.contains(" is forbidden") {
+        format!(
+            "the cluster refused: forbidden. The user of context {ctx} may not create Secrets in namespace {ns}: ask for that permission (kubectl --context {ctx} auth can-i create secrets --namespace {ns}), or have someone who has it run prepare"
+        )
+    } else if said.contains("(AlreadyExists)") || said.contains("already exists") {
+        format!(
+            "the cluster refused: one of the link's Secrets already exists in namespace {ns}, created since prepare looked. Run prepare again: it keeps the Secrets when both are there, and says what to do when one is missing"
+        )
+    } else if said.contains("(Unauthorized)") {
+        format!(
+            "the cluster refused: unauthorized. It did not accept kubectl's sign-in for context {ctx}: sign in again, then check with {check}"
+        )
+    } else if said.contains("(NotFound)") || said.contains("not found") {
+        format!(
+            "the cluster refused: not found. Namespace {ns} may have been deleted while prepare ran: run prepare again"
+        )
+    } else if UNREACHABLE.iter().any(|words| said.contains(words)) {
+        format!(
+            "kubectl could not reach the cluster of context {ctx}: check that it is up and that {check} answers"
+        )
+    } else {
+        format!(
+            "kubectl refused the request that holds the link's keys, and what kubectl said is not shown, since it may repeat them: check your access with kubectl --context {ctx} auth can-i create secrets --namespace {ns}"
+        )
+    };
+    let exit = match code {
+        Some(code) => format!("kubectl exited with {code}"),
+        None => "kubectl was stopped by a signal".to_string(),
+    };
+    format!("{cause} ({exit}).")
 }
 
 #[cfg(test)]
@@ -227,24 +247,47 @@ mod tests {
         assert!(deck.verify_is_valid_for_subject_name(&other).is_err());
     }
 
-    /// Text that repeats a key, or names one, is replaced; other text stays.
+    /// A refusal names its cause in the deck's words whatever kubectl's
+    /// words around the cause are, so text from the request, a key's lines
+    /// among them, changes nothing in it.
     #[test]
-    fn kubectl_text_that_repeats_a_key_is_not_shown() {
+    fn a_refusal_is_told_in_the_decks_words_only() {
         let keys = LinkKeys::new("k7m2q4xa").unwrap();
-        let line = keys.secrets()[2].clone();
-        for said in [
-            format!("error: invalid object: {line}"),
-            format!("error: cut at {}", &line[..30]),
-            "-----BEGIN PRIVATE KEY-----".to_string(),
-            r#"error: {"stringData":{"tls.crt":"…"#.to_string(),
+        let request = String::from_utf8(keys.request(&target(), "k7m2q4xa")).unwrap();
+        for (said, cause) in [
+            (
+                "Error from server (Forbidden): secrets is forbidden: User \"x\"",
+                "forbidden",
+            ),
+            (
+                "Error from server (AlreadyExists): secrets \"s\" already exists",
+                "already exists",
+            ),
+            (
+                "Error from server (NotFound): namespaces \"team-a\" not found",
+                "not found",
+            ),
+            (
+                "error: You must be logged in to the server (Unauthorized)",
+                "unauthorized",
+            ),
+            (
+                "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout",
+                "could not reach",
+            ),
+            ("error: error validating data", "is not shown"),
         ] {
-            let shown = without_keys(&said, &keys);
+            let plain = refusal(Some(1), said, &target());
             assert!(
-                !shown.contains(&line) && shown.contains("not shown"),
-                "{shown}"
+                plain.contains(cause) && plain.contains("kubectl exited with 1"),
+                "{plain}"
             );
+            assert_eq!(
+                refusal(Some(1), &format!("{said} {request}"), &target()),
+                plain
+            );
+            assert!(!plain.contains("PRIVATE") && !plain.contains("stringData"));
         }
-        let forbidden = "Error from server (Forbidden): secrets is forbidden: User \"system:serviceaccount:team-a:dot-agent-deck-k7m2q4xa\" cannot create resource \"secrets\" in API group \"\" in the namespace \"team-a\"";
-        assert_eq!(without_keys(forbidden, &keys), forbidden);
+        assert!(refusal(None, "", &target()).contains("stopped by a signal"));
     }
 }

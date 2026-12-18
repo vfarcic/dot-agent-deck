@@ -20,10 +20,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::keys::{LinkKeys, without_keys};
+use super::keys::{LinkKeys, refusal};
 use super::{
-    API_ACCESS_LABEL, KubectlError, Target, client_secret_name, existing_deck_id, new_deck_id,
-    server_secret_name, shell_quote,
+    API_ACCESS_LABEL, KubectlError, Target, client_secret_name, existing_deck_id, field,
+    new_deck_id, server_secret_name, shell_quote,
 };
 
 /// Where the chart is published.
@@ -84,12 +84,21 @@ fn chart_version() -> String {
 /// Run `prepare`. An error says what failed and what was already done.
 pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     let target = options.target.clone().validated()?;
-    let cpu = crate::substrate::settings::validate_value("size.cpu", &options.cpu)
-        .map_err(|why| format!("--cpu: {why}"))?;
-    let memory = crate::substrate::settings::validate_value("size.memory", &options.memory)
-        .map_err(|why| format!("--memory: {why}"))?;
+    let size =
+        |key: &str, value: &str| crate::substrate::settings::validate_value(key, value).map(|_| ());
+    field("--cpu", &options.cpu, |v| size("size.cpu", v))?;
+    field("--memory", &options.memory, |v| size("size.memory", v))?;
+    let (cpu, memory) = (options.cpu.clone(), options.memory.clone());
     if let Some(class) = &options.storage_class {
-        storage_class(class)?;
+        field("--storage-class", class, storage_class)?;
+    }
+    field(
+        "--values-file",
+        &options.values_file.to_string_lossy(),
+        |_| Ok(()),
+    )?;
+    if let Some(chart) = &options.chart {
+        field("--chart", chart, |_| Ok(()))?;
     }
     if options.values_file.is_dir() {
         return Err(format!(
@@ -197,23 +206,16 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         (false, false) => {
             let keys = LinkKeys::new(&id)?;
             kubectl
-                .run_raw(
+                .run_withholding(
                     &[
                         "create".into(),
                         "--filename=-".into(),
                         "--output=name".into(),
                     ],
                     Some(&keys.request(&target, &id)),
+                    |code, said| refusal(code, said, &target),
                 )
-                .map_err(|e| {
-                    let e = match e {
-                        KubectlError::Failed(said) => {
-                            KubectlError::Failed(super::outside_text(&without_keys(&said, &keys)))
-                        }
-                        other => other,
-                    };
-                    failed(&prepared, "creating the link's Secrets failed", e)
-                })?;
+                .map_err(|e| failed(&prepared, "creating the link's Secrets failed", e))?;
             prepared.done.push(format!(
                 "Created the link's Secrets {server} and {client} (their keys were written only to the cluster)."
             ));
@@ -283,15 +285,14 @@ fn storage_class(value: &str) -> Result<(), String> {
         || !value.starts_with(ok)
         || !value.ends_with(ok)
     {
-        return Err(
-            "--storage-class: give the name of a StorageClass (kubectl get storageclasses)".into(),
-        );
+        return Err("give the name of a StorageClass (kubectl get storageclasses)".into());
     }
     Ok(())
 }
 
 /// The values file `prepare` writes for deck `id` named `name`. Every value
-/// was validated, so none needs quoting beyond the strings'.
+/// is a YAML string in double quotes, so a name such as `true`, `123` or
+/// `null` stays the string it was typed as.
 pub fn values_yaml(
     name: &str,
     id: &str,
@@ -299,18 +300,26 @@ pub fn values_yaml(
     memory: &str,
     storage_class: Option<&str>,
 ) -> String {
+    // A JSON string is a YAML double-quoted scalar.
+    let q = |value: &str| serde_json::to_string(value).expect("a string encodes");
     let mut text = format!(
         "# Written by `dot-agent-deck cluster-deck prepare` for helm's --values.\n\
          # It holds no key material: the link's keys are Secrets in the cluster.\n\
-         deck:\n  name: {name}\n  id: {id}\ndefaultSize:\n  cpu: \"{cpu}\"\n  memory: \"{memory}\"\n"
+         deck:\n  name: {}\n  id: {}\ndefaultSize:\n  cpu: {}\n  memory: {}\n",
+        q(name),
+        q(id),
+        q(cpu),
+        q(memory)
     );
     if let Some(class) = storage_class {
-        text.push_str(&format!("storage:\n  className: {class}\n"));
+        text.push_str(&format!("storage:\n  className: {}\n", q(class)));
     }
     text
 }
 
-/// Write the values file, atomically.
+/// Write the values file through the deck's atomic writer: a temporary file
+/// created new beside it, so a link planted at its name is never followed,
+/// then renamed over it.
 fn write_values(
     path: &Path,
     target: &Target,
@@ -326,20 +335,59 @@ fn write_values(
         memory,
         options.storage_class.as_deref(),
     );
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let tmp = dir.join(format!(
-        ".{}.prepare-{}",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    crate::config::write_config_atomically(path, text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use spec::spec;
+
+    /// Scenario: plant symlinks, pointing at a file of the user's, at the temporary names a values-file write could use in its folder, then write the values file. The user's file is unchanged and the values file holds the deck's values: the write follows no planted link.
+    #[spec("substrate/install/014")]
+    #[test]
+    fn install_014_the_values_file_write_follows_no_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "the user's own file\n").unwrap();
+        let path = dir.path().join("deck-values.yaml");
+        let pid = std::process::id();
+        let mut planted = vec![dir.path().join(format!(".deck-values.yaml.prepare-{pid}"))];
+        planted.extend((0..8).map(|n| {
+            dir.path()
+                .join(format!(".dot-agent-deck-config.{pid}.{n}.tmp"))
+        }));
+        for link in &planted {
+            std::os::unix::fs::symlink(&victim, link).unwrap();
+        }
+        let target = Target {
+            kubeconfig: None,
+            context: "kind-dev".into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+        };
+        let options = PrepareOptions {
+            target: target.clone(),
+            cpu: "2".into(),
+            memory: "8Gi".into(),
+            storage_class: None,
+            values_file: path.clone(),
+            chart: None,
+        };
+        write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "the user's own file\n"
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("k7m2q4xa"), "{written}");
+        assert!(
+            !std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the values file is a file of its own"
+        );
+    }
 }

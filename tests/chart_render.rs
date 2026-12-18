@@ -407,3 +407,229 @@ fn install_008_the_charts_schema_requires_a_size_and_pinned_images() {
     let why = render(&helm, &["--values", empty.to_str().unwrap()]).unwrap_err();
     assert!(why.contains("schema"), "{why}");
 }
+
+/// A stand-in `kubectl` for `prepare` in a cluster where deck `k7m2q4xa`
+/// is already prepared: it answers reads and refuses any write.
+#[cfg(unix)]
+const PREPARED_STUB: &str = r#"#!/bin/bash
+case " $* " in
+  *" get secrets,statefulsets "*) echo k7m2q4xa ;;
+  *" get namespace "*) printf 'team-a|true' ;;
+  *" get secrets "*) printf 'dot-agent-deck-k7m2q4xa-link-server\ndot-agent-deck-k7m2q4xa-link-client\n' ;;
+  *) echo "the stand-in kubectl refuses: $*" >&2; exit 3 ;;
+esac
+"#;
+
+/// Run the built `cluster-deck prepare` with `args` after the target, with
+/// `kubectl` the program named, and answer its exit and what it printed.
+#[cfg(unix)]
+fn prepare(dir: &Path, kubectl: &Path, name: &str, args: &[&str]) -> (bool, String) {
+    let out = Command::new(common::contained_deck_binary())
+        .args([
+            "cluster-deck",
+            "prepare",
+            "--context",
+            "kind-dev",
+            "--namespace",
+            "team-a",
+            "--name",
+            name,
+        ])
+        .args(args)
+        .env_clear()
+        .env("HOME", dir)
+        .env("PATH", "/usr/bin:/bin")
+        .env("DOT_AGENT_DECK_KUBECTL", kubectl)
+        .env("DOT_AGENT_DECK_STATE_DIR", dir.join("state"))
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// Scenario: Run `cluster-deck prepare` for decks named `team-deck`, `true`, `123` and `null`, the last with the storage class `123`, then render the chart with each values file it wrote. Every render succeeds, and the deck's name and the storage class reach the rendered objects as the strings typed.
+#[cfg(unix)]
+#[spec("substrate/install/012")]
+#[test]
+fn install_012_names_that_read_as_other_yaml_types_stay_strings() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(helm) = helm() else { return };
+    let dir = common::harness_tempdir().unwrap();
+    let kubectl = dir.path().join("kubectl");
+    std::fs::write(&kubectl, PREPARED_STUB).unwrap();
+    std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (name, class) in [
+        ("team-deck", None),
+        ("true", None),
+        ("123", None),
+        ("null", Some("123")),
+    ] {
+        let values = dir.path().join(format!("{name}.yaml"));
+        let mut args = vec![
+            "--cpu",
+            "2",
+            "--memory",
+            "8Gi",
+            "--values-file",
+            values.to_str().unwrap(),
+        ];
+        if let Some(class) = class {
+            args.extend(["--storage-class", class]);
+        }
+        let (ok, said) = prepare(dir.path(), &kubectl, name, &args);
+        assert!(ok, "{name}: {said}");
+        let rendered = render(
+            &helm,
+            &[
+                "--values",
+                values.to_str().unwrap(),
+                "--set-string",
+                &format!("images.deck=r.example/deck@sha256:{}", digest('a')),
+                "--set-string",
+                &format!("images.agent=r.example/agent@sha256:{}", digest('b')),
+            ],
+        )
+        .unwrap_or_else(|why| panic!("{name}: {why}"));
+        let objects = objects(&rendered);
+        for object in &objects {
+            assert_eq!(
+                str_at(object, "metadata:labels:deck.devopstoolkit.ai/name"),
+                name
+            );
+        }
+        if let Some(class) = class {
+            let set = objects
+                .iter()
+                .find(|o| str_at(o, "kind") == "StatefulSet")
+                .unwrap();
+            assert_eq!(
+                str_at(set, "spec:volumeClaimTemplates:0:spec:storageClassName"),
+                class
+            );
+        }
+    }
+}
+
+/// The CPU and memory amounts the deck, `prepare` and the chart all take or
+/// all refuse: `true` when they take it.
+#[cfg(unix)]
+const CPU_CASES: &[(&str, bool)] = &[
+    ("2", true),
+    ("1.5", true),
+    ("0.5", true),
+    ("0.001", true),
+    ("500m", true),
+    ("1m", true),
+    ("999999999999999", true),
+    ("0", false),
+    ("0.0", false),
+    ("0m", false),
+    ("0.0001", false),
+    ("0.0004", false),
+    ("1e3", false),
+    ("-1", false),
+    ("+2", false),
+    (".5", false),
+    ("2.", false),
+    ("1.5m", false),
+    ("two", false),
+    ("inf", false),
+    ("NaN", false),
+    ("9999999999999999", false),
+];
+#[cfg(unix)]
+const MEMORY_CASES: &[(&str, bool)] = &[
+    ("8Gi", true),
+    ("512Mi", true),
+    ("1.5Gi", true),
+    ("4G", true),
+    ("1", true),
+    ("0.5Ki", true),
+    ("0.001K", true),
+    ("1048576", true),
+    ("0", false),
+    ("0Gi", false),
+    ("0.1", false),
+    ("1.5", false),
+    ("0.0001K", false),
+    ("1e3", false),
+    ("1e3Gi", false),
+    ("-1Gi", false),
+    ("4GB", false),
+    ("8gi", false),
+    ("1Pi", false),
+    ("lots", false),
+    ("9999999999999999999", false),
+];
+
+/// Scenario: Read the chart's schema and find the deck's own CPU and memory patterns in it. Then give each CPU and memory amount of one table to the deck's own check, to `cluster-deck prepare` and to the chart. The three agree on every one: amounts the deck refuses (zero, a fraction finer than one millicore or one byte, an exponent, a sign, a unit it does not know, more than a size can hold) are refused by `prepare` before it runs kubectl and by the chart's schema before anything renders, and every amount the deck takes renders.
+#[cfg(unix)]
+#[spec("substrate/install/013")]
+#[test]
+fn install_013_the_deck_prepare_and_the_chart_take_the_same_sizes() {
+    use dot_agent_deck::substrate::settings::{
+        CPU_PATTERN, CPU_ZERO_PATTERN, MEMORY_PATTERN, MEMORY_ZERO_PATTERN, validate_value,
+    };
+    // One definition: the schema carries the deck's own patterns.
+    let schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(chart().join("values.schema.json")).unwrap())
+            .unwrap();
+    let size = &schema["properties"]["defaultSize"]["properties"];
+    let cpu = &size["cpu"]["oneOf"][1];
+    assert_eq!(cpu["pattern"], CPU_PATTERN);
+    assert_eq!(cpu["not"]["pattern"], CPU_ZERO_PATTERN);
+    assert_eq!(size["memory"]["pattern"], MEMORY_PATTERN);
+    assert_eq!(size["memory"]["not"]["pattern"], MEMORY_ZERO_PATTERN);
+
+    let Some(helm) = helm() else { return };
+    let dir = common::harness_tempdir().unwrap();
+    let file = values(dir.path(), "2");
+    let file = file.to_str().unwrap();
+    let nowhere = dir.path().join("no-kubectl");
+    let values_out = dir.path().join("out.yaml");
+    for (key, flag, cases) in [
+        ("size.cpu", "--cpu", CPU_CASES),
+        ("size.memory", "--memory", MEMORY_CASES),
+    ] {
+        for (value, takes) in cases {
+            let deck = validate_value(key, value).is_ok();
+            let (cpu, memory) = if key == "size.cpu" {
+                (*value, "8Gi")
+            } else {
+                ("2", *value)
+            };
+            // `--cpu=-1`, so the value is never read as an option.
+            let (_, said) = prepare(
+                dir.path(),
+                &nowhere,
+                "team-deck",
+                &[
+                    &format!("--cpu={cpu}"),
+                    &format!("--memory={memory}"),
+                    "--values-file",
+                    values_out.to_str().unwrap(),
+                ],
+            );
+            let prepared = !said.contains(&format!("{flag}:"));
+            if prepared {
+                assert!(
+                    said.contains("kubectl was not found"),
+                    "{key}={value}: the size passed, so prepare went on to kubectl: {said}"
+                );
+            }
+            let set = format!("defaultSize.{}={value}", key.trim_start_matches("size."));
+            let chart = render(&helm, &["--values", file, "--set-string", &set]).is_ok();
+            assert_eq!(
+                (deck, prepared, chart),
+                (*takes, *takes, *takes),
+                "{key}={value}: (deck, prepare, chart)"
+            );
+        }
+    }
+}

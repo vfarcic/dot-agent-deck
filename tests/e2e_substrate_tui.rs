@@ -47,7 +47,7 @@ fn settings(deck: &TuiDeck) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("daemon settings JSON")
 }
 
-/// Scenario: Open Substrate connection on the dashboard of a deck in a cluster, try to edit a setting its installation fixed and see why not, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see the control API and the router that do not answer with a remedy, the skipped atespace check and router-scope information, then close the form and verify that the daemon saved only the accepted image.
+/// Scenario: Open Substrate connection on the dashboard of a deck in a cluster, try to edit a setting its installation fixed and see why not, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The memory reads the installation's 4Gi as set, saved at the deck's first start. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see the control API and the router that do not answer with a remedy, the skipped atespace check and router-scope information, then close the form and verify that the daemon saved the accepted image and kept the first start's memory.
 #[spec("substrate/tui/001")]
 #[test]
 fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
@@ -120,8 +120,9 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
         image.contains("unset") && !image.contains("required"),
         "image must visibly say unset, and nothing is required:\n{grid}"
     );
+    // The first start saved the installation's size as the deck's own.
     assert!(
-        row(&grid, "size.memory").contains("4Gi") && row(&grid, "size.memory").contains("default"),
+        row(&grid, "size.memory").contains("4Gi") && says_set(row(&grid, "size.memory")),
         "{grid}"
     );
 
@@ -199,7 +200,7 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
         .find(|entry| entry["key"] == "size.memory")
         .unwrap();
     assert_eq!(memory["value"], "4Gi", "{current:#}");
-    assert_eq!(memory["source"], "default", "{current:#}");
+    assert_eq!(memory["source"], "set", "{current:#}");
     // Escape dismisses the refused edit, and t tests the connection.
     deck.send_keys(b"\x1b");
     deck.wait_for_absence(&refusal);
@@ -221,7 +222,11 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     let stored = std::fs::read_to_string(file).expect("daemon wrote substrate.toml");
     let parsed = dot_agent_deck::substrate::settings::parse(&stored).unwrap();
     assert_eq!(parsed.image.as_deref(), Some(pinned_image));
-    assert_eq!(parsed.size.memory, None);
+    assert_eq!(
+        parsed.size.memory.as_deref(),
+        Some("4Gi"),
+        "the size saved at the first start, not the refused one"
+    );
     assert!(
         !stored.contains("cancelled-image") && !stored.contains("lots"),
         "{stored}"

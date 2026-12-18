@@ -7583,6 +7583,9 @@ fn edit_substrate_setting(
     if install.entries().iter().any(|(key, _)| *key == edit.key) {
         return Err(format!("{} {FIXED_AT_INSTALL}", edit.key));
     }
+    if let Some(why) = crate::substrate::settings::cluster_deck_edit_refusal(edit) {
+        return Err(why);
+    }
     registry.deck_network().edit(
         edit,
         |candidate| {

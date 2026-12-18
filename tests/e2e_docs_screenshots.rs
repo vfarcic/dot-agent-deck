@@ -4244,16 +4244,16 @@ fn docs_screenshot_substrate_unconfirmed_unreadable() {
 }
 
 /// Launch the deck with its daemon answering the connection check with
-/// `report` from `tests/fixtures/substrate-check-reports.json`, set every
-/// required setting, and press `t`.
+/// `report` from `tests/fixtures/substrate-check-reports.json`, set a
+/// project image, and press `t`.
 fn substrate_checked_against(report: &str) -> (TuiDeck, tempfile::TempDir) {
     let (deck, scratch) = substrate_report_form(report);
     deck.send_keys(b"t");
     (deck, scratch)
 }
 
-/// The form of a deck whose check answers `report`, with every required
-/// setting set and image selected; nothing checked yet.
+/// The form of a deck whose check answers `report`, with a project image set
+/// and selected; nothing checked yet.
 fn substrate_report_form(report: &str) -> (TuiDeck, tempfile::TempDir) {
     let reports: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/substrate-check-reports.json"))
