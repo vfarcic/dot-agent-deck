@@ -11564,8 +11564,9 @@ impl AgentPtyRegistry {
     }
 
     /// The human-input sequence value of `pane_id`'s last human keystroke,
-    /// `0` when it has had none.
-    #[cfg(test)]
+    /// `0` when it has had none. Unix only, as its one caller is: the fence
+    /// tests in `daemon_protocol_fence_tests.rs`.
+    #[cfg(all(test, unix))]
     pub(crate) fn human_input_seq_for_test(&self, pane_id: &str) -> u64 {
         self.pane_input.lock().unwrap().human_input_seq(pane_id)
     }

@@ -7130,9 +7130,10 @@ mod tests {
 #[cfg(test)]
 mod question_tests {
     use super::*;
-    use crate::question::{
-        AnswerChannel, OptionRole, PendingQuestion, QuestionKind, QuestionReply, ReleaseReason,
-    };
+    use crate::question::{AnswerChannel, OptionRole, PendingQuestion, QuestionKind};
+    // Only the Unix-only hold tests use these.
+    #[cfg(unix)]
+    use crate::question::{QuestionReply, ReleaseReason};
     use spec::spec;
 
     fn fixture(name: &str) -> Value {
