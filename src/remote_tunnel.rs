@@ -3916,16 +3916,6 @@ mod tests {
         }
     }
 
-    /// An explicitly chosen ssh must still be absolute: a relative one resolves
-    /// against a working directory a GUI never chose.
-    ///
-    /// The accepted value is per-platform because `Path::is_absolute` is:
-    /// `/usr/bin/ssh` is absolute on Unix and **not** on Windows, which wants a
-    /// drive prefix. Written as two `#[cfg]` statements rather than gating the
-    /// whole test to Unix, because the half that matters — a bare name is
-    /// refused — holds everywhere and is worth running everywhere. It failed on
-    /// `build-windows` on the Unix literal, and only became visible once the
-    /// workspace compiled there again.
     /// PRD #164 item 5 (gap 1): a Windows client's one-shot ssh forces batch
     /// mode and the host-key check, names no generated config (`-F`), carries
     /// the destination half the tunnel uses, and hands the remote command over
@@ -3995,6 +3985,16 @@ mod tests {
         }
     }
 
+    /// An explicitly chosen ssh must still be absolute: a relative one resolves
+    /// against a working directory a GUI never chose.
+    ///
+    /// The accepted value is per-platform because `Path::is_absolute` is:
+    /// `/usr/bin/ssh` is absolute on Unix and **not** on Windows, which wants a
+    /// drive prefix. Written as two `#[cfg]` statements rather than gating the
+    /// whole test to Unix, because the half that matters — a bare name is
+    /// refused — holds everywhere and is worth running everywhere. It failed on
+    /// `build-windows` on the Unix literal, and only became visible once the
+    /// workspace compiled there again.
     #[test]
     fn an_explicitly_chosen_ssh_must_be_absolute() {
         #[cfg(unix)]
