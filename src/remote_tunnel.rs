@@ -123,7 +123,10 @@ pub enum SshArgumentError {
     },
     #[error("{field} must be an absolute path starting with '/'")]
     NotAbsolute { field: &'static str },
-    #[error("{field} must be an absolute path ('/…') or a home-relative path ('~/…')")]
+    #[error(
+        "{field} must be an absolute path ('/…', or 'C:\\…' on a Windows client) or a \
+         home-relative path ('~/…')"
+    )]
     NotAbsoluteOrTilde { field: &'static str },
     #[error("{field} opens with '[' so it must be a bracketed IPv6 literal ending in ']'")]
     UnclosedBracket { field: &'static str },
@@ -153,6 +156,12 @@ trait SshArgumentRules {
     /// Structural rules the charset cannot express.
     fn check_shape(_value: &str) -> Result<(), SshArgumentError> {
         Ok(())
+    }
+    /// A byte of [`SHELL_METACHARACTERS`] this field takes anyway, because it
+    /// is the field's own syntax rather than shell syntax. Only [`KeyPath`] on
+    /// a Windows client has one: `\`, the separator of a native path.
+    fn metacharacter_allowed(_byte: u8) -> bool {
+        false
     }
 }
 
@@ -213,7 +222,7 @@ fn validate<R: SshArgumentRules>(raw: &str) -> Result<(), SshArgumentError> {
             || byte.is_ascii_control()
             || byte == 0x7f
             || byte.is_ascii_whitespace()
-            || SHELL_METACHARACTERS.contains(&byte);
+            || (SHELL_METACHARACTERS.contains(&byte) && !R::metacharacter_allowed(byte));
         if universally_forbidden || !R::byte_allowed(byte) {
             return Err(SshArgumentError::ForbiddenByte {
                 field: R::FIELD,
@@ -483,20 +492,48 @@ impl SshArgumentRules for KeyPath {
     /// Linux's `PATH_MAX`. The bound is about refusing a pathological value,
     /// not about pretending a path is short.
     const MAX_BYTES: usize = 4096;
+    /// On a Windows client the charset also takes `:` and `\`, so a native
+    /// absolute path (`C:\Users\dev\.ssh\id_ed25519`, or `C:/…`) can be
+    /// stored: it is the path `remote add --key` records there and Windows'
+    /// ssh reads (PRD #164 review R1). [`Self::check_shape`] keeps `:` to the
+    /// drive separator. The key path is local to the machine running ssh, so
+    /// the platform deciding it is this process's, never the remote host's.
     fn byte_allowed(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'/' | b'~')
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'.' | b'-' | b'_' | b'/' | b'~')
+            || (cfg!(windows) && matches!(byte, b':' | b'\\'))
+    }
+    fn metacharacter_allowed(byte: u8) -> bool {
+        cfg!(windows) && byte == b'\\'
     }
     fn check_shape(value: &str) -> Result<(), SshArgumentError> {
         // A relative key path resolves against the process's working
         // directory, and a GUI launched from Finder or a `.desktop` entry has
         // one nobody chose. Refusing it is better than silently reading a
-        // different file than the user meant.
-        if value.starts_with('/') || value.starts_with("~/") {
+        // different file than the user meant. On Windows a drive-relative
+        // `C:id` is relative in the same way, so a drive letter must be
+        // followed by a separator, and `:` is refused anywhere else.
+        let rooted = value.starts_with('/') || value.starts_with("~/");
+        let drive_absolute = cfg!(windows) && windows_drive_absolute(value);
+        let stray_colon = value
+            .char_indices()
+            .any(|(at, c)| c == ':' && !(drive_absolute && at == 1));
+        if (rooted || drive_absolute) && !stray_colon {
             Ok(())
         } else {
             Err(SshArgumentError::NotAbsoluteOrTilde { field: Self::FIELD })
         }
     }
+}
+
+/// Whether `value` opens with a drive letter, a colon and a separator, as an
+/// absolute Windows path does (`C:\…`, `C:/…`).
+fn windows_drive_absolute(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 impl SshArgumentRules for HostAlias {
