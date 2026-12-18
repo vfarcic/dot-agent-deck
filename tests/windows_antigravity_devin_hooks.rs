@@ -43,6 +43,14 @@ fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temp dir")
 }
 
+/// A folder an agent's configuration may be written into from a test: under
+/// the OS temp dir, one of the roots the deck's test-write containment
+/// (`config_write_guard`) allows by default, in this process and in a deck it
+/// starts.
+fn config_scratch() -> tempfile::TempDir {
+    tempfile::tempdir().expect("a temp dir")
+}
+
 /// The built deck installed at `<dir>/<folder>/dot-agent-deck.exe`.
 fn deck_in(dir: &Path, folder: &str) -> PathBuf {
     let exe = dir.join(folder).join("dot-agent-deck.exe");
@@ -167,10 +175,11 @@ fn session_start_payload(session: &str) -> String {
 fn antigravity_windows_002_an_installed_hook_reports_to_the_deck_as_agy_runs_it() {
     let dir = scratch();
     let endpoint = HookEndpoint::serve();
+    let configs = config_scratch();
     let mut failures = Vec::new();
     for folder in FOLDERS {
         let exe = deck_in(dir.path(), folder);
-        let config = dir.path().join(format!("config-{}", unique()));
+        let config = configs.path().join(format!("config-{}", unique()));
         std::fs::create_dir_all(&config).unwrap();
         let command = installed_command(&config, &exe, "SessionStart");
         let session = format!("agy-session-{}", unique());
@@ -240,12 +249,15 @@ impl RealHooksGuard {
 }
 
 /// `dot-agent-deck hooks install --agent <agent>` with `profile` as the
-/// user's profile folder (`USERPROFILE`), or with none when `None`.
-fn hooks_install(agent: &str, profile: Option<&Path>) -> Output {
+/// user's profile folder (`USERPROFILE`), or with none when `None`. The deck's
+/// test-write containment is pointed at `root`, so it can write nowhere else.
+fn hooks_install(agent: &str, profile: Option<&Path>, root: &Path) -> Output {
     let mut cmd = Command::new(DECK);
     cmd.args(["hooks", "install", "--agent", agent])
         .env_remove("HOME")
         .env_remove("DOT_AGENT_DECK_BIN")
+        .env("DOT_AGENT_DECK_TEST_CONFIG_WRITE", "1")
+        .env("DOT_AGENT_DECK_TEST_CONFIG_ROOT", root)
         .stdin(Stdio::null());
     match profile {
         Some(profile) => {
@@ -279,8 +291,8 @@ fn describe(output: &Output) -> String {
 #[test]
 fn antigravity_windows_003_hooks_install_writes_where_agy_reads_on_windows() {
     let guard = RealHooksGuard::new();
-    let profile = scratch();
-    let installed = hooks_install("antigravity", Some(profile.path()));
+    let profile = config_scratch();
+    let installed = hooks_install("antigravity", Some(profile.path()), profile.path());
     let untouched = guard.untouched();
     assert!(
         untouched,
@@ -314,7 +326,7 @@ fn antigravity_windows_003_hooks_install_writes_where_agy_reads_on_windows() {
         "a command cmd.exe can run: {command}"
     );
 
-    let unresolved = hooks_install("antigravity", None);
+    let unresolved = hooks_install("antigravity", None, profile.path());
     assert!(guard.untouched(), "{}", describe(&unresolved));
     let stderr = String::from_utf8_lossy(&unresolved.stderr);
     assert!(!unresolved.status.success(), "{}", describe(&unresolved));
@@ -349,10 +361,10 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[spec("devin/windows/001")]
 #[test]
 fn devin_windows_001_hooks_install_names_the_windows_gap_and_writes_nothing() {
-    let profile = scratch();
+    let profile = config_scratch();
     std::fs::create_dir_all(profile.path().join(r"AppData\Roaming")).unwrap();
     std::fs::create_dir_all(profile.path().join(r"AppData\Local")).unwrap();
-    let output = hooks_install("devin", Some(profile.path()));
+    let output = hooks_install("devin", Some(profile.path()), profile.path());
     assert_eq!(
         files_under(profile.path()),
         Vec::<PathBuf>::new(),
