@@ -250,14 +250,48 @@ impl RealHooksGuard {
     }
 }
 
+/// An installed deck: a copy of the built one at `<dir>\bin\dot-agent-deck.exe`,
+/// outside cargo's `target`. `hooks install` refuses to write a cargo build
+/// artifact's path into an agent's hook config (PRD #381), and finds an
+/// installed deck on `PATH`, so [`hooks_install`] puts this one there.
+struct InstalledDeck {
+    _dir: tempfile::TempDir,
+    exe: PathBuf,
+}
+
+impl InstalledDeck {
+    fn new() -> Self {
+        let dir = config_scratch();
+        let exe = dir.path().join("bin").join("dot-agent-deck.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(DECK, &exe).expect("copy the built deck");
+        Self { _dir: dir, exe }
+    }
+
+    fn folder(&self) -> &Path {
+        self.exe.parent().unwrap()
+    }
+}
+
 /// `dot-agent-deck hooks install --agent <agent>` with `profile` as the
-/// user's profile folder (`USERPROFILE`), or with none when `None`. The deck's
-/// test-write containment is pointed at `root`, so it can write nowhere else.
-fn hooks_install(agent: &str, profile: Option<&Path>, root: &Path) -> Output {
+/// user's profile folder (`USERPROFILE`), or with none when `None`, and with
+/// `installed`'s folder first on `PATH`. The deck's test-write containment is
+/// pointed at `root`, so it can write nowhere else.
+fn hooks_install(
+    agent: &str,
+    profile: Option<&Path>,
+    root: &Path,
+    installed: &InstalledDeck,
+) -> Output {
+    let path = std::env::join_paths(std::iter::once(installed.folder().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
     let mut cmd = Command::new(DECK);
     cmd.args(["hooks", "install", "--agent", agent])
         .env_remove("HOME")
         .env_remove("DOT_AGENT_DECK_BIN")
+        .env("PATH", path)
         .env("DOT_AGENT_DECK_TEST_CONFIG_WRITE", "1")
         .env("DOT_AGENT_DECK_TEST_CONFIG_ROOT", root)
         .stdin(Stdio::null());
@@ -284,17 +318,19 @@ fn describe(output: &Output) -> String {
 }
 
 /// Scenario: Run `dot-agent-deck hooks install --agent antigravity` with the
-/// user's profile folder (`USERPROFILE`) set to a scratch folder. It must
-/// succeed, write the deck's hook into `.gemini\config\hooks.json` in that
-/// folder, where `agy` reads it, with a command `cmd.exe` can run, and say
-/// where it wrote. With no profile folder it must fail naming `USERPROFILE`,
+/// user's profile folder (`USERPROFILE`) set to a scratch folder and an
+/// installed deck on `PATH`. It must succeed, write the deck's hook into
+/// `.gemini\config\hooks.json` in that folder, where `agy` reads it, with a
+/// command `cmd.exe` can run that names the installed deck, and say where it
+/// wrote. With no profile folder it must fail naming `USERPROFILE`,
 /// not an unset `HOME`.
 #[spec("antigravity/windows/003")]
 #[test]
 fn antigravity_windows_003_hooks_install_writes_where_agy_reads_on_windows() {
     let guard = RealHooksGuard::new();
     let profile = config_scratch();
-    let installed = hooks_install("antigravity", Some(profile.path()), profile.path());
+    let deck = InstalledDeck::new();
+    let installed = hooks_install("antigravity", Some(profile.path()), profile.path(), &deck);
     let untouched = guard.untouched();
     assert!(
         untouched,
@@ -327,8 +363,13 @@ fn antigravity_windows_003_hooks_install_writes_where_agy_reads_on_windows() {
         command.ends_with(" hook --agent antigravity") && !command.starts_with('\''),
         "a command cmd.exe can run: {command}"
     );
+    assert!(
+        command.contains(deck.exe.to_str().unwrap()),
+        "the installed deck on PATH, {}: {command}",
+        deck.exe.display()
+    );
 
-    let unresolved = hooks_install("antigravity", None, profile.path());
+    let unresolved = hooks_install("antigravity", None, profile.path(), &deck);
     assert!(guard.untouched(), "{}", describe(&unresolved));
     let stderr = String::from_utf8_lossy(&unresolved.stderr);
     assert!(!unresolved.status.success(), "{}", describe(&unresolved));
@@ -357,7 +398,8 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Scenario: Run `dot-agent-deck hooks install --agent devin` with the user's
-/// profile and app-data folders set to a scratch folder. It must fail, write
+/// profile and app-data folders set to a scratch folder and an installed deck
+/// on `PATH`. It must fail, write
 /// nothing there, and say that the deck does not install Devin's hooks on
 /// Windows yet, rather than blame an unset `HOME`.
 #[spec("devin/windows/001")]
@@ -366,7 +408,8 @@ fn devin_windows_001_hooks_install_names_the_windows_gap_and_writes_nothing() {
     let profile = config_scratch();
     std::fs::create_dir_all(profile.path().join(r"AppData\Roaming")).unwrap();
     std::fs::create_dir_all(profile.path().join(r"AppData\Local")).unwrap();
-    let output = hooks_install("devin", Some(profile.path()), profile.path());
+    let deck = InstalledDeck::new();
+    let output = hooks_install("devin", Some(profile.path()), profile.path(), &deck);
     assert_eq!(
         files_under(profile.path()),
         Vec::<PathBuf>::new(),

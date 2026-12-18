@@ -11480,16 +11480,16 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
 
 ##### antigravity/windows/003 — On native Windows, `hooks install --agent antigravity` writes into the user's profile where `agy` reads it (PRD #164 item 7).
-- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent antigravity` with `USERPROFILE` set to a temp folder, the deck's test-write containment (`DOT_AGENT_DECK_TEST_CONFIG_ROOT`) pointed at that folder, `HOME` removed; the real profile's `agy` hooks file is compared before and after, and put back if a run changed it.
+- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent antigravity` with `USERPROFILE` set to a temp folder, a copy of the deck in another temp folder first on `PATH` (the install refuses to pin a cargo build artifact, PRD #381), the deck's test-write containment (`DOT_AGENT_DECK_TEST_CONFIG_ROOT`) pointed at the profile folder, `HOME` removed; the real profile's `agy` hooks file is compared before and after, and put back if a run changed it.
 - **Agent:** none.
-- **Asserts:** the install succeeds without "HOME is unset", writes `<USERPROFILE>\.gemini\config\hooks.json` with a deck `SessionStart` command ending `hook --agent antigravity` and not single-quoted, says `Hooks file: <that path>`, and leaves the real profile's file alone; with `USERPROFILE` unset it fails with an error naming `USERPROFILE` rather than "HOME is unset".
+- **Asserts:** the install succeeds without "HOME is unset", writes `<USERPROFILE>\.gemini\config\hooks.json` with a deck `SessionStart` command naming the deck on `PATH`, ending `hook --agent antigravity` and not single-quoted, says `Hooks file: <that path>`, and leaves the real profile's file alone; with `USERPROFILE` unset it fails with an error naming `USERPROFILE` rather than "HOME is unset".
 - **Does not assert:** the automatic install at startup (it also needs `agy` on `PATH`); that `agy` reads this file (the PRD's VM checklist).
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
 
 #### devin/windows
 
 ##### devin/windows/001 — On native Windows, `hooks install --agent devin` installs nothing and says Windows is not covered yet (PRD #164 item 7).
-- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent devin` with `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` set to a temp folder, the deck's test-write containment pointed at it, and `HOME` removed.
+- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent devin` with `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` set to a temp folder, a copy of the deck first on `PATH`, so a refusal to pin a build artifact cannot stand in for the gap, the deck's test-write containment pointed at it, and `HOME` removed.
 - **Agent:** none.
 - **Asserts:** the command fails, writes no file under that folder, and its error names Windows rather than "HOME is unset".
 - **Does not assert:** which shell Devin runs hooks with on Windows (unmeasured, the reason for the gap); the automatic install, which skips without a config folder.
