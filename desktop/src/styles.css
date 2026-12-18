@@ -746,12 +746,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 .sheet-backdrop, .dialog-backdrop { position: fixed; z-index: 80; inset: 0; display: flex; justify-content: flex-end; background: rgb(var(--scrim-rgb) / .42); }
-/* PR #1680 review — a sheet opened over the agent's pane (90) or the pull
-   request browser (92), from the deck's command menu, is what the user just
-   asked for: drawn above both, and still below every dialog (100).
-   `OVERLAY_LAYER` in `useInertBackground.ts` holds these numbers;
-   `overlayLayers.test.ts` reads them back from this file. */
-.sheet-backdrop.is-raised { z-index: 93; }
 /* A sheet's box stops above the bottom rail on a narrow window while the
    backdrop still covers the window. */
 .sheet-backdrop { padding-bottom: var(--bottom-rail-height); }

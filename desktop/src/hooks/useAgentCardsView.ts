@@ -371,6 +371,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
     if (!invokeBatch) return NO_BATCH_BRIDGE;
     /* A batch being sent keeps the screen until its results are in: a new one
        would replace it and lose what each agent got. */
+    // Deliberate defence in depth: the selection bar is inert while a batch is being sent, so no click reaches this today.
     if (batchSending.current) return ANOTHER_BATCH_SENDING;
     const groups = new Map<string, { deckId: string; instanceId: string; cards: PlacedCard[] }>();
     for (const card of cards) {

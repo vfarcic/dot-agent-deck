@@ -33,9 +33,8 @@ const DIALOG_SELECTOR = "[role='dialog'], [role='alertdialog'], [aria-modal='tru
  *
  * Over it means what is PAINTED over it (PR #1680 review). An overlay on the
  * fence's stack is placed there by its layer: the agent's pane the browser was
- * opened over is beneath it, and so is a Settings or configuration sheet that
- * was open before it, which is drawn beneath the pane — while one opened over
- * the browser is raised above it. A dialog on no stack counts as over it: the
+ * opened over is beneath it, and so is a Settings sheet that was open before
+ * it, which is drawn beneath the pane. A dialog on no stack counts as over it: the
  * app's confirmations are, drawn above its layer.
  */
 function coveredByDialog(self: Element | null): boolean {

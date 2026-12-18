@@ -17,10 +17,9 @@
  * **Not every dialog here is fenced, and saying so is the honest version of
  * "a repo-wide convention".** `ConfirmDialog`, `UpgradeDialog`
  * and `SelfUpgradeDialog` are on the stack (issue #1709).
- * `SettingsSheet` and `ConfigurationPanels`'s four sheets are on the stack
- * through {@link useOverlaySheet} (PR #1680 review), and fence only while
- * raised over the agent pane or the pull request browser;
- * otherwise they fence nothing, as before. PRD #1401's
+ * `SettingsSheet` is on the stack through {@link useOverlaySheet} (PR #1680
+ * review) and fences nothing: it is drawn beneath the agent pane and the pull
+ * request browser, whose fences make the rail that opens it inert. PRD #1401's
  * pull request browser is the third caller, and the first that opens over
  * another: it comes up over a still-mounted pane, so only the topmost open
  * caller fences (see `stack` below) and the pane beneath it is background like
@@ -161,14 +160,12 @@ const PEER_SELECTOR = [APPROVAL_PEER_SELECTOR, `[data-modal-peer="${NOTICE_PEER_
  * front, since jsdom paints nothing.
  */
 export const OVERLAY_LAYER = {
-  /** `.sheet-backdrop`: Settings and the configuration sheets, when not raised. */
+  /** `.sheet-backdrop`: Settings. */
   sheet: 80,
   /** `.agent-pane-overlay`. */
   pane: 90,
   /** `.pr-browser-overlay`. */
   pullRequest: 92,
-  /** `.sheet-backdrop.is-raised`: a sheet opened over the pane or the pull request browser, which the user just asked for. */
-  raisedSheet: 93,
   /** `.dialog-backdrop`: the New agent dialog, the command menu, the shortcut sheet, and the confirmation and upgrade dialogs. */
   dialog: 100,
 } as const;
@@ -177,8 +174,8 @@ export const OVERLAY_LAYER = {
  * One open overlay on the stack: whatever this hook was given, once it has
  * rendered, the layer it paints in, and when it opened (`0` while it is not on
  * the stack). The node is refreshed on every commit, so an overlay whose root
- * element was replaced is found by its new one. `fences` is false for a sheet
- * that is not raised, which fences nothing (see {@link useOverlaySheet}).
+ * element was replaced is found by its new one. `fences` is false for a sheet,
+ * which fences nothing (see {@link useOverlaySheet}).
  */
 type Fenced = { node: HTMLElement | null; layer: number; opened: number; fences: boolean };
 
@@ -203,18 +200,14 @@ type Fenced = { node: HTMLElement | null; layer: number; opened: number; fences:
 const stack: Fenced[] = [];
 /** How many overlays have opened, so a sheet can tell what was already up when it opened. */
 let opens = 0;
-/** Bumped whenever an overlay comes onto the stack or leaves it, for the sheets that place themselves by it. */
-let stackVersion = 0;
 const stackListeners = new Set<() => void>();
 function stackChanged() {
-  stackVersion += 1;
   for (const listener of stackListeners) listener();
 }
 function subscribeToStack(listener: () => void) {
   stackListeners.add(listener);
   return () => { stackListeners.delete(listener); };
 }
-const readStackVersion = () => stackVersion;
 /** The elements the fence marked, and only those, so an element inert for some other reason keeps its own state. */
 let marked = new Set<Element>();
 
@@ -322,47 +315,14 @@ export function useInertBackground<T extends HTMLElement>(open: boolean, layer: 
 }
 
 /**
- * PR #1680 review (Qodo) — Settings and the configuration sheets on the stack.
- *
- * A sheet is drawn at {@link OVERLAY_LAYER}'s `sheet`, beneath the agent's pane
- * and the pull request browser, and fences nothing — what it
- * did before it was on the stack — unless it opened over one of THOSE: the overlays a sheet is
- * otherwise painted under. Then it is what the user just asked for, so it is
- * `raised`: drawn above them (`.sheet-backdrop.is-raised`) and fencing them,
- * since it would otherwise be inert under their fence.
- *
- * **Decided from the stack, not from a render-time look at the topmost
- * overlay, and kept current** (PR #1680 review, finding 15). The command menu
- * runs its entry and closes itself in one batch, so the sheet it opens renders
- * while the menu is still on the stack: "is anything fenced up?" answered then
- * was "yes, the menu", and the answer was latched — Settings chosen from the
- * menu on a plain deck came up raised, fencing the deck, and a pane opened
- * after it drew underneath it. The menu, the shortcut guide and the other
- * dialogs are on a layer ABOVE a raised sheet, so they never call for raising
- * one, and are not asked. And the answer follows the stack: a pane or a page
- * opened after the sheet does not raise it (it is drawn over the sheet, as it
- * should be), and the one it was raised over closing lowers it again.
+ * PR #1680 review (Qodo) — Settings on the stack. A sheet is drawn at
+ * {@link OVERLAY_LAYER}'s `sheet`, beneath the agent's pane and the pull
+ * request browser, and fences nothing, as before it was on the stack. It can
+ * only be opened from the rail, which those two overlays leave inert, so it is
+ * never opened over them.
  */
-export function useOverlaySheet<T extends HTMLElement>(open: boolean): { ref: React.RefObject<T | null>; raised: boolean } {
-  useSyncExternalStore(subscribeToStack, readStackVersion);
-  const self = useRef<Fenced>(null);
-  const raised = open && opensOverPaneOrPage(self.current);
-  const { ref, entry } = useOverlay<T>(open, raised ? OVERLAY_LAYER.raisedSheet : OVERLAY_LAYER.sheet, raised);
-  self.current = entry;
-  return { ref, raised };
-}
-
-/**
- * Whether one of the overlays a sheet is painted under (the pane, the pull
- * request browser) was already up when `sheet` opened. A
- * sheet not yet on the stack (`opened` 0, or no entry yet: the render that
- * opens it) counts everything up now.
- */
-function opensOverPaneOrPage(sheet: Fenced | null): boolean {
-  const opened = sheet?.opened ?? 0;
-  return stack.some((entry) => entry !== sheet
-    && entry.layer > OVERLAY_LAYER.sheet && entry.layer < OVERLAY_LAYER.raisedSheet
-    && (opened === 0 || entry.opened < opened));
+export function useOverlaySheet<T extends HTMLElement>(open: boolean) {
+  return useOverlay<T>(open, OVERLAY_LAYER.sheet, false).ref;
 }
 
 function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences: boolean) {
