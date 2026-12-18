@@ -4001,15 +4001,10 @@ fn with_scoop_steps(release: &str) -> String {
 }
 
 fn with_windows_check_on_main(ci: &str) -> String {
-    let text = replace_once(
+    replace_once(
         ci,
         "    if: github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n",
         "    if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n",
-    );
-    insert_after(
-        &text,
-        "      - windows-cross-check\n      - build-windows\n",
-        "      - build-windows-release\n",
     )
 }
 
@@ -4047,11 +4042,6 @@ fn windows_publishing_pieces(release: &str, ci: &str) -> Vec<(&'static str, bool
     let dispatch_only = condition
         .starts_with("github.event_name == 'workflow_dispatch' && inputs.build_windows &&")
         && !condition.contains("||");
-    let alerts = ci[0]["jobs"]["notify-main-red"]["needs"]
-        .as_vec()
-        .expect("`notify-main-red` lists its needs")
-        .iter()
-        .any(|n| n.as_str() == Some("build-windows-release"));
     vec![
         (
             "release.yml's x86_64 Windows leg",
@@ -4076,10 +4066,6 @@ fn windows_publishing_pieces(release: &str, ci: &str) -> Vec<(&'static str, bool
         (
             "ci.yml's `build-windows-release` on pushes to `main`",
             !dispatch_only,
-        ),
-        (
-            "ci.yml's `notify-main-red` needing `build-windows-release`",
-            alerts,
         ),
     ]
 }
@@ -4124,14 +4110,12 @@ fn a_partly_published_windows_build_is_rejected() {
     ]
     .iter()
     .fold(release_on.clone(), |text, piece| without(&text, piece));
-    let alert = "      - build-windows\n      - build-windows-release\n";
     let dispatch = "github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n";
     let on_main = "github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n";
     // `build-windows-release`'s condition is the one after its header.
     let header = "  build-windows-release:\n    needs: changes\n    if: ";
-    let ci_no_alert = replace_once(&ci_on, alert, "      - build-windows\n");
     let ci_off = replace_once(
-        &ci_no_alert,
+        &ci_on,
         &format!("{header}{on_main}"),
         &format!("{header}{dispatch}"),
     );
@@ -4163,16 +4147,6 @@ fn a_partly_published_windows_build_is_rejected() {
             false,
         ),
         (
-            "only CI's alert".into(),
-            release_off.clone(),
-            insert_after(
-                &ci_off,
-                "      - windows-cross-check\n      - build-windows\n",
-                "      - build-windows-release\n",
-            ),
-            false,
-        ),
-        (
             "only CI on `main`".into(),
             release_off.clone(),
             replace_once(
@@ -4182,7 +4156,6 @@ fn a_partly_published_windows_build_is_rejected() {
             ),
             false,
         ),
-        ("no alert".into(), release_on.clone(), ci_no_alert, true),
     ];
     for (label, piece) in [
         ("x86_64 leg", WINDOWS_AMD64_LEG),

@@ -1,13 +1,13 @@
 //! `scripts/ci-unacquired-runners.sh` decides whether a CI attempt failed only
 //! because GitHub never gave a job a runner. On that answer
-//! `rerun-unacquired.yml` reruns the run and `notify-main-red` holds its
-//! alert, so a wrong `UNACQUIRED_ONLY` would hide a real red. These tests run
+//! `rerun-unacquired.yml` reruns the run, so a wrong `UNACQUIRED_ONLY` would
+//! rerun a real red away. These tests run
 //! the script under `bash` against a fake `gh` that serves canned API pages
 //! from a temporary directory: no network, no token.
 //!
 //! The last tests read the two workflows and the script, and fail when the
-//! pieces that must agree drift apart: the one-rerun bound on both sides, the
-//! held-alert annotation title, and the aggregate jobs naming real jobs.
+//! pieces that must agree drift apart: the one-rerun bound, the aggregate jobs
+//! naming real jobs, and the rerun workflow sending no message of its own.
 //!
 //! Unix-only, like `release_channel_vars`: the script is bash, and its callers
 //! are Ubuntu jobs.
@@ -163,8 +163,7 @@ fn tools_present() {
 }
 
 /// The 2026-11-16 shape: jobs that never got a runner, an aggregate red over
-/// one of them, every other job passed or skipped, and `notify-main-red` still
-/// running.
+/// one of them, every other job passed or skipped, and a job still running.
 #[test]
 fn ci_unacquired_001_jobs_that_never_got_a_runner_are_the_only_failure() {
     tools_present();
@@ -176,13 +175,7 @@ fn ci_unacquired_001_jobs_that_never_got_a_runner_are_the_only_failure() {
         passed(4, "clippy"),
         job(5, "build", "completed", Some("failure"), "GitHub Actions 2"),
         job(6, "build-windows", "completed", Some("skipped"), ""),
-        job(
-            7,
-            "notify-main-red",
-            "in_progress",
-            None,
-            "GitHub Actions 3",
-        ),
+        job(7, "cross-version", "in_progress", None, "GitHub Actions 3"),
     ]])
     .annotations(2, &[("", NOT_ACQUIRED)])
     .annotations(
@@ -337,60 +330,14 @@ fn ci_unacquired_007_aggregates_alone_and_the_platform_builds_are_other() {
     }
 }
 
-#[test]
-fn ci_unacquired_008_alert_held_reads_notify_main_reds_annotation() {
-    tools_present();
-    let fake = Fake::new();
-    fake.jobs(&[vec![job(
-        7,
-        "notify-main-red",
-        "completed",
-        Some("success"),
-        "GitHub Actions 3",
-    )]])
-    .annotations(7, &[("main-red alert held", "UNACQUIRED_ONLY build-macos")]);
-    let out = fake.run(&["--alert-held", "123", "1"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
-
-    fake.annotations(7, &[("main is red", "abc12345 — failed: build-macos")]);
-    assert_eq!(
-        fake.run(&["--alert-held", "123", "1"]).status.code(),
-        Some(1),
-        "it sent the alert"
-    );
-
-    fake.jobs(&[vec![job(
-        7,
-        "notify-main-red",
-        "completed",
-        Some("skipped"),
-        "",
-    )]]);
-    assert_eq!(
-        fake.run(&["--alert-held", "123", "1"]).status.code(),
-        Some(1),
-        "it did not run"
-    );
-
-    fake.jobs(&[vec![job(
-        8,
-        "notify-main-red",
-        "completed",
-        Some("success"),
-        "GitHub Actions 3",
-    )]]);
-    assert_eq!(
-        fake.run(&["--alert-held", "123", "1"]).status.code(),
-        Some(2),
-        "unreadable annotations are not 'not held'"
-    );
-}
-
 fn read(rel: &str) -> String {
     fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
 
-/// The bound, the marker and the caller have to match across three files.
+/// The bound and the aggregates have to match across the workflows and the
+/// script, and the rerun workflow sends no message: since issue #2897 a red it
+/// does not clear reaches the maintainer through `main-red-backstop.yml`, once
+/// per red stretch, rather than as an alert on every attempt.
 #[test]
 fn ci_unacquired_009_the_workflows_and_the_script_agree() {
     let rerun = read(".github/workflows/rerun-unacquired.yml");
@@ -402,39 +349,21 @@ fn ci_unacquired_009_the_workflows_and_the_script_agree() {
         "rerun-unacquired.yml lost its one-rerun bound"
     );
     assert!(
-        ci.contains(r#"[ "${GITHUB_RUN_ATTEMPT:-1}" -eq 1 ]"#),
-        "notify-main-red no longer holds on attempt 1 only"
+        rerun.contains("scripts/ci-unacquired-runners.sh \"$RUN_ID\" \"$ATTEMPT\""),
+        "rerun-unacquired.yml no longer asks the script"
     );
-    assert!(
-        ci.contains("scripts/ci-unacquired-runners.sh \"$GITHUB_RUN_ID\""),
-        "notify-main-red no longer asks the script"
-    );
-    // GitHub cancels a job it never gives a runner, and `build-macos` has no
-    // aggregate to turn that into a failure.
-    assert!(
-        job_block(&ci, "notify-main-red").is_some_and(|job| job
-            .contains("needs.build-macos.result == 'cancelled'")
-            && job
-                .contains(r#"select(.value.result == "failure" or .value.result == "cancelled")"#)),
-        "notify-main-red stays silent when build-macos never gets a runner"
-    );
-    assert!(
-        rerun.contains("scripts/ci-unacquired-runners.sh --alert-held"),
-        "rerun-unacquired.yml no longer sends a held alert"
-    );
-
-    let marker = sh
-        .lines()
-        .find_map(|l| {
-            l.strip_prefix("HELD_MARKER='")
-                .and_then(|r| r.strip_suffix('\''))
-        })
-        .expect("the script defines HELD_MARKER");
-    assert!(
-        ci.contains(&format!("::notice title={marker}::")),
-        "notify-main-red's annotation title is not the script's HELD_MARKER ({marker})"
-    );
-
+    for (name, text) in [("rerun-unacquired.yml", &rerun), ("ci.yml", &ci)] {
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code.contains("notify.sh") && !code.contains("TELEGRAM_"),
+            "{name} sends a Telegram message again; a red main reaches the maintainer \
+             through main-red-backstop.yml (issue #2897)"
+        );
+    }
     let aggregates = sh
         .lines()
         .find_map(|l| {

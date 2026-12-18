@@ -112,9 +112,9 @@ mod apt_debs_cache;
 mod apt_prefetch;
 #[cfg(all(test, unix))]
 mod build_gate;
-/// The capacity-only red classifier behind `rerun-unacquired.yml` and
-/// `notify-main-red`'s held alert, `scripts/ci-unacquired-runners.sh`, driven
-/// under `bash` against a fake `gh`. Tests only, and Unix only.
+/// The capacity-only red classifier behind `rerun-unacquired.yml`,
+/// `scripts/ci-unacquired-runners.sh`, driven under `bash` against a fake
+/// `gh`. Tests only, and Unix only.
 #[cfg(all(test, unix))]
 mod ci_unacquired_runners;
 /// Issue #2107: `cargo xtask clean-targets`, which reclaims idle worktrees'
@@ -200,6 +200,11 @@ mod issue_claim;
 #[cfg(test)]
 mod junit_strip;
 mod list_tests;
+/// Issue #2897: `scripts/main-red-backstop.sh`, which tells the maintainer
+/// once about a `main` red for an hour that no agent owns, driven under `bash`
+/// against a fake `gh`. Tests only, and Unix only.
+#[cfg(all(test, unix))]
+mod main_red_backstop;
 /// Issue #1610: every project-local skill that runs `gh pr merge` without
 /// `--auto` names the overlap check `issue-queue` defines, and CLAUDE.md rule 8
 /// points a person merging by hand at it. Tests only — the rule is prose in
