@@ -17,7 +17,7 @@ import "../styles.css";
 import stylesheetSource from "../styles.css?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, PENDING_DECK_MESSAGE, fixtureDesktopFeatures, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshotDto, mapDesktopSnapshot, PENDING_DECK_MESSAGE, fixtureDesktopFeatures, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
 import { tuiStatusWords } from "../test/tuiStatusWords";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
@@ -45,6 +45,7 @@ import logoUrl from "../assets/logo.svg";
 import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
 import { DeckSelector } from "./DeckSelector";
+import { AgentTile } from "./AgentTile";
 import { OpenPullRequest } from "../lib/prBrowser";
 
 // Existing overview/deck navigation cases exercise the experimental surface.
@@ -3438,6 +3439,74 @@ describe("The daemon's status words (issue #2411)", () => {
     expect(screen.queryByTestId("overview-count-running")).toBeNull();
     expect(screen.queryByTestId("overview-count-failed")).toBeNull();
     expect(screen.getByTestId("dashboard-counters-popover").textContent).not.toMatch(/RUNNING|FAILED/);
+  });
+});
+
+describe("an agent whose start failed for good (PRD #2662 M9a)", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  const DID_NOT_START = "Did not start: the cluster has no room for the agent: no worker has room for the actor";
+  /** The words of an agent at work, which an agent that never started must not read as. */
+  const WORKING_WORDS = ["running", "working", "thinking", "compacting"];
+
+  /**
+   * The failed start as a connected cluster deck lists it, through the
+   * projection a live deck renders. A failed start never ran its agent, so it
+   * sent no hook; the desktop crate sends it the status `error`
+   * (`map_agent`, pinned by `start_009_a_failed_start_maps_to_error_not_running`).
+   */
+  function startFailedAgent(template: AgentSession): AgentSession {
+    type DtoAgent = DesktopSnapshotDto["agents"][number];
+    const mapped = mapDesktopSnapshot({
+      connection: { status: "connected", deckId: template.daemonId ?? FIXTURE_DAEMON_ID, socketPath: "/tmp/test.sock",
+        deckKind: "remote", clientProtocolVersion: 11, clientBuildVersion: "test" },
+      agents: [{
+        id: "26", paneId: "pane-26", displayName: "In the cluster", agentType: "pi", cliName: "pi",
+        incarnation: "start-failed-a", rows: 24, cols: 80, status: "error", toolCount: 0, cwd: "/work",
+        tab: { kind: "dashboard" }, placement: "Substrate · start failed", startFailedLine: DID_NOT_START,
+      } as DtoAgent],
+      protocolVersion: 11, source: "daemon",
+    }).agents[0];
+    // The precondition: the deck reads it as the failed start the tile shows.
+    expect(mapped.startFailedLine).toBe(DID_NOT_START);
+    expect(mapped.placement).toBe("Substrate · start failed");
+    return { ...template, ...mapped, daemonId: template.daemonId };
+  }
+
+  /// Scenario: A connected cluster deck lists an agent whose start failed for good, which never sent a hook. The Dashboard's row for it reads Error with the error mark, as the TUI's card does, and not Running or Working (nor Thinking or Compacting); the deck counts it as failed, not running.
+  it("substrate/start/009: the Dashboard row of a failed start reads error, not working", () => {
+    window.history.replaceState({}, "", "/?fixture=1");
+    const base = createFixtureSnapshot("crowded");
+    const agent = startFailedAgent(base.agents[0] as AgentSession);
+    renderOverview({ snapshot: { ...base, agents: [agent] } });
+    const row = screen.getByTestId(`overview-agent-${agentDomKey(agent)}`);
+    const label = row.querySelector(".overview-state .status-label")?.textContent?.toLowerCase() ?? "";
+    for (const word of WORKING_WORDS) {
+      expect(label, `the row's status reads ${JSON.stringify(label)}`).not.toContain(word);
+      expect(row.querySelector(`.overview-state .agent-state-mark.status-${word}`), `the row's mark is ${word}`).toBeNull();
+    }
+    expect(label).toBe("error");
+    expect(row.querySelector(".overview-state .agent-state-mark.status-error"), "the row's error mark").not.toBeNull();
+    expect(agent.status, "the deck's status column for it").not.toBe("running");
+    expect(agent.status).toBe("failed");
+  });
+
+  /// Scenario: The same failed start's pane is open. Its header shows the `Did not start:` line and its status reads Error with the error mark, as the TUI's card does, and not Running or Working (nor Thinking or Compacting).
+  it("substrate/start/009: the pane header of a failed start reads error, not working", () => {
+    const base = createFixtureSnapshot("crowded");
+    const agent = startFailedAgent(base.agents[0] as AgentSession);
+    render(<AgentTile agent={agent} mode="live" tab="terminal" onTabChange={vi.fn()}
+      onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
+    const card = screen.getByRole("article");
+    expect(within(card).getByTestId(`start-failed-line-${agent.id}`)).toHaveTextContent(DID_NOT_START);
+    const header = card.querySelector("header");
+    const label = header?.querySelector(".status-label")?.textContent?.toLowerCase() ?? "";
+    for (const word of WORKING_WORDS) {
+      expect(label, `the header's status reads ${JSON.stringify(label)}`).not.toContain(word);
+      expect(header?.querySelector(`.agent-state-mark.status-${word}`), `the header's mark is ${word}`).toBeNull();
+    }
+    expect(label).toBe("error");
+    expect(header?.querySelector(".agent-state-mark.status-error"), "the header's error mark").not.toBeNull();
   });
 });
 

@@ -3848,6 +3848,17 @@ fn adopted_until_refused(launch: &RemoteLaunch, generation: u32, boot: &str) -> 
         .expect("the pane ends when its adoption is refused")
 }
 
+/// Wait up to ten seconds for a refused adoption's launch to be cleaned up.
+/// The session ends the pane first and runs the launch's cleanup after, on
+/// its own thread, so the pane's end does not mean the cleanup has run yet.
+fn cleaned_up_within(cleaned: &AtomicBool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cleaned.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Scenario: A daemon starts an agent on a host, restarts it in its pane (the host now runs its second start) and leaves it running. The next daemon process adopts that host twice with a saved start the host is not running, once behind it (the map was not updated before the daemon died) and once ahead of it (the map was updated but the host never got the start): each time the pane ends saying the agent cannot be taken back, the launch is cleaned up, and nothing typed reaches the agent. Adopting it with the start it runs works: what is typed reaches the agent, and a pane restart after it starts the agent again.
 #[spec("substrate/restart/017")]
 #[test]
@@ -3892,7 +3903,7 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
             "{window}: {refused}"
         );
         assert!(!refused.contains("got:"), "{window}: {refused}");
-        assert!(cleaned.load(Ordering::SeqCst), "{window}: not cleaned up");
+        cleaned_up_within(&cleaned, &format!("{window}: not cleaned up"));
     }
 
     let control = launch(Arc::new(AtomicBool::new(false)));
@@ -4034,7 +4045,7 @@ fn restart_018_a_host_older_than_adoption_is_not_adopted() {
     let cleaned = Arc::new(AtomicBool::new(false));
     let refused = adopted_until_refused(&launch(Arc::clone(&cleaned)), 1, &boot);
     assert!(refused.contains("too old to be taken back"), "{refused}");
-    assert!(cleaned.load(Ordering::SeqCst), "the launch is cleaned up");
+    cleaned_up_within(&cleaned, "the launch is cleaned up");
     std::thread::sleep(Duration::from_millis(300));
     let got = std::fs::read_to_string(&received).unwrap_or_default();
     assert!(!got.contains("typed-after-refusal"), "{got}");
@@ -4088,10 +4099,21 @@ fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
         .build()
         .unwrap();
     let restarted = runtime.block_on(registry.respawn_agent_for_pane("r019", &command));
+    // Read while the map still refuses writes: the refused restart ends the
+    // session, and its cleanup forgets the entry once a write is taken again.
+    let kept = state.agents();
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let error = restarted.expect_err("the restart fails").to_string();
     assert!(error.contains("actor map could not be written"), "{error}");
-    assert_eq!(state.agents(), saved);
+    assert_eq!(kept, saved);
+    // The ended agent's entry, on its way out of the map, or none: never one
+    // naming the restart.
+    let after = state.agents();
+    assert!(
+        after.iter().all(|a| (a.agent_id.as_str(), a.generation)
+            == (saved[0].agent_id.as_str(), saved[0].generation)),
+        "{after:?}"
+    );
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         std::fs::read_to_string(&started).unwrap().lines().count(),

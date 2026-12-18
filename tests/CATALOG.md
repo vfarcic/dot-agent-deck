@@ -22594,6 +22594,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a private repository's credential refusal.
 - **Platform coverage:** linux.
 
+##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
+- **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
+- **Agent:** none.
+- **Asserts:** a listed record whose placement reads start failed, with a framed Substrate reason and no hook state, maps to the webview with its unframed `Did not start:` line, its `Substrate · start failed` badge and the status `error`, never `running`, `thinking`, `working` or `compacting`; through the live projection (`mapDesktopSnapshot`) from that DTO, the Dashboard row and the pane header each read `error` with the error mark and none of Running, Working, Thinking or Compacting, and the deck's status column for it is `failed`; in the TUI, once the card reads `Substrate · start failed` with `Did not start:` and the pane reads disconnected, the card's title reads `● Error` and no `No agent`, the stats bar reads `1 active` and `1 error`, and nothing on the screen reads `Thinking`, `Working`, `Compacting` or `Running`.
+- **Does not assert:** the Cards view's `error` (`agent_cards::tests::a_start_that_failed_reads_error_not_stopped`); a failed start with a live snapshot, or an ordinary hookless agent still reading `running` (`dto::tests::record_whose_start_failed_reads_error`, `record_without_hook_state_is_still_running`); the card's title naming each agent type (`ui::tests::a_card_whose_start_failed_reads_error`).
+- **Platform coverage:** mac+linux+windows for the desktop units; linux for the TUI half.
+
 
 #### substrate/restart
 
@@ -22726,7 +22733,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/019 — A pane restart the map cannot keep fails.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
 - **Agent:** a shell stand-in in an in-process agent host.
-- **Asserts:** with the state directory read-only, restarting the pane fails saying the actor map could not be written, the saved entry is unchanged, and nothing new starts on the host.
+- **Asserts:** with the state directory read-only, restarting the pane fails saying the actor map could not be written, the saved entry is unchanged while the directory still refuses writes, no entry names the restart once it takes them again (the ended agent's own entry may be on its way out, as its session's cleanup forgets it), and nothing new starts on the host.
 - **Does not assert:** a first start the map cannot keep (`substrate/restart/029` for the id half).
 - **Platform coverage:** Unix.
 
@@ -22916,7 +22923,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none.
 - **Asserts:** an agent adopted with twenty unconfirmed message ids keeps the sixteen most recent, for the adopted generation only; they are dropped on request, and an agent forgotten after its close keeps none.
-- **Does not assert:** the registry's pane restart (restart_049 runs it) or the merge with this process's messages (restart_050).
+- **Does not assert:** the registry's pane restart (restart_049 runs it, and restart_052 the keeper pass after it) or the merge with this process's messages (restart_050).
 - **Platform coverage:** every platform the unit tier runs on.
 
 ##### substrate/restart/048 — A pane restarted before the adoption greeting is not reported taken back.
@@ -22946,6 +22953,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** the listing's view of twenty ids holds the newest sixteen and of sixteen holds them all; a client reading a listing of twenty keeps the newest sixteen, one of sixteen keeps them all, and a field that is not a list is refused; the clients' line for an unbounded list names three of the newest sixteen and counts thirteen more.
 - **Does not assert:** the desktop bridge's own two-line limit (`bridge.test.ts`).
 - **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/052 — A keeper pass after a pane restart does not bring back the adopted run's messages.
+- **Layer:** L0 unit (`src/agent_pty.rs`, `deck_network_tests`), against a launch whose policy is written to memory and an actor map in a temporary directory.
+- **Agent:** none (`/bin/cat` stand-in; no host is reached).
+- **Asserts:** a daemon that adopts an agent whose actor-map entry names two unconfirmed message ids holds them for the adopted generation; after a successful restart of the agent's pane on the same session, it holds none for that generation, the entry's generation has moved on, and a pass of the registry's unconfirmed keeper for the pane, as any inbox change after the restart runs, leaves the entry naming no message, so a later deck restart would not name them.
+- **Does not assert:** what either client shows for the restarted agent; the next daemon's adoption (restart_049, which runs no keeper pass between the restart and that adoption).
+- **Platform coverage:** Linux and macOS (the module is `cfg(unix)`).
 
 #### substrate/live
 

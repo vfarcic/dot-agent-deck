@@ -118,3 +118,45 @@ fn start_008_a_clone_that_fails_ends_as_a_failed_start_in_the_tui() {
     ends_as_a_start_that_failed(&deck, "no-such-branch");
     assert!(!deck.snapshot_grid().contains("NEVER-STARTED"));
 }
+
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI while the cluster has no room for it. Once its card reads `Substrate · start failed` with `Did not start:` and its pane reads disconnected, the card names the agent's type and reads Error, the stats bar counts one error, and nothing on the screen calls it Thinking, Working, Compacting or Running, because an agent that never started is not at work.
+#[spec("substrate/start/009")]
+#[test]
+fn start_009_a_failed_start_reads_error_not_working_in_the_tui() {
+    let (_fixture, deck) = tui_with_agent_on(
+        &[("DOT_AGENT_DECK_E2E_DIRECT_START_FAIL", NO_ROOM)],
+        "#!/bin/sh\necho NEVER-STARTED\nexec cat\n",
+        "",
+    );
+    deck.wait_for_string("Substrate · start failed");
+    deck.wait_for_string("Did not start:");
+    deck.wait_for_string("start failed — disconnected");
+    let grid = deck.snapshot_grid();
+    for working in ["Thinking", "Working", "Compacting", "Running"] {
+        assert!(
+            !grid.contains(working),
+            "a failed start must not read {working}:\n{grid}"
+        );
+    }
+    // What it reads instead: Error, the word the desktop shows for it too.
+    // The card's title names the agent's type (the `pi` command's), not
+    // `No agent`, and its status is Error.
+    let title = grid
+        .lines()
+        .find(|line| line.contains("widgets") && line.contains('●'))
+        .unwrap_or_else(|| panic!("the card's title line:\n{grid}"));
+    assert!(title.contains("● Error"), "the card reads Error:\n{grid}");
+    assert!(
+        !title.contains("No agent"),
+        "the card names the agent's type and reads no `No agent`:\n{grid}"
+    );
+    // The stats bar counts it as one error.
+    let stats = grid
+        .lines()
+        .find(|line| line.contains(" active"))
+        .unwrap_or_else(|| panic!("the stats bar:\n{grid}"));
+    assert!(
+        stats.contains("1 active") && stats.contains("1 error"),
+        "the stats bar counts one error:\n{grid}"
+    );
+}
