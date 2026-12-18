@@ -122,6 +122,15 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
         if dialog.agent_id != *agent_id {
             dialog.agent_id.clone_from(agent_id);
             dialog.selected = None;
+            // An allow's answer belongs to the agent it was sent for, as in
+            // the desktop's list: a fresh channel leaves the old agent's
+            // requests nowhere to answer, and its pending or last answer goes
+            // with it, so the new agent's list neither shows nor waits on it.
+            let (tx, rx) = mpsc::channel();
+            dialog.tx = tx;
+            dialog.rx = rx;
+            dialog.busy = false;
+            dialog.status = None;
         }
         dialog.hosts = placement.blocked.clone().unwrap_or_default();
         dialog.note = note_of(placement);
@@ -447,6 +456,58 @@ mod tests {
         let dialog = ui.blocked.as_ref().expect("still open");
         assert_eq!(dialog.agent_id, "2");
         assert_eq!(dialog.hosts[0].host, "docs.rs");
+    }
+
+    /// Scenario: Allow for this agent is pressed in a Substrate pane's Blocked hosts list, and before the deck answers, the pane restarts and runs a new agent (PRD #2662, reviewer-7). When the old agent's answer arrives, the list, now the new agent's, shows none of it: no "allowed for this agent", no "Allowing", and its allows can be pressed.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_an_allow_answered_after_the_pane_restarted_is_not_shown() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements
+            .insert("p".into(), ("1".into(), placement(&["pypi.org"])));
+        assert!(open(&mut ui, &app, "p"));
+        // What `press` does for Allow for this agent, short of the request:
+        // the list waits, and the request holds the list's sender.
+        let in_flight = {
+            let dialog = ui.blocked.as_mut().unwrap();
+            dialog.busy = true;
+            dialog.status = Some(("Allowing pypi.org…".into(), false));
+            dialog.tx.clone()
+        };
+
+        app.pane_placements
+            .insert("p".into(), ("2".into(), placement(&["docs.rs"])));
+        drain(&mut ui, &app);
+        // The request for agent 1 answers now; the list may already have
+        // stopped listening for it.
+        let _ = in_flight.send(("pypi.org".into(), AllowScope::Agent, Ok(())));
+        drain(&mut ui, &app);
+
+        let dialog = ui.blocked.as_ref().expect("still open");
+        assert_eq!(dialog.agent_id, "2");
+        assert_eq!(dialog.status, None, "the old agent's answer is not shown");
+        assert!(
+            !dialog.busy,
+            "the new agent's list does not wait on the old agent's allow"
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), dialog);
+            })
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("docs.rs"), "{screen}");
+        assert!(!screen.contains("pypi.org"), "{screen}");
+        assert!(!screen.contains("Allowing"), "{screen}");
     }
 
     /// Scenario: a Substrate agent whose network the deck could not update has no blocked host (PRD #2662 M5a, audit A12-1). Its card's line reads `Network not updated`; opening its Blocked hosts list shows the deck's sentence, wrapped to the list, above "Nothing this agent looked up was blocked."; with a blocked host too, the card names the host and then the note.
