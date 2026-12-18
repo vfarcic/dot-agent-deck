@@ -1416,6 +1416,122 @@ fn status_waiting_008_real_claude_task_notification_turn_keeps_waiting() {
     );
 }
 
+/// Scenario: Start real interactive Haiku Claude through Ctrl+N with trust/onboarding seeded and ask for one long Bash run_in_background command that touches a uniquely named sentinel, ending the turn without waiting. After its native Stop the card reads Waiting with `Background: 1 command`; the deck then posts it a message, Claude Code opens a turn for it that the daemon labels `✉ <subject>`, the agent answers without tools and ends the turn, and the card still reads Waiting while the command runs; once the command exits the card settles on Idle (issue #2888).
+#[spec("status/waiting/008")]
+#[test]
+fn status_waiting_008_real_claude_deck_message_turn_keeps_waiting() {
+    skip_unless!(common::check_claude_available());
+    const LONG: &str = "waiting-008-message-4c2d9e17.txt";
+    // `post_message_on`'s subject, which the daemon labels the turn with.
+    const SUBJECT: &str = "task";
+    let (deck, events, agent_id) = background_live_fixture("waiting-008-message");
+    let long_path = deck
+        .workdir()
+        .canonicalize()
+        .expect("absolute fixture directory")
+        .join(LONG);
+    // 150 pings leave the message's turn room before the command ends.
+    let prompt = format!(
+        "Use Bash exactly once as your first action, with run_in_background=true, to execute exactly: ping -c 150 127.0.0.1 > /dev/null && touch {LONG} . Do not use timeout. Do not call TaskOutput, wait, inspect or stop the command. Immediately finish your turn with the single word STARTED after Bash returns the background task id. Later, when you receive a dot-agent-deck message or are told a background command completed, reply only with the word NOTED and use no tools."
+    );
+    let submitted = deck.submit_claude_prompt(&events, &agent_id, &prompt, LONG);
+    events.wait_for(
+        |event| {
+            event.agent_id.as_deref() == Some(&agent_id)
+                && event.event_type == EventType::Idle
+                && event.timestamp >= submitted.timestamp
+        },
+        Duration::from_secs(120),
+    );
+    let first_stop = chrono::Utc::now();
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("Dir:");
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+            .contains("Waiting")
+            && grid.contains("Background: 1 command")),
+        "the turn that started the command ended while it runs, so the card must read Waiting; \
+         events: {:#?}\n{}",
+        describe_events_since(&events, &agent_id, submitted.timestamp),
+        deck.snapshot_grid()
+    );
+
+    // The deck posts the agent a message, as an orchestrator's would arrive.
+    let pane_id = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|record| record.id == agent_id)
+        .and_then(|record| record.pane_id_env)
+        .expect("the agent's pane id");
+    common::post_message_on(
+        deck.attach_socket_path(),
+        &pane_id,
+        &agent_id,
+        "Are you still waiting on your background command? Reply only with the word NOTED and \
+         use no tools.",
+    )
+    .expect("post the deck message");
+    let message_turn = events
+        .try_wait_for(
+            |event| {
+                event.agent_id.as_deref() == Some(&agent_id)
+                    && event.event_type == EventType::Thinking
+                    && event.timestamp >= first_stop
+                    && event.user_prompt.as_deref() == Some(format!("✉ {SUBJECT}").as_str())
+            },
+            Duration::from_secs(90),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "PRECONDITION NOT MET: no turn labelled as the deck message opened; events: \
+                 {:#?}\n{}",
+                describe_events_since(&events, &agent_id, first_stop),
+                deck.snapshot_grid()
+            )
+        });
+    events.wait_for(
+        |event| {
+            event.agent_id.as_deref() == Some(&agent_id)
+                && event.event_type == EventType::Idle
+                && event.timestamp >= message_turn.timestamp
+        },
+        Duration::from_secs(90),
+    );
+    let message_ended = chrono::Utc::now();
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+            .contains("Waiting")
+            && grid.contains("Background: 1 command")),
+        "the deck message's turn ended while the command started before it still runs, so the \
+         card must still read Waiting; events: {:#?}\n{}",
+        describe_events_since(&events, &agent_id, first_stop),
+        deck.snapshot_grid()
+    );
+    // Held, not a passing glimpse: asserted on every redraw for three
+    // seconds, past the sampling grace after the turn's end.
+    deck.wait_until_grid_then_hold(
+        "Waiting held after the deck message's turn, while the command still runs",
+        Duration::from_secs(3),
+        |grid| grid.contains("Waiting") && grid.contains("Background: 1 command"),
+    );
+    assert!(
+        !long_path.exists(),
+        "the command finished before the post-message Waiting check; the run proves nothing"
+    );
+
+    assert!(
+        common::wait_for_path(&long_path, Duration::from_secs(240)),
+        "the background command never finished:\n{}",
+        deck.snapshot_grid()
+    );
+    settle_after_exit(
+        &deck,
+        &events,
+        &agent_id,
+        "status-waiting-008-message",
+        message_ended,
+    );
+}
+
 /// Scenario: Start real interactive Haiku Claude through Ctrl+N with trust/onboarding seeded and ask for one long Bash run_in_background command that touches a uniquely named sentinel, then a ScheduleWakeup in 60 seconds, ending the turn without waiting. After its native Stop the card reads Waiting with `Background: 1 command`; about a minute later Claude Code opens a turn with the scheduled prompt and ends it, and the card still reads Waiting while the command runs; once the command exits the card settles on Idle (issue #2846).
 #[spec("status/waiting/030")]
 #[test]
@@ -1786,6 +1902,121 @@ fn status_waiting_009_real_opencode_self_wake_turn_keeps_waiting() {
         &agent_id,
         "status-waiting-009-wake",
         wake_ended,
+    );
+}
+
+/// Scenario: Start real interactive OpenCode on the harness's cheap test model through Ctrl+N and ask it to start one long shell command with the shell tool's background option, touching a uniquely named sentinel when it ends, and to end its turn at once. After OpenCode's idle report the card reads Waiting with `Background: 1 command`; the deck then posts it a message, OpenCode takes it into a turn that the agent answers without tools and ends, and the card still reads Waiting while the command runs; once the command exits the card settles on Idle (issue #2888).
+#[spec("status/waiting/009")]
+#[test]
+fn status_waiting_009_real_opencode_deck_message_turn_keeps_waiting() {
+    skip_unless!(common::check_opencode_available());
+    // The shell tool's `background` option exists only from OpenCode 2.
+    skip_unless!(common::require_opencode_major(2));
+    const LONG: &str = "waiting-009-message-9b3e5c27.txt";
+    let (deck, events, agent_id) = opencode_background_fixture("waiting-009-message");
+    let long_path = deck.workdir().join(LONG);
+    // 150 pings leave the message's turn room before the command ends. A
+    // relative path, for the reason
+    // `status_waiting_009_real_opencode_background_command_reads_waiting_until_it_exits`
+    // gives.
+    let prompt = format!(
+        "Use your shell tool exactly once, as your first action, with background set to true, to run exactly: ping -c 150 127.0.0.1 > /dev/null && touch {LONG} . Do not wait for it, poll it, read its output or stop it. As soon as the tool returns, finish your turn by replying with the single word STARTED. Later, when you receive a dot-agent-deck message or are told a background command finished, reply only with the word NOTED and use no tools."
+    );
+    let (typed_at, started) = submit_opencode_prompt(&deck, &events, &agent_id, &prompt, LONG);
+    events.wait_for(
+        |event| {
+            event.agent_id.as_deref() == Some(&agent_id)
+                && event.event_type == EventType::Idle
+                && event.timestamp >= started.timestamp
+        },
+        Duration::from_secs(120),
+    );
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("Dir:");
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+            .contains("Waiting")
+            && grid.contains("Background: 1 command")),
+        "the turn that started the command ended while it runs, so the card must read Waiting; \
+         detached sessions: {:#?}; events: {:#?}\n{}",
+        detached_sessions_report(),
+        describe_events_since(&events, &agent_id, typed_at),
+        deck.snapshot_grid()
+    );
+
+    // The deck posts the agent a message, as an orchestrator's would arrive.
+    let posted_at = chrono::Utc::now();
+    let pane_id = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|record| record.id == agent_id)
+        .and_then(|record| record.pane_id_env)
+        .expect("the agent's pane id");
+    common::post_message_on(
+        deck.attach_socket_path(),
+        &pane_id,
+        &agent_id,
+        "Are you still waiting on your background command? Reply only with the word NOTED and \
+         use no tools.",
+    )
+    .expect("post the deck message");
+    let message_turn = events
+        .try_wait_for(
+            |event| {
+                event.agent_id.as_deref() == Some(&agent_id)
+                    && event.event_type == EventType::Thinking
+                    && event.timestamp >= posted_at
+            },
+            Duration::from_secs(90),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "PRECONDITION NOT MET: OpenCode opened no turn for the deck message; events: \
+                 {:#?}\n{}",
+                describe_events_since(&events, &agent_id, posted_at),
+                deck.snapshot_grid()
+            )
+        });
+    events.wait_for(
+        |event| {
+            event.agent_id.as_deref() == Some(&agent_id)
+                && event.event_type == EventType::Idle
+                && event.timestamp >= message_turn.timestamp
+        },
+        Duration::from_secs(90),
+    );
+    let message_ended = chrono::Utc::now();
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+            .contains("Waiting")
+            && grid.contains("Background: 1 command")),
+        "the deck message's turn ended while the command started before it still runs, so the \
+         card must still read Waiting; events: {:#?}\n{}",
+        describe_events_since(&events, &agent_id, posted_at),
+        deck.snapshot_grid()
+    );
+    // Held, not a passing glimpse: asserted on every redraw for three
+    // seconds, past the sampling grace after the turn's end.
+    deck.wait_until_grid_then_hold(
+        "Waiting held after the deck message's turn, while the command still runs",
+        Duration::from_secs(3),
+        |grid| grid.contains("Waiting") && grid.contains("Background: 1 command"),
+    );
+    assert!(
+        !long_path.exists(),
+        "the command finished before the post-message Waiting check; the run proves nothing"
+    );
+
+    assert!(
+        common::wait_for_path(&long_path, Duration::from_secs(240)),
+        "the background command never finished:\n{}",
+        deck.snapshot_grid()
+    );
+    settle_after_exit(
+        &deck,
+        &events,
+        &agent_id,
+        "status-waiting-009-message",
+        message_ended,
     );
 }
 

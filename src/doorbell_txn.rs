@@ -1841,10 +1841,20 @@ impl<'c> Txn<'c> {
     }
 
     /// Step 5, the final seam for the Enter: no await between its verdict and
-    /// its enqueue. `SUBMIT_DELAY` is a floor from the line's write
-    /// completion.
+    /// its enqueue. `SUBMIT_DELAY` is a floor from the later of the line's
+    /// write completion and its exact echo (when `PreCr` was entered).
+    ///
+    /// Issue #2467: counted from the write alone, the Enter could reach an
+    /// agent that read the line late only a few milliseconds after it read
+    /// the last character. Codex takes an Enter that soon after a burst of
+    /// characters as a pasted newline (its paste-burst window, 120 ms), so on
+    /// a Codex 0.178.0 that drew its echo late the line stayed in the box with
+    /// a newline after it. The echo shows the agent has read every
+    /// character, so a floor from it keeps the Enter outside that window
+    /// however late the agent read them.
     fn pre_cr(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
-        let floor = self.line_done_at.unwrap_or(now) + SUBMIT_DELAY;
+        let echoed_at = self.phase_since;
+        let floor = self.line_done_at.unwrap_or(now).max(echoed_at) + SUBMIT_DELAY;
         if now < floor {
             return vec![Action::WakeAt(floor.min(self.deadline))];
         }
@@ -2660,6 +2670,50 @@ mod gap_withdrawal_tests {
         assert!(!whitespace_gap("", typed));
     }
 
+    /// Issue #2467: an agent that draws the line late has read its last
+    /// character late, and Codex takes an Enter within 120 ms of that as a
+    /// pasted newline. The Enter's floor counts from the echo as well as from
+    /// the write, so a late echo moves the Enter later; an early echo leaves
+    /// the floor at the write's.
+    #[test]
+    fn the_enter_waits_the_submit_delay_after_a_late_echo() {
+        let late = Duration::from_millis(140);
+        for (echo_after, label) in [(late, "late echo"), (Duration::ZERO, "prompt echo")] {
+            let bell = generation();
+            let t0 = Instant::now();
+            let mut txn = admit_on(&bell, caps(true), t0);
+            let line = txn.line().to_string();
+            let mut seam = OneFrame::new(composer("", true));
+            assert_eq!(
+                enqueued(&txn.start(&mut seam, t0)),
+                vec![Job::Line(line.clone())]
+            );
+            txn.on(Event::JobStarted, &mut seam, t0);
+            let n = line.len();
+            txn.on(
+                Event::JobEnded {
+                    accepted: n,
+                    ok: true,
+                },
+                &mut seam,
+                t0,
+            );
+            let shown = composer(&line, false);
+            seam.0 = shown.clone();
+            let echoed = t0 + echo_after;
+            let jobs = enqueued(&txn.on(Event::Frame(shown), &mut seam, echoed));
+            assert!(jobs.is_empty(), "{label}: no Enter on the echo itself");
+            let floor = t0.max(echoed) + SUBMIT_DELAY;
+            let early = enqueued(&txn.on(Event::Tick, &mut seam, floor - Duration::from_millis(1)));
+            assert!(
+                early.is_empty(),
+                "{label}: no Enter before SUBMIT_DELAY has passed since the echo"
+            );
+            let jobs = enqueued(&txn.on(Event::Tick, &mut seam, floor));
+            assert_eq!(jobs, vec![Job::Cr], "{label}: the Enter at the floor");
+        }
+    }
+
     #[test]
     fn a_whitespace_gap_is_withdrawn_by_the_typed_count_and_the_next_ring_submits() {
         let bell = generation();
@@ -2694,7 +2748,13 @@ mod gap_withdrawal_tests {
         let mut retry = admit_on(&bell, caps(true), t1);
         let line = retry.line().to_string();
         let mut seam = OneFrame::new(composer("", true));
-        let (_, jobs) = type_then_show(&mut retry, &mut seam, composer(&line, false), t1);
+        let (_, mut jobs) = type_then_show(&mut retry, &mut seam, composer(&line, false), t1);
+        // The echo came at `ECHO_WAIT`; the Enter waits `SUBMIT_DELAY` from it.
+        jobs.extend(enqueued(&retry.on(
+            Event::Tick,
+            &mut seam,
+            t1 + ECHO_WAIT + SUBMIT_DELAY,
+        )));
         assert_eq!(
             jobs,
             vec![Job::Line(line), Job::Cr],

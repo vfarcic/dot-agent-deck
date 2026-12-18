@@ -110,8 +110,7 @@ fn codex_010_live_folder_dialog_holds_until_answered() {
         .contains("doorbell rang")));
     inbox::state(&codex.deck, &codex.pane, &id, "queued");
     input.write("Check for new deck messages and do what they say.");
-    codex.wait_screen("Check for new deck messages");
-    input.write("\r");
+    codex.submit_once_shown(&mut input, "Check for new deck messages");
     codex.done(&id, name);
 }
 
@@ -285,8 +284,7 @@ fn interrupted_hand_over_is_handed_again(
     // The deck may ring Codex again by itself; if it has not, ask Codex.
     if !common::wait_until(Duration::from_secs(45), || sentinel.exists()) {
         input.write("Check for new deck messages and do what they say.");
-        codex.wait_screen("Check for new deck messages");
-        input.write("\r");
+        codex.submit_once_shown(&mut input, "Check for new deck messages");
     }
     codex.done(id, name);
     assert_eq!(
@@ -327,8 +325,7 @@ fn codex_031_live_interrupted_doorbell_hand_over_is_handed_again() {
     if !common::wait_until(BUDGET, || held.exists() || withdrawn()) || !held.exists() {
         let line = inbox::fixed_line(&id);
         let mut input = codex.input(line.trim_start());
-        codex.wait_screen(&id);
-        input.write("\r");
+        codex.submit_once_shown(&mut input, &id);
     }
     interrupted_hand_over_is_handed_again(&codex, &hold, &id, name);
 }
@@ -340,8 +337,7 @@ fn codex_032_live_interrupted_stop_hand_over_is_handed_again() {
     skip_unless!(common::check_codex_available());
     let (codex, hold, _dir) = holding_codex();
     let mut input = codex.input("Run pwd, then run exactly this in the directory it prints: printf busy > codex-hold-started.txt; sleep 20. Then reply BUSY-DONE and end your turn.");
-    codex.wait_screen("codex-hold-started.txt");
-    input.write("\r");
+    codex.submit_once_shown(&mut input, "codex-hold-started.txt");
     assert!(
         common::wait_until(BUDGET, || codex
             .deck

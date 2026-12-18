@@ -118,7 +118,9 @@ pub(crate) struct OpenCodeHookInput {
     call_id: Option<String>,
     // Issue #2542: `"harness"` on the busy report of a turn OpenCode 2.x
     // started by itself, every inbox item of which it queued as `synthetic`
-    // (`crate::opencode_manage`). Any other value, or none, is a turn of the
+    // (`crate::opencode_manage`). Issue #2888: `"deck"` on one whose queue
+    // holds a deck message and otherwise only `synthetic` items, and on the
+    // prompt of a deck message. Any other value, or none, is a turn of the
     // usual kind.
     #[serde(default, deserialize_with = "lenient_string")]
     turn_origin: Option<String>,
@@ -3094,6 +3096,23 @@ pub(crate) fn build_opencode_event_with_question(
         metadata.insert(
             crate::event::HARNESS_TURN_METADATA_KEY.to_string(),
             crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC.to_string(),
+        );
+    }
+
+    // Issue #2888: a turn OpenCode 2.x took a deck message into continues the
+    // chain too (`crate::injected_prompt::opens_deck_message_turn`). On the
+    // busy report that opens a turn, and on the deck message's prompt, which
+    // OpenCode 2.x reports before that busy report.
+    if event_type == EventType::Thinking
+        && matches!(
+            input.event.as_str(),
+            "session.status" | "session.status.updated" | "session.prompt"
+        )
+        && input.turn_origin.as_deref() == Some("deck")
+    {
+        metadata.insert(
+            crate::event::DECK_TURN_METADATA_KEY.to_string(),
+            crate::event::DECK_TURN_OPENCODE_QUEUED.to_string(),
         );
     }
 
@@ -7798,6 +7817,45 @@ mod tests {
             serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy", "turn_origin": true}),
             serde_json::json!({"session_id": "root", "event": "session.status", "status": "idle", "turn_origin": "harness"}),
             serde_json::json!({"session_id": "root", "event": "session.prompt", "prompt": "hi", "turn_origin": "harness"}),
+        ] {
+            let decoded = decode(payload.clone());
+            assert!(!decoded.metadata.contains_key(key), "{payload}");
+        }
+        assert!(
+            !marked
+                .metadata
+                .contains_key(crate::event::DECK_TURN_METADATA_KEY)
+        );
+    }
+
+    /// Issue #2888: the OpenCode plugin's `turn_origin: "deck"` on a busy
+    /// status, or on the prompt it reports first, marks the `Thinking` as
+    /// opening a turn OpenCode took a deck message into, and not as a harness
+    /// turn; the same field on an idle status marks nothing.
+    #[test]
+    fn opencode_deck_turn_origin_marks_a_busy_status_and_a_prompt() {
+        let key = crate::event::DECK_TURN_METADATA_KEY;
+        let decode = |payload: Value| {
+            build_opencode_event(serde_json::from_value(payload).unwrap())
+                .expect("a known OpenCode event")
+        };
+        for payload in [
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy", "turn_origin": "deck"}),
+            serde_json::json!({"session_id": "root", "event": "session.prompt", "prompt": "hi", "turn_origin": "deck"}),
+        ] {
+            let marked = decode(payload.clone());
+            assert_eq!(marked.event_type, EventType::Thinking, "{payload}");
+            assert_eq!(
+                marked.metadata.get(key).map(String::as_str),
+                Some(crate::event::DECK_TURN_OPENCODE_QUEUED),
+                "{payload}"
+            );
+            assert!(crate::injected_prompt::opens_deck_message_turn(&marked));
+            assert!(!crate::injected_prompt::opens_harness_turn(&marked));
+        }
+        for payload in [
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "idle", "turn_origin": "deck"}),
+            serde_json::json!({"session_id": "root", "event": "session.prompt", "prompt": "hi"}),
         ] {
             let decoded = decode(payload.clone());
             assert!(!decoded.metadata.contains_key(key), "{payload}");

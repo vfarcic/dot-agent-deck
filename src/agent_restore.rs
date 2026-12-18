@@ -1079,6 +1079,14 @@ impl<'a> Sessions<'a> {
     /// recorded (its prepared folder moved, say), counts as in it (round-4
     /// S1). Blocking.
     ///
+    /// Issue #2880: a launch whose process, and every process left in its
+    /// session, is proven gone ([`launch_gone`]) is no work running in the
+    /// folder, whether or not its end has reached the journal yet: a
+    /// restore's start that the restore stopped, proven, is recorded as ended
+    /// only once its pane's reader sees the exit, and the next agent of the
+    /// same restore is checked meanwhile. A launch whose process cannot be
+    /// checked still counts.
+    ///
     /// PRD #1790 (§1.4): a live launch that took the place of an attempt of
     /// the same run as `attempt` (an `attempt_restored` whose `from` ran
     /// beside it) does not count: the two agents worked side by side in
@@ -1161,20 +1169,20 @@ impl<'a> Sessions<'a> {
                 return false;
             }
             // Round-4 S1: nothing says it is somewhere else.
-            let Some(other_cwd) = other.cwd.as_deref() else {
-                return true;
+            let in_folder = match other.cwd.as_deref() {
+                None => true,
+                Some(other_cwd) if other_cwd == cwd => true,
+                Some(other_cwd) => match (&target, DirKey::of(Path::new(other_cwd))) {
+                    (Some(target), Some(other)) => target.same(&other),
+                    // The agent's own folder that cannot be read is refused
+                    // later (`folder-missing`, `folder-unsafe`); another's is
+                    // taken to be this one.
+                    (None, _) => false,
+                    (Some(_), None) => true,
+                },
             };
-            if other_cwd == cwd {
-                return true;
-            }
-            match (&target, DirKey::of(Path::new(other_cwd))) {
-                (Some(target), Some(other)) => target.same(&other),
-                // The agent's own folder that cannot be read is refused
-                // later (`folder-missing`, `folder-unsafe`); another's is
-                // taken to be this one.
-                (None, _) => false,
-                (Some(_), None) => true,
-            }
+            // Issue #2880: and still running, unless that cannot be told.
+            in_folder && launch_gone(other).is_err()
         })
     }
 }
@@ -2901,6 +2909,9 @@ async fn start(
     if auto {
         daemon.registry.auto_restore().expect(&pane_id);
     }
+    // Issue #2879: what the agent writes once started is told from what was
+    // there before by this time.
+    let spawned_at = std::time::SystemTime::now();
     let fenced = fenced_spawn(state_dir, &marker, || {
         let watch = crate::agent_pty::ForkWatch::arm();
         let spawned = daemon.registry.spawn_agent_in(opts, &dir);
@@ -3086,6 +3097,7 @@ async fn start(
                     .as_ref()
                     .and_then(|agent| crate::agent_registry::spec(agent).resume)
                     .and_then(|resume| resume.witness),
+                spawned_at,
                 confirm_timeout(),
             )
             .await;
@@ -3928,7 +3940,14 @@ struct Unconfirmed {
 /// saying the agent does not have the conversation gives up at once
 /// ([`RestoreFailure::ConversationNotFound`]). An attested session that
 /// comes first still decides, a different one failing as before.
+///
+/// Issue #2879: for a witness whose agent also keeps a writer lock on the
+/// conversation ([`crate::agent_registry::StoreWitness::writer_lock`], Codex
+/// 0.169.0 and later, which write no line before a prompt), that lock
+/// written at or after `spawned_at`, when the agent was started, confirms
+/// too ([`crate::resume_witness::WriterLock`]).
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 async fn confirm(
     registry: &AgentPtyRegistry,
     pane: &str,
@@ -3936,6 +3955,7 @@ async fn confirm(
     session: &str,
     ack: Option<(&crate::platform::trusted_dir::TrustedDir, &str)>,
     witness: Option<&'static crate::agent_registry::StoreWitness>,
+    spawned_at: std::time::SystemTime,
     bound: Duration,
 ) -> Result<(), Unconfirmed> {
     use crate::telemetry::shim::{AckState, ack_outcome, ack_state, ack_witness};
@@ -3948,6 +3968,8 @@ async fn confirm(
     // Opened once, from the applied acknowledgement; `Some(None)` when it
     // named no file that could be watched.
     let mut watch: Option<Option<crate::resume_witness::WitnessWatch>> = None;
+    // Issue #2879: the conversation's writer lock, found from the same file.
+    let mut lock: Option<crate::resume_witness::WriterLock> = None;
     loop {
         if let Some((generation, seen)) = registry.restore_session_seen(pane)
             && generation == agent_id
@@ -3980,6 +4002,9 @@ async fn confirm(
                         None
                     }
                     Some((path, mark)) => {
+                        lock = crate::resume_witness::WriterLock::of(
+                            witness, &path, session, spawned_at,
+                        );
                         let id = session.to_string();
                         let shown = path.display().to_string();
                         let opened = tokio::task::spawn_blocking(move || {
@@ -4019,6 +4044,13 @@ async fn confirm(
                         crate::resume_witness::Witnessed::Nothing => *slot = Some(reading),
                     }
                 }
+            }
+            if let Some(held) = lock.clone()
+                && tokio::task::spawn_blocking(move || held.taken())
+                    .await
+                    .unwrap_or(false)
+            {
+                return Ok(());
             }
         }
         if Instant::now() >= deadline {
@@ -6441,6 +6473,49 @@ mod tests {
             LaunchIndex::of(&[]).only(&one),
             OnlyRecord::None,
             "an empty read holds no record"
+        );
+    }
+
+    /// Scenario: A team member is being brought back after a restart, and the restore has just started a teammate in the same folder, failed to confirm it and stopped it, but the stopped start's end has not reached the journal yet (issue #2880's order of events). Its launch is still live and not ended; with its process proven gone the member is not refused `directory-in-use`, while the same launch still running, or one whose process cannot be checked, still refuses it.
+    #[cfg(target_os = "linux")]
+    #[spec("journal/restore/296")]
+    #[test]
+    fn journal_restore_296_a_stopped_start_not_yet_journalled_as_ended_frees_the_folder() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let w = root.path().to_str().unwrap().to_string();
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        // reviewer-6 (r-old/36) is being restored; the teammate's failed
+        // start r-new/6 took the place of nothing: a restore that fails
+        // writes no successor link.
+        let read = restored(&[("r-new/5", "r-old/34")]);
+        let sessions = Sessions::of(&read);
+        let live = |run: &str| run == "r-new";
+        let target = attempt("r-old/36");
+        let own = team_record(&target, &w, "orch-a", &w);
+        let failed = |pid: Option<u32>, start: Option<u64>| {
+            let mut record = team_record(&attempt("r-new/6"), &w, "orch-a", &w);
+            record.pid = pid;
+            record.pid_start = start;
+            record
+        };
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &w,
+                &[own.clone(), failed(Some(i32::MAX as u32), Some(1))],
+                &live
+            ),
+            "a stopped start whose process is proven gone is no work in the folder"
+        );
+        let me = std::process::id();
+        let start = crate::platform::proc::process_start_of(me);
+        assert!(
+            sessions.folder_in_use(&target, &w, &[own.clone(), failed(Some(me), start)], &live),
+            "the same launch still running is newer work in the folder"
+        );
+        assert!(
+            sessions.folder_in_use(&target, &w, &[own, failed(None, None)], &live),
+            "a launch whose process cannot be checked still counts"
         );
     }
 

@@ -3679,6 +3679,13 @@ fn common_dir_of(git_dir: &std::fs::File) -> Option<std::fs::File> {
 /// and `objects` and `refs` directories in the common one. Only looked at,
 /// never written through; `objects` and `refs` are followed as git follows
 /// them.
+///
+/// Issue #2467 is one way an invalid `.git` appears: Codex's
+/// `workspace-write` sandbox shows a sandboxed command an empty, read-only
+/// `/tmp/.git`, which is on the host as well while that command runs
+/// (measured on codex-cli 0.178.0). Taken for a repository, it got an
+/// `info/exclude` written into it, which kept it there after the command
+/// ended.
 #[cfg(unix)]
 fn is_git_directory_at(git_dir: &std::fs::File, common: &std::fs::File) -> bool {
     let head = fstatat_nofollow(git_dir, c"HEAD")
@@ -6654,6 +6661,7 @@ mod hygiene_tests {
             let project = tmp.path();
             fake_git_dir(&project.join(".git"));
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
+            std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             std::fs::write(project.join(".git/info/exclude"), existing).unwrap();
 
             assert_eq!(
@@ -6676,6 +6684,7 @@ mod hygiene_tests {
             let project = tmp.path();
             fake_git_dir(&project.join(".git"));
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
+            std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             std::fs::write(
                 project.join(".git/info/exclude"),
                 format!("*.log\n  {spelling}  \n"),
@@ -6706,6 +6715,7 @@ mod hygiene_tests {
         std::fs::write(worktree_gitdir.join("HEAD"), "ref: refs/heads/unit\n").unwrap();
         // git writes `commondir` relative to the worktree gitdir.
         std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
 
         let project = tmp.path().join("linked");
         std::fs::create_dir(&project).unwrap();
@@ -6857,6 +6867,33 @@ mod hygiene_tests {
         assert!(!tmp.path().join(".git/info").exists());
     }
 
+    /// Issue #2467: an empty `.git` directory above a project, the mount
+    /// point Codex's `workspace-write` sandbox leaves in `/tmp` while a
+    /// sandboxed command runs, is no repository: nothing is written into it,
+    /// so it does not outlive the sandbox. The same layout made a repository
+    /// git accepts (`HEAD`, `objects`, `refs`) gets the rule.
+    #[test]
+    fn an_empty_git_directory_above_the_project_is_not_a_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("scratch/pane");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::NotAGitRepo
+        );
+        assert!(
+            !tmp.path().join(".git/info").exists(),
+            "nothing is written into an empty .git"
+        );
+
+        fake_git_dir(&tmp.path().join(".git"));
+        assert_eq!(
+            ensure_git_excludes_context_dir(&project).unwrap(),
+            GitExcludeOutcome::Added
+        );
+    }
+
     /// Everything this refuses to touch, in one place: a directory that is not a
     /// git repository at all, and a symlinked `exclude` or `.git`.
     ///
@@ -6880,6 +6917,7 @@ mod hygiene_tests {
             let project = tmp.path().join("proj");
             fake_git_dir(&project.join(".git"));
             std::fs::create_dir_all(project.join(".git/info")).unwrap();
+            std::fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             let elsewhere = tmp.path().join("elsewhere");
             std::fs::write(&elsewhere, "not ours\n").unwrap();
             std::os::unix::fs::symlink(&elsewhere, project.join(".git/info/exclude")).unwrap();
