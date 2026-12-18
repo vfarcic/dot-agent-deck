@@ -4160,7 +4160,8 @@ mod tests {
 
     /// Issue #1685: a Codex command the shell has to run itself is handed to
     /// the given shell inside the wrapper, verbatim and as one argument, while
-    /// a plain invocation keeps the line form `codex/spawn/006`–`010` pin.
+    /// a plain invocation keeps the line form `codex/spawn/006`–`010` pin. A
+    /// POSIX shell's rules, on any host (`codex/wrap/017` has `cmd.exe`'s).
     #[test]
     fn wrap_launch_command_hands_shell_syntax_to_the_shell_inside_the_wrapper() {
         for command in [
@@ -4169,7 +4170,7 @@ mod tests {
             "exec codex --model 'o4 mini'",
         ] {
             let LaunchCommand::Argv(argv) =
-                wrap_launch_command(command, &AgentType::Codex, "/usr/bin/fish")
+                wrap_launch_command_for_host(command, &AgentType::Codex, "/usr/bin/fish", false)
             else {
                 panic!("{command:?} must reach the wrapper through the shell");
             };
@@ -4181,16 +4182,17 @@ mod tests {
                     "codex",
                     "--",
                     "/usr/bin/fish",
-                    crate::platform::shell::shell_command_flag(),
+                    "-c",
                     command,
                 ],
                 "{command:?}"
             );
         }
-        let plain = line(wrap_launch_command(
+        let plain = line(wrap_launch_command_for_host(
             "devbox run codex-big",
             &AgentType::Codex,
             "/bin/sh",
+            false,
         ));
         assert!(
             plain.ends_with(" wrap --agent codex -- devbox run codex-big"),
