@@ -654,6 +654,38 @@ fn resolve_authoring_command(default_command: &str) -> String {
     }
 }
 
+/// Issue #2900: the Edit Schedule form's pre-fill. A configured
+/// `default_command` wins, as on every authoring form. Without one, the form
+/// offers the agent the edited schedule runs — that agent's own interactive
+/// command from the registry (`opencode` for `opencode run …`), not the
+/// schedule's command line, which is often a one-shot run that cannot hold the
+/// conversation authoring needs. A schedule whose agent the deck does not
+/// recognise falls back to [`resolve_authoring_command`]'s `claude`.
+fn resolve_edit_authoring_command(default_command: &str, schedule_command: Option<&str>) -> String {
+    if !default_command.trim().is_empty() {
+        return resolve_authoring_command(default_command);
+    }
+    schedule_command
+        .and_then(|command| crate::event::AgentType::from_command(Some(command)))
+        .and_then(|agent| crate::agent_registry::spec(&agent).default_command)
+        .map(str::to_string)
+        .unwrap_or_else(|| resolve_authoring_command(default_command))
+}
+
+/// Issue #2900: the label of the new-pane form's free-text field while the
+/// built-in `schedule` mode is selected (the manager's locked New/Edit Schedule
+/// forms included). The field starts the agent that writes the schedule, not
+/// the command the schedule runs, and a bare `Command:` read as the latter. The
+/// desktop app's schedule mode shows the same label.
+const SCHEDULE_AGENT_LABEL: &str = "  Authoring agent: ";
+
+/// Issue #2900: the hint under [`SCHEDULE_AGENT_LABEL`]'s field, the same words
+/// the desktop app's schedule mode shows.
+const SCHEDULE_AGENT_HINT: &str = "Not the schedule's command: this agent sets that.";
+
+/// The label of the new-pane form's free-text field in every other mode.
+const COMMAND_LABEL: &str = "  Command: ";
+
 /// PRD #220: display name of the built-in "dispatcher" option in the new-pane
 /// Mode cycler — appended after `schedule`. Selecting it opens a
 /// dispatcher tab: an ordinary agent that additionally knows the
@@ -12339,8 +12371,13 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             let command = resolve_authoring_command(&ui.config.default_command);
             NewPaneFormState::new_schedule_locked(dir, command, None)
         }
+        // Issue #2900: Edit offers the edited schedule's own agent when no
+        // `default_command` is configured.
         DirPickerIntent::ScheduleEdit(existing) => {
-            let command = resolve_authoring_command(&ui.config.default_command);
+            let command = resolve_edit_authoring_command(
+                &ui.config.default_command,
+                existing.command.as_deref(),
+            );
             NewPaneFormState::new_schedule_locked(dir, command, Some(*existing))
         }
     };
@@ -30652,7 +30689,20 @@ fn render_new_pane_form(
     // PRD #106: when the Command field is hidden (orchestration selected) the
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
-    let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
+    // Issue #2900: in schedule mode the field is the authoring agent's, says
+    // so, and carries a one-row hint beneath it.
+    let authoring_agent_field = cmd_visible && form.is_schedule_selected();
+    let cmd_label = if authoring_agent_field {
+        SCHEDULE_AGENT_LABEL
+    } else {
+        COMMAND_LABEL
+    };
+    let cmd_label_w = cmd_label.chars().count();
+    let cmd_rows: u16 = match (cmd_visible, authoring_agent_field) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 3,
+    };
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -30826,12 +30876,12 @@ fn render_new_pane_form(
         lines.push(Line::from(""));
         cmd_line_idx = Some(lines.len());
         lines.push(Line::from(vec![
-            Span::styled("  Command: ", cmd_style),
+            Span::styled(cmd_label, cmd_style),
             Span::styled(
                 format!(
                     "{:<width$}",
                     form.command,
-                    width = inner_width.saturating_sub(11)
+                    width = inner_width.saturating_sub(cmd_label_w)
                 ),
                 if form.focused == FormField::Command {
                     text_primary()
@@ -30840,6 +30890,18 @@ fn render_new_pane_form(
                 },
             ),
         ]));
+        // The hint gives way on a terminal too short for it, so the
+        // `[Submit]`/`[Cancel]` row and the footer below it keep their rows:
+        // after the hint come the warning block (if any), a spacer, the button
+        // row and the footer.
+        let rows_after_hint = warning_rows as usize + 3;
+        let inner_rows = popup_area.height.saturating_sub(2) as usize;
+        if authoring_agent_field && lines.len() + 1 + rows_after_hint <= inner_rows {
+            lines.push(Line::styled(
+                format!("  {SCHEDULE_AGENT_HINT}"),
+                unfocused_label.add_modifier(Modifier::ITALIC),
+            ));
+        }
     }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
@@ -31049,7 +31111,8 @@ fn render_new_pane_form(
         && let Some(ci) = cmd_line_idx
         && line_y(ci) < inner_bottom
     {
-        let cursor_x = popup_area.x + 12 + form.command.len() as u16;
+        // The border, then the field's label (longer in schedule mode).
+        let cursor_x = popup_area.x + 1 + cmd_label_w as u16 + form.command.len() as u16;
         frame.set_cursor_position(Position::new(cursor_x, line_y(ci)));
     }
 
@@ -43527,6 +43590,108 @@ mod tests {
             DirPickerIntent::ScheduleEdit(_)
         ));
         assert_eq!(ui.dir_picker.as_ref().unwrap().current_dir, row_dir);
+    }
+
+    /// Open the mode-locked schedule form the way the manager does — a
+    /// confirmed directory pick carrying `intent` — with `default_command`
+    /// configured, and return the Command the form opens pre-filled with.
+    fn schedule_form_command(default_command: &str, intent: DirPickerIntent) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ui = default_ui();
+        ui.config.default_command = default_command.to_string();
+        let mut picker = make_dir_picker(&[".."]);
+        picker.current_dir = tmp.path().to_path_buf();
+        ui.dir_picker = Some(picker);
+        ui.dir_picker_intent = intent;
+        transition_after_dir_pick(&mut ui);
+        assert_eq!(ui.mode, UiMode::NewPaneForm);
+        ui.new_pane_form.expect("the schedule form opens").command
+    }
+
+    fn schedule_row(command: Option<&str>) -> config::ScheduledTask {
+        config::ScheduledTask {
+            name: "nightly".to_string(),
+            cron: "0 9 * * *".to_string(),
+            working_dir: "/tmp".to_string(),
+            command: command.map(str::to_string),
+            prompt: "p".to_string(),
+            new_tab_per_fire: false,
+            enabled: true,
+            shape: None,
+        }
+    }
+
+    /// Scenario (issue #2900): with no `default_command`, editing a schedule
+    /// whose command runs OpenCode (or Codex, or Claude Code) opens the Edit
+    /// Schedule form with that agent's own interactive command — `opencode`,
+    /// not `claude`, and not the schedule's one-shot command line. An
+    /// unrecognised command and a missing one fall back to `claude` as before,
+    /// a configured `default_command` still wins, and New Schedule is unchanged.
+    #[test]
+    fn schedule_edit_form_prefills_the_schedules_own_agent() {
+        let edit = |default: &str, command: Option<&str>| {
+            schedule_form_command(
+                default,
+                DirPickerIntent::ScheduleEdit(Box::new(schedule_row(command))),
+            )
+        };
+        assert_eq!(
+            edit("", Some("opencode run --agent build 'nightly digest'")),
+            "opencode"
+        );
+        assert_eq!(edit("", Some("codex exec 'nightly digest'")), "codex");
+        assert_eq!(edit("", Some("claude -p 'nightly digest'")), "claude");
+        // Unrecognised and missing: the fallback, as before.
+        assert_eq!(edit("", Some("cat")), "claude");
+        assert_eq!(edit("", None), "claude");
+        // A configured `default_command` wins over the schedule's agent.
+        assert_eq!(
+            edit("my-agent --flag", Some("opencode run 'x'")),
+            "my-agent --flag"
+        );
+        // Control: New Schedule keeps `default_command`, then `claude`.
+        assert_eq!(
+            schedule_form_command("", DirPickerIntent::ScheduleAdd),
+            "claude"
+        );
+        assert_eq!(
+            schedule_form_command("my-agent", DirPickerIntent::ScheduleAdd),
+            "my-agent"
+        );
+    }
+
+    /// Scenario (issue #2900): in the ordinary `Ctrl+n` form, selecting the
+    /// built-in `schedule` mode relabels the Command field `Authoring agent:`
+    /// with a hint that it is not the schedule's command; any other mode keeps
+    /// `Command:`.
+    #[test]
+    fn schedule_mode_labels_the_command_field_as_the_authoring_agent() {
+        let mut form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "myname".to_string(),
+            "claude".to_string(),
+            Vec::new(),
+        );
+        form.focused = FormField::Command;
+        let plain = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+            let frame_area = frame.area();
+            render_new_pane_form(frame, frame_area, &form);
+        }));
+        assert!(plain.contains("Command:"), "got:\n{plain}");
+        assert!(!plain.contains("Authoring agent:"), "got:\n{plain}");
+
+        form.select_next_mode();
+        assert!(form.is_schedule_selected());
+        let schedule = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+            let frame_area = frame.area();
+            render_new_pane_form(frame, frame_area, &form);
+        }));
+        assert!(
+            schedule.contains("Authoring agent: claude"),
+            "got:\n{schedule}"
+        );
+        assert!(schedule.contains(SCHEDULE_AGENT_HINT), "got:\n{schedule}");
+        assert!(!schedule.contains("Command:"), "got:\n{schedule}");
     }
 
     /// Scenario (PRD #1223): with no `default_dir`, a schedule Add opens the

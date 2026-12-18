@@ -6,14 +6,13 @@
 # `build-macos-clippy` jobs (one `build-macos` job since issue #2848) sat queued for exactly 15 minutes and were then
 # cancelled with the annotation "The job was not acquired by Runner of type
 # hosted even after multiple attempts". Their aggregate `build-macos` went red,
-# `main` read red, `notify-main-red` sent its alert, and the agent reviewer
+# `main` read red and paged the maintainer, and the agent reviewer
 # skipped a pull request whose dispatched run carried the red check. Not one
 # line of the change had been tested. A plain `gh run rerun --failed` turned each
 # of those runs green once runners were free.
 #
 # This script tells that case apart from every other red, so that
-# `.github/workflows/rerun-unacquired.yml` can rerun it and `notify-main-red`
-# can hold its alert for the attempt that will follow. It answers
+# `.github/workflows/rerun-unacquired.yml` can rerun it. It answers
 # UNACQUIRED_ONLY only when ALL of these hold for the attempt's completed jobs:
 #
 #   * at least one job is cancelled, never had a runner, and carries GitHub's
@@ -23,26 +22,16 @@
 #
 # Any other failed or cancelled job (a test that failed, a job cancelled after
 # a runner took it, a timeout) makes it answer OTHER, so a real red is never
-# rerun away or kept quiet. If GitHub rewords the annotation, the answer becomes
-# OTHER for these runs too: the failure mode is the old behaviour (a red run, an
-# alert, a rerun by hand), never a hidden red.
+# rerun away. If GitHub rewords the annotation, the answer becomes OTHER for
+# these runs too: the failure mode is the old behaviour (a red run, a rerun by
+# hand), never a hidden red.
 #
-# Jobs still in progress are ignored, which is what lets `notify-main-red` ask
-# about its own attempt while it runs.
+# Jobs still in progress are ignored.
 #
 # Usage:  scripts/ci-unacquired-runners.sh <run-id> <attempt>
 #         Prints one line, `UNACQUIRED_ONLY <jobs>` or `OTHER <jobs>`.
 #         Exit 0 UNACQUIRED_ONLY, 1 OTHER, 2 the jobs or an annotation could
-#         not be read (treat as OTHER: no rerun, alert as usual).
-#
-#         scripts/ci-unacquired-runners.sh --alert-held <run-id> <attempt>
-#         Did that attempt's `notify-main-red` hold its alert? It says so with
-#         an annotation carrying HELD_MARKER below. `rerun-unacquired.yml`
-#         asks when it declines to rerun or cannot read the run: the attempt
-#         can fail further after `notify-main-red` ran (it does not wait for
-#         `cross-version`), and a held alert must then be sent by someone.
-#         Exit 0 held, 1 not held (or `notify-main-red` did not run), 2 could
-#         not be read (treat as held: a duplicate alert beats a lost one).
+#         not be read (treat as OTHER: no rerun).
 #
 # Env:    GH_TOKEN (actions: read and checks: read), GITHUB_REPOSITORY
 #         (default vfarcic/dot-agent-deck)
@@ -57,29 +46,13 @@ AGGREGATES='["build","e2e-deterministic"]'
 # GitHub's annotation on a job it gave up queueing.
 NOT_ACQUIRED='was not acquired by Runner'
 
-# The title of the annotation `notify-main-red` writes when it holds its alert.
-HELD_MARKER='main-red alert held'
-
-mode=classify
-if [ "${1:-}" = --alert-held ]; then mode=held; shift; fi
-
-run="${1:?usage: ci-unacquired-runners.sh [--alert-held] <run-id> <attempt>}"
-attempt="${2:?usage: ci-unacquired-runners.sh [--alert-held] <run-id> <attempt>}"
+run="${1:?usage: ci-unacquired-runners.sh <run-id> <attempt>}"
+attempt="${2:?usage: ci-unacquired-runners.sh <run-id> <attempt>}"
 [[ "$run" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ ]] || { echo "OTHER run id and attempt must be numbers"; exit 2; }
 repo="${GITHUB_REPOSITORY:-vfarcic/dot-agent-deck}"
 
 jobs="$(gh api --paginate "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100" --jq '.jobs[]' | jq -s .)" \
   || { echo "OTHER could not read the jobs of run $run attempt $attempt"; exit 2; }
-
-if [ "$mode" = held ]; then
-  notify_url="$(jq -r '[.[] | select(.name == "notify-main-red" and .conclusion != "skipped")][0].check_run_url // ""' <<<"$jobs")"
-  if [ -z "$notify_url" ]; then echo "NOT_HELD notify-main-red did not run"; exit 1; fi
-  notes="$(gh api --paginate "${notify_url}/annotations" --jq '.[] | "\(.title // "") \(.message)"')" \
-    || { echo "UNKNOWN could not read the annotations of notify-main-red"; exit 2; }
-  if grep -qF "$HELD_MARKER" <<<"$notes"; then echo "HELD"; exit 0; fi
-  echo "NOT_HELD"
-  exit 1
-fi
 
 # The completed jobs that neither passed nor skipped, minus the aggregates.
 bad="$(jq -c --argjson agg "$AGGREGATES" '

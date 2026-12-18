@@ -11177,7 +11177,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_antigravity_notice.rs`).
 - **Agent:** captured Antigravity stand-in, configured as `default_command`.
-- **Asserts:** clearing the prefilled Command field in New Agent's Schedule mode still starts Antigravity, advances the counter to one and shows its first experimental notice.
+- **Asserts:** clearing the prefilled field (labelled `Authoring agent:` in Schedule mode) in New Agent's Schedule mode still starts Antigravity, advances the counter to one and shows its first experimental notice.
 - **Does not assert:** ordinary empty Command starts, which launch a shell, or Schedule authoring with a real model.
 - **Platform coverage:** mac+linux.
 
@@ -12613,11 +12613,11 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 
 #### scheduler/form
 
-##### scheduler/form/001 — The new-pane form mode-locked to schedule renders ONLY Dir + Command (no Mode cycler, no Name field) and titles itself ` New Schedule ` (Add) / ` Edit Schedule ` (Edit) (PRD #170 unified Add/Edit flow).
+##### scheduler/form/001 — The new-pane form mode-locked to schedule renders ONLY Dir + the Authoring agent field (no Mode cycler, no Name field) and titles itself ` New Schedule ` (Add) / ` Edit Schedule ` (Edit) (PRD #170 unified Add/Edit flow; label from issue #2900).
 - **Layer:** L1 (ratatui `TestBackend` via a new public `render_new_pane_form_schedule_to_buffer(edit, w, h)` seam, mirroring `render_new_pane_form_to_buffer`). RED is a COMPILE error until the coder adds the seam + the `NewPaneFormState::new_schedule_locked` constructor and locked render branches it drives.
 - **Agent:** none.
-- **Asserts:** the schedule-locked form renders the Dir field, the (free-text) Command field, and the `[Submit]`/`[Cancel]` buttons, with the Mode cycler HIDDEN (no `No mode` chip) and the Name field HIDDEN (no `Name:`); its title is ` New Schedule ` in the Add variant (`edit = false`) and ` Edit Schedule ` in the Edit variant (`edit = true`). RED until the locked render branches exist: today the form always shows the Mode cycler + Name field and titles itself ` New Agent `.
-- **Does not assert:** the Command pre-fill value (configured-command resolution is covered at L2 by `scheduler/manager/002`/`010`); the spawn on submit (covered by `scheduler/form/002`/`003`); insta byte-snapshot identity (plain substring assertions, matching `mouse/form/001`).
+- **Asserts:** the schedule-locked form renders the Dir field, the free-text field labelled `Authoring agent:` with the hint `Not the schedule's command: this agent sets that.` and no bare `Command:` label (issue #2900), and the `[Submit]`/`[Cancel]` buttons, with the Mode cycler HIDDEN (no `No mode` chip) and the Name field HIDDEN (no `Name:`); its title is ` New Schedule ` in the Add variant (`edit = false`) and ` Edit Schedule ` in the Edit variant (`edit = true`); on an 80-column terminal 9 to 14 rows tall both variants still show `[Submit]`/`[Cancel]` (the hint gives way). RED until the locked render branches exist: today the form always shows the Mode cycler + Name field and titles itself ` New Agent `.
+- **Does not assert:** the field's pre-fill value (configured-command resolution is covered at L2 by `scheduler/manager/002`/`010`, and the Edit form's fallback to the schedule's own agent by the `ui::tests::schedule_edit_form_prefills_the_schedules_own_agent` unit test); the spawn on submit (covered by `scheduler/form/002`/`003`); insta byte-snapshot identity (plain substring assertions, matching `mouse/form/001`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### scheduler/form/002 — Manager Add reuses the Ctrl+n dir-picker + mode-locked ` New Schedule ` form; submitting spawns the seeded authoring agent IN the picked directory (PRD #170 unified Add/Edit flow).

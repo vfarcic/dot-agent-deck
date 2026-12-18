@@ -89,6 +89,29 @@ echo "${run:-no run for $merge}"   # <id> completed success|failure|... <url>
 The bound is 45 minutes; the run takes about 15 to 25 (the full Linux matrix and macOS, on GitHub Actions). When it has not finished by then, report that rather than waiting on. A run that never appears is a finding too, since nothing else would test the merge.
 
 - **Green**: the merge is done. Report the merge commit and the run.
-- **Red**: it is yours, whoever's change caused it (CLAUDE.md rule 6), and it blocks the next release. Read the failed jobs (`gh run view <id> --log-failed`) and the `load context` block a harness panic ends with, and rerun the failed job once (`gh run rerun <id> --failed`) if it reads as contention. That rerun is a diagnosis, not an exit: a test that passes on it is a flaky test you have now met, and it still needs a fix or a quarantine as [CLAUDE.md rule 6](../../../CLAUDE.md) says, or an open PR that already fixes it (`gh pr list --search '<test name>'`). A red whose only failed jobs are `build-macos-*` ones cancelled with no runner (GitHub's "was not acquired by Runner" annotation) is rerun for you once by `rerun-unacquired.yml` when attempt 1 ends: watch attempt 2 (`gh run view <id> --json attempt,status,conclusion`) rather than rerunning it yourself. A failure gets a fix PR of its own, merged through this skill, so its own run is watched in turn; a macOS-only one can be reproduced on a Mac with `cargo test-fast <test>`. When you cannot fix it in this session, say so in the report and leave the issue `notify-main-red` opened (or open one) with what you found. Do not quarantine to make it go away; CLAUDE.md rule 6 has the conditions for that.
+- **Red**: it is yours, whoever's change caused it (CLAUDE.md rule 6), and it blocks the next release. Read the failed jobs (`gh run view <id> --log-failed`) and the `load context` block a harness panic ends with, and rerun the failed job once (`gh run rerun <id> --failed`) if it reads as contention. That rerun is a diagnosis, not an exit: a test that passes on it is a flaky test you have now met, and it still needs a fix or a quarantine as [CLAUDE.md rule 6](../../../CLAUDE.md) says, or an open PR that already fixes it (`gh pr list --search '<test name>'`). A red whose only failed jobs are `build-macos-*` ones cancelled with no runner (GitHub's "was not acquired by Runner" annotation) is rerun for you once by `rerun-unacquired.yml` when attempt 1 ends: watch attempt 2 (`gh run view <id> --json attempt,status,conclusion`) rather than rerunning it yourself. A failure gets a fix PR of its own, merged through this skill, so its own run is watched in turn; a macOS-only one can be reproduced on a Mac with `cargo test-fast <test>`. Do not quarantine to make it go away; CLAUDE.md rule 6 has the conditions for that.
+
+  **Mark the red as yours as soon as you see it**, before you start reading logs:
+
+  ```bash
+  gh api "repos/vfarcic/dot-agent-deck/statuses/$merge" -f context=main-red/owner -f state=pending \
+    -f description="Owned by the agent that merged #<n>: fixing"
+  ```
+
+  That commit status is how `main-red-backstop.yml` knows an agent owns the red. Without one, it sends the maintainer a Telegram message once `main` has been red for an hour (issue #2897). A mark counts for two hours after you last set it, so an agent that dies stops keeping the backstop quiet. Set it again at each step of the fix: when you open the fix PR, when you merge it, and after any wait longer than half an hour. **A red you fix sends nothing.** Once `main` is green again, set the mark to `-f state=success -f description="Fixed by #<fix PR>"` so the commit stops reading as pending.
+
+  **When you give up on it, and only then**, send the one message this red gets. Giving up means you cannot fix it in this session, or the fix needs a decision only the maintainer can make. In this order:
+
+  1. Check whether this red stretch already has its message: run `scripts/main-red-backstop.sh` (no `--send`; it only reads). An answer starting `SENT` (the backstop already told the maintainer) or `GAVE_UP` (another owner of the same stretch did) means you send nothing in step 3.
+  2. Open an issue with what you found, and say in your report that you gave up and why.
+  3. Unless step 1 said not to, send:
+
+     ```bash
+     scripts/notify.sh "dot-agent-deck main is RED — gave up: <one-line reason>. <issue URL>"
+     ```
+
+  4. Set your mark to `-f state=failure -f description="Gave up: <reason>"`, which tells the backstop that this red already has its message. Do it only when step 1 said not to send, or when step 3 printed `notify: sent`. When the send was skipped or rejected, leave your pending mark to lapse, so the backstop sends the message instead of nobody.
+
+  A worker in an orchestration does not send it, because its role says never to notify. It does steps 1 and 2 and reports the give-up, its reason, and step 1's answer through `work-done`, and its orchestrator does steps 3 and 4.
 
 A skill that merges several PRs in a row (`/land-prs`) watches each merge commit's run; they run side by side, so the batch costs one wait, not one per PR.

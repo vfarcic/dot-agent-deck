@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
 import type { AgentSession, ConnectionView, DeckFleet, NewAgentOptions } from "../types";
 import {
+  commandField,
   ambiguousOrchestrationReason,
   AUTHORING_WITHHELD,
   authoringModes,
@@ -290,6 +291,18 @@ describe("New agent rules — authoring agents (PRD #1223 M7)", () => {
     expect(resolveAuthoringCommand("", "   ", registry)).toBe("claude-code-wrapper");
     expect(resolveAuthoringCommand("", undefined, [])).toBe("claude");
     expect(resolveAuthoringCommand("", undefined, [{ id: "claude", displayName: "ClaudeCode" }])).toBe("claude");
+  });
+
+  /**
+   * Scenario (issue #2900): schedule mode labels the free-text field as the
+   * agent that writes the schedule, with the TUI's hint; every other mode keeps
+   * Command with no hint.
+   */
+  it("labels the schedule mode's field as the authoring agent", () => {
+    expect(commandField("schedule")).toEqual({ label: "Authoring agent", hint: "Not the schedule's command: this agent sets that." });
+    expect(commandField("dispatcher")).toEqual({ label: "Command" });
+    expect(commandField("add-deck")).toEqual({ label: "Command" });
+    expect(commandField(undefined)).toEqual({ label: "Command" });
   });
 });
 

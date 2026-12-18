@@ -7,7 +7,7 @@
 [PRD #126](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/126-agent-driven-notifications.md) was rescoped from "dogfood, no deck code" into a shipped feature plus a much smaller recipe. Two things came out of it:
 
 - **A daemon-side idle-worker detector** (deck code) — the daemon tracks each outstanding delegation and, after `worker_response_timeout_minutes` (default 120, `0` disables) with no `work-done`, injects one self-describing prompt into the orchestrator. The daemon never notifies; it only reports the condition, and the orchestrator decides what to do.
-- **An orchestrator-only notification recipe** — the `orchestrator` role's `prompt_template` in `.dot-agent-deck.toml` sends a short, fire-and-forget Telegram message at the workflow's pause-for-human moments, including the daemon's idle-worker event. Workers never notify and never wait on the user: a blocked worker returns its question through `work-done` and the orchestrator escalates. (This originally went through a `telegram` MCP server declared in `.mcp.json`; since 2026-09-11 it goes through `scripts/notify.sh` instead, for the reason below.)
+- **An orchestrator-only notification recipe** — the `orchestrator` role's `prompt_template` in `.dot-agent-deck.toml` sends a short, fire-and-forget Telegram message when the run needs the user: a decision it cannot go on without, or the merge go-ahead (issue #2897 cut it down to those, below). Workers never notify and never wait on the user: a blocked worker returns its question through `work-done` and the orchestrator escalates. (This originally went through a `telegram` MCP server declared in `.mcp.json`; since 2026-09-11 it goes through `scripts/notify.sh` instead, for the reason below.)
 
 The user-facing documentation for the feature lives in the published [Idle Workers & Notifications](../idle-workers-and-notifications.md) page; the full recipe, with placeholders, is [below](#the-orchestrator-notification-recipe). The orchestrator keeps a minimal expectation log at `.dot-agent-deck/notify-log.md` (gitignored) so that "reached a notify moment but never sent" stays detectable after a compaction drops the instruction (PRD #82).
 
@@ -51,24 +51,35 @@ That is not tidiness, it is topology. Suppose a worker did message you and wait 
 
 There is a practical bonus. Because only the orchestrator sends, only the orchestrator needs the channel wired up — which matters more than it sounds, as the next section explains.
 
-### The four moments
+### What earns a message
 
-Notify when the run stops needing a computer and starts needing you. In this project's workflow that is exactly four moments, and per-step chatter is deliberately absent — a message for every delegation would train you to ignore all of them.
+Notify only when the user has something to do. A message they cannot act on teaches them to ignore the channel, and then they miss the messages that matter. On 2026-12-18 the one notify log still on disk here held 11 messages from one team: five asked the same open question again, two were "stuck" alerts, two were marked "not blocking", and two needed the maintainer. The maintainer's decision that day (issue #2897) leaves this project's orchestrator three kinds:
 
-| Moment | Example message |
+| Kind | Example message |
 |---|---|
-| **Escalation** — a worker returned a question the orchestrator cannot answer alone | `myrepo PRD #126 — needs input: which timeout default?` |
+| **Blocked** — a question the run cannot go on without, sent once while it stays open | `myrepo PRD #126 — needs input: which timeout default?` |
 | **Merge gate** — checks are green and the run stops for a merge go-ahead | `myrepo PRD #126 — needs go-ahead: merge PR #223` |
-| **Run finished** — *fully* done: merged and closed, or abandoned | `myrepo PRD #126 — DONE: merged & closed` |
-| **Idle worker** — the daemon's idle-worker report arrived | `myrepo PRD #126 — STUCK: coder silent >120 min` |
+| **Gave up on a red `main`** — the worker that merged reports that it cannot fix the red its merge left | `myrepo PRD #126 — main is RED, gave up: macOS linker crash. <issue URL>` |
 
-### Which pauses earn a message
+Everything else stopped, each for a reason:
 
-The obvious rule is "notify at every pause for a human", and it is the wrong one. The criterion that holds up is **every pause where the human may have walked away.** A gate that fires seconds into a run, while you are still sitting there watching it start, earns nothing — you will have answered it before your phone finishes buzzing, and the message only teaches you that this channel carries things you do not need. A gate that arrives after a long unattended stretch earns a lot, because it is the only thing standing between "waiting on you" and "waiting on you for three hours".
+- **"Done" and "abandoned".** The report reaches whoever dispatched the run, and the deck's Fleet view shows it. Nothing waits on the user.
+- **"Stuck".** The deck's idle-worker prompt already tells the orchestrator, which is the agent that can act on it.
+- **Questions marked "not blocking".** They go in the PR or the report, where the user reads them when they come back.
+- **Repeats.** A question still open is never sent again, however long the answer takes.
 
-The honest cost of that removal: if you *do* walk away immediately after starting a run, a plan waiting for approval now has no out-of-band signal at all — and idle-worker detection cannot cover the gap either, because nothing has been delegated yet at that point, so there is no outstanding delegation to time out. The run simply sits at the start until you come back to the terminal. Nothing is lost, but nothing tells you.
+A single-agent PRD unit (the `prd-queue` skill's task) sends the first two kinds only, since it stops before the merge.
 
-"Fully done" is worth spelling out in your prompt, because agents are enthusiastic about progress. A message when the PR opens, when CI goes green, when a review posts — each is a moment the agent feels is significant and you cannot act on. One message when the whole thing is over.
+### A red `main`
+
+A red `main` reaches the maintainer by two routes, one message each, and only when nobody is fixing it:
+
+- **The owner gives up.** The agent that merged the commit owns the red ([`merge-pr`](../../.claude/skills/merge-pr/SKILL.md)). It marks the red as its own with a `main-red/owner` commit status, and sends one message only when it concludes it cannot fix the red, with the reason. A red it fixes sends nothing.
+- **The backstop.** [`main-red-backstop.yml`](../../.github/workflows/main-red-backstop.yml) runs every 15 minutes and sends one message per red stretch when `main` has been red for an hour, its latest finished run is still red, and no agent's mark is live: Renovate's merges, a person's merge, or an owner that died. [`scripts/main-red-backstop.sh`](../../scripts/main-red-backstop.sh) decides, and its header has the rules: how the stretch is measured, the two-hour lease on an owner's mark, and the `main-red/backstop` status that records the one message.
+
+**Why a commit status marks the owner.** The backstop needs to read it, a person should see it, and an owner that dies must stop counting without anyone cleaning up. A status on the red commit is one `gh api` call for the agent, shows on the commit in GitHub, needs no file in the repository and no issue to close, and carries its own timestamp, which is what lets a mark expire two hours after the agent last set it.
+
+**What it replaced.** `ci.yml`'s `notify-main-red` job sent "main is RED" when a post-merge run failed, holding it only while a rerun for a job that never got a runner was due, and `rerun-unacquired.yml` sent a held alert when that rerun did not come. Between 2026-12-13 and 12-17 `main` went red six times: three cleared within 2, 20 and 44 minutes, before anyone could act on an alert, and three stayed red for about 9 to 13 hours, two of them side by side in one stretch. A replay of that week's runs through the backstop script, every 15 minutes, sends two messages, one per stretch that stayed red.
 
 ### Message shape
 
@@ -134,7 +145,7 @@ A chat id is an **identifier, not a credential**: knowing it does not let anyone
 
 There is an asymmetry here worth understanding before you rely on any of this.
 
-The escalation, merge-gate, and done notifications live in the **orchestrator's prompt**. On a long run that prompt can be compacted away — the instructions were context, and context is what compaction reclaims. The symptom is silence: the run reaches a gate and stops, correctly, but no message is sent, and you find out by wandering back to the terminal. Nothing errors, so nothing tells you it happened. See [issue #82](https://github.com/vfarcic/dot-agent-deck/issues/82) for how that mechanism is being addressed more generally.
+The escalation and merge-gate notifications live in the **orchestrator's prompt**. On a long run that prompt can be compacted away — the instructions were context, and context is what compaction reclaims. The symptom is silence: the run reaches a gate and stops, correctly, but no message is sent, and you find out by wandering back to the terminal. Nothing errors, so nothing tells you it happened. See [issue #82](https://github.com/vfarcic/dot-agent-deck/issues/82) for how that mechanism is being addressed more generally.
 
 The daemon's **idle-worker prompt does not have that failure mode**. It is injected fresh at the moment it fires and it is self-describing: it explains what it is and what the orchestrator might do about it, in its own text. An orchestrator that has forgotten every notification instruction still receives a coherent report and can still act sensibly on it.
 

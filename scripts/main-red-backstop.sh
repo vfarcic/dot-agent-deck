@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Has `main` been red for an hour with nobody fixing it? (issue #2897)
+#
+# The maintainer's decision of 2026-12-18: a red `main` reaches Telegram in two
+# ways only. The agent that owns the red (the one that merged the commit, per
+# the `merge-pr` skill) sends one message when it gives up on it, and this
+# backstop sends one message when `main` has been red for an hour, its latest
+# finished run is still red, and no agent has said it owns the red. That covers
+# Renovate's merges, a person's merge, and an owning agent that died. One
+# message per red stretch: nothing more until `main` goes green and then red
+# again. The immediate "main is RED" alert this replaces fired when a run
+# failed, so it also covered reds that cleared on their own within 2, 20 and
+# 44 minutes (2026-12-13 to 12-17).
+#
+# A red stretch is the run of newest finished `ci.yml` push runs on `main`
+# whose conclusion is red, back to the newest green one, ordered by when the
+# push happened. "Red since" is the earliest moment one of them last finished
+# red (a run's `updated_at`), which is how the issue measured the reds it
+# cites: 900a4746 on 2026-12-14 failed three attempts from 17:40 and counts as
+# red for 44 minutes, from its last attempt at 18:12 to the next green run.
+#
+# WHERE MARKS ARE READ. On every commit pushed after the newest green finished
+# run, whatever its run's state, not only on the stretch's finished runs: a
+# run being rerun drops out of the stretch, and its commit's marks must not
+# drop out with it (Greptile on #2899).
+#
+# HOW AN AGENT OWNS A RED. A commit status with context OWNER_CONTEXT on one of
+# those commits, set by the owning agent with `gh api` (the `merge-pr` skill
+# has the command):
+#
+#   pending  the agent is fixing it. It counts for OWNER_LEASE_SECS after the
+#            agent last set it, so an owner that died stops counting by
+#            itself; the agent sets it again at each step of the fix.
+#   failure  the agent gave up and has told the maintainer, with the reason.
+#            That message is this stretch's one message, so this sends nothing.
+#   success  the agent fixed it. Ignored here: a fixed red is a green run.
+#
+# HOW THE ONE MESSAGE IS REMEMBERED. It sends first, and only once Telegram
+# has confirmed delivery (the `message_id=` line `scripts/notify.sh` writes to
+# its log, since that script exits 0 whatever happens) does it set a commit
+# status with context SENT_CONTEXT on each of those commits; any of them
+# carrying one means the message went out. A send that was skipped or
+# rejected marks nothing and exits 1, so the next tick tries again and the
+# job reads red meanwhile (Qodo on #2899). A delivered message it could mark
+# on no commit exits 1 and will repeat on the next tick, which beats losing
+# it; marked on some commits only, it exits 1 too, and those commits already
+# answer SENT (Greptile on #2899).
+#
+# THE OWNER'S CHECK. Marks are read before the age, so an owning agent about
+# to give up runs this without --send: SENT or GAVE_UP means this stretch
+# already has its message and the agent sends none (the `merge-pr` skill).
+#
+# Usage:  scripts/main-red-backstop.sh          decide, print, send nothing
+#         scripts/main-red-backstop.sh --send   and send when the answer is ALERT
+#
+#         Prints one line starting with the answer:
+#           NONE       no finished run to read
+#           GREEN      the latest finished run passed
+#           SENT       this stretch's message already went out
+#           GAVE_UP    an owning agent gave up and sent its own message
+#           OWNED      an agent's pending mark is younger than its lease
+#           YOUNG      red for less than RED_FOR_SECS
+#           ALERT      the message is due (with --send: sent, then the line
+#                      after it says so)
+#         Exit 0 for every answer, 1 when --send could not set every marker,
+#         2 when the runs or a commit's statuses could not be
+#         read (nothing is sent: the answer could be SENT).
+#
+# Env:    GH_TOKEN (actions: read; statuses: write for --send)
+#         GITHUB_REPOSITORY  default vfarcic/dot-agent-deck
+#         NOW                epoch seconds to judge at, default the clock
+#         RED_FOR_SECS       default 3600
+#         OWNER_LEASE_SECS   default 7200
+#         NOTIFY             the sender, default scripts/notify.sh beside this
+
+set -euo pipefail
+
+OWNER_CONTEXT='main-red/owner'
+SENT_CONTEXT='main-red/backstop'
+
+send=false
+if [ "${1:-}" = --send ]; then send=true; shift; fi
+
+repo="${GITHUB_REPOSITORY:-vfarcic/dot-agent-deck}"
+now="${NOW:-$(date +%s)}"
+red_for="${RED_FOR_SECS:-3600}"
+lease="${OWNER_LEASE_SECS:-7200}"
+notify="${NOTIFY:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/notify.sh}"
+for n in "$now" "$red_for" "$lease"; do
+  [[ "$n" =~ ^[0-9]+$ ]] || { echo "NONE NOW, RED_FOR_SECS and OWNER_LEASE_SECS must be numbers"; exit 2; }
+done
+
+# A run is green when it passed or had nothing to do; any other finished
+# conclusion (failure, cancelled, timed_out, startup_failure, ...) leaves
+# `main` untested or broken, which is red.
+GREEN='["success","skipped","neutral"]'
+
+# The newest 100 push runs on main. A red stretch longer than that is not
+# expected; if one happens, its oldest commits fall out of view, and the
+# markers on the rest still hold.
+runs="$(gh api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100" --jq '.workflow_runs[]' | jq -s .)" \
+  || { echo "NONE could not read the CI runs of main"; exit 2; }
+
+finished="$(jq -c '[.[] | select(.status == "completed")] | sort_by(.created_at) | reverse' <<<"$runs")"
+if [ "$(jq length <<<"$finished")" -eq 0 ]; then echo "NONE no finished run"; exit 0; fi
+
+latest="$(jq -c '.[0]' <<<"$finished")"
+if jq -e --argjson g "$GREEN" '.conclusion as $c | $g | index($c)' <<<"$latest" >/dev/null; then
+  echo "GREEN $(jq -r '.html_url' <<<"$latest")"
+  exit 0
+fi
+
+stretch="$(jq -c --argjson g "$GREEN" '
+  reduce .[] as $r ({done: false, out: []};
+    if .done then .
+    elif ($r.conclusion as $c | $g | index($c)) then .done = true
+    else .out += [$r] end) | .out' <<<"$finished")"
+
+# The commits whose marks count: every push after the newest green finished
+# run, newest first, in any state.
+green_at="$(jq -r --argjson g "$GREEN" '[.[] | select(.conclusion as $c | $g | index($c))][0].created_at // ""' <<<"$finished")"
+shas="$(jq -r --arg g "$green_at" '[.[] | select(.created_at > $g)] | sort_by(.created_at) | reverse | .[].head_sha' <<<"$runs" | awk '!seen[$0]++')"
+owned=""; gave_up=""
+for sha in $shas; do
+  statuses="$(gh api "repos/$repo/commits/$sha/status?per_page=100" --jq '.statuses[] | [.context, .state, .updated_at, .description] | @tsv')" \
+    || { echo "NONE could not read the statuses of $sha"; exit 2; }
+  while IFS=$'\t' read -r context state updated description; do
+    case "$context" in
+      "$SENT_CONTEXT")
+        echo "SENT ${sha:0:8}: $description"
+        exit 0
+        ;;
+      "$OWNER_CONTEXT")
+        case "$state" in
+          failure) gave_up="${sha:0:8}: $description" ;;
+          pending)
+            age=$(( now - $(jq -r --arg t "$updated" '$t | fromdateiso8601' <<<null) ))
+            if [ "$age" -lt "$lease" ]; then owned="${sha:0:8}: $description"; fi
+            ;;
+        esac
+        ;;
+    esac
+  done <<<"$statuses"
+done
+if [ -n "$gave_up" ]; then echo "GAVE_UP $gave_up"; exit 0; fi
+if [ -n "$owned" ]; then echo "OWNED $owned"; exit 0; fi
+
+# Red since the earliest moment a run of the stretch last finished red. A run
+# being rerun is not finished, so it drops out of the stretch until the rerun
+# ends, and its clock restarts then: a rerun is somebody acting on the red.
+since="$(jq '[.[].updated_at | fromdateiso8601] | min' <<<"$stretch")"
+
+minutes=$(( (now - since) / 60 ))
+url="$(jq -r '.html_url' <<<"$latest")"
+if [ $(( now - since )) -lt "$red_for" ]; then
+  echo "YOUNG red for ${minutes} min $url"
+  exit 0
+fi
+
+sha="$(jq -r '.head_sha' <<<"$latest")"
+title="$(jq -r '.display_title // ""' <<<"$latest" | head -n 1)"
+failed="$(gh api "repos/$repo/actions/runs/$(jq -r '.id' <<<"$latest")/jobs?per_page=100" \
+  --jq "[.jobs[] | select(.conclusion != null) | select(.conclusion as \$c | $GREEN | index(\$c) | not) | .name] | join(\", \")" 2>/dev/null)" \
+  || failed=""
+message="$(printf 'dot-agent-deck CI — main red for %s min, no agent owns it\ncommit: %s %s\nfailed: %s\n%s\n' \
+  "$minutes" "${sha:0:8}" "${title:-(subject unavailable)}" "${failed:-(job names unavailable)}" "$url")"
+
+echo "ALERT red for ${minutes} min, unowned $url"
+$send || exit 0
+
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+NOTIFY_LOG="$log" "$notify" "$message" >/dev/null 2>&1 || true
+if ! grep -q 'message_id=' "$log"; then
+  echo "NOT_SENT $(grep -o 'send=[a-z]*: [^|]*' "$log" | tail -n 1 || true)"
+  exit 1
+fi
+
+marked=0; unmarked=""
+for s in $shas; do
+  if gh api -X POST "repos/$repo/statuses/$s" -f state=success -f context="$SENT_CONTEXT" \
+    -f description="Backstop message sent: main red ${minutes} min, unowned" >/dev/null; then
+    marked=$((marked + 1))
+  else
+    unmarked="$unmarked ${s:0:8}"
+  fi
+done
+echo "sent"
+if [ "$marked" -eq 0 ]; then
+  echo "UNMARKED could not mark any commit, so the message will repeat on the next tick"
+  exit 1
+fi
+if [ -n "$unmarked" ]; then
+  echo "PARTIAL could not mark$unmarked"
+  exit 1
+fi
