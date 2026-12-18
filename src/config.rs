@@ -1107,6 +1107,61 @@ fn swap_keeps_owner_and_links(target: Option<FileOwnership>, replacement: FileOw
 
 /// [`write_config_atomically`] with the body write and sync supplied, so a test
 /// can make them fail.
+/// PRD #2662 M9b: [`write_config_atomically`] for a file written into a folder
+/// that other accounts may also write, such as a values file a person names:
+/// the entry at `path` itself is replaced, never what it points to. A
+/// symbolic link or anything else that is not a regular file at `path` is
+/// refused before anything is written, and the temporary file (created new,
+/// as [`create_temp_beside`] does) is renamed over the entry, which `rename`
+/// does without following a link planted there meanwhile. A regular file
+/// the user cannot write is refused, and one replaced keeps its permission
+/// bits. Unlike [`write_config_atomically`] it never falls back to writing in
+/// place: a folder that takes no new file refuses the write.
+pub(crate) fn write_file_replacing_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let perms = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "it is a symbolic link, which is not followed: give the path of a regular file, or remove the link",
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "it is not a regular file",
+            ));
+        }
+        Ok(meta) => {
+            // As [`write_config_atomically`] does: a file the user cannot
+            // write is refused rather than replaced. Not following a link
+            // planted since the check above.
+            let mut probe = std::fs::OpenOptions::new();
+            probe.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                probe.custom_flags(libc::O_NOFOLLOW);
+            }
+            probe.open(path)?;
+            Some(meta.permissions())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let (mut file, tmp) = create_temp_beside(path, perms.as_ref())?;
+    let written = perms
+        .map_or(Ok(()), |perms| file.set_permissions(perms))
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 fn write_config_atomically_with(
     path: &Path,
     bytes: &[u8],

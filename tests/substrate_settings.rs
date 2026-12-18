@@ -171,9 +171,9 @@ fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
 }
 
 /// Scenario: try to set each key to values the daemon must refuse (an image
-/// not pinned by digest, a zero, overflowing, exponent or finer-than-a-
-/// millicore CPU, a memory finer than a byte, a size with no unit it
-/// knows, a key with no such setting, the installation's own among them) and
+/// not pinned by digest, a zero, too large, exponent or more-than-three-
+/// decimals CPU, a memory that is a fraction of a byte, has more than three
+/// decimals or is too large, a size with no unit it knows, a key with no such setting, the installation's own among them) and
 /// see each refused with a reason and nothing changed; the accepted forms,
 /// an image pinned by digest among them, parse to Substrate's units, and a
 /// settings file that is not valid is named as the thing to fix.
@@ -215,10 +215,20 @@ fn settings_003_validation_refuses_with_a_reason() {
         ),
         ("size.cpu", "0", "more than zero"),
         ("size.cpu", "two", "CPU"),
-        ("size.cpu", "9999999999999999", "more CPU than"),
+        (
+            "size.cpu",
+            "9223372036854775.808",
+            "too large: the deck counts CPU in millicores",
+        ),
         ("size.cpu", "1e3", "not a CPU amount"),
-        ("size.cpu", "0.0001", "finer than one millicore"),
-        ("size.memory", "0.1", "finer than one byte"),
+        ("size.cpu", "0.0001", "more than three decimals"),
+        ("size.memory", "0.1", "a fraction of a byte"),
+        ("size.memory", "1.0625Gi", "more than three decimals"),
+        (
+            "size.memory",
+            "8388608Ti",
+            "too large: the deck counts memory in bytes",
+        ),
         ("size.cpu", "-1", "more than zero"),
         ("size.memory", "4GB", "size"),
         ("size.memory", "0Gi", "usable"),

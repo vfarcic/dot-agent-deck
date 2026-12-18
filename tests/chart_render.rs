@@ -518,57 +518,92 @@ fn install_012_names_that_read_as_other_yaml_types_stay_strings() {
 
 /// The CPU and memory amounts the deck, `prepare` and the chart all take or
 /// all refuse: `true` when they take it.
+/// What the deck, `prepare` and the chart do with one size of
+/// [`CPU_CASES`] or [`MEMORY_CASES`].
 #[cfg(unix)]
-const CPU_CASES: &[(&str, bool)] = &[
-    ("2", true),
-    ("1.5", true),
-    ("0.5", true),
-    ("0.001", true),
-    ("500m", true),
-    ("1m", true),
-    ("999999999999999", true),
-    ("0", false),
-    ("0.0", false),
-    ("0m", false),
-    ("0.0001", false),
-    ("0.0004", false),
-    ("1e3", false),
-    ("-1", false),
-    ("+2", false),
-    (".5", false),
-    ("2.", false),
-    ("1.5m", false),
-    ("two", false),
-    ("inf", false),
-    ("NaN", false),
-    ("9999999999999999", false),
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Size {
+    /// All three take it.
+    Takes,
+    /// All three refuse it.
+    Refused,
+    /// Its form is valid but its millicores or bytes do not fit the number
+    /// the deck counts them in: the deck and `prepare` refuse it, and the
+    /// chart, whose schema checks the form only, renders it for the deck to
+    /// refuse at its start.
+    TooLarge,
+}
+#[cfg(unix)]
+use Size::{Refused, Takes, TooLarge};
+#[cfg(unix)]
+const CPU_CASES: &[(&str, Size)] = &[
+    ("2", Takes),
+    ("1.5", Takes),
+    ("0.5", Takes),
+    ("0.001", Takes),
+    ("500m", Takes),
+    ("1m", Takes),
+    ("999999999999999", Takes),
+    ("1000000000000000", Takes),
+    ("9223372036854775.807", Takes),
+    ("9223372036854775807m", Takes),
+    ("0", Refused),
+    ("0.0", Refused),
+    ("0m", Refused),
+    ("0.0001", Refused),
+    ("0.0004", Refused),
+    ("1e3", Refused),
+    ("-1", Refused),
+    ("+2", Refused),
+    (".5", Refused),
+    ("2.", Refused),
+    ("1.5m", Refused),
+    ("two", Refused),
+    ("inf", Refused),
+    ("NaN", Refused),
+    ("9999999999999999", TooLarge),
+    ("9223372036854775.808", TooLarge),
+    ("9223372036854775808m", TooLarge),
+    ("02", Takes),
+    ("00.5", Takes),
+    ("0000000000000000000002", Takes),
+    ("1.0000", Refused),
 ];
 #[cfg(unix)]
-const MEMORY_CASES: &[(&str, bool)] = &[
-    ("8Gi", true),
-    ("512Mi", true),
-    ("1.5Gi", true),
-    ("4G", true),
-    ("1", true),
-    ("0.5Ki", true),
-    ("0.001K", true),
-    ("1048576", true),
-    ("0", false),
-    ("0Gi", false),
-    ("0.1", false),
-    ("1.5", false),
-    ("0.0001K", false),
-    ("1e3", false),
-    ("1e3Gi", false),
-    ("-1Gi", false),
-    ("4GB", false),
-    ("8gi", false),
-    ("1Pi", false),
-    ("lots", false),
-    ("9999999999999999999", false),
+const MEMORY_CASES: &[(&str, Size)] = &[
+    ("8Gi", Takes),
+    ("512Mi", Takes),
+    ("1.5Gi", Takes),
+    ("4G", Takes),
+    ("1", Takes),
+    ("0.5Ki", Takes),
+    ("0.001K", Takes),
+    ("1048576", Takes),
+    ("1000000000000000000", Takes),
+    ("976562500000000Ki", Takes),
+    ("9223372036854775807", Takes),
+    ("8388607.999Ti", Takes),
+    ("0", Refused),
+    ("0Gi", Refused),
+    ("0.1", Refused),
+    ("1.5", Refused),
+    ("0.0001K", Refused),
+    ("1e3", Refused),
+    ("1e3Gi", Refused),
+    ("-1Gi", Refused),
+    ("4GB", Refused),
+    ("8gi", Refused),
+    ("1Pi", Refused),
+    ("lots", Refused),
+    ("9999999999999999999", TooLarge),
+    ("9223372036854775808", TooLarge),
+    ("8388608Ti", TooLarge),
+    ("08Gi", Takes),
+    ("000000000000000000008Gi", Takes),
+    ("1.0625Gi", Refused),
 ];
 
-/// Scenario: Read the chart's schema and find the deck's own CPU and memory patterns in it. Then give each CPU and memory amount of one table to the deck's own check, to `cluster-deck prepare` and to the chart. The three agree on every one: amounts the deck refuses (zero, a fraction finer than one millicore or one byte, an exponent, a sign, a unit it does not know, more than a size can hold) are refused by `prepare` before it runs kubectl and by the chart's schema before anything renders, and every amount the deck takes renders.
+/// Scenario: Read the chart's schema and find the deck's own CPU and memory patterns in it, and the largest whole number of cores it takes. Then give each CPU and memory amount of one table to the deck's own check, to `cluster-deck prepare` and to the chart. Amounts the deck refuses for their form (zero, more than three decimals, a fraction of a byte, an exponent, a sign, a unit it does not know) are refused by `prepare` before it runs kubectl and by the chart's schema before anything renders; an amount too large for the deck to count, in any form, is refused by the deck and `prepare` and rendered by the chart, whose schema checks the form only; every other amount, leading zeros included, is taken by all three.
 #[cfg(unix)]
 #[spec("substrate/install/013")]
 #[test]
@@ -583,6 +618,9 @@ fn install_013_the_deck_prepare_and_the_chart_take_the_same_sizes() {
     let size = &schema["properties"]["defaultSize"]["properties"];
     let cpu = &size["cpu"]["oneOf"][1];
     assert_eq!(cpu["pattern"], CPU_PATTERN);
+    // A whole number of cores reaches the chart through YAML, whose readers
+    // keep whole numbers exactly up to 2^53 - 1; a larger one is a string.
+    assert_eq!(size["cpu"]["oneOf"][0]["maximum"], (1u64 << 53) - 1);
     assert_eq!(cpu["not"]["pattern"], CPU_ZERO_PATTERN);
     assert_eq!(size["memory"]["pattern"], MEMORY_PATTERN);
     assert_eq!(size["memory"]["not"]["pattern"], MEMORY_ZERO_PATTERN);
@@ -597,7 +635,7 @@ fn install_013_the_deck_prepare_and_the_chart_take_the_same_sizes() {
         ("size.cpu", "--cpu", CPU_CASES),
         ("size.memory", "--memory", MEMORY_CASES),
     ] {
-        for (value, takes) in cases {
+        for (value, size) in cases {
             let deck = validate_value(key, value).is_ok();
             let (cpu, memory) = if key == "size.cpu" {
                 (*value, "8Gi")
@@ -625,11 +663,23 @@ fn install_013_the_deck_prepare_and_the_chart_take_the_same_sizes() {
             }
             let set = format!("defaultSize.{}={value}", key.trim_start_matches("size."));
             let chart = render(&helm, &["--values", file, "--set-string", &set]).is_ok();
+            let expected = match size {
+                Takes => (true, true, true),
+                Refused => (false, false, false),
+                TooLarge => (false, false, true),
+            };
             assert_eq!(
                 (deck, prepared, chart),
-                (*takes, *takes, *takes),
+                expected,
                 "{key}={value}: (deck, prepare, chart)"
             );
+            if *size == TooLarge {
+                let why = validate_value(key, value).unwrap_err();
+                assert!(
+                    why.contains("too large: the deck counts"),
+                    "{key}={value}: {why}"
+                );
+            }
         }
     }
 }

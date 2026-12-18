@@ -21262,7 +21262,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/settings/003 — Invalid settings are refused with a reason and change nothing.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** an image with a space, an image given by tag alone (the reason says how to find its digest), a digest that is not `sha256:` and 64 lowercase hex digits, a zero, negative, overflowing or unparseable CPU, a size with an unknown unit, an unknown key and a key the installation fixed are each refused naming why, leaving the settings unchanged; an image pinned by digest is accepted with or without a tag; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
+- **Asserts:** an image with a space, an image given by tag alone (the reason says how to find its digest), a digest that is not `sha256:` and 64 lowercase hex digits, a zero, negative, too large (the reason says the deck counts CPU in millicores), more-than-three-decimals or unparseable CPU, a memory that is a fraction of a byte, has more than three decimals or is too large, a size with an unknown unit, an unknown key and a key the installation fixed are each refused naming why, leaving the settings unchanged; an image pinned by digest is accepted with or without a tag; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
 - **Does not assert:** how a client renders the refusal.
 - **Platform coverage:** mac+linux.
 
@@ -21277,7 +21277,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** fast integration (`tests/substrate_settings.rs`).
 - **Agent:** none.
 - **Asserts:** seeding an empty settings file from an installation of 2 CPU and 8Gi saves both; seeding again after the installation moved to 4 CPU and 16Gi keeps them, so an agent resolves to 2 CPU and 8Gi and the view shows them as set; a size a person set is kept the same way; clearing either size is refused asking for a new value, and clearing another setting is not.
-- **Does not assert:** the daemon's start calling it (`substrate/cli/003`).
+- **Does not assert:** the daemon's start calling it (`substrate/cli/003`), or a failed save (`substrate/settings/006`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/006 — The size is seeded whole or not at all.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** seeding 2 CPU and 8Gi into an empty settings file while the first write fails, and again while the second write fails, saves neither number or both, never one; a failed seed leaves the file without either, and the check an agent start makes refuses the start saying the size is not saved and that nothing was started; seeding again after the installation moved to 4 CPU and 16Gi leaves both numbers from one installation.
+- **Does not assert:** an agent start on a real cluster deck reaching the refusal (`substrate::launch::build` calls the same check before it reads the settings).
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/check
@@ -21413,7 +21420,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/013 — The deck, `prepare` and the chart take the same sizes.
 - **Layer:** fast integration: the deck's validator, the built `prepare` and the pinned `helm` (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
 - **Agent:** none.
-- **Asserts:** the chart's schema carries the deck's own CPU and memory patterns; for every CPU and memory amount of one table (fractions finer than a millicore or a byte, zero, an exponent, a sign, an unknown unit, more than a size can hold, and the forms each takes), the three accept or refuse alike, `prepare` refusing before kubectl.
+- **Asserts:** the chart's schema carries the deck's own CPU and memory patterns and takes a whole number of cores up to 2^53 - 1; for every CPU and memory amount of one table (zero, more than three decimals, a fraction of a byte, an exponent, a sign, an unknown unit, leading zeros, amounts on either side of the largest the deck can count in each form, and the forms each takes) the three accept or refuse alike, `prepare` refusing before kubectl, except an amount too large for the deck to count, which the deck and `prepare` refuse saying so and the chart, checking the form only, renders.
 - **Does not assert:** the CPU written as a YAML number, which only the chart reads (`substrate/install/008`).
 - **Platform coverage:** mac+linux.
 
@@ -21421,7 +21428,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`).
 - **Agent:** none.
 - **Asserts:** with symlinks to a file of the user's planted at the temporary names a values-file write could use in its folder, writing the values file leaves that file unchanged and writes a file of its own holding the deck's values.
-- **Does not assert:** a folder the user cannot write, where the shared writer writes in place.
+- **Does not assert:** a link at the values file's own path (`substrate/install/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/015 — A link at the values file's path is refused, not followed.
+- **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`).
+- **Agent:** none.
+- **Asserts:** with a symlink to a file of the user's at the values file's path, the write is refused naming the link, the user's file keeps its bytes and the link still points at it; with a regular file there, the write replaces it with the deck's values.
+- **Does not assert:** a link planted between the check and the rename, which the rename replaces rather than follows.
 - **Platform coverage:** mac+linux.
 
 #### substrate/deck
@@ -21431,6 +21445,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** `daemon serve --cluster` with a directory holding only the install file exits without success, prints the path of the first missing file and that the deck was not started, and leaves no attach socket, so it never serves as a machine deck instead.
 - **Does not assert:** each file in turn (`cluster_deck`'s unit tests do), or the fixed path of a shipped build (`tests/cluster_deck.rs`).
+- **Platform coverage:** linux, mac.
+
+##### substrate/deck/002 — A volume from a newer release is refused before anything is written.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** `daemon serve --cluster` on a volume whose saved-state format is 4294967295 and that holds no settings file exits without success saying the state was written by a newer DOT Deck, and every file and folder on the volume is as it was: no settings file, no settings lock, no state lock.
+- **Does not assert:** an unreadable actor map (`substrate/restart/002`).
+- **Platform coverage:** linux, mac.
+
+##### substrate/deck/003 — A volume another deck holds is refused before anything is written.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with the volume's state lock held by the test, `daemon serve --cluster` on a volume that holds no settings file exits without success saying it was not started, and every file and folder on the volume is as it was: no settings file and no settings lock.
+- **Does not assert:** a second deck process holding the lock, which the test stands in for.
 - **Platform coverage:** linux, mac.
 
 #### substrate/stream

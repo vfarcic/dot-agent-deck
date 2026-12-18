@@ -41,6 +41,13 @@ pub(crate) fn build(
                 .map_err(|e| e.to_string());
         }
     };
+    // PRD #2662 M9b: the deck's own size, saved before its settings are read,
+    // so a deck whose first start could not save it starts no agent on the
+    // installation's size of the moment.
+    super::settings::size_saved_for_start(
+        &registry.deck_network().settings_path(),
+        deck.install(),
+    )?;
     // Audit A11-2: read before the settings, so an agent whose settings a deck
     // allow saved over before it was published is caught up then.
     let deck_revision = registry.deck_network().revision();

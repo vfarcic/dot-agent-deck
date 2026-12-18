@@ -92,6 +92,21 @@ describe("the Substrate fixture (PRD #2662)", () => {
   });
 });
 
+describe("the Substrate fixture's default size (PRD #2662 M9b)", () => {
+  /** Scenario: a fixture deck shows its size as the real deck does after its first start: 2 CPU and 4Gi, set, because the deck saved the installation's size. Clearing either is refused, and the size stays set. */
+  it("starts with the installation's size saved, as a deck does after its first start", async () => {
+    const api = fixtureSubstrateApi();
+    const shown = await api.settings("deck");
+    if (shown.state !== "answered") throw new Error("answered");
+    expect(shown.answer.entries.find((e) => e.key === "size.cpu")).toMatchObject({ source: "set", value: "2" });
+    expect(shown.answer.entries.find((e) => e.key === "size.memory")).toMatchObject({ source: "set", value: "4Gi" });
+    await expect(api.set("deck", "size.memory", "")).rejects.toThrow("give it a new value instead of clearing it");
+    const after = await api.settings("deck");
+    if (after.state !== "answered") throw new Error("answered");
+    expect(after.answer.entries.find((e) => e.key === "size.memory")).toMatchObject({ source: "set", value: "4Gi" });
+  });
+});
+
 describe("the Substrate fixture's not-sent and unreadable outcomes (PR #2732 review)", () => {
   /** Scenario: with substrate-unsent=image a save of image is refused as never sent, in the bridge's words (`substrate::tests::the_screenshot_sentences_are_the_bridge_s` pins the same text), and nothing is stored. */
   it("refuses an unsent key's save as not sent and stores nothing", async () => {

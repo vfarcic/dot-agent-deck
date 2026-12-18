@@ -221,9 +221,9 @@ const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "ope
 const SIZES = new Set(["size.memory"]);
 
 /** The daemon's `CPU_PATTERN`, `CPU_ZERO_PATTERN`, `MEMORY_PATTERN` and `MEMORY_ZERO_PATTERN` (`src/substrate/settings.rs`), which the chart's schema carries too. */
-const FIXTURE_CPU = /^([0-9]{1,15}(\.[0-9]{1,3})?|[0-9]{1,18}m)$/;
+const FIXTURE_CPU = /^([0-9]+(\.[0-9]{1,3})?|[0-9]+m)$/;
 const FIXTURE_CPU_ZERO = /^0+(\.0+)?m?$/;
-const FIXTURE_MEMORY = /^([0-9]{1,18}|[0-9]{1,15}(\.[0-9]{1,3})?(Ki|K|k)|[0-9]{1,12}(\.[0-9]{1,3})?(Mi|M)|[0-9]{1,9}(\.[0-9]{1,3})?(Gi|G)|[0-9]{1,6}(\.[0-9]{1,3})?(Ti|T))$/;
+const FIXTURE_MEMORY = /^([0-9]+|[0-9]+(\.[0-9]{1,3})?(Ki|K|k|Mi|M|Gi|G|Ti|T))$/;
 const FIXTURE_MEMORY_ZERO = /^0+(\.0+)?[A-Za-z]*$/;
 
 /** A control or direction character, which the daemon refuses in any value. */
@@ -234,7 +234,7 @@ const FIXTURE_TOKEN = /^(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,})$/
 /** What the daemon shows in place of a saved value it withholds because it is not valid (`WITHHELD_VALUE` in `src/substrate/settings.rs`). A client never offers it for editing. */
 export const WITHHELD_VALUE = "(not shown: the saved value is not valid)";
 
-/** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
+/** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. It checks a size's form only, not whether the deck can count it. */
 function fixtureRefusal(key: string, value: string): string | undefined {
   if (FIXTURE_INSTALL.some(([k]) => k === key)) return `${key} is fixed when the deck is installed in its cluster`;
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
@@ -461,7 +461,8 @@ export function fixtureSubstrateApi(
   const file = options.file ?? "/home/dev/.config/dot-agent-deck/substrate.toml";
   const of = (deckId: string) => {
     let map = stored.get(deckId);
-    if (!map) stored.set(deckId, (map = new Map()));
+    // A cluster deck saves the installation's size at its first start (PRD #2662 M9b), so a fixture deck starts with it stored.
+    if (!map) stored.set(deckId, (map = new Map(FIXTURE_KEYS.filter(([key]) => key === "size.cpu" || key === "size.memory").map(([key, fallback]) => [key, fallback] as [string, string]))));
     return map;
   };
   const view = (deckId: string): SubstrateSettingsView => ({

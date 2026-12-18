@@ -317,9 +317,11 @@ pub fn values_yaml(
     text
 }
 
-/// Write the values file through the deck's atomic writer: a temporary file
-/// created new beside it, so a link planted at its name is never followed,
-/// then renamed over it.
+/// Write the values file: a temporary file created new beside it, so a link
+/// planted at a temporary name is never followed, then renamed over the
+/// values file's own entry. A link at the values file's path is refused, not
+/// followed: the folder may be one other accounts can write, and a link there
+/// would redirect the write to a file the person never named.
 fn write_values(
     path: &Path,
     target: &Target,
@@ -335,7 +337,7 @@ fn write_values(
         memory,
         options.storage_class.as_deref(),
     );
-    crate::config::write_config_atomically(path, text.as_bytes())
+    crate::config::write_file_replacing_entry(path, text.as_bytes())
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -389,5 +391,42 @@ mod tests {
                 .is_symlink(),
             "the values file is a file of its own"
         );
+    }
+
+    /// Scenario: put a symlink to a file of the user's where the values file goes, then write the values file there. The write is refused, naming the link, the user's file is unchanged and the link is left as it was; a regular file already there is replaced.
+    #[spec("substrate/install/015")]
+    #[test]
+    fn install_015_a_link_at_the_values_file_is_refused_and_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "the user's own file\n").unwrap();
+        let path = dir.path().join("deck-values.yaml");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let target = Target {
+            kubeconfig: None,
+            context: "kind-dev".into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+        };
+        let options = PrepareOptions {
+            target: target.clone(),
+            cpu: "2".into(),
+            memory: "8Gi".into(),
+            storage_class: None,
+            values_file: path.clone(),
+            chart: None,
+        };
+        let why = write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap_err();
+        assert!(why.contains("link"), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "the user's own file\n"
+        );
+        assert_eq!(std::fs::read_link(&path).unwrap(), victim);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "old values\n").unwrap();
+        write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("k7m2q4xa"));
     }
 }

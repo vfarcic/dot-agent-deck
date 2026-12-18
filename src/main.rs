@@ -3915,19 +3915,6 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         }
                     };
-                // PRD #2662 M9b: the installation's default size becomes the
-                // deck's own setting at its first start; one already saved is
-                // kept, so a later chart change does not change it. A settings
-                // file that cannot be read keeps the deck running on the
-                // installation's size, and its connection check names the file.
-                if let Some(install) = deck_kind.install()
-                    && let Err(why) = dot_agent_deck::substrate::settings::seed_default_size(
-                        &dot_agent_deck::substrate::settings::settings_path(),
-                        install,
-                    )
-                {
-                    eprintln!("Daemon warning: {why}");
-                }
                 // PRD #2662 M9a: a cluster deck's saved agents, checked before
                 // anything is written to its state directory: a format from a
                 // newer build, or a map that cannot be read, stops it here.
@@ -3936,6 +3923,23 @@ fn main() -> ExitCode {
                         &dot_agent_deck::config::state_dir(),
                     ) {
                         Ok(state) => {
+                            // PRD #2662 M9b: the installation's default size
+                            // becomes the deck's own setting at its first
+                            // start, only once the saved state is this
+                            // build's and this process holds the volume; one
+                            // already saved is kept, so a later chart change
+                            // does not change it. A failed save is retried
+                            // at every agent start, which is refused until
+                            // the size is saved.
+                            if let Some(install) = deck_kind.install()
+                                && let Err(why) =
+                                    dot_agent_deck::substrate::settings::seed_default_size(
+                                        &dot_agent_deck::substrate::settings::settings_path(),
+                                        install,
+                                    )
+                            {
+                                eprintln!("Daemon warning: {why}");
+                            }
                             // PRD #2662 M9a: this deck's agent ids, which a
                             // client keeps across a restart.
                             dot_agent_deck::daemon_protocol::keep_agent_ids_of(

@@ -638,19 +638,24 @@ pub fn validate_image(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// PRD #2662 M9b: the one definition of a CPU amount, which the deck,
+/// PRD #2662 M9b: the form of a CPU amount, which the deck,
 /// `cluster-deck prepare` and the chart's schema (`defaultSize.cpu`) all
 /// follow; `substrate/install/013` checks that the three agree. Cores with up
 /// to three decimals (`2`, `1.5`, `0.001`), or whole millicores (`500m`). The
-/// digit counts are what a size can hold in millicores, not a largest size.
-pub const CPU_PATTERN: &str = r"^([0-9]{1,15}(\.[0-9]{1,3})?|[0-9]{1,18}m)$";
+/// pattern sets no number of digits: the deck counts CPU in millicores as a
+/// signed 64-bit number, and [`parse_cpu_millicores`] refuses an amount that
+/// does not fit there, in whichever form it is given. The chart cannot do
+/// that arithmetic, so it renders such an amount and the deck refuses it at
+/// its start.
+pub const CPU_PATTERN: &str = r"^([0-9]+(\.[0-9]{1,3})?|[0-9]+m)$";
 /// The amounts [`CPU_PATTERN`] matches that are zero, which nothing takes.
 pub const CPU_ZERO_PATTERN: &str = r"^0+(\.0+)?m?$";
-/// PRD #2662 M9b: the one definition of a memory amount, followed as
-/// [`CPU_PATTERN`] is (`defaultSize.memory`): whole bytes, or an amount with
-/// a unit and up to three decimals (`8Gi`, `1.5Gi`, `512Mi`, `4G`). The digit
-/// counts per unit are what a size can hold in bytes, not a largest size.
-pub const MEMORY_PATTERN: &str = r"^([0-9]{1,18}|[0-9]{1,15}(\.[0-9]{1,3})?(Ki|K|k)|[0-9]{1,12}(\.[0-9]{1,3})?(Mi|M)|[0-9]{1,9}(\.[0-9]{1,3})?(Gi|G)|[0-9]{1,6}(\.[0-9]{1,3})?(Ti|T))$";
+/// PRD #2662 M9b: the form of a memory amount, followed as [`CPU_PATTERN`]
+/// is (`defaultSize.memory`): whole bytes, or an amount with a unit and up to
+/// three decimals (`8Gi`, `1.5Gi`, `512Mi`, `4G`). No number of digits
+/// either: [`parse_bytes`] refuses an amount whose bytes do not fit a signed
+/// 64-bit number.
+pub const MEMORY_PATTERN: &str = r"^([0-9]+|[0-9]+(\.[0-9]{1,3})?(Ki|K|k|Mi|M|Gi|G|Ti|T))$";
 /// The amounts [`MEMORY_PATTERN`] matches that are zero.
 pub const MEMORY_ZERO_PATTERN: &str = r"^0+(\.0+)?[A-Za-z]*$";
 
@@ -663,6 +668,16 @@ fn whole_and_decimals(value: &str) -> (&str, &str) {
     value.split_once('.').unwrap_or((value, ""))
 }
 
+/// `digits`, ASCII digits, as a number; `None` when it has more digits than
+/// any amount the deck can count, leading zeros aside.
+fn whole_number(digits: &str) -> Option<i128> {
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    (digits.len() <= 30).then(|| digits.parse().ok()).flatten()
+}
+
 /// `decimals` (at most three digits) of one `unit`, rounded to whole units:
 /// `5` of 1000 is 500.
 fn thousandths(decimals: &str, unit: i128) -> i128 {
@@ -672,6 +687,11 @@ fn thousandths(decimals: &str, unit: i128) -> i128 {
     let scaled: i128 = format!("{decimals:0<3}").parse().unwrap_or(0);
     (scaled * unit + 500) / 1000
 }
+
+/// What the deck says of a CPU amount whose millicores do not fit the number
+/// it counts them in.
+const CPU_TOO_LARGE: &str =
+    "it is too large: the deck counts CPU in millicores, up to 9223372036854775807m";
 
 /// CPU as [`CPU_PATTERN`] defines it, in millicores, the unit Substrate's
 /// API takes.
@@ -684,35 +704,34 @@ pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
     }
     if !pattern(&CPU, CPU_PATTERN).is_match(value) {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let more = || "it is more CPU than a size can hold".to_string();
-        if let Some(milli) = value.strip_suffix('m') {
-            return Err(if digits(milli) { more() } else { refuse() });
-        }
         let (whole, decimals) = whole_and_decimals(value);
-        if digits(whole) && !value.contains('.') {
-            return Err(more());
-        }
-        if digits(whole) && digits(decimals) {
-            return Err(if decimals.len() > 3 {
-                "it is finer than one millicore: give at most three decimals (0.001), or millicores (1m)".into()
-            } else {
-                more()
-            });
+        if digits(whole) && digits(decimals) && decimals.len() > 3 {
+            return Err(
+                "it has more than three decimals: give at most three (0.001), or millicores (1m)"
+                    .into(),
+            );
         }
         return Err(refuse());
     }
     if pattern(&ZERO, CPU_ZERO_PATTERN).is_match(value) {
         return Err("it is not more than zero".into());
     }
-    let millicores: i128 = match value.strip_suffix('m') {
-        Some(milli) => milli.parse().map_err(|_| refuse())?,
+    let millicores = match value.strip_suffix('m') {
+        Some(milli) => whole_number(milli),
         None => {
             let (whole, decimals) = whole_and_decimals(value);
-            whole.parse::<i128>().map_err(|_| refuse())? * 1000 + thousandths(decimals, 1000)
+            whole_number(whole).map(|cores| cores * 1000 + thousandths(decimals, 1000))
         }
     };
-    i64::try_from(millicores).map_err(|_| "it is more CPU than a size can hold".to_string())
+    millicores
+        .and_then(|m| i64::try_from(m).ok())
+        .ok_or_else(|| CPU_TOO_LARGE.to_string())
 }
+
+/// What the deck says of a memory amount whose bytes do not fit the number it
+/// counts them in.
+const MEMORY_TOO_LARGE: &str =
+    "it is too large: the deck counts memory in bytes, up to 9223372036854775807";
 
 /// A size as [`MEMORY_PATTERN`] defines it, in bytes, the unit Substrate's
 /// API takes.
@@ -741,18 +760,22 @@ pub fn parse_bytes(value: &str) -> Result<i64, String> {
         if !digits(whole) || (number.contains('.') && !digits(decimals)) {
             return Err(refuse());
         }
-        if number.contains('.') && (multiplier == 1 || decimals.len() > 3) {
-            return Err("it is finer than one byte: give whole bytes, or at most three decimals with a unit (1.5Gi)".into());
+        if number.contains('.') && multiplier == 1 {
+            return Err("it is a fraction of a byte: give whole bytes, or a unit with at most three decimals (1.5Gi)".into());
         }
-        return Err("it is more than a size can hold".into());
+        if decimals.len() > 3 {
+            return Err("it has more than three decimals: give at most three (1.5Gi), or a smaller unit (1088Mi)".into());
+        }
+        return Err(refuse());
     }
     if pattern(&ZERO, MEMORY_ZERO_PATTERN).is_match(value) {
         return Err("it is not a usable size".into());
     }
     let (whole, decimals) = whole_and_decimals(number);
-    let bytes = whole.parse::<i128>().map_err(|_| refuse())? * multiplier
-        + thousandths(decimals, multiplier);
-    i64::try_from(bytes).map_err(|_| "it is more than a size can hold".to_string())
+    whole_number(whole)
+        .map(|whole| whole * multiplier + thousandths(decimals, multiplier))
+        .and_then(|bytes| i64::try_from(bytes).ok())
+        .ok_or_else(|| MEMORY_TOO_LARGE.to_string())
 }
 
 /// Where the value a client sees for a key came from.
@@ -1051,7 +1074,12 @@ pub fn edit_at_checked(
     edit: &SubstrateSettingEdit,
     check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
-    edit_at_with(path, |_| Ok(Some(edit.clone())), check)
+    edit_at_with(
+        path,
+        |_| Ok(vec![edit.clone()]),
+        check,
+        crate::config::write_config_atomically,
+    )
 }
 
 /// PRD #2662 M9b: on a cluster deck's start, save the installation's default
@@ -1061,30 +1089,64 @@ pub fn edit_at_checked(
 /// later change to the chart changes no size a deck has saved (design
 /// section 6). From then on the size changes through the deck's settings.
 pub fn seed_default_size(path: &Path, install: &Install) -> Result<(), String> {
-    for (key, value) in [
-        ("size.cpu", &install.default_size.cpu),
-        ("size.memory", &install.default_size.memory),
-    ] {
-        edit_at_with(
-            path,
-            |text| {
-                let current = parse(text).map_err(|why| {
-                    format!(
-                        "{} was not given the installation's size: {why}; fix it by hand first",
-                        path.display()
-                    )
-                })?;
-                let held =
-                    current.get(key).is_some() || current.withheld.iter().any(|(k, _)| k == key);
-                Ok((!held).then(|| SubstrateSettingEdit {
-                    key: key.to_string(),
-                    value: value.clone(),
-                }))
-            },
-            |_, _| Ok(()),
-        )?;
-    }
-    Ok(())
+    seed_default_size_with(path, install, crate::config::write_config_atomically)
+}
+
+/// [`seed_default_size`], saving through `write`. Every number the file does
+/// not hold is saved in one write, under the settings' edit lock, so a failed
+/// save leaves the file as it was rather than holding one number of the
+/// installation's size: a later start then seeds both from one installation.
+fn seed_default_size_with(
+    path: &Path,
+    install: &Install,
+    write: impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    edit_at_with(
+        path,
+        |text| {
+            let current = parse(text).map_err(|why| {
+                format!(
+                    "{} was not given the installation's size: {why}; fix it by hand first",
+                    path.display()
+                )
+            })?;
+            Ok([
+                ("size.cpu", &install.default_size.cpu),
+                ("size.memory", &install.default_size.memory),
+            ]
+            .into_iter()
+            .filter(|(key, _)| {
+                current.get(key).is_none() && !current.withheld.iter().any(|(k, _)| k == key)
+            })
+            .map(|(key, value)| SubstrateSettingEdit {
+                key: key.to_string(),
+                value: value.clone(),
+            })
+            .collect())
+        },
+        |_, _| Ok(()),
+        write,
+    )
+    .map(|_| ())
+}
+
+/// PRD #2662 M9b: why an agent cannot start on a cluster deck whose default
+/// size is not saved yet, after saving it again ([`seed_default_size`]): a
+/// deck whose first start could not save it would otherwise start agents on
+/// the installation's size of the moment, which a later chart change moves.
+pub fn size_saved_for_start(path: &Path, install: &Install) -> Result<(), String> {
+    size_saved_for_start_with(path, install, crate::config::write_config_atomically)
+}
+
+/// [`size_saved_for_start`], saving through `write`.
+fn size_saved_for_start_with(
+    path: &Path,
+    install: &Install,
+    write: impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    seed_default_size_with(path, install, write).map_err(|why| {
+        format!("the deck's default size is not saved yet, and saving it failed: {why}. Nothing was started.")
+    })
 }
 
 /// PRD #2662 M9b: why a cluster deck refuses `edit` whatever the file holds:
@@ -1131,22 +1193,25 @@ pub fn allow_at(
             if !hosts.contains(&host) {
                 hosts.push(host.clone());
             }
-            Ok(Some(SubstrateSettingEdit {
+            Ok(vec![SubstrateSettingEdit {
                 key: "network.allow".to_string(),
                 value: hosts.join(","),
-            }))
+            }])
         },
         |_, candidate| check(candidate),
+        crate::config::write_config_atomically,
     )
 }
 
 /// [`edit_at_checked`] with the edit made from the file's text, read under the lock,
 /// and `check` asked about the settings before it and those it makes before
-/// they are written. No edit (`None`) writes nothing.
+/// they are written. No edit writes nothing; several are applied in order
+/// and written once, so the file holds all of them or none.
 fn edit_at_with(
     path: &Path,
-    make: impl FnOnce(&str) -> Result<Option<SubstrateSettingEdit>, String>,
+    make: impl FnOnce(&str) -> Result<Vec<SubstrateSettingEdit>, String>,
     check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
+    mut write: impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
 ) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -1165,19 +1230,23 @@ fn edit_at_with(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let Some(edit) = make(&text)? else {
+    let edits = make(&text)?;
+    if edits.is_empty() {
         return parse(&text);
-    };
-    let updated = apply_edit(&text, &edit).map_err(|refusal| match refusal {
-        EditRefusal::Value(why) => why,
-        EditRefusal::File(why) => format!(
-            "{} was not saved: {why}; fix it by hand first",
-            path.display()
-        ),
-    })?;
+    }
+    let mut updated = text.clone();
+    for edit in &edits {
+        updated = apply_edit(&updated, edit).map_err(|refusal| match refusal {
+            EditRefusal::Value(why) => why,
+            EditRefusal::File(why) => format!(
+                "{} was not saved: {why}; fix it by hand first",
+                path.display()
+            ),
+        })?;
+    }
     let settings = parse(&updated)?;
     check(&parse(&text).unwrap_or_default(), &settings)?;
-    crate::config::write_config_atomically(path, updated.as_bytes())
+    write(path, updated.as_bytes())
         .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
     Ok(settings)
 }
@@ -1979,5 +2048,75 @@ mod credential_settings_tests {
             );
         }
         assert!(validate_value("git_token_secret", "dad-secrets/git.hub").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+    use spec::spec;
+
+    fn install_sized(cpu: &str, memory: &str) -> Install {
+        let mut install = super::super::cluster_deck::fixture::install();
+        install.default_size = super::super::cluster_deck::InstallSize {
+            cpu: cpu.into(),
+            memory: memory.into(),
+        };
+        install
+    }
+
+    /// The saved size pair in `path`.
+    fn saved(path: &Path) -> (Option<String>, Option<String>) {
+        let settings = load_from(path).unwrap();
+        (
+            settings.get("size.cpu").map(str::to_string),
+            settings.get("size.memory").map(str::to_string),
+        )
+    }
+
+    /// Scenario: seed the installation's 2 CPU and 8Gi into an empty settings file while saving fails, once on the first write and once on the second, then seed again after the installation moved to 4 CPU and 16Gi. A failed seed saves neither number, an agent start while the size cannot be saved is refused saying so, and every seed leaves both numbers from one installation, never 2 CPU with 16Gi.
+    #[spec("substrate/settings/006")]
+    #[test]
+    fn settings_006_the_size_is_seeded_whole_or_not_at_all() {
+        for fail_at in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("substrate.toml");
+            let mut writes = 0;
+            let result = seed_default_size_with(&path, &install_sized("2", "8Gi"), |p, bytes| {
+                writes += 1;
+                if writes == fail_at {
+                    return Err(std::io::Error::other("the disk is full"));
+                }
+                crate::config::write_config_atomically(p, bytes)
+            });
+            let after_failure = saved(&path);
+            assert!(
+                after_failure == (None, None)
+                    || after_failure == (Some("2".into()), Some("8Gi".into())),
+                "failing write {fail_at}: {result:?} left {after_failure:?}"
+            );
+            if result.is_err() {
+                assert_eq!(after_failure, (None, None), "failing write {fail_at}");
+            }
+            if result.is_err() {
+                let why = size_saved_for_start_with(&path, &install_sized("2", "8Gi"), |_, _| {
+                    Err(std::io::Error::other("the disk is full"))
+                })
+                .unwrap_err();
+                assert!(
+                    why.contains("default size is not saved")
+                        && why.contains("Nothing was started"),
+                    "{why}"
+                );
+                assert_eq!(saved(&path), (None, None));
+            }
+            seed_default_size(&path, &install_sized("4", "16Gi")).unwrap();
+            let pair = saved(&path);
+            assert!(
+                pair == (Some("2".into()), Some("8Gi".into()))
+                    || pair == (Some("4".into()), Some("16Gi".into())),
+                "failing write {fail_at}, then a moved chart: {pair:?}"
+            );
+        }
     }
 }
