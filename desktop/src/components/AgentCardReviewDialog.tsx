@@ -4,7 +4,7 @@ import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { CardReviewView } from "../hooks/useAgentCardsView";
 import { actionLabel, resultSentence } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity, displayText } from "../lib/displayText";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, cardRefOf, type AppControls } from "../lib/appControls";
 import { cardRef, ExactText, ExactTextNote, SourceBadge } from "./AgentCard";
 
 /**
@@ -13,17 +13,16 @@ import { cardRef, ExactText, ExactTextNote, SourceBadge } from "./AgentCard";
  * It opens for an action that asks first, both closes, one whose text the
  * agent wrote, and any press from a control that showed only the action's
  * label or could not show its text whole — from a card's icon, the Card
- * panel's, the table's row menu or voice. Only its Send sends, and only the
+ * panel's or the table's row menu. Only its Send sends, and only the
  * version of the action it shows: an action the agent changed while it was
  * open sends nothing until the new text is reviewed (review B2). After Send
  * it says what became of the press, and closes on Close.
  */
 export function AgentCardReviewDialog({ review, controls }: {
   review: CardReviewView;
-  controls: Pick<VoiceActionContext, "confirmCardAction" | "closeCardReview" | "runCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>;
+  controls: Pick<AppControls, "confirmCardAction" | "closeCardReview" | "runCardAction"> & Partial<Pick<AppControls, "reportRefused">>;
 }) {
-  /* Voice's `close` reaches this through the overlay stack, as `Escape` does. */
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, () => { controls.closeCardReview(); });
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const { card, results } = review;
   const entry = card?.entry;
   const name = entry ? displayIdentity(entry.name, DISPLAY_LIMITS.name, entry.pane_id) : displayText(review.lastName, DISPLAY_LIMITS.name);
@@ -41,10 +40,10 @@ export function AgentCardReviewDialog({ review, controls }: {
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
-    VOICE_ACTIONS.closeCardReview.run(controls);
+    reportRefusal(controls.closeCardReview(), controls.reportRefused);
   };
   return (
-    <div className="dialog-backdrop agent-card-review-backdrop" role="presentation" onMouseDown={() => VOICE_ACTIONS.closeCardReview.run(controls)}>
+    <div className="dialog-backdrop agent-card-review-backdrop" role="presentation" onMouseDown={() => reportRefusal(controls.closeCardReview(), controls.reportRefused)}>
       <section
         ref={ref}
         tabIndex={-1}
@@ -75,7 +74,7 @@ export function AgentCardReviewDialog({ review, controls }: {
               {changed && card && (
                 <p className="agent-card-changed" role="status" data-testid="agent-card-confirm-changed">
                   The agent changed this action while you were reviewing it. Nothing was sent; review the text above before sending it.
-                  {" "}<button type="button" className="button secondary compact" data-testid="agent-card-confirm-review" onClick={() => VOICE_ACTIONS.runCardAction.run(controls, { ...cardRef(card), cardActionId: action.id, cardActionReview: true })}>I have reviewed the new text</button>
+                  {" "}<button type="button" className="button secondary compact" data-testid="agent-card-confirm-review" onClick={() => reportRefusal(controls.runCardAction(cardRefOf(cardRef(card)), { actionId: action.id, review: true }), controls.reportRefused)}>I have reviewed the new text</button>
                 </p>
               )}
               {review.sent && result && <p className="agent-card-result" role="status" data-testid="agent-card-action-result">{displayText(resultSentence(result), DISPLAY_LIMITS.detail)}</p>}
@@ -83,11 +82,11 @@ export function AgentCardReviewDialog({ review, controls }: {
           )}
         <div className="agent-card-confirm-buttons">
           {review.sent || !entry || !action || !card
-            ? <button type="button" className="button primary" data-testid="agent-card-confirm-close" onClick={() => VOICE_ACTIONS.closeCardReview.run(controls)}>Close</button>
+            ? <button type="button" className="button primary" data-testid="agent-card-confirm-close" onClick={() => reportRefusal(controls.closeCardReview(), controls.reportRefused)}>Close</button>
             : (
               <>
-                <button type="button" className="button secondary" data-testid="agent-card-confirm-cancel" onClick={() => VOICE_ACTIONS.closeCardReview.run(controls)}>Cancel</button>
-                <button type="button" className={`button ${action.kind === "prompt" ? "primary" : "danger"}`} data-testid="agent-card-confirm-send" disabled={!action.enabled || changed || result?.outcome === "pending"} onClick={() => VOICE_ACTIONS.confirmCardAction.run(controls)}>{action.kind === "prompt" ? "Send" : displayText(action.label, DISPLAY_LIMITS.name)}</button>
+                <button type="button" className="button secondary" data-testid="agent-card-confirm-cancel" onClick={() => reportRefusal(controls.closeCardReview(), controls.reportRefused)}>Cancel</button>
+                <button type="button" className={`button ${action.kind === "prompt" ? "primary" : "danger"}`} data-testid="agent-card-confirm-send" disabled={!action.enabled || changed || result?.outcome === "pending"} onClick={() => controls.confirmCardAction()}>{action.kind === "prompt" ? "Send" : displayText(action.label, DISPLAY_LIMITS.name)}</button>
               </>
             )}
         </div>

@@ -279,7 +279,7 @@ pub fn parse(jsonl: &str, site_root: &Path) -> Transcript {
 }
 
 /// The published page slug a site-relative file path is, if it is one:
-/// `docs/desktop/voice.md` is `desktop/voice`.
+/// `docs/desktop/settings.md` is `desktop/settings`.
 pub fn page_slug(file: &str) -> Option<&str> {
     file.strip_prefix("docs/")?.strip_suffix(".md")
 }
@@ -364,7 +364,10 @@ mod tests {
 
     #[test]
     fn page_slug_maps_docs_paths_only() {
-        assert_eq!(page_slug("docs/desktop/voice.md"), Some("desktop/voice"));
+        assert_eq!(
+            page_slug("docs/desktop/settings.md"),
+            Some("desktop/settings")
+        );
         assert_eq!(page_slug("llms.txt"), None);
     }
 }

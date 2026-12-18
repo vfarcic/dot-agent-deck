@@ -321,7 +321,7 @@ pub(crate) async fn deny_trust_request_on(
 /// Issue #2330: the user declined in-deck approval request `id` of the deck
 /// `deck_id` names, about the text `digest` names (the deck declines only
 /// when the request it holds under `id` is about that text: after a restart
-/// the same number can name another one) — its review's **Deny**, `Esc` or voice's `close`. The deck
+/// the same number can name another one) — its review's **Deny** or `Esc`. The deck
 /// closes the request in every client and refuses that exact text again,
 /// saying the user declined it, until it restarts. A request another client
 /// already answered is no error. Withheld from a deck that does not advertise

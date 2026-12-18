@@ -5,6 +5,8 @@
 # for each page, git show f58b56c1:docs/<slug>.md, call
 # xtask_site::heading_anchors and emit <slug>#<anchor> for every result.
 # Normal tests read this fixture and the checkout; they never run git.
+# PRD #2875 removed the desktop/voice page and the two by-voice sections with the
+# feature they described; their anchors were dropped from this baseline on purpose.
 getting-started#getting-started
 getting-started#how-it-runs
 getting-started#how-the-pieces-fit
@@ -181,7 +183,6 @@ dispatcher-mode#when-a-unit-stays-quiet
 dispatcher-mode#when-something-goes-wrong
 dispatcher-mode#write-the-request-so-the-unit-can-act-on-it
 fleet-view#act-on-it
-fleet-view#by-voice
 fleet-view#fleet-view
 fleet-view#how-a-dispatcher-composes-its-view
 fleet-view#how-a-press-reaches-the-dispatcher
@@ -438,7 +439,6 @@ desktop/dashboard#the-agent-pane
 desktop/dashboard#when-a-daemon-is-not-there
 desktop/agent-cards#a-daemon-from-an-older-release
 desktop/agent-cards#agent-cards
-desktop/agent-cards#by-voice
 desktop/agent-cards#choose-the-fields-and-actions-agents-use
 desktop/agent-cards#in-the-file
 desktop/agent-cards#in-the-tui
@@ -485,43 +485,6 @@ desktop/settings#keys-typed-into-an-agents-terminal
 desktop/settings#settings
 desktop/settings#the-settings-file
 desktop/settings#zoom
-desktop/voice#answering-an-agents-question
-desktop/voice#approving-project-commands
-desktop/voice#checking-a-daemons-machine
-desktop/voice#checking-the-counters
-desktop/voice#choosing-by-number
-desktop/voice#filtering-directories
-desktop/voice#filtering-the-dashboard
-desktop/voice#generating-a-config
-desktop/voice#how-agents-are-named
-desktop/voice#how-voice-understands-you
-desktop/voice#interrupt-clear-and-scratch-that
-desktop/voice#interrupted-work
-desktop/voice#long-lists-are-shown-in-pages
-desktop/voice#naming-an-agent
-desktop/voice#pull-requests
-desktop/voice#reading
-desktop/voice#retrying-or-cancelling-a-deck-message
-desktop/voice#scrolling-an-agents-pane
-desktop/voice#scrolling-the-dashboard
-desktop/voice#setting-the-command
-desktop/voice#settings--voice
-desktop/voice#several-commands-in-one-sentence
-desktop/voice#stop-the-speech-or-reading
-desktop/voice#the-antigravity-notice
-desktop/voice#the-star-reminder
-desktop/voice#turn-it-on
-desktop/voice#turn-on-voice-control
-desktop/voice#typing-mode
-desktop/voice#using-it
-desktop/voice#voice-control
-desktop/voice#what-is-read-where
-desktop/voice#what-is-sent-where
-desktop/voice#when-a-command-matches-several-things
-desktop/voice#when-it-does-not-work
-desktop/voice#where-the-voice-comes-from
-desktop/voice#which-agents-can-be-read
-desktop/voice#which-questions-each-agent-can-answer-by-voice
 troubleshooting#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn
 troubleshooting#a-card-says-a-message-may-not-have-reached-the-agent
 troubleshooting#a-card-says-input-held-

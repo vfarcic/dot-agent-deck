@@ -22,8 +22,6 @@ export interface PrBrowserHost {
   setVisible(visible: boolean): Promise<void>;
   /** The toolbar's Back: one step back in the page's history. */
   back(): Promise<void>;
-  /** A spoken scroll. */
-  scroll(move: PrBrowserScroll): Promise<void>;
   /** Open in browser: the page on screen in the system browser; the in-app page closes. */
   openExternal(): Promise<void>;
   /** Close the page. Harmless when none is open. */
@@ -36,8 +34,6 @@ export interface PrBrowserHost {
 
 /** The frame, and the size of the page it sits in, all in the main webview's CSS pixels (`pr_browser::Bounds`). */
 export type PrBrowserBounds = { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number };
-
-type PrBrowserScroll = "down" | "up" | "top" | "bottom";
 
 /** What Rust emits to the main webview when the page closed itself, with the generation of the open it closed. */
 export const PR_BROWSER_CLOSED_EVENT = "pr-browser://closed";
@@ -66,7 +62,6 @@ export function tauriPrBrowser(): PrBrowserHost {
     setBounds: (bounds) => call("desktop_pr_browser_bounds", { bounds }),
     setVisible: (visible) => call("desktop_pr_browser_visible", { visible }),
     back: () => call("desktop_pr_browser_back"),
-    scroll: (move) => call("desktop_pr_browser_scroll", { scroll: move }),
     openExternal: () => call("desktop_pr_browser_open_external"),
     close: () => call("desktop_pr_browser_close"),
     signOut: () => call("desktop_pr_browser_sign_out"),
@@ -87,7 +82,7 @@ export function tauriPrBrowser(): PrBrowserHost {
 
 /**
  * Outside the app there is no webview to put a page in. The frame still opens
- * — so the toolbar, Escape and voice behave the same in the browser tier — and
+ * — so the toolbar and Escape behave the same in the browser tier — and
  * says where the page would be; "Open in browser" opens it in a tab.
  */
 export function unavailablePrBrowser(): PrBrowserHost {
@@ -99,7 +94,6 @@ export function unavailablePrBrowser(): PrBrowserHost {
     setBounds: nothing,
     setVisible: nothing,
     back: nothing,
-    scroll: nothing,
     /* A blank tab first, then the address: with `noopener` the answer is
        always `null`, so a blocked tab could not be told from an opened one,
        and the frame would close with nothing showing the pull request. The

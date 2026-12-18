@@ -7,8 +7,8 @@ It is the desktop counterpart of the TUI's dashboard, which shows the same agent
 ## Check what is running
 
 1. Choose what to watch with the **Daemon** selector under the title: **All daemons**, **This machine** (the default), or one remote daemon. To add a deck on another machine, press **Add a deck** at the bottom of the Dashboard, or choose **Add a deck…** at the bottom of the selector ([Daemons → Add a deck on another machine](daemons.md#add-a-deck-on-another-machine)).
-2. Read the counters button beside **New agent**, for example `7 agents`. It adds a count only when something needs you: amber `1 needs input`, red `1 error`, and red `2/4 daemons` when some daemons have not answered. Hover or click it to see every count: **AGENTS**, **WORKING**, **THINKING**, **COMPACTING**, **NEEDS INPUT**, **ERROR**, **WAITING**, **IDLE**, **GROUPS**, and **DAEMONS** as `<answered>/<shown>`. With voice on, "show the counters" opens it ([Voice Control → Checking the counters](voice-commands.md#checking-the-counters)). The TUI's dashboard shows the same counts on one line.
-3. Read the rows, one section per daemon. **Refresh** reconnects to the daemons and rereads their agent lists. The **⋯** button right of **Refresh** holds [Needs you only](#show-only-the-agents-that-need-you); with agent cards on, a number on it says how many agents need you. Scroll with the mouse, the keyboard or [by voice](voice-commands.md#scrolling-the-dashboard).
+2. Read the counters button beside **New agent**, for example `7 agents`. It adds a count only when something needs you: amber `1 needs input`, red `1 error`, and red `2/4 daemons` when some daemons have not answered. Hover or click it to see every count: **AGENTS**, **WORKING**, **THINKING**, **COMPACTING**, **NEEDS INPUT**, **ERROR**, **WAITING**, **IDLE**, **GROUPS**, and **DAEMONS** as `<answered>/<shown>`. The TUI's dashboard shows the same counts on one line.
+3. Read the rows, one section per daemon. **Refresh** reconnects to the daemons and rereads their agent lists. The **⋯** button right of **Refresh** holds [Needs you only](#show-only-the-agents-that-need-you); with agent cards on, a number on it says how many agents need you. Scroll with the mouse or the keyboard.
 
 ## One section per daemon
 
@@ -16,11 +16,11 @@ Each daemon's section is headed with its name (**Local daemon** for this machine
 
 - **Stop daemon** ([Daemons → Stop a daemon](daemons.md#stop-a-daemon)), **New agent**, which starts an agent on that daemon, and, for a remote daemon older than the app, **Upgrade** ([Daemons → Upgrade a remote daemon](daemons.md#upgrade-a-remote-daemon)).
 - A **⋯** menu, with **Move up** and **Move down** while more than one daemon is shown ([Arrange the daemons](#arrange-the-daemons)) and, while the daemon shows agent cards, **Card actions**, which opens [the Card actions editor](agent-cards-catalog.md#the-card-actions-editor).
-- A **Host** button: green when the machine's disk, load and memory are fine, amber **Host: warning** or red **Host: critical** when one is not. Click it, or `Tab` to it and press `Enter`, to open **Host of this deck** with each figure; `Esc` closes it. With voice on, say "show host" ([Voice Control → Checking a daemon's machine](voice-commands.md#checking-a-daemons-machine)). The TUI shows the same figures with `m` ([Session Management → Check the machine a deck runs on](../session-management.md#check-the-machine-a-deck-runs-on)).
+- A **Host** button: green when the machine's disk, load and memory are fine, amber **Host: warning** or red **Host: critical** when one is not. Click it, or `Tab` to it and press `Enter`, to open **Host of this deck** with each figure; `Esc` closes it. The TUI shows the same figures with `m` ([Session Management → Check the machine a deck runs on](../session-management.md#check-the-machine-a-deck-runs-on)).
 
 ### Arrange the daemons
 
-With more than one daemon on the Dashboard, put them in the order you want: drag a daemon by the handle at the left of its name (⋮⋮) and drop it on the upper or lower half of another daemon's section, choose **Move up** or **Move down** in its **⋯** menu, or `Tab` to its handle and press `↑` or `↓`. With voice on, say "move the build box up" ([Voice Control → Moving a daemon on the dashboard](voice-commands.md#moving-a-daemon-on-the-dashboard)).
+With more than one daemon on the Dashboard, put them in the order you want: drag a daemon by the handle at the left of its name (⋮⋮) and drop it on the upper or lower half of another daemon's section, choose **Move up** or **Move down** in its **⋯** menu, or `Tab` to its handle and press `↑` or `↓`.
 
 The order is kept by the app on this computer and survives a restart. A daemon you add appears at the bottom. A daemon reconnecting, restarting or answering before the others, a **Refresh**, or adding or removing another daemon does not move the rest. A daemon you remove and later add back at the same address returns to the place it had. The TUI shows one daemon at a time, so it has no daemon order.
 
@@ -53,7 +53,7 @@ At the right end of each row are **Close** (`Close <name> agent`) and, with agen
 
 An agent shows when it matches the text and one ticked entry in each list you used: ticking **Working** and **Thinking** under Status and **Codex** under Agent type shows the Codex agents that are working or thinking. Dispatchers and schedule agents are the ones started with those modes of [New agent](new-agent.md).
 
-While a filter is set, a line under the header says what you see, such as `Showing 4 of 11 agents · Working · Dispatchers`, with a remove control per part and **Show all** to clear it. The counters still count the whole fleet. A daemon or group with no matching agents shows one line, such as `build-box: no matching agents`. The filter lasts until you clear it or quit the app; you can also set it [by voice](voice-commands.md#filtering-the-dashboard). The TUI's dashboard has no filter.
+While a filter is set, a line under the header says what you see, such as `Showing 4 of 11 agents · Working · Dispatchers`, with a remove control per part and **Show all** to clear it. The counters still count the whole fleet. A daemon or group with no matching agents shows one line, such as `build-box: no matching agents`. The filter lasts until you clear it or quit the app. The TUI's dashboard has no filter.
 
 ## Show only the agents that need you
 
@@ -62,7 +62,7 @@ While the daemons show [agent cards](agent-cards.md), open the **⋯** menu righ
 - In the Table view, only the agents that need you show, with the agents they sit under (the orchestrator or the dispatcher that started them).
 - In the Cards view, the cards that neither need you nor lead to one fade ([Agent Cards → Needs you only](agent-cards.md#needs-you-only)).
 
-A **Needs you only ×** chip beside **Filter** turns it off. It combines with [the filter](#filter-the-dashboard). A daemon from a release without agent cards marks nobody as needing you. When no card needs you, a line says "Nothing needs you right now.", or "No card needs you." naming each daemon it cannot speak for (one without cards, or one not answering). With voice on, say "only the ones that need me" or "show all cards". The TUI has no Needs you only.
+A **Needs you only ×** chip beside **Filter** turns it off. It combines with [the filter](#filter-the-dashboard). A daemon from a release without agent cards marks nobody as needing you. When no card needs you, a line says "Nothing needs you right now.", or "No card needs you." naming each daemon it cannot speak for (one without cards, or one not answering). The TUI has no Needs you only.
 
 ## Statuses
 
@@ -71,7 +71,7 @@ The app uses the TUI's words for statuses, on the table, the cards and the count
 | Status | Meaning |
 | --- | --- |
 | **THINKING**, **WORKING**, **COMPACTING** | Busy: reasoning, running a tool, or compacting its conversation. |
-| **NEEDS INPUT** | Waiting for you. Answer in its pane, or from the app or by voice when the deck knows the question; its row then shows `QUESTION` and how long it has waited, and the app sends a notification once it has waited 10 minutes ([When a question waits](../session-management.md#when-a-question-waits)). |
+| **NEEDS INPUT** | Waiting for you. Answer in its pane, or from the app when the deck knows the question; its row then shows `QUESTION` and how long it has waited, and the app sends a notification once it has waited 10 minutes ([When a question waits](../session-management.md#when-a-question-waits)). |
 | **WAITING** | Its turn ended while a command or subagent it started is still running (a hollow mark). It turns **IDLE** when they end ([Work left running after a turn](../session-management.md#work-left-running-after-a-turn)). |
 | **IDLE** | Finished its turn and waiting for a prompt. |
 | **ERROR** | Something went wrong, including a message the deck could not deliver. Read the notice and open the pane. |
@@ -92,7 +92,7 @@ Agent tiles show `✉N queued` while messages await acknowledgement and `✉ del
 
 The header names the agent (`prd-1401 / coder` for an orchestration role), its command in muted text, its status and badges. Rename an agent in the TUI (`r`); the Dashboard has no rename. Below it, a line such as `Background: 2 commands, 1 subagent · 3h 12m` shows work left running after a turn, and **TIME** and **TOOLS** show how long the agent has run and how many tool calls it made.
 
-When the agent has a card, a **Card** tab beside **Terminal** shows its report, questions and actions ([The Card tab](agent-cards.md#the-card-tab)), with a bell while it needs you. **Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` when not typing; press `Ctrl+D` first while typing) move between agents. Moving this way leaves the keyboard where it was; press `Ctrl+D` or click the terminal to type. **Generate config** asks the agent to write `.dot-agent-deck.toml` ([Generate a config with an agent](#generate-a-config-with-an-agent)). The red **Close agent** button ends the agent ([Closing agents and orchestrations](#closing-agents-and-orchestrations)); with voice on and typing mode off, "stop" or "close this agent" opens the confirmation ([Voice Control](voice-typing.md#interrupt-clear-and-scratch-that)).
+When the agent has a card, a **Card** tab beside **Terminal** shows its report, questions and actions ([The Card tab](agent-cards.md#the-card-tab)), with a bell while it needs you. **Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` when not typing; press `Ctrl+D` first while typing) move between agents. Moving this way leaves the keyboard where it was; press `Ctrl+D` or click the terminal to type. **Generate config** asks the agent to write `.dot-agent-deck.toml` ([Generate a config with an agent](#generate-a-config-with-an-agent)). The red **Close agent** button ends the agent ([Closing agents and orchestrations](#closing-agents-and-orchestrations)).
 
 In the TUI, a mouse drag copies on release and `v` in command mode opens copy mode ([Keyboard Shortcuts → Copying text](../keyboard-shortcuts.md#copying-text)); over ssh the copy depends on your terminal ([Troubleshooting → Copy and paste](../troubleshooting.md#copy-and-paste)). In either client, agents such as Codex and Pi copy to the clipboard of the machine they run on, so with a remote daemon the copy may land there.
 
@@ -110,7 +110,7 @@ The badge appears by itself when the agent's working directory is a git reposito
 
 ### Read a pull request in the app
 
-1. Click the badge, or with voice on say "open the PR for the coder" ([Voice Control → Pull requests](voice-commands.md#pull-requests)). GitHub's page opens inside the app.
+1. Click the badge. GitHub's page opens inside the app.
 2. Read, comment and review as on github.com.
 3. The toolbar has **Back**, **Open in browser** (opens the page in your system browser and closes it in the app) and ✕.
 4. `Escape` closes the page, after closing whatever GitHub menu or field has it first.
@@ -127,7 +127,7 @@ The TUI shows the badge on the card's bottom border as glyphs, for example `#123
 
 ## Generate a config with an agent
 
-Open the agent's pane and press **Generate config**, or with voice on say "generate config with" and the agent's name. The dialog asks whether to have the agent analyse the project and create `.dot-agent-deck.toml`: **Yes** sends the request (the pane shows `Config request sent to the agent's inbox.`), **No** sends nothing. The agent proposes a config and writes it once you approve. When the project already has one, the button reads **Update config** and the agent proposes changes to the existing file. If the request cannot be sent, the app says why, such as `This daemon is too old to generate a config. Upgrade the daemon to use Generate config.` In the TUI, select the card in command mode and press `g`. [Orchestration → Quick setup](../orchestration.md#quick-setup) has the rest.
+Open the agent's pane and press **Generate config**. The dialog asks whether to have the agent analyse the project and create `.dot-agent-deck.toml`: **Yes** sends the request (the pane shows `Config request sent to the agent's inbox.`), **No** sends nothing. The agent proposes a config and writes it once you approve. When the project already has one, the button reads **Update config** and the agent proposes changes to the existing file. If the request cannot be sent, the app says why, such as `This daemon is too old to generate a config. Upgrade the daemon to use Generate config.` In the TUI, select the card in command mode and press `g`. [Orchestration → Quick setup](../orchestration.md#quick-setup) has the rest.
 
 ## Closing agents and orchestrations
 

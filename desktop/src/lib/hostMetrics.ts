@@ -14,7 +14,7 @@ export const HOST_NOT_AVAILABLE = "Host metrics are not available from this deck
 export const HOST_NOT_AVAILABLE_WHY = "Its daemon is an older version, or runs on Windows.";
 /** The deck header's host button text. */
 export const HOST_BUTTON_TEXT = "Host";
-/** PR #1672 — the popover's X: its accessible name and tooltip, which voice's `close` row hears ("close host"). */
+/** PR #1672 — the popover's X: its accessible name and tooltip. */
 export const HOST_CLOSE_LABEL = "Close host";
 
 const GIB = 1024 ** 3;
@@ -134,8 +134,7 @@ export function hostStateWords(report: HostMetricsReport): string | undefined {
 }
 
 /**
- * PR #1672 — one daemon section of the dashboard, as the Host voice command
- * sees it: its key, the name its header shows, and whether its Host button is
+ * PR #1672 — one daemon section of the dashboard, as a Host button sees it: its key, the name its header shows, and whether its Host button is
  * on screen (connected, with figures from its daemon).
  */
 export interface HostDeckChoice {
@@ -146,32 +145,29 @@ export interface HostDeckChoice {
 }
 
 /** No daemon on the dashboard shows a Host button. */
-export const HOST_VOICE_NONE = "No daemon on the dashboard has Host figures to show.";
-/** A daemon was named that the dashboard does not show. */
-export const HOST_VOICE_NOT_SHOWN = "That daemon is not on the dashboard, so its Host figures cannot be shown.";
+const HOST_NONE = "No daemon on the dashboard has Host figures to show.";
+/** The pressed button's daemon is not on the dashboard. */
+const HOST_NOT_SHOWN = "That daemon is not on the dashboard, so its Host figures cannot be shown.";
 
-/** Several daemons show a Host button and none was named. */
-function hostVoiceWhich(names: readonly string[]): string {
-  return `Several daemons are on the dashboard: say which one, like “host ${names[0]}”.`;
-}
+/** Several daemons show a Host button and the press named none. */
+const HOST_WHICH = "Several daemons are on the dashboard, so no Host figures were opened: press a daemon's Host button.";
 
 /**
- * PR #1672 — which daemon's Host popover a "show host" opens. A named daemon
- * (`deckId`, what the row's `deck_ref` resolved to, or the button's own) opens
- * when its Host button is on screen, and is refused in words otherwise. With
- * none named, the one daemon showing a Host button opens; with several, the
- * user is asked to name one rather than one being guessed.
+ * PR #1672 — which daemon's Host popover a Host button opens. The button's own
+ * daemon (`deckId`) opens when its Host button is on screen, and is refused in
+ * words otherwise. A button whose daemon has no id opens the one daemon showing
+ * a Host button; with several, nothing is guessed.
  */
 export function chooseHostDeck(decks: readonly HostDeckChoice[], deckId: string | undefined): { open: string } | { refused: string } {
   if (deckId !== undefined) {
     const deck = decks.find((candidate) => candidate.deckId === deckId);
-    if (!deck) return { refused: HOST_VOICE_NOT_SHOWN };
+    if (!deck) return { refused: HOST_NOT_SHOWN };
     if (!deck.connected) return { refused: `“${deck.name}” is not connected, so it has no Host figures to show.` };
     if (!deck.hasFigures) return { refused: `“${deck.name}” has not sent its Host figures yet.` };
     return { open: deckId };
   }
   const shown = decks.filter((deck) => deck.deckId !== undefined && deck.connected && deck.hasFigures);
-  if (shown.length === 0) return { refused: HOST_VOICE_NONE };
-  if (shown.length > 1) return { refused: hostVoiceWhich(shown.map((deck) => deck.name)) };
+  if (shown.length === 0) return { refused: HOST_NONE };
+  if (shown.length > 1) return { refused: HOST_WHICH };
   return { open: shown[0].deckId! };
 }

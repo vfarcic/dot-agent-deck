@@ -447,7 +447,7 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
     command
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = git_command(root, args)
         .output()
         .map_err(|e| format!("invoke git {}: {e}", args.join(" ")))?;

@@ -55,7 +55,7 @@ pub fn is_image_file(path: &Path) -> bool {
 /// One published page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
-    /// The page's path under `docs/` without `.md`, e.g. `desktop/voice`.
+    /// The page's path under `docs/` without `.md`, e.g. `desktop/settings`.
     pub slug: String,
     /// The page's title, which is also its first `#` heading.
     pub title: String,
@@ -192,7 +192,7 @@ fn check_slug(slug: &str) -> Result<(), String> {
         if !valid {
             return Err(format!(
                 "slug `{slug}` is not a path of lowercase `[a-z0-9-]` segments \
-                 (write the path under docs/ without `.md`, e.g. `desktop/voice`)"
+                 (write the path under docs/ without `.md`, e.g. `desktop/settings`)"
             ));
         }
     }

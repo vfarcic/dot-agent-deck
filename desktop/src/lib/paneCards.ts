@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { CardResults, PlacedCard } from "./agentCards";
-import type { VoiceActionContext } from "./voiceActions";
+import { type AppControls } from "./appControls";
 import type { EndedRole } from "../types";
 
 /**
@@ -9,7 +9,7 @@ import type { EndedRole } from "../types";
  * answers and action icons, its reference badges, and the pane header's
  * previous, next and Next needing you.
  */
-export type PaneCardControls = Pick<VoiceActionContext, "runCardAction" | "openCardReference" | "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused" | "openCardActionsEditor">> & {
+export type PaneCardControls = Pick<AppControls, "runCardAction" | "openCardReference" | "stepAgentCard"> & Partial<Pick<AppControls, "reportRefused" | "openCardActionsEditor">> & {
   /** Issue #2620 — cancel a press of the card's the deck has not typed yet, on its deck, by the delivery id the card lists. Answers why not, or `undefined`. */
   cancelPress?: (deckId: string, deliveryId: string) => Promise<string | undefined>;
 };

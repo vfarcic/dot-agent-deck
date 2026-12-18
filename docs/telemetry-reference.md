@@ -66,7 +66,7 @@ The run also carries [what it used and how it ended](#what-a-run-used-and-how-it
 | Event | Attributes | When |
 | --- | --- | --- |
 | `deck.status_change` | `deck.status.from`, `deck.status.to` | The status changed; the first has only `deck.status.to`. |
-| `deck.intervention` | `deck.intervention.kind` | You typed into the pane from either client, or answered its question by voice in the desktop app. |
+| `deck.intervention` | `deck.intervention.kind` | You typed into the pane from either client. |
 | `deck.skill` | `deck.skill.name`, when a skill directory defines the skill | The agent loaded a skill with Claude Code's `Skill` tool or OpenCode's `skill` tool ([Skill names](#skill-names)). |
 | `deck.ci.change` | `deck.ci.from`, `deck.ci.to`, `deck.pr.number` | The pull request's overall checks changed: `pending`, `passing` or `failing`. Sent once per pull request. |
 | `deck.model_usage` | see [What a run used and how it ended](#what-a-run-used-and-how-it-ended) | One per model the run used. |
@@ -78,9 +78,9 @@ Every event also carries the run's `deck.agent`, `deck.role` and `deck.orchestra
 | `deck.intervention.kind` | What you did |
 | --- | --- |
 | `interrupt` | Ctrl+C or Escape, including Escape at a permission prompt. |
-| `answer` | Input while the card shows **Needs Input**, or a voice answer in the desktop app. |
+| `answer` | Input while the card shows **Needs Input**. |
 | `paste` | A paste the agent asked the terminal to mark (bracketed paste); otherwise a paste is `text`. |
-| `text` | Typing, Enter, Backspace, or voice dictation into a pane. |
+| `text` | Typing, Enter or Backspace into a pane. |
 | `navigate` | Only arrow keys, mouse clicks or scrolling sent to the agent, and other Alt or Ctrl shortcuts. |
 
 Only the kind is sent. Input the deck sends itself (a task, a message, a scheduled prompt) is not counted.

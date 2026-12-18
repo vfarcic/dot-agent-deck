@@ -271,6 +271,11 @@ mod release_version_lookup;
 /// release has gone out wrong.
 #[cfg(test)]
 mod release_workflow_wiring;
+/// PRD #2875: the feature that PRD removed does not come back. Every tracked
+/// file is read for its words, against an allowlist with a reason per entry.
+/// Carries a live rule — rule 21 in [`RULES`] — as well as its own
+/// planted-bad-input tests.
+mod removed_feature_guard;
 /// Issue #2790: which Renovate updates automerge and which wait for a person
 /// depends on the order of `renovate.json`'s packageRules, since later rules
 /// override earlier ones. Tests only — the config validator accepts any order,
@@ -349,24 +354,6 @@ mod unit_test_endpoint_pin;
 /// only — there is no runtime rule here, the scripts enforce themselves.
 #[cfg(test)]
 mod verify_pr_stream;
-/// PRD #1195 M2: the React state behind a voice registry capability is written
-/// only where the registry's action context is built, and every `useState` in
-/// the app shell is registry-owned or classified. Rule 14's sibling — it proves
-/// the capability side rule 14 cannot see — and like it a live rule, rule 18
-/// in [`RULES`], with its own planted-bad-input tests.
-mod voice_capability_state;
-/// PRD #802 M3: the voice command table (`commands.toml`) against the frontend
-/// action registry (`desktop/src/lib/voiceActions.ts`), plus the two closed sets
-/// the table's columns draw from. Like `desktop_project_boundary` this one
-/// carries a live rule — rule 14 in [`RULES`] — as well as its own
-/// planted-bad-input tests.
-mod voice_command_registry;
-/// Issue #1701: rule 14's control-site ratchet. An `onClick`-family handler
-/// in production `.tsx` under `desktop/src` is one `VOICE_ACTIONS` dispatch,
-/// only stops its event, or is listed, with a reason, in `voice-control-sites.toml`,
-/// which only shrinks. Run from [`voice_command_registry::run`], with its own
-/// planted-bad-input tests.
-mod voice_control_sites;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1092,19 +1079,10 @@ const RULES: &[Rule] = &[
     },
     Rule {
         number: 14,
-        name: "voice-command-registry",
-        summary: "The voice command table and the frontend action registry resolve against each \
-                  other — PRD #802 M3. Every `invoke` in `commands.toml` names a `VOICE_ACTIONS` \
-                  key, every `screens` entry is a `DeckView` `kind`, every param `kind` is a \
-                  `ParamKind`, every registry entry is classified by a row or a written \
-                  `no_voice` reason, and the registry literal stays statically readable. Its \
-                  control-site ratchet (issue #1701) fails on an `onClick`-family handler in \
-                  `desktop/src` `.tsx` that is not one `VOICE_ACTIONS` dispatch unless it only stops its \
-                  event or appears, with a reason, in `xtask/linkage-check/voice-control-sites.toml`, \
-                  which only shrinks. Neither \
-                  half proves every capability is voice-reachable; see `voice_command_registry` \
-                  and `voice_control_sites`.",
-        check: rule_voice_command_registry,
+        name: "retired-rule-14",
+        summary: "Retired by PRD #2875, which removed the feature it checked; it checks nothing. The \
+                  number is kept so the rules after it keep theirs.",
+        check: rule_retired,
     },
     Rule {
         number: 15,
@@ -1136,16 +1114,10 @@ const RULES: &[Rule] = &[
     },
     Rule {
         number: 18,
-        name: "voice-capability-state",
-        summary: "The state behind a voice registry capability is reached through `VOICE_ACTIONS` \
-                  — PRD #1195 M2. A `set*` setter named in an action context construction site \
-                  (an object literal typed by a type built from `VoiceActionContext`) is written \
-                  nowhere else in `desktop/src/App.tsx` or `desktop/src/hooks/useShellOverlays.ts` \
-                  unless the write is a dismissal (last argument `false`) or carries a \
-                  `voice-registry-exempt: <reason>` comment, and every `useState` there is \
-                  registry-owned or carries that comment. It sees only those two files and only \
-                  `set*` identifiers; see `voice_capability_state`.",
-        check: rule_voice_capability_state,
+        name: "retired-rule-18",
+        summary: "Retired by PRD #2875, which removed the feature it checked; it checks nothing. The \
+                  number is kept so the rules after it keep theirs.",
+        check: rule_retired,
     },
     Rule {
         number: 19,
@@ -1167,6 +1139,12 @@ const RULES: &[Rule] = &[
                   without a git conflict (issue #2513). It does not see a collision whose \
                   conflict was resolved by keeping one entry; see `duplicate_heading_failures`.",
         check: rule_catalog_heading_used_once,
+    },
+    Rule {
+        number: 21,
+        name: removed_feature_guard::NAME,
+        summary: removed_feature_guard::SUMMARY,
+        check: rule_removed_feature_guard,
     },
 ];
 
@@ -1398,21 +1376,10 @@ fn rule_git_program_literal(inputs: &Inputs) -> Vec<String> {
     git_program_literal::run(&inputs.root)
 }
 
-/// Rule 18 (PRD #1195 M2). Its own walk of `desktop/src/` — the context types
-/// and construction sites are derived from the whole production tree, the
-/// owned setters are then checked in the app shell's files — with a TSX lexer
-/// of its own, for rule 12's reason as well: a different tree, and an input
-/// going missing (the shell files, `VoiceActionContext`, a construction site)
-/// must be reported rather than quietly emptying the rule.
-fn rule_voice_capability_state(inputs: &Inputs) -> Vec<String> {
-    voice_capability_state::run(&inputs.root)
-}
-
-/// Rule 14 (PRD #802 M3, and issue #1701's control-site ratchet). Read straight
-/// off its own files for rule 12's reason — a different tree, and an input
-/// going missing must be reported rather than quietly emptying the rule.
-fn rule_voice_command_registry(inputs: &Inputs) -> Vec<String> {
-    voice_command_registry::run(&inputs.root)
+/// A retired rule's check: rules 14 and 18 (PRD #2875) keep their numbers,
+/// because the numbers are cited outside this crate, and report nothing.
+fn rule_retired(_inputs: &Inputs) -> Vec<String> {
+    Vec::new()
 }
 
 fn rule_no_bare_git_ctor(inputs: &Inputs) -> Vec<String> {
@@ -2048,6 +2015,12 @@ fn duplicate_heading_failures(headings: &BTreeMap<String, Vec<CatalogHeading>>) 
         .collect()
 }
 
+/// Rule 21 (PRD #2875). Its own read of every tracked file; see
+/// `removed_feature_guard`.
+fn rule_removed_feature_guard(inputs: &Inputs) -> Vec<String> {
+    removed_feature_guard::run(&inputs.root)
+}
+
 fn rule_catalog_heading_used_once(inputs: &Inputs) -> Vec<String> {
     duplicate_heading_failures(&inputs.catalog_headings)
 }
@@ -2559,7 +2532,7 @@ mod tests {
     ///
     /// This is the drift the registry is for, and it had already happened three
     /// times over: `check 13` named the git-literal rule (13, correctly), the
-    /// bare-`git` rule (15) and the voice-registry rule (14) in different files
+    /// bare-`git` rule (15) and a since-retired rule (14) in different files
     /// of this one crate, because each was written while its rule was expected
     /// to land as 13 and nothing tied the prose to the registration. The tag on
     /// a finding now comes from [`run_rules`] reading this table, so the only

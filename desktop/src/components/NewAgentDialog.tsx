@@ -3,15 +3,9 @@ import { ArrowUp, Check, Folder, FolderGit2, Loader2, Plus, Server, Trash2, X } 
 import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
-import { isNotApproved, REVIEW_FIRST, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
+import { isNotApproved, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
-import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
-import { useMeasuredBox, usePager } from "../hooks/useVoicePages";
-import { useVoiceOn } from "../hooks/useVoiceOn";
-import { numberKey, type VoiceNumberedEntryDto, type VoiceNumberedSectionDto, type VoiceNumberedSectionKind } from "../lib/voiceNumbers";
-import { gridFit, offPageSentence, pageMarker, pageSlice, usedColumns, type PageSlice, type VoiceOffPageItem, type VoicePager } from "../lib/voicePages";
-import { VoiceNumber } from "./VoiceNumber";
 import {
   ambiguousOrchestrationReason,
   AUTHORING_MODES,
@@ -37,7 +31,6 @@ import {
   type DeckChoice,
 } from "../lib/newAgent";
 import type { AuthoringKind, DaemonOrchestration, DeckDirectoryEntry, DeckDirectoryListing, DeckRuntimeState, NewAgentOption, NewAgentOptions, NewAgentOrchestrations } from "../types";
-import type { NewAgentVoiceChannel, VoiceDispatchTarget } from "../lib/voiceActions";
 import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft } from "../lib/newAgentDraft";
 import { announceNewAgentStart } from "../lib/antigravityNotice";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
@@ -76,19 +69,6 @@ export interface NewAgentDialogProps {
   onNotAppeared: (report: { deckName: string; agentName: string }) => void;
   /** Test seam; production uses {@link NEW_AGENT_APPEAR_TIMEOUT_MS}. */
   appearTimeoutMs?: number;
-  /**
-   * PRD #1223 U5 — where the dialog publishes its close for a route that is
-   * not one of its own controls: voice's `close`. The function closes exactly
-   * as the X does and answers `undefined`, or — while a start is in flight —
-   * closes nothing and answers the sentence the X's `title` carries.
-   */
-  closeRequest?: { current: (() => string | undefined) | undefined };
-  /**
-   * PRD #1223 — where the dialog publishes its directory browser for voice:
-   * what it shows (the declaration a spoken `dir_ref` resolves against) and
-   * its three moves. Written every render while mounted, cleared on unmount.
-   */
-  voice?: NewAgentVoiceChannel;
 }
 
 type Listing = Extract<DeckDirectoryListing, { kind: "listing" }>;
@@ -144,8 +124,7 @@ export const SEARCH_TRUNCATED = "More subdirectories match this filter than the 
  * #1223 M6, from {@link orchestrationModes}), then the authoring kinds the deck
  * can start (PRD #1223 M7, from {@link authoringModes}).
  */
-// The literal, not `NO_MODE_ID`: `voice_outcome_every_control_label_asks_for_its_own_row`
-// reads this line to find the chip's label. The `satisfies` makes `tsc` refuse the two
+// The literal, not `NO_MODE_ID`. The `satisfies` makes `tsc` refuse the two
 // drifting apart, which would make `draftHasEdits` count No mode as an edit and show
 // `DRAFT_RESTORED` on a reopen that put nothing back.
 const NO_MODE = { id: "none", label: "No mode" } as const satisfies { id: typeof NO_MODE_ID; label: string };
@@ -153,7 +132,7 @@ const NO_MODE = { id: "none", label: "No mode" } as const satisfies { id: typeof
 type ModeId = typeof NO_MODE.id | AuthoringKind | ReturnType<typeof orchestrationModeId>;
 
 /** Why the dialog cannot be closed during a start (PRD #1223 audit F5). */
-export const STARTING_CLOSE_BLOCKED = "Waiting for the daemon to answer the start. The dialog can be closed once it has.";
+const STARTING_CLOSE_BLOCKED = "Waiting for the daemon to answer the start. The dialog can be closed once it has.";
 
 /*
   Issue #1247 — what a reopened dialog says about the form it put back. Each
@@ -171,110 +150,11 @@ export const draftOtherDeck = (savedDeck: string) => `This form was opened for a
 /** The saved deck cannot take a new agent now, or has left the fleet. */
 export const draftDeckGone = (savedDeck: string, hadDirectory: boolean) => `${savedDeck}, the daemon chosen last time, cannot take a new agent now, so ${hadDirectory ? "it and its directory were" : "it was"} not restored.`;
 
-/*
-  Issue #1263 — the deck field by voice, in the dialog's own words. Rust
-  resolves the spoken deck against the observed fleet and offers the model
-  only the decks the field can choose, so each of these answers a fleet or a
-  dialog that changed during the round trip.
-*/
-/** A start is in flight, when the deck field is disabled. */
-const DECK_CHANGE_IN_FLIGHT = "A start is under way, so the daemon was not changed.";
-/** The deck is not in the field's list any more. */
-export const DECK_NOT_LISTED = "That daemon is not in the New agent dialog's daemon list any more, so the daemon was not changed.";
-/**
- * The deck cannot take a new agent, so the field does not list it (PR #1451
- * round 3): one line naming it, with its short reason class
- * (`deckUnavailableShort`) — the same shape the desktop crate's
- * `deck_unavailable` gives a deck Rust refuses before dispatch.
- */
-export const deckCannotTakeAgent = (deck: string, reason: string) => `\u201c${deck}\u201d can't take a new agent: ${reason}.`;
+
 /** The deck field's one line when the fleet has no deck at all. */
 const NO_DECK_CONFIGURED = "No daemon is configured.";
 /** The deck field's one line when every deck in the fleet cannot take a new agent (PR #1451 round 3). */
 const NO_DECK_CAN_TAKE_AGENT = "No daemon can take a new agent now.";
-/** The dialog closed during the round trip (served by the overview). */
-export const NO_DIALOG_FOR_DECK = "The New agent dialog is not open, so no daemon was chosen.";
-/** The dialog closed during the round trip, so there was nothing to discard. */
-export const NO_DIALOG_TO_DISCARD = "The New agent dialog is not open, so nothing was discarded.";
-
-/*
-  PRD #1223 — the directory browser's refusals by voice, in the dialog's own
-  words. Rust already refuses a directory row when no browser was declared, so
-  each of these answers a browser that changed during the round trip.
-*/
-/** No browser to move: the dialog is closed, has no listing, or is starting. */
-export const NO_DIRECTORY_BROWSER = "The New agent dialog is not showing a directory listing, so nothing was changed.";
-/** The browser moved between the utterance and its answer. */
-export const DIRECTORY_MOVED_ON = "The directory browser moved on while that was being worked out, so nothing was changed. Say it again.";
-/**
- * The named child is not among the rows on screen any more — gone from the
- * listing, or hidden by a filter typed during the round trip.
- */
-export const DIRECTORY_NOT_LISTED = "That directory is not on screen any more, so nothing was opened.";
-/** `..` is not on screen. */
-export const NO_PARENT_DIRECTORY = "This directory has no parent to go up to.";
-/*
-  PRD #1223 — the form's refusals by voice. Rust refuses a fill row when no
-  live form was declared, so each of these answers a form that changed during
-  the round trip.
-*/
-/** No live form: the dialog is closed, has no deck or directory chosen, or is starting. */
-export const NO_NEW_AGENT_FORM = "The New agent form has no daemon and directory chosen yet, so nothing was changed.";
-/** The form moved to another deck or directory between the utterance and its answer. */
-export const FORM_MOVED_ON = "The New agent form moved on while that was being worked out, so nothing was changed. Say it again.";
-/** The chip is not in the Mode row any more. */
-export const MODE_NOT_OFFERED = "That mode is not offered on this form any more, so the mode was not changed.";
-
-/*
-  PR #1451 round 3, change 4 — the two lists this dialog pages while voice is
-  on. A directory row is one cell of a grid that fills the space the browser
-  has left (`gridFit` over the list's measured box); a Mode chip is one cell of
-  a grid as wide as the Mode field and as tall as the dialog body can show
-  beside Dir and Name. The fallbacks are the page sizes used where nothing is
-  laid out (jsdom), which is what the component tests page by.
-*/
-const DIRECTORY_CELL = { rowHeight: 30, minColumnWidth: 160, gap: 2 };
-const MODE_CELL = { rowHeight: 26, minColumnWidth: 150, gap: 5 };
-/** What the dialog body keeps for the form's other rows while the Mode chips page. */
-const MODE_ROWS_RESERVE = 70;
-const FALLBACK_DIRECTORY_PAGE = 12;
-const FALLBACK_MODE_PAGE = 8;
-/** The page `index` of a list of `capacity`-sized pages is on. */
-const pageOfIndex = (index: number, capacity: number) => Math.floor(index / Math.max(1, capacity)) + 1;
-/** The agent is not among the ones this deck offers any more. */
-const AGENT_TYPE_NOT_OFFERED = "That agent is not offered on this daemon any more, so the Command was not changed.";
-/** An orchestration is selected, so there is no Command field to fill. */
-export const COMMAND_HIDDEN_BY_ORCHESTRATION = "An orchestration is selected and each of its roles runs its own command, so the Command was not changed.";
-/** The words after "name it" were only punctuation. */
-const NO_NAME_HEARD = "No name was heard after that, so the Name was not changed.";
-/** A Command dispatch arrived with no command in it (Rust refuses that first, so this is the dialog's own line). */
-const NO_COMMAND_HEARD = "No command was heard, so the Command was not changed.";
-
-/*
-  PRD #802 D5 — why a spoken start opened no confirmation. Each names what is
-  missing, and each says nothing was started, because nothing was: a start
-  that cannot happen is refused here rather than confirmed.
-*/
-/** The dialog is not open (it closed during the round trip). */
-export const NO_NEW_AGENT_DIALOG = "The New agent dialog is not open, so nothing was started.";
-/** No deck chosen yet. */
-const START_NEEDS_DECK = "Nothing was started: choose a daemon first.";
-/** A deck, but no directory chosen yet. */
-export const START_NEEDS_DIRECTORY = "Nothing was started: choose a directory first — the agent needs one to start in.";
-/** A start is already in flight or waiting for the deck to list it. */
-export const START_IN_FLIGHT = "A start is already under way, so nothing else was started.";
-/** The sentence was about the Command field (PR #1451 round 4, audit A1): a start is asked for on its own. */
-const START_SAID_A_COMMAND = "Nothing was started: a sentence that sets the command does not also start the agent — say “start it” on its own.";
-
-/**
- * A spoken Name as the Name field takes it: the words after the marked
- * boundary, with the whitespace around them and the sentence punctuation a
- * transcriber ends an utterance with ("billing worker.") taken off. Nothing
- * inside the name is changed.
- */
-export function spokenName(text: string | undefined): string {
-  return (text ?? "").trim().replace(/[\s.,!?;:]+$/u, "").trim();
-}
 
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -284,18 +164,16 @@ function messageOf(cause: unknown): string {
  * PRD #1223 M4/M5 — the desktop's New agent flow: the TUI's `Ctrl+n` with a
  * deck field in front of it, because the desktop drives several decks.
  *
- * ONE surface, every field mounted at once (PRD #1223, the voice-first
- * redesign). It used to be a three-step wizard, and a wizard resists voice:
- * each step's meaning depends on the one before it, so there is nothing to
- * address until the previous gate is passed. Here every field is its own
- * nameable control, and changing one re-derives only its dependents —
+ * ONE surface, every field mounted at once (PRD #1223). It used to be a
+ * three-step wizard, where each step's meaning depended on the one before it.
+ * Here every field is its own control, and changing one re-derives only its
+ * dependents —
  * deck → listing and options; directory → orchestration chips; agent →
  * Command.
  *
  * 1. **Deck** — the decks in the fleet that can take a spawn. One that cannot
  *    is not listed at all (PR #1451 round 3): its explanation and buttons
- *    stay on the overview, and voice names it with a
- *    short reason if the user asks for it.
+ *    stay on the overview.
  * 2. **Directory** — that deck's filesystem, browsed one level per request with
  *    the TUI picker's keys, in a panel of its own. Browsing is the only way to
  *    choose one (PRD #1223 U1 removed the typed path), so a deck without the
@@ -342,14 +220,12 @@ function messageOf(cause: unknown): string {
  * until the target deck's fleet entry lists `(deckId, agentId)`, bounded by
  * {@link NEW_AGENT_APPEAR_TIMEOUT_MS}, and hands the identity to `onAppeared`.
  */
-export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS, closeRequest, voice }: NewAgentDialogProps) {
+export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS }: NewAgentDialogProps) {
   const titleId = useId();
   const choices = useMemo(() => deckChoices(runtime.fleet), [runtime.fleet]);
   /**
    * What the deck field LISTS: only the decks that can take a spawn (PR #1451
-   * round 3, change 6). Filtered here, at render, and nowhere upstream —
-   * `choices` stays whole for voice (`voiceChooseDeck`, `voiceDeckStep`), so
-   * a deck the user names that cannot take one is refused for what it is.
+   * round 3, change 6). Filtered here, at render.
    */
   const usable = useMemo(() => choices.filter((choice) => choice.reason === undefined), [choices]);
   /** The draft this mount was opened with (#1247) — read once, by the open effect. */
@@ -358,7 +234,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * The deck field's cursor — moved by `j`/`k`, and not a choice until Enter or a click.
    *
    * On open it is the deck the flow was opened FOR, when it names one — a deck
-   * header's button, or a spoken "new agent on the build box" — and otherwise
+   * header's button — and otherwise
    * the saved draft's deck (#1247): an explicit request outranks a draft, whose
    * directory is then not restored (the open effect says so).
    */
@@ -410,12 +286,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [options, setOptions] = useState<NewAgentOptions>();
   const [optionsError, setOptionsError] = useState<string>();
   const [modeChoice, setModeChoice] = useState<ModeId>(NO_MODE.id);
-  /**
-   * A Mode page voice turned to since the Mode row last changed, with the row
-   * it was turned on. Every reset of the mode drops it, even one back to the
-   * chip already in force.
-   */
-  const [modeTurn, setModeTurn] = useState<{ key: string; page: number }>();
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const commandTouched = useRef(false);
@@ -467,13 +337,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * switch; the cost of keeping it is a wrong answer.
    */
   const projectMarks = useRef(new Map<string, boolean>());
-  /**
-   * This mount of the dialog, for the voice surface to tell a pending answer's
-   * dialog from the one on screen now (see `NewAgentVoice.instance`). A ref,
-   * so reopening the dialog — a fresh mount — mints a fresh one, and a
-   * re-render never does.
-   */
-  const instanceId = useRef(`new-agent-${Math.random().toString(36).slice(2)}-${Date.now()}`);
   const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
   /**
    * The start being waited for: the id the deck minted AND the process that
@@ -484,9 +347,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   const deckListRef = useRef<HTMLUListElement>(null);
   const directoryListRef = useRef<HTMLUListElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
   const chipsRef = useRef<HTMLDivElement>(null);
-  const modeFieldRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const commandRef = useRef<HTMLInputElement>(null);
@@ -520,7 +381,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
     setModeChoice(NO_MODE.id);
-    setModeTurn(undefined);
     setFormError(undefined);
     setFormCleanup(undefined);
     if (!keepEdits || !nameTouched.current) {
@@ -575,8 +435,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   /**
    * Every way out of the dialog — the header's close button, Esc, a backdrop
-   * click, the directory panel's `q` and, through `closeRequest`, voice's
-   * `close` (PRD #1223 U5), all of which keep the form as a draft (#1247), and
+   * click and the directory panel's `q`, all of which keep the form as a
+   * draft (#1247), and
    * Discard, which does not — and none of them works while
    * a start is in flight (PRD #1223 audit F5). Closing then would unmount the
    * one place a failure is explained, while the action itself carries on.
@@ -624,37 +484,27 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     return draftWorthKeeping(kept) ? kept : undefined;
   };
   /**
-   * Close, or answer why not. Every route calls this; only voice reads the
-   * answer. It KEEPS the form as a draft (#1247): Esc, a stray backdrop click
-   * or a steered `close` used to throw a filled form away.
+   * Close, unless a start is in flight. It KEEPS the form as a draft (#1247):
+   * Esc or a stray backdrop click used to throw a filled form away.
    */
-  const requestClose = (): string | undefined => {
-    if (starting) return STARTING_CLOSE_BLOCKED;
+  const requestClose = () => {
+    if (starting) return;
     // PRD #1885: the review of a project's commands is on top of the form, so
-    // voice's `close` ("cancel") closes the review and leaves the form open.
+    // closing closes the review and leaves the form open.
     if (trust.shown) {
       trust.cancel();
-      return undefined;
+      return;
     }
     onClose(snapshot());
-    return undefined;
   };
   /**
-   * The Discard button and voice's `discard_new_agent` (#1247): close, and keep
-   * nothing. Blocked during a start for `requestClose`'s reason.
+   * The Discard button (#1247): close, and keep nothing. Blocked during a
+   * start for `requestClose`'s reason.
    */
-  const requestDiscard = (): string | undefined => {
-    if (starting) return STARTING_CLOSE_BLOCKED;
+  const requestDiscard = () => {
+    if (starting) return;
     onClose(undefined);
-    return undefined;
   };
-  /* No dependency array: the slot holds this render's `requestClose`, which
-     reads this render's `phase`. */
-  useEffect(() => {
-    if (!closeRequest) return;
-    closeRequest.current = requestClose;
-    return () => { closeRequest.current = undefined; };
-  });
 
   /**
    * A start the deck refused. The runtime files a failed action under its
@@ -962,7 +812,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setTarget({ path, displayPath });
     if (!nameTouched.current) setName(directoryLabel(path));
     setModeChoice(NO_MODE.id);
-    setModeTurn(undefined);
     pendingMode.current = restoring && restoring.mode !== NO_MODE.id ? restoring.mode : undefined;
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
@@ -1079,243 +928,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const searching = deck?.listingOptions === true && listing?.truncated === true && filter !== "" && searchedHere === undefined && searchError === undefined;
 
   /**
-   * The Filter box's one change path — a keystroke in it and a spoken "filter
-   * …" / "clear filter" alike: the text, a cleared search error, and the cursor
-   * back at the top of the narrowed listing.
+   * The Filter box's one change path: the text, a cleared search error, and
+   * the cursor back at the top of the narrowed listing.
    */
   const changeFilter = (value: string) => {
     setFilter(value);
     setSearchError(undefined);
     setCursor(0);
   };
-  /**
-   * PRD #1223 — the directory browser by voice. Each move calls the function
-   * the browser's own control calls (a click on a row, the `..` row / `h`, the
-   * Use this directory button / Space) and nothing else, so voice and the
-   * keyboard cannot come to disagree about what a move does.
-   *
-   * **The browser can move during the round trip**, so each first re-checks
-   * that it is still showing what the utterance was judged against — the deck
-   * and the listing `path` in `target.declaredDirectories` — and refuses in
-   * the dialog's own words when it is not, rather than acting on a listing the
-   * user has since left. A start in flight refuses too, exactly as every
-   * control inside the dialog is disabled then. The deck and the path are not
-   * the whole of what is on screen — the filter is the rest — so `open_dir`
-   * also requires its target among the rows the filter shows NOW.
-   */
-  const browserMovedOn = (target: VoiceDispatchTarget): string | undefined => {
-    if (!deck || !listing || phase !== "idle") return NO_DIRECTORY_BROWSER;
-    const declared = target.declaredDirectories;
-    if (!declared || declared.deckId !== deck.deckId || declared.path !== listing.path) return DIRECTORY_MOVED_ON;
-    return undefined;
-  };
-  const voiceOpenDirectory = (target: VoiceDispatchTarget): string | undefined => {
-    const refused = browserMovedOn(target);
-    if (refused !== undefined || !deck || !listing) return refused;
-    // Against the ROWS on screen, after the filter — not the unfiltered
-    // listing. The deck and the listing path can both be unchanged while the
-    // filter moved during the round trip ("doc" to "bill"), and a spoken name
-    // means a directory the user can see, so a child the filter now hides is
-    // refused rather than opened from behind it.
-    const index = rows.findIndex((row) => row.kind === "entry" && row.entry.path === target.directoryPath);
-    const row = rows[index];
-    if (row?.kind !== "entry") return DIRECTORY_NOT_LISTED;
-    // Voice acts only on what is on screen: a row on another page is named
-    // back with its page (PR #1451 round 3, change 4).
-    const offPage = offPageRefusal(directoryElsewhere, row.entry.path, directorySlice);
-    if (offPage !== undefined) return offPage;
-    // A click on the row: the cursor lands on it, then the deck lists it.
-    setCursor(index);
-    void loadListing(deck.deckId, row.entry.path);
-    return undefined;
-  };
-  const voiceGoToParent = (target: VoiceDispatchTarget): string | undefined => {
-    const refused = browserMovedOn(target);
-    if (refused !== undefined) return refused;
-    if (listing?.parent === undefined) return NO_PARENT_DIRECTORY;
-    goUp();
-    return undefined;
-  };
-  const voiceUseThisDirectory = (target: VoiceDispatchTarget): string | undefined => {
-    const refused = browserMovedOn(target);
-    if (refused !== undefined) return refused;
-    confirmCurrent();
-    return undefined;
-  };
-  /**
-   * PR #1451 round 3, change 5 — the Filter box by voice, "as if typed": the
-   * box's own change path, so the cursor returns to the top and a truncated
-   * listing searches the deck exactly as a keystroke would. The text is what
-   * Rust accepted from the user's words; "clear filter" empties the box.
-   */
-  const voiceFilterDirectories = (target: VoiceDispatchTarget): string | undefined => {
-    const refused = browserMovedOn(target);
-    if (refused !== undefined) return refused;
-    changeFilter(target.filterText ?? "");
-    return undefined;
-  };
-  const voiceClearDirectoryFilter = (target: VoiceDispatchTarget): string | undefined => {
-    const refused = browserMovedOn(target);
-    if (refused !== undefined) return refused;
-    changeFilter("");
-    return undefined;
-  };
-  /**
-   * PRD #1223 — the rest of the form by voice: Mode, the agent, Name and —
-   * since PR #1451 round 4 (decision D8) — Command. Mode, Name and Command call
-   * what the control's own click or keystroke calls (`selectMode`, the Name
-   * and Command inputs' setters) and nothing else, so a spoken Name or Command
-   * is an edit exactly as a typed one is. The agent has no control of its own
-   * any more — the Agent picker was removed, because every `default_command`
-   * is the bare binary name and the picker saved one word of typing while its
-   * `auto` meant nothing and its label went stale against an edited Command —
-   * so "use claude" sets Command to that agent's default command
-   * ({@link commandFromAgent}), resolved against the deck's own registry (or
-   * this app's fallback copy for a deck that reports none).
-   *
-   * Each first re-checks that the form is still the one the utterance was
-   * judged against — its deck and its chosen directory — for the browser's
-   * reason, and refuses in the dialog's words when it is not.
-   *
-   * A spoken Command is the user's words as Rust held them to the transcript
-   * (`target.commandText`), and setting it starts nothing: the agent runs only
-   * on Start, with the field in front of the user.
-   */
-  const formMovedOn = (dispatch: VoiceDispatchTarget): string | undefined => {
-    if (!deck || !target || phase !== "idle") return NO_NEW_AGENT_FORM;
-    const declared = dispatch.declaredForm;
-    if (!declared || declared.deckId !== deck.deckId || declared.path !== target.path) return FORM_MOVED_ON;
-    return undefined;
-  };
-  const voiceChooseMode = (dispatch: VoiceDispatchTarget): string | undefined => {
-    const refused = formMovedOn(dispatch);
-    if (refused !== undefined) return refused;
-    const chip = modes.find((candidate) => candidate.id === dispatch.modeId);
-    if (!chip) return MODE_NOT_OFFERED;
-    const offPage = offPageRefusal(modeElsewhere, chip.id, modeSlice);
-    if (offPage !== undefined) return offPage;
-    selectMode(chip.id);
-    return undefined;
-  };
-  const voiceChooseAgentType = (dispatch: VoiceDispatchTarget): string | undefined => {
-    const refused = formMovedOn(dispatch);
-    if (refused !== undefined) return refused;
-    if (selectedOrchestration) return COMMAND_HIDDEN_BY_ORCHESTRATION;
-    const agent = agents.find((candidate) => candidate.id === dispatch.agentTypeId);
-    if (!agent) return AGENT_TYPE_NOT_OFFERED;
-    commandFromAgent(agent);
-    return undefined;
-  };
-  const voiceNameNewAgent = (dispatch: VoiceDispatchTarget): string | undefined => {
-    const refused = formMovedOn(dispatch);
-    if (refused !== undefined) return refused;
-    const spoken = spokenName(dispatch.text);
-    if (!spoken) return NO_NAME_HEARD;
-    nameTouched.current = true;
-    setName(spoken);
-    return undefined;
-  };
-  const voiceSetCommand = (dispatch: VoiceDispatchTarget): string | undefined => {
-    const refused = formMovedOn(dispatch);
-    if (refused !== undefined) return refused;
-    if (selectedOrchestration) return COMMAND_HIDDEN_BY_ORCHESTRATION;
-    if (!dispatch.commandText) return NO_COMMAND_HEARD;
-    commandTouched.current = true;
-    setCommand(dispatch.commandText);
-    return undefined;
-  };
-  /**
-   * Issue #1263 — the deck field by voice: "deck build box", "use the local
-   * deck". It calls {@link chooseDeck}, the function a click on the deck's row
-   * calls, and nothing else — so a different deck clears the chosen directory,
-   * its listing, the deck's options and its orchestrations and keeps only a
-   * typed Name or Command, exactly as the click does, and the deck already
-   * chosen changes nothing.
-   *
-   * **Callable whenever the dialog is open** (`requires = ["new_agent_dialog"]`),
-   * unlike the fill rows, because choosing a deck is how the form BECOMES live.
-   * The deck arrives as the row's `deck_ref`, resolved Rust-side against the
-   * observed fleet, and is looked up in the field's list as it is NOW: one that
-   * has left it, or can no longer take a spawn, is refused in the dialog's
-   * words rather than chosen. A deck changed by hand during the round trip is
-   * replaced by the one the user named, as a second click would replace it;
-   * the voice surface refuses the answer outright if the dialog's FORM became
-   * or stopped being live meanwhile (`sameNewAgentDeclaration`), which is what
-   * protects a directory chosen during the round trip.
-   */
-  const voiceChooseDeck = (dispatch: VoiceDispatchTarget): string | undefined => {
-    if (phase !== "idle") return DECK_CHANGE_IN_FLIGHT;
-    // Against every deck, not only the listed ones: a deck the field hides is
-    // refused with its own short reason rather than as one that has left.
-    const choice = choices.find((candidate) => candidate.deckId === dispatch.preselectDeckId);
-    if (!choice) return DECK_NOT_LISTED;
-    if (choice.reason !== undefined) return deckCannotTakeAgent(choice.name, choice.reason);
-    chooseDeck(choice);
-    return undefined;
-  };
-  /** Whether the form's fields are live — what a click on one of them needs. */
-  const formLive = deck !== undefined && target !== undefined && phase === "idle";
-
-  /*
-    The slot, rewritten every render — no dependency array, for `closeRequest`'s
-    reason: the moves close over this render's listing and phase. The
-    declaration is present only while there is something on screen to name: a
-    deck chosen, a listing landed, and no start in flight (every control in the
-    browser is disabled then). Its entries are the ROWS on screen, after the
-    filter, because a spoken name means one the user can see.
-  */
-  useEffect(() => {
-    if (!voice) return;
-    voice.current = {
-      directories: deck && listing && phase === "idle"
-        ? {
-          deckId: deck.deckId,
-          path: listing.path,
-          hasParent: listing.parent !== undefined,
-          entries: shownRows.flatMap((row) => (row.kind === "entry" ? [{ name: row.entry.displayName, path: row.entry.path }] : [])),
-          /* PR #1451 round 3, change 4 — while the rows page, the entries are
-             the page showing and the others ride here, so a name said for
-             one is told its page instead of matching nothing. */
-          ...(directoriesPaged
-            ? { paging: { page: directorySlice.page, elsewhere: directoryElsewhere.flatMap((item) => (item.kind === "directory" ? [{ name: item.label, page: item.page }] : [])) } }
-            : {}),
-        }
-        : undefined,
-      openDirectory: voiceOpenDirectory,
-      goToParentDirectory: voiceGoToParent,
-      useThisDirectory: voiceUseThisDirectory,
-      filterDirectories: voiceFilterDirectories,
-      clearDirectoryFilter: voiceClearDirectoryFilter,
-      /* PRD #1223 — present while mounted; its `form` only while the fields
-         are live, carrying the chips and picker entries AS OFFERED on this
-         render — a disabled namesake orchestration chip is not among them,
-         since a click cannot choose one either. */
-      newAgent: {
-        form: formLive && deck && target
-          ? {
-            deckId: deck.deckId,
-            path: target.path,
-            modes: shownModes.map(({ id, label }) => ({ id, label })),
-            ...(modesPaged ? { modePaging: { page: modeSlice.page, elsewhere: modeElsewhere.map((item) => ({ name: item.label, page: item.page })) } } : {}),
-            agentTypes: agents.map((agent) => ({ id: agent.id, label: agent.displayName })),
-            /* The authoring chips this form withholds — for a deck that cannot
-               compose them — so a spoken one is refused BY NAME instead of becoming the nearest
-               offered chip. Resolvable never; see `withheld_modes` in Rust. */
-            withheldModes: AUTHORING_MODES.filter((candidate) => !authoring.offered.some((offered) => offered.kind === candidate.kind)).map(({ kind, label }) => ({ id: kind, label })),
-          }
-          : undefined,
-      },
-      chooseNewAgentDeck: voiceChooseDeck,
-      chooseNewAgentMode: voiceChooseMode,
-      chooseNewAgentType: voiceChooseAgentType,
-      nameNewAgent: voiceNameNewAgent,
-      setNewAgentCommand: voiceSetCommand,
-      startNewAgent: voiceStart,
-      discardNewAgent: requestDiscard,
-      instance: instanceId.current,
-    };
-    return () => { voice.current = undefined; };
-  });
 
   /** The TUI picker's Enter / `l` / Right: a directory with no subdirectories is confirmed, otherwise the row under the cursor is entered. */
   const openRow = () => {
@@ -1363,91 +983,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
   const defaultCommand = options?.kind === "deck" ? options.defaultCommand : undefined;
 
-  /*
-    PR #1451 round 3, change 4 — while voice is on, the directory rows and
-    the Mode chips that do not fit are split into pages instead of scrolling,
-    so every item voice can act on is on screen. Each page is a grid filling
-    the space its list has; "Page N of M" is shown beside a list that pages,
-    and a list that fits is shown whole. The rows' and chips' indexes stay
-    their indexes in the whole list — the cursor, the row ids and the keyboard
-    move over every row — and the page shown is the one holding the
-    directory cursor, and the one holding the Mode chip in force unless voice
-    has turned it since the Mode row last changed.
-  */
-  const voiceOn = useVoiceOn();
-  const directoryBox = useMeasuredBox(directoryListRef, voiceOn && listing !== undefined);
-  const directoryFit = directoryBox ? gridFit(directoryBox.width, directoryBox.height, DIRECTORY_CELL) : undefined;
-  const directoryCapacity = directoryFit ? directoryFit.columns * directoryFit.rows : FALLBACK_DIRECTORY_PAGE;
-  /* The directory page is always the cursor's — derived, never stored — so a
-     page cannot leave the active row hidden: not when voice turns on with the
-     cursor past the first page, not when a resize changes how many rows a page
-     holds. A page turn moves the cursor to that page's first row. */
-  const directorySlice = pageSlice(rows.length, directoryCapacity, rows[cursor] ? pageOfIndex(cursor, directoryCapacity) : 1);
-  const directoriesPaged = voiceOn && directorySlice.pages > 1;
-  const rowOffset = directoriesPaged ? directorySlice.start : 0;
-  const shownRows = directoriesPaged ? rows.slice(directorySlice.start, directorySlice.end) : rows;
-  const bodyBox = useMeasuredBox(bodyRef, voiceOn);
-  const chipsBox = useMeasuredBox(chipsRef, voiceOn);
-  const modeFit = bodyBox && chipsBox ? gridFit(chipsBox.width, bodyBox.height - MODE_ROWS_RESERVE, MODE_CELL) : undefined;
-  const modeCapacity = modeFit ? modeFit.columns * modeFit.rows : FALLBACK_MODE_PAGE;
-  /* The Mode page shown is the chip in force's, unless voice has turned it
-     since the row last changed. A turn is forgotten — not merely set aside —
-     the first render the deck, the chip in force, the chips offered, the page
-     size or voice differs from when it was made, and on every mode reset, so
-     the mode Create would use is never hidden, and coming back to the same
-     row never brings an old turn back. */
-  const modePageKey = [deck?.deckId ?? "", target?.path ?? "", mode, modeCapacity, voiceOn, ...modes.map((candidate) => candidate.id)].join("\u0000");
-  if (modeTurn !== undefined && modeTurn.key !== modePageKey) setModeTurn(undefined);
-  const modeSlice = pageSlice(modes.length, modeCapacity, modeTurn?.key === modePageKey ? modeTurn.page : pageOfIndex(Math.max(0, modes.findIndex((candidate) => candidate.id === mode)), modeCapacity));
-  const modesPaged = voiceOn && modeSlice.pages > 1;
-  const modeOffset = modesPaged ? modeSlice.start : 0;
-  const shownModes = modesPaged ? modes.slice(modeSlice.start, modeSlice.end) : modes;
-  /* Issue #1494 — a page is drawn in only the columns its rows or chips
-     need, so a few long names share the whole width instead of being cut
-     short beside empty columns. The ambiguous orchestrations' disabled chips
-     are cells of the Mode grid too, on the page they are drawn on. */
-  const directoryColumns = directoryFit ? usedColumns(directoryFit, shownRows.length, "column") : undefined;
-  const ambiguousShown = (orchestrationEnd >= modeOffset && orchestrationEnd < modeOffset + shownModes.length)
-    || (orchestrationEnd >= modes.length && (!modesPaged || modeSlice.end === modes.length));
-  const modeColumns = modeFit ? usedColumns(modeFit, shownModes.length + (ambiguousShown ? ambiguousChips.length : 0), "row") : undefined;
-  /**
-   * Which list "next page" turns: the Mode row once a directory is chosen
-   * and it pages, else the directory rows when they page, else the Mode row
-   * when it pages — never both, so a turn is never ambiguous. Numbers are per
-   * section (round 4, D7), so each paged list numbers its own page from 1.
-   */
-  const pagedList: "directories" | "modes" | undefined = modesPaged && target ? "modes" : directoriesPaged ? "directories" : modesPaged ? "modes" : undefined;
-  const turnDirectories = (delta: 1 | -1) => setCursor(pageSlice(rows.length, directoryCapacity, directorySlice.page + delta).start);
-  const turnModes = (delta: 1 | -1) => setModeTurn({ key: modePageKey, page: modeSlice.page + delta });
-  /* A paged Mode row is brought into the body's view, where its chips can be seen. */
-  useEffect(() => {
-    if (modesPaged && target) modeFieldRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [modesPaged, modeSlice.page, target]);
-  const directoryElsewhere: VoiceOffPageItem[] = directoriesPaged
-    ? rows.flatMap((row, index) => (index >= directorySlice.start && index < directorySlice.end ? [] : [{
-      kind: row.kind === "up" ? "parent" as const : "directory" as const,
-      value: row.kind === "up" ? row.path : row.entry.path,
-      label: row.kind === "up" ? ".." : row.entry.displayName,
-      page: pageOfIndex(index, directoryCapacity),
-    }]))
-    : [];
-  const modeElsewhere: VoiceOffPageItem[] = modesPaged
-    ? modes.flatMap((chip, index) => (index >= modeSlice.start && index < modeSlice.end ? [] : [{ kind: "mode" as const, value: chip.id, label: chip.label, page: pageOfIndex(index, modeCapacity) }]))
-    : [];
-  const activeSlice: PageSlice | undefined = pagedList === "modes" ? modeSlice : pagedList === "directories" ? directorySlice : undefined;
-  const pager: VoicePager | undefined = activeSlice && {
-    page: activeSlice.page,
-    pages: activeSlice.pages,
-    turn: pagedList === "modes" ? turnModes : turnDirectories,
-    elsewhere: [...directoryElsewhere, ...modeElsewhere],
-  };
-  usePager("dialog", pager);
-  /** The refusal for a dispatch naming a directory row or a Mode chip on a page that is not showing. */
-  const offPageRefusal = (items: readonly VoiceOffPageItem[], value: string | undefined, slice: PageSlice): string | undefined => {
-    const item = items.find((candidate) => candidate.value === value);
-    return item && offPageSentence(item.label, item.page, slice.page);
-  };
-
   // PRD #1223 M6 — the TUI's Name rules, against the CHOSEN deck's own fleet
   // entry: never another deck's orchestrations, and never the selected deck's.
   const liveTitles = useMemo(() => (deck ? liveOrchestrationTitles(runtime.fleet, deck.deckId) : []), [deck, runtime.fleet]);
@@ -1494,16 +1029,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     pendingMode.current = undefined;
     setRestoreNotes((notes) => [...(notes ?? []), DRAFT_MODE_GONE]);
   });
-
-  /**
-   * Voice's "use claude": OVERWRITE Command with that agent's default command
-   * and count it as an edit, so a later options reply does not replace it.
-   * The field is on screen beside the report, so what was set is visible.
-   */
-  const commandFromAgent = (agent: NewAgentOption) => {
-    setCommand(agent.defaultCommand ?? "");
-    commandTouched.current = true;
-  };
 
   /**
    * PRD #1223 M6 — launch the selected orchestration on the chosen deck. The
@@ -1643,45 +1168,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     }
   };
 
-  /**
-   * A spoken "start it" — the Start button, by voice. It fills nothing: it acts
-   * on the form as it is, which the user is looking at, and starts it at once.
-   *
-   * **It used to open a confirmation, and PRD #802 D5's start half was
-   * revisited** (PRD #1223, 2026-09-23). The user's words: "it shows another
-   * popup asking me to confirm. I think that only introduced friction by me
-   * having to give the same instruction twice." What made dropping it safe is
-   * recorded in #802's D5 and `docs/develop/voice-first-design.md`: action
-   * grounding already requires a start word in the transcript, so a hostile
-   * label cannot steer the model into a start; the confirmation re-stated a
-   * form that is on screen; and a mistaken agent is one "close" away. The two
-   * STOPS keep their confirmations.
-   *
-   * A start that cannot happen is refused in words: exactly the conditions the
-   * Start button is disabled on (no deck, no directory, a start already under
-   * way, a run title already live). And an utterance judged against a live
-   * form starts only that form — the confirmation's signature check used to
-   * guarantee "starts what was shown", and this is its replacement: a deck or
-   * directory that moved during the round trip refuses with `FORM_MOVED_ON`,
-   * as every fill does. An edit the declaration does not carry, such as a typed
-   * Name, is on screen and is started, as the Start button would start it.
-   *
-   * A sentence that says "command" never starts (PR #1451 round 4, audit A1):
-   * it is about the Command field, whose words are full of start verbs ("devbox
-   * RUN agent"), and starting would run the form as it was before them.
-   */
-  const voiceStart = (dispatch: VoiceDispatchTarget): string | undefined => {
-    if (phase !== "idle") return START_IN_FLIGHT;
-    if (trust.shown) return REVIEW_FIRST;
-    if (dispatch.saysCommand) return START_SAID_A_COMMAND;
-    if (!deck) return START_NEEDS_DECK;
-    if (!target) return START_NEEDS_DIRECTORY;
-    const declared = dispatch.declaredForm;
-    if (declared && (declared.deckId !== deck.deckId || declared.path !== target.path)) return FORM_MOVED_ON;
-    if (titleTaken) return `Nothing was started: ${ORCHESTRATION_TITLE_TAKEN}`;
-    void submit();
-    return undefined;
-  };
 
   // -- the wait for the fleet (M5) --------------------------------------------
   const settled = useRef(false);
@@ -1717,9 +1203,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * element that is not an ancestor of this dialog `inert`, which takes the
    * background out of the tab order AND out of hit testing, moves focus inside,
    * and restores it to the opener on close. See that hook for why it walks
-   * siblings, and for the one exemption — the voice surface is a peer of a
-   * dialog rather than background, and stays reachable here as it does over a
-   * pane.
+   * siblings.
    *
    * The literal `true`: this component is mounted only while the flow is open
    * (`AgentOverview` renders it behind `newAgent &&`), so "open" is its whole
@@ -1766,8 +1250,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * sees focus leave: it sat on `<body>` behind an `aria-modal` dialog for the
    * whole start. Moving it to the dialog itself here, in the commit that
    * disables the controls and before that rendering update, keeps it on the
-   * one element still focusable. Focus elsewhere — the voice surface, a review
-   * dialog beside this one — is left where it is.
+   * one element still focusable. Focus elsewhere — a review dialog beside this
+   * one — is left where it is.
    *
    * A start that ends back in the form (refused, failed) gives focus back to
    * the control that had it, so the user carries on from there rather than
@@ -1800,78 +1284,10 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   /** The form's fields wait for a directory: until one is chosen there is nothing to start in. */
   const formDisabled = busy || !target;
 
-  /*
-    PR #1451 round 3, change 3, as round 4 (D7) re-decided it — the dialog's
-    three lists as three SECTIONS, each numbered from 1: the daemons it lists,
-    the directory rows on screen (after the filter, `..` first), then the Mode
-    chips. "directory 3" and "mode 3" name one item each, and a bare "three"
-    shown by both is offered as a choice between them. The numbers move
-    whenever a list does — another directory, another filter. Declared for
-    voice whether or not voice is on; shown only while it is.
-
-    Change 4: while a list is split into pages, ITS page is what is numbered,
-    from 1 on every page, and turning the page renumbers it.
-
-    The Mode chips are declared only while the form is live: until a directory
-    is chosen they cannot be chosen, so a number they show acts on nothing and
-    takes no part in a bare number's answer.
-  */
-  const rowEntry = (row: DirectoryRow): VoiceNumberedEntryDto => (row.kind === "up"
-    ? { kind: "parent", value: row.path, label: "..", names: [] }
-    : { kind: "directory", value: row.entry.path, label: row.entry.displayName, names: [] });
-  const modeEntry = (chip: { id: ModeId; label: string }): VoiceNumberedEntryDto => ({ kind: "mode", value: chip.id, label: chip.label, names: [] });
-  const numberedSections: VoiceNumberedSectionDto[] = [
-    { kind: "deck", entries: usable.map((choice): VoiceNumberedEntryDto => ({ kind: "deck", value: choice.deckId, label: choice.name, names: [] })) },
-    { kind: "directory", entries: shownRows.map(rowEntry) },
-    ...(formDisabled ? [] : [{ kind: "mode" as const, entries: shownModes.map(modeEntry) }]),
-  ];
-  useNumberedList("dialog", numberedSections);
-  const numbersShown = useNumbersShown();
-  /** The number the deck at `index`, the row at `index` and the chip at `index` show, if any: each from 1 in its own section. */
-  const deckNumber = numbersShown ? (index: number) => index + 1 : () => undefined;
-  const rowNumber = numbersShown ? (index: number) => index - rowOffset + 1 : () => undefined;
-  const modeNumber = numbersShown ? (index: number) => index - modeOffset + 1 : () => undefined;
-  /**
-   * The item showing `number` in `section`, as a click on it would choose
-   * it: a daemon, a directory row (entered, or `..` gone up), or a Mode chip
-   * while the form is live.
-   */
-  const chooseNumbered = (section: VoiceNumberedSectionKind, number: number) => {
-    const entry = numberedSections.find((candidate) => candidate.kind === section)?.entries[number - 1];
-    if (!entry) return;
-    if (entry.kind === "deck") {
-      chooseDeck(usable.find((choice) => choice.deckId === entry.value));
-      return;
-    }
-    if (entry.kind === "mode") {
-      if (!formDisabled) selectMode(entry.value as ModeId);
-      return;
-    }
-    const index = rows.findIndex((row) => (row.kind === "up" ? entry.kind === "parent" && row.path === entry.value : entry.kind === "directory" && row.entry.path === entry.value));
-    const row = rows[index];
-    if (!row) return;
-    setCursor(index);
-    if (row.kind === "up") goUp();
-    else if (deck) void loadListing(deck.deckId, row.entry.path);
-  };
-  /**
-   * A digit on one of the numbered lists, while voice shows the numbers:
-   * the item showing it in `section`, the list with keyboard focus (round 4,
-   * D7). Never in a field.
-   */
-  const onNumberKey = (event: KeyboardEvent<HTMLElement>, section: VoiceNumberedSectionKind): boolean => {
-    if (!numbersShown || busy) return false;
-    const number = numberKey(event.nativeEvent);
-    const entries = numberedSections.find((candidate) => candidate.kind === section)?.entries ?? [];
-    if (number === undefined || number > entries.length) return false;
-    event.preventDefault();
-    chooseNumbered(section, number);
-    return true;
-  };
 
   // -- keys --------------------------------------------------------------------
   const onDeckKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
-    if (busy || onNumberKey(event, "deck")) return;
+    if (busy) return;
     const index = usable.findIndex((choice) => choice.deckId === highlight);
     if (event.key === "ArrowDown" || event.key === "j") {
       event.preventDefault();
@@ -1886,7 +1302,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   const onDirectoryKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
-    if (busy || event.ctrlKey || event.metaKey || event.altKey || onNumberKey(event, "directory")) return;
+    if (busy || event.ctrlKey || event.metaKey || event.altKey) return;
     switch (event.key) {
       case "ArrowDown":
       case "j":
@@ -1967,18 +1383,13 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   /** The TUI form's Left / Right on the Mode row: move to the previous or next chip, wrapping. */
   const onModeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (onNumberKey(event, "mode")) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const index = modes.findIndex((candidate) => candidate.id === mode);
     const nextIndex = (index + (event.key === "ArrowRight" ? 1 : modes.length - 1)) % modes.length;
     const next = modes[nextIndex];
     selectMode(next.id);
-    const focusChip = () => chipsRef.current?.querySelector<HTMLButtonElement>(`[data-mode="${next.id}"]`)?.focus();
-    // A paged Mode row shows the chip the arrow reached (change 4) — the
-    // selection changed, so the page is that chip's — and renders it on the next frame.
-    if (modesPaged && (nextIndex < modeSlice.start || nextIndex >= modeSlice.end)) window.requestAnimationFrame(focusChip);
-    else focusChip();
+    chipsRef.current?.querySelector<HTMLButtonElement>(`[data-mode="${next.id}"]`)?.focus();
   };
 
   const onDialogKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -2027,7 +1438,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
               data-chosen={chosen || undefined}
               onClick={() => chooseDeck(choice)}
             >
-              <VoiceNumber number={deckNumber(index)} />
               {chosen ? <Check size={13} aria-hidden="true" /> : <Server size={13} aria-hidden="true" />}
               <span className="new-agent-row-name">{choice.name}</span>
               <span className="new-agent-row-tag">{choice.deckKind}</span>
@@ -2044,7 +1454,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     <section className="new-agent-section new-agent-directory-panel" aria-labelledby={`${titleId}-directory`} data-testid="new-agent-directory-panel">
       <div className="new-agent-section-head">
         <h3 id={`${titleId}-directory`}>Directory</h3>
-        {directoriesPaged && <span className="new-agent-page" data-testid="new-agent-directory-page">{pageMarker(directorySlice)}</span>}
       </div>
       {!deck && <p className="new-agent-hint" data-testid="new-agent-directory-idle">Choose a daemon to browse its directories.</p>}
       {listingState === "unsupported" && <p className="new-agent-hint" data-testid="new-agent-no-browse">This daemon cannot list directories, so no directory can be chosen on it here. Choose another daemon.</p>}
@@ -2076,12 +1485,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           </div>
           <ul
             ref={directoryListRef}
-            className={`new-agent-list is-directories${voiceOn ? " is-paged" : ""}`}
-            /* While voice is on the rows are a grid that fills the browser's
-               space, a page at a time (change 4): filled top to bottom, in as
-               many columns as fit and no more than the page's rows need
-               (issue #1494). */
-            style={voiceOn && directoryFit ? { gridTemplateColumns: `repeat(${directoryColumns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${directoryFit.rows}, minmax(${DIRECTORY_CELL.rowHeight}px, 1fr))` } : undefined}
+            className="new-agent-list is-directories"
             role="listbox"
             aria-label="Directories"
             aria-disabled={busy || undefined}
@@ -2090,7 +1494,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             aria-activedescendant={rows[cursor] ? activeRowId : undefined}
             onKeyDown={onDirectoryKeyDown}
           >
-            {shownRows.map((row, at) => ({ row, index: rowOffset + at })).map(({ row, index }) => (
+            {rows.map((row, index) => (
               <li
                 // Name and path: a symlink shares its target's path (issue #1240).
                 key={row.kind === "up" ? ".." : `${row.entry.displayName}\u0000${row.entry.path}`}
@@ -2106,7 +1510,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
                   else if (deck) void loadListing(deck.deckId, row.entry.path);
                 }}
               >
-                <VoiceNumber number={rowNumber(index)} />
                 {row.kind === "up"
                   ? <><ArrowUp size={13} aria-hidden="true" /><span className="new-agent-row-name">..</span></>
                   : (
@@ -2150,18 +1553,17 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         <span>Dir</span>
         <strong data-testid="new-agent-dir" title={target ? displayText(target.displayPath, DISPLAY_LIMITS.message) : undefined}>{target ? displayText(target.displayPath, DISPLAY_LIMITS.path) : <span className="new-agent-unset">No directory chosen yet</span>}</strong>
       </div>
-      <div className="new-agent-field" ref={modeFieldRef}>
-        <span id={`${titleId}-mode`}>Mode{modesPaged && <small className="new-agent-page" data-testid="new-agent-mode-page">{pageMarker(modeSlice)}</small>}</span>
+      <div className="new-agent-field">
+        <span id={`${titleId}-mode`}>Mode</span>
         <div
           ref={chipsRef}
-          className={`new-agent-chips${voiceOn ? " is-paged" : ""}`}
-          style={voiceOn && modeFit ? { gridTemplateColumns: `repeat(${modeColumns}, minmax(0, 1fr))` } : undefined}
+          className="new-agent-chips"
           role="group"
           aria-labelledby={`${titleId}-mode`}
           data-testid="new-agent-modes"
           onKeyDown={formDisabled ? undefined : onModeKeyDown}
         >
-          {shownModes.map((candidate, at) => ({ candidate, index: modeOffset + at })).map(({ candidate, index }) => (
+          {modes.map((candidate, index) => (
             <Fragment key={candidate.id}>
               {index === orchestrationEnd && ambiguousChipButtons}
               <button
@@ -2170,16 +1572,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
                 aria-pressed={candidate.id === mode}
                 data-mode={candidate.id}
                 data-testid={`new-agent-mode-${candidate.id}`}
-                title={voiceOn ? candidate.label : undefined}
                 disabled={formDisabled}
                 onClick={() => selectMode(candidate.id)}
               >
-                <VoiceNumber number={modeNumber(index)} />
                 {candidate.label}
               </button>
             </Fragment>
           ))}
-          {orchestrationEnd >= modes.length && (!modesPaged || modeSlice.end === modes.length) && ambiguousChipButtons}
+          {orchestrationEnd >= modes.length && ambiguousChipButtons}
         </div>
       </div>
       {ambiguousReasons.map((reason) => <p key={reason} className="new-agent-hint" data-testid="new-agent-orchestration-ambiguous">{reason}</p>)}
@@ -2264,7 +1664,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     <div className="dialog-backdrop" role="presentation" data-testid="new-agent-backdrop" onMouseDown={requestClose}>
       <section
         ref={dialogRef}
-        className={`new-agent-dialog${voiceOn ? " is-voice-pages" : ""}`}
+        className="new-agent-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -2285,7 +1685,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         </header>
         {/* Top to bottom in the tab order the wizard's steps had: deck, the
             directory browser, then Mode, Name, Command and Start. */}
-        <div className="new-agent-body" ref={bodyRef}>
+        <div className="new-agent-body">
           {restoreNotes && (
             <div className="new-agent-restored" role="status" data-testid="new-agent-restored">
               {restoreNotes.map((note) => <p key={note} className="new-agent-hint">{note}</p>)}
@@ -2297,8 +1697,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         </div>
         <footer>
           {/* #1247 — the one control that throws the form away; every close
-              keeps it. Named for voice's `discard_new_agent`, whose words are
-              this label and its accessible name. */}
+              keeps it. */}
           <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
             <Trash2 size={14} /> Discard
           </button>

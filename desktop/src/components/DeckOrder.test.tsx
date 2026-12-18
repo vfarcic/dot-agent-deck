@@ -81,9 +81,6 @@ function runtime(fleet: DeckFleet): DeckRuntimeState {
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
     testEndpoint: vi.fn(),
-    secretStatus: vi.fn(),
-    storeSecret: vi.fn(),
-    forgetSecret: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
     desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
   } as DeckRuntimeState;

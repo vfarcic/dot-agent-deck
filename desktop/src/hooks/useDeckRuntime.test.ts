@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID, restartedFixtureSnapshot } from "../data/fixture";
-import { agentKey, boundAgentKey } from "../lib/agentKey";
+import { boundAgentKey } from "../lib/agentKey";
 import { deckName } from "../lib/displayText";
 import { FLEET_VIEWS_UNSUPPORTED, FleetControlUnanswered, type DeckBridge } from "../lib/bridge";
 import { FleetDeckBody } from "../components/FleetView";
@@ -34,7 +34,6 @@ const { bridge } = vi.hoisted(() => ({
     saveSettings: vi.fn(async (settings: unknown) => settings),
     testEndpoint: vi.fn(),
     setShownTerminals: vi.fn(async () => {}),
-    declareVoiceScreen: vi.fn(),
     dispose: vi.fn(async () => {}),
   },
 }));
@@ -46,14 +45,6 @@ vi.mock("../lib/bridge", async (importOriginal) => ({
 }));
 
 import { useDeckRuntime } from "./useDeckRuntime";
-
-/**
- * How the runtime's per-agent maps are addressed since PRD #1105's security
- * audit: the COMPOSITE `(deckId, agentId)`, because agent ids are per-daemon
- * monotonic and collide across decks. The fixture's deck is the one every
- * record below is made against.
- */
-const key = (agentId: string) => agentKey(FIXTURE_DAEMON_ID, agentId);
 
 describe("useDeckRuntime", () => {
   beforeEach(() => {
@@ -100,28 +91,6 @@ describe("useDeckRuntime", () => {
 
     expect(result.current.error).toBeUndefined();
     expect(result.current.snapshot.connection.status).toBe("connected");
-  });
-
-  /**
-   * Scenario (PRD #1223): a voice declaration made through the runtime carries
-   * the New agent dialog's deck step for the fleet the runtime holds — the
-   * same list the dialog preselects from — so an unreachable deck, which the
-   * dialog does not list, reaches Rust with its short reason class (PR #1451
-   * round 3), and the panel had to say nothing about it.
-   */
-  /** Scenario: Declares the fleet's deck step with every voice declaration. */
-  it("declares the fleet's deck step with every voice declaration", async () => {
-    bridge.connect.mockResolvedValue(createFixtureFleet("fleet"));
-    const { result } = renderHook(() => useDeckRuntime());
-    await waitFor(() => expect(result.current.fleet.length).toBeGreaterThan(1));
-
-    act(() => result.current.declareVoiceScreen?.("overview"));
-
-    expect(bridge.declareVoiceScreen).toHaveBeenCalledTimes(1);
-    const [screen, directories, newAgent, deckStep] = bridge.declareVoiceScreen.mock.calls[0];
-    expect([screen, directories, newAgent]).toEqual(["overview", undefined, undefined]);
-    expect(deckStep).toContainEqual({ deckId: FIXTURE_DAEMON_ID });
-    expect(deckStep).toContainEqual({ deckId: FIXTURE_UNREACHABLE_DAEMON_ID, reason: "it is not connected" });
   });
 
   /**

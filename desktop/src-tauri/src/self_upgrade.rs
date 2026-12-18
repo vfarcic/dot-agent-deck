@@ -716,8 +716,8 @@ pub(crate) fn desktop_self_upgrade_relaunch(
         return Err(NOTHING_TO_RELAUNCH.to_string());
     }
     // `request_restart` rather than `restart`: it goes through
-    // `RunEvent::ExitRequested`, so the app lets go of its terminals, tunnels
-    // and microphone on the way out exactly as on a quit.
+    // `RunEvent::ExitRequested`, so the app lets go of its terminals and
+    // tunnels on the way out exactly as on a quit.
     app.request_restart();
     Ok(())
 }

@@ -30,8 +30,6 @@ Both clients use the same keys in the **Interrupted work** list (`I`):
 
 The question names the agent, says why one can only start over, and warns `Its branch has an open pull request, which the agent may change.` when it found one. When the restore works the list closes; when it does not, the list says why ([When an agent is not restored](#when-an-agent-is-not-restored)). The desktop dialog also has a **Restore** button, and the question shows its choices and **Back** as buttons.
 
-By voice ([Voice Control](desktop/voice-commands.md#interrupted-work)), say "restore the agent", "bring back fix-login" or "resume fix-login's conversation" to open the question; you make the choice on screen.
-
 ### From a shell
 
 ```bash

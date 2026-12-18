@@ -7,17 +7,12 @@
  * say the same thing (CLAUDE.md rule 22); `interruptedWork.test.ts` reads that
  * file and fails when one of them drifts, and checks several helpers'
  * sentences against the Rust helpers'. The desktop-only sentences above that
- * section — the spoken dismissal's question and what voice is told when it is
- * refused — are the desktop's own, not copies.
+ * section are the desktop's own, not copies.
  *
  * The types mirror the daemon's own answers (`InterruptedList`,
  * `InterruptedShow`, `ReclaimOutcome`, `DismissOutcome`), which the app's
  * backend passes through as the daemon sent them, snake_case and all.
  */
-
-import type { VoiceResolvedParamDto } from "./bridge";
-import { collidingChoiceEntry, ordinal, spokenWords } from "./voiceChoice";
-import { shownDialogSlot } from "./shownDialogs";
 
 // ---------------------------------------------------------------------------
 // The daemon's answers.
@@ -269,37 +264,32 @@ export const isStartOverOutcome = (value: unknown): value is StartOverOutcome =>
 export interface InterruptedTarget { deckId: string; instance: string }
 
 /**
- * What the dialog serves to its buttons, its keys and voice — the same
- * calls by every route. Each that can be refused answers the sentence why;
- * reclaim and dismiss answer, once settled, the sentence for their outcome.
- *
- * `item` is what the user said for which item (an ordinal, or its name,
- * branch or id; see {@link resolveSpokenItem}); without it, the selected row.
+ * What the dialog serves to its buttons and its keys — the same calls by
+ * either route. Each that can be refused answers the sentence why; reclaim
+ * and dismiss answer, once settled, the sentence for their outcome. Each acts
+ * on the selected row unless it names an item.
  */
 export interface InterruptedDialogControls {
   /** Run the dry run of a reclaim; the reclaim itself waits for {@link confirmReclaim}. */
-  reclaim: (item?: string) => string | Promise<string | undefined>;
+  reclaim: () => string | Promise<string | undefined>;
   confirmReclaim: () => string | undefined;
   /** Dismiss the selected item now: the Dismiss button's and `d`'s, as the TUI's `d`. */
   dismiss: () => string | Promise<string | undefined>;
-  /** Ask whether to dismiss the item `item` names, bound to its id: nothing is sent until {@link confirmDismiss}. */
-  askDismiss: (item?: string) => string | undefined;
-  confirmDismiss: () => string | undefined;
   dismissAll: () => string | undefined;
   confirmDismissAll: () => string | undefined;
   select: (id: string) => void;
-  /** Open the details of the item `id` names, or of the one `item` names. */
-  openDetails: (which?: { item?: string; id?: string }) => string | undefined;
-  /** Show the first page of an item's kept reports: the one `item` names, the open details' item, or the selected one. */
-  showReports: (item?: string) => string | undefined;
+  /** Open the details of the item `id` names. */
+  openDetails: (id: string) => string | undefined;
+  /** Show the first page of an item's kept reports: the open details' item, or the selected one. */
+  showReports: () => string | undefined;
   nextReports: () => string | undefined;
   previousReports: () => string | undefined;
   /**
-   * PRD #1790 stage 3 — open the restore question about the item `item`
-   * names, or the selected one: nothing is sent until one of its choices is
-   * confirmed. Answers why not, as the others do.
+   * PRD #1790 stage 3 — open the restore question about the selected item:
+   * nothing is sent until one of its choices is confirmed. Answers why not,
+   * as the others do.
    */
-  askRestore: (item?: string) => string | undefined;
+  askRestore: () => string | undefined;
   /** The question's choices: Restore and continue, Restore only, Start over in this worktree. */
   restoreAndContinue: () => string | undefined;
   restoreOnly: () => string | undefined;
@@ -308,98 +298,15 @@ export interface InterruptedDialogControls {
   close: () => void;
 }
 
-/** Desktop-only: the question a spoken Dismiss of one item asks before anything is sent. */
-export function dismissOneQuestion(item: InterruptedItem): string {
-  return `${DISMISS_ACTION} ${itemName(item)} · ${kindLabel(item.kind)}? [y/N]`;
-}
 
-/** What an item answers to when the user names it: its name and its branch, as words. */
-function spokenNames(item: InterruptedItem): string[][] {
-  return [item.name, item.branch].filter((value): value is string => typeof value === "string" && value !== "").map(spokenWords);
-}
 
-/** Whether `words` occur in `name`, in order and next to each other. */
-function containsRun(name: readonly string[], words: readonly string[]): boolean {
-  if (words.length === 0 || words.length > name.length) return false;
-  for (let at = 0; at + words.length <= name.length; at += 1) {
-    if (words.every((word, offset) => name[at + offset] === word)) return true;
-  }
-  return false;
-}
 
-/**
- * PRD #1790 stage 2 (reviewer 10, auditor 3) — the item `said` names in
- * `ordered`, or the sentence why none: no words are the `selected` row; an
- * ordinal ("the second one", "last") is that position, unless the same words
- * are also another item's whole name (`voiceChoice`'s collision rule), which
- * is refused as ambiguous; otherwise a name, branch or id. Names and branches
- * are compared as runs of words, so "fix login" names `fix-login`; an exact
- * match wins over a partial one, and two of either kind are refused.
- */
-export function resolveSpokenItem(ordered: readonly InterruptedItem[], selected: InterruptedItem | undefined, said?: string): InterruptedItem | string {
-  if (said === undefined || said.trim() === "") return selected ?? REFUSED_NOT_LISTED;
-  const words = spokenWords(said);
-  if (words.length === 0) return REFUSED_NOT_LISTED;
-  const position = ordinal(words);
-  if (position !== undefined) {
-    const at = position === "last" ? ordered.at(-1) : ordered[position - 1];
-    const offered = ordered.map((item): VoiceResolvedParamDto => ({ name: "item", kind: "filter_text", spoken: item.name ?? item.id, value: item.id, label: item.name ?? item.branch ?? item.id, names: item.branch ? [item.branch] : [] }));
-    const colliding = collidingChoiceEntry(said, offered);
-    if (colliding !== undefined && ordered[colliding - 1]?.id !== at?.id) return REFUSED_AMBIGUOUS;
-    return at ?? REFUSED_NOT_LISTED;
-  }
-  const phrase = words.join(" ");
-  const raw = said.trim().toLowerCase();
-  const exact = ordered.filter((item) => item.id.toLowerCase() === raw || spokenNames(item).some((name) => name.join(" ") === phrase));
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) return REFUSED_AMBIGUOUS;
-  const partial = ordered.filter((item) => [...spokenNames(item), spokenWords(item.id)].some((name) => containsRun(name, words)));
-  if (partial.length === 1) return partial[0];
-  return partial.length > 1 ? REFUSED_AMBIGUOUS : REFUSED_NOT_LISTED;
-}
 
-/**
- * PRD #1790 stage 2 (auditor 2) — the open dialog as voice sees it: `token`
- * names its deck, daemon process, opening, listed items, selection and view,
- * and `covered` says whether another modal is drawn over it. The voice
- * surface binds an utterance to the token shown while its words were spoken
- * (issue #2740) and refuses an answer for the dialog once it moved; the
- * dashboard refuses a spoken action while the dialog is covered.
- */
-export interface ShownInterruptedDialog {
-  token: string;
-  /** Issue #2740 — the opening the token belongs to (its deck, daemon process and opening), so a change of view, selection or items is told apart from another dialog. */
-  dialog?: string;
-  covered: () => boolean;
-}
-const interruptedSlot = shownDialogSlot<ShownInterruptedDialog>("interrupted");
 
-/** The dialog on screen, or `undefined` with none. */
-export function shownInterruptedDialog(): ShownInterruptedDialog | undefined {
-  return interruptedSlot.shown();
-}
 
-/** The token of the dialog on screen, or `undefined` with none. */
-export function shownInterruptedToken(): string | undefined {
-  return interruptedSlot.shown()?.token;
-}
 
-/**
- * Issue #2740 — how many times the dialog on screen has changed. A spoken
- * action on it notes the count when its words are taken, and is refused if it
- * moved before the action is dispatched, even with the same token back.
- */
-export function shownInterruptedChanges(): number {
-  return interruptedSlot.changes();
-}
 
-/** Publish the dialog on screen; answers the unpublish, which only takes back its own. */
-export function publishInterruptedDialog(dialog: ShownInterruptedDialog): () => void {
-  return interruptedSlot.publish(dialog);
-}
 
-/** What a spoken action on the dialog says while another modal covers it. */
-export const INTERRUPTED_COVERED = "Something is open over the interrupted work; close it first.";
 /** …while a reclaim or dismissal of this daemon is still waiting for its answer. */
 export const INTERRUPTED_WAIT = "Wait for the last action to finish.";
 /** …asked for an item's reports when it keeps none. */
@@ -459,6 +366,7 @@ export const REFUSED_TOO_LARGE = "Refused: the request names too many items, or 
 export const REFUSED_UNREADABLE = "Refused: the deck could not read its work journal.";
 export const REFUSED_INCOMPLETE_READ = "Refused: the deck could not read its whole work journal, so it cannot be sure of this item.";
 export const REFUSED_NOT_LISTED = "No interrupted item has that id, name or branch.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_AMBIGUOUS = "More than one interrupted item matches; use the item's id.";
 export const REFUSED_PLAIN_AGENT = "Refused: the deck did not create a worktree for this agent, so there is nothing to reclaim. Dismiss it instead.";
 /** @public interruptedWork.test.ts reads it by name (see the note above). */

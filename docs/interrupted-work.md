@@ -46,7 +46,6 @@ A dispatched unit the deck started over was not sent its saved task. Once you ha
 
 - **Desktop app**: **Send saved task** on the agent's row, or `T` on the dashboard when exactly one agent has a task waiting. The row then says `Saved task sent.`
 - **TUI**: select the card and press `T` (`send_saved_task` in [`keybindings.toml`](keyboard-shortcuts.md#actions-and-defaults)).
-- **Voice**: "send saved task", or "send fix-login its saved task" ([Voice Control](desktop/voice-commands.md#interrupted-work)).
 - **From a shell**: `dot-agent-deck send-saved-task <agent-id>`, with the id `dot-agent-deck daemon status` prints. Exit 0 sent, 1 refused or failed, 2 the daemon cannot send saved tasks, 3 no daemon running.
 
 The task is sent once, and offered until the agent exits or the daemon restarts again; if that happens first, the unit is listed again and starting it over there gives it its task. If the deck says it could not send the task, give it to the agent yourself from the `dispatch-task-*.md` file in the worktree's `.dot-agent-deck` folder.
@@ -101,8 +100,6 @@ When the orchestrator or dispatcher a report was meant for is gone (after a rest
 ### Desktop app
 
 Each daemon with interrupted work shows a banner on the dashboard, such as `3 interrupted items from before the restart`, with **Show** and **Hide**. `I` on the dashboard opens it too; with several daemons that have work, open the one you want from its banner. `X` hides the banner (with several banners, use each one's **Hide**). The dialog takes the same keys as the TUI's list and has buttons for each: **Details**, **Show reports**, **Next reports**, **Previous reports**, **Reclaim**, **Dismiss**, **Dismiss all**, **Back** and **Restore**.
-
-By voice ([Voice Control](desktop/voice-commands.md#interrupted-work)): "show interrupted work" (name the daemon when there are several), "reclaim the first one" or "reclaim fix-login", "dismiss the second one", "dismiss all", "show the details of the first one", "show its reports". Reclaim and dismiss wait for you to confirm on screen.
 
 ### TUI
 
@@ -166,7 +163,7 @@ While the deck is still bringing agents back after a restart, it does not dismis
 
 ## Restore an agent
 
-**Restore** brings back an agent the deck left listed, with its conversation, in the folder it was working in. Select the item and press `s` (or **Restore** in the desktop app), say "restore the agent", or run `dot-agent-deck interrupted restore <id> --only`. You choose **Restore and continue**, **Restore only**, or, for an agent that cannot be restored with its conversation, **Start over in this worktree**. The choices, which agents can be restored and what each refusal means are on [Restore an Agent](interrupted-work-restore.md).
+**Restore** brings back an agent the deck left listed, with its conversation, in the folder it was working in. Select the item and press `s` (or **Restore** in the desktop app), or run `dot-agent-deck interrupted restore <id> --only`. You choose **Restore and continue**, **Restore only**, or, for an agent that cannot be restored with its conversation, **Start over in this worktree**. The choices, which agents can be restored and what each refusal means are on [Restore an Agent](interrupted-work-restore.md).
 
 ## Agents can list, not change
 
@@ -176,7 +173,6 @@ An agent in a deck pane can run `interrupted list` and `interrupted show`, so a 
 
 - The desktop app shows a banner per daemon and asks you to pick one when several have interrupted work; the TUI shows the daemon it is attached to.
 - The TUI's `I`, `X` and `T` can be rebound; the desktop app's keys are fixed. The desktop `T` sends the one waiting task; the TUI `T` sends the selected card's.
-- Voice control is in the desktop app only.
 
 ## When something goes wrong
 

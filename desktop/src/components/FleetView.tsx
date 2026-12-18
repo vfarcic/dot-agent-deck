@@ -9,7 +9,7 @@ import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingComm
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge, type FleetPageButtonAt } from "../lib/fleetPage";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
 import { PullRequestBadge } from "./PullRequestBadge";
@@ -110,7 +110,7 @@ export interface FleetDeckControls {
   cancelPress?: (delivery: FleetDelivery) => Promise<string | undefined>;
   /** Whether a control's presses in the view shown are awaiting an answer or unconfirmed; `undefined` when neither. */
   pressStateFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetPressState | undefined;
-  /** Why the control's latest press, by click or by voice, was not sent, until its next press starts. */
+  /** Why the control's latest press was not sent, until its next press starts. */
   lineFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
   /**
    * Issue #2616 — whether the control was pressed in the view shown and the
@@ -149,7 +149,7 @@ export interface FleetDecisionState {
   waiting?: boolean;
 }
 
-/** Issue #2616 — the "Message the dispatcher" field of each dispatcher, kept by the overview so voice can send what it dictates. */
+/** Issue #2616 — the "Message the dispatcher" field of each dispatcher, kept by the overview. */
 export interface FleetMessageControls {
   draftFor: (dispatcher: FleetDispatcher) => string;
   setDraft: (dispatcher: FleetDispatcher, text: string) => void;
@@ -188,7 +188,7 @@ export interface FleetSentMessage {
   outcome?: FleetSentOutcome;
 }
 
-/** Issue #2620 (review D7) — a message Check again can ask the deck about: its answer was lost, it went the typed way, and the deck has not yet said it cannot account for it. The field's Check again, its handler and voice all read this one predicate. */
+/** Issue #2620 (review D7) — a message Check again can ask the deck about: its answer was lost, it went the typed way, and the deck has not yet said it cannot account for it. The field's Check again and its handler both read this one predicate. */
 export function fleetMessageCheckable(sent: FleetSentMessage): boolean {
   return sent.unconfirmed === true && sent.typed === true && sent.forgotten === undefined;
 }
@@ -235,7 +235,7 @@ export const FLEET_MESSAGE_KEYS = "Enter sends; Shift+Enter adds a line.";
  */
 export const FLEET_MESSAGE_SOURCE_ID = "fleet-view-message";
 
-/** Issue #2616 — what voice says when a press would contradict a decision already taken in the view shown. */
+/** Issue #2616 — what a press says when it would contradict a decision already taken in the view shown. */
 export function fleetDecisionTaken(text: string): string {
   return `Nothing was sent: this decision was already pressed (“${displayText(text, DISPLAY_LIMITS.name)}” is part of it). Its buttons work again when the dispatcher sends an updated view.`;
 }
@@ -285,17 +285,17 @@ const FLEET_MESSAGE_AGAIN = "Send again";
 /** The label of the dismissal an unconfirmed press offers: the user checked, and wants the button back without sending. */
 const FLEET_DISMISS_UNCERTAIN = "I checked, clear this";
 
-/** What pressing a button by voice says while its last press is unconfirmed: nothing is sent, and how to send it anyway or clear it. */
+/** What pressing a button says while its last press is unconfirmed: nothing is sent, and how to ask the deck about it. */
 export function fleetPressUncertain(text: string): string {
   const shown = displayText(text, DISPLAY_LIMITS.name);
-  return `Nothing was sent: the last press of “${shown}” was not confirmed, so it may have been sent. If it was, it shows under the button as sent. To ask the deck about it, say “check ${shown} again”: that sends nothing.`;
+  return `Nothing was sent: the last press of “${shown}” was not confirmed, so it may have been sent. If it was, it shows under the button as sent. To ask the deck about it, press Check again: that sends nothing.`;
 }
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 export type FleetControlValues = Record<string, string | string[]>;
 
-/** The text of a PromptButton a view shows, as its dispatcher and component id name it: what voice presses by. */
-export interface FleetControlOnScreen {
+/** The text of a PromptButton a view shows, as its dispatcher and component id name it. */
+interface FleetControlOnScreen {
   dispatcher: FleetDispatcher;
   sourceComponentId: string;
   /** The finished text, placeholders filled; `undefined` while one is empty (the button is disabled). */
@@ -304,34 +304,20 @@ export interface FleetControlOnScreen {
   values: FleetControlValues;
   /**
    * The button's text was longer than Fleet draws, so `text` is its start
-   * (round 7 of the 2026-11-28 review, S2): voice never presses it, whatever
-   * the start's words read as. A view the deck accepts never has one.
+   * (round 7 of the 2026-11-28 review, S2). A view the deck accepts never has one.
    */
   cut: boolean;
-  /** Issue #2616 (PR #2622 review) — it is inside an Item's details that are closed, so it is not drawn: voice does not press it. */
-  hidden?: boolean;
-}
-
-/** A ChoicePicker a view shows: what voice picks options in. */
-export interface FleetPickerOnScreen {
-  dispatcher: FleetDispatcher;
-  componentId: string;
-  path: string;
-  options: string[];
-  multiple: boolean;
-  /** The choice's label, as voice clears it ("clear which"); `undefined` when it has none. */
-  label?: string;
-  /** Issue #2616 (PR #2622 review) — it is inside an Item's details that are closed, so it is not drawn: voice does not change it. */
+  /** Issue #2616 (PR #2622 review) — it is inside an Item's details that are closed, so it is not drawn. */
   hidden?: boolean;
 }
 
 /** Issue #2616 (PR #2622 review) — whether an Item's details are open, as the Fleet view draws them. */
-export type FleetItemOpen = (dispatcher: FleetDispatcher, itemId: string) => boolean;
+type FleetItemOpen = (dispatcher: FleetDispatcher, itemId: string) => boolean;
 
 /**
  * Issue #2616 (PR #2622 review) — whether `id` is drawn inside the details of
  * an Item whose details are closed, at any depth: it is in the page but not
- * shown, so voice neither acts on it nor lets it make a shown one ambiguous.
+ * shown, so nothing acts on it and it never makes a shown one ambiguous.
  * Without `open` nothing is hidden.
  */
 function behindClosedDetails(view: ParsedView, id: string, open: ((itemId: string) => boolean) | undefined): boolean {
@@ -421,10 +407,9 @@ const words = (value: unknown, limit: number = DISPLAY_LIMITS.message): string =
 const prose = (value: unknown, limit: number): string => clampAfter(str(value), limit, fleetProse, FLEET_PREPROCESS_MARGIN);
 /**
  * A PromptButton's text as the view gives it, to the catalog's bound: what
- * the button draws and what voice presses are filled from this one copy.
- * `cut` says the text was longer, as a flag rather than only the drawn `…`,
- * which voice's word comparison would drop (round 7 of the 2026-11-28
- * review, S2).
+ * the button draws and what a press sends are filled from this one copy.
+ * `cut` says the text was longer, as a flag rather than only the drawn `…`
+ * (round 7 of the 2026-11-28 review, S2).
  */
 const promptTemplate = (node: Component): { template: string; cut: boolean } => {
   const { head, cut } = codePointPrefix(str(node.text), FLEET_LIMITS.text);
@@ -630,9 +615,9 @@ export interface ParsedView {
    * The admitted tree (round 4 of the 2026-11-28 review, findings 8 and B):
    * each drawn container's children, each id at most once in the whole tree,
    * in the order the view first names them, and only children the container
-   * draws (a Board's Lanes; nothing under a leaf). Drawing and voice both
-   * walk this and nothing else, so a child named twice is drawn once and a
-   * control the renderer does not draw is never voice-reachable.
+   * draws (a Board's Lanes; nothing under a leaf). Drawing and the
+   * controls on screen both walk this and nothing else, so a child named twice
+   * is drawn once and a control the renderer does not draw is never pressed.
    */
   childrenOf: Map<string, string[]>;
   /**
@@ -641,8 +626,8 @@ export interface ParsedView {
    * before anything is drawn, and bounded (review finding 8): at most
    * `FLEET_LIMITS.components` components, none deeper than
    * `FLEET_LIMITS.depth` below `root`, and the walk itself stops at that
-   * budget. Voice finds controls in this list, so it reaches exactly what is
-   * drawn.
+   * budget. The controls on screen are found in this list, so a press reaches
+   * exactly what is drawn.
    */
   drawn: string[];
   /** Whether part of the view was left out to stay within those bounds; Fleet says so under the view. */
@@ -792,17 +777,12 @@ function promptButtons(view: ParsedView): Component[] {
   return drawnOf(view, "PromptButton");
 }
 
-/** Every ChoicePicker a parsed view draws, in the order it draws them. */
-function choicePickers(view: ParsedView): Component[] {
-  return drawnOf(view, "ChoicePicker");
-}
-
 /**
  * The controls the Fleet view shows across `dispatchers`, with the text each
  * would send given what the user picked (`values`, by dispatcher pane and
- * path). Voice's "press" matches its words against these.
+ * path).
  */
-export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: (dispatcherPaneId: string) => ReadonlyMap<string, unknown> | undefined, open?: FleetItemOpen): FleetControlOnScreen[] {
+function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: (dispatcherPaneId: string) => ReadonlyMap<string, unknown> | undefined, open?: FleetItemOpen): FleetControlOnScreen[] {
   return dispatchers.flatMap((dispatcher) => {
     const view = parsedFleetView(dispatcher.view?.messages);
     const picked = new Map(view.data);
@@ -812,223 +792,6 @@ export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], v
       return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked, dispatcher.typedPresses === true), values: fleetPromptValues(template, picked), cut, ...hiddenFlag(view, button.id, dispatcher, open) };
     });
   });
-}
-
-/** The ChoicePickers the Fleet view shows across `dispatchers`. Voice's "pick" matches its words against their options. */
-export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[], open?: FleetItemOpen): FleetPickerOnScreen[] {
-  return dispatchers.flatMap((dispatcher) => {
-    const view = parseFleetView(dispatcher.view?.messages);
-    return choicePickers(view).map((node) => ({
-    dispatcher,
-    componentId: node.id,
-    path: str(node.path),
-    options: ids(node.options, FLEET_LIMITS.options),
-    multiple: node.multiple === true,
-    ...(typeof node.label === "string" && node.label !== "" ? { label: node.label } : {}),
-    ...hiddenFlag(view, node.id, dispatcher, open),
-    }));
-  });
-}
-
-/**
- * Words as voice compares them: case, punctuation and spacing aside. Only the
- * first `FLEET_LIMITS.sentText` characters are read (round 6 of the
- * 2026-11-28 review, item 1: a view's option or label can be megabytes from
- * a daemon that let it through); a longer text ends in `…`, which no spoken
- * words compare as, so its start can be read back as a part but never picks
- * or presses the rest unheard.
- */
-export function comparableWords(text: string): string {
-  const { words, cut } = comparableText(text);
-  return cut ? `${words} …` : words;
-}
-
-/**
- * {@link comparableWords} with the cut as a flag (round 7 of the 2026-11-28
- * review, S2): `words` are those of the text's first `FLEET_LIMITS.sentText`
- * characters, and `cut` says more followed. A `…` inside a text is ordinary
- * punctuation and drops out of `words`, so only the flag tells a cut text
- * from a whole one.
- */
-export function comparableText(text: string): { words: string; cut: boolean } {
-  const { head, cut } = codePointPrefix(text, FLEET_LIMITS.sentText);
-  return { words: head.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(), cut };
-}
-
-/**
- * Whether spoken words are `text`'s whole words. A cut text is never matched
- * whole, by any words, so two cut texts never compare equal (round 7 of the
- * 2026-11-28 review, S2).
- */
-export function sameWords(spoken: string, text: string): boolean {
-  const compared = comparableText(text);
-  return !compared.cut && compared.words === spoken;
-}
-
-/**
- * Whether spoken words fit a text voice cannot match because it was cut:
- * they are its start's whole words, or whole words within it. Such a text
- * is read back with {@link cutRefusal} instead.
- */
-export function fitsCutText(spoken: string, text: string, cut: boolean): boolean {
-  const compared = comparableText(text);
-  if (!cut && !compared.cut) return false;
-  return compared.words === spoken || wholeWordsWithin(spoken, compared.words);
-}
-
-/**
- * What voice says when the words fit a button or option whose text Fleet cut
- * short: voice does not press or pick a text it could not compare whole, and
- * says to use the mouse or keyboard (round 7 of the 2026-11-28 review, S2).
- */
-export function cutRefusal(full: string, what: "button" | "option"): string {
-  const shown = exactTextString(clampText(full, DISPLAY_LIMITS.name));
-  return what === "button"
-    ? `The button “${shown}” is longer than voice can compare, so nothing was sent. Press it with the mouse or keyboard.`
-    : `The option “${shown}” is longer than voice can compare, so nothing was picked. Pick it with the mouse or keyboard.`;
-}
-
-/** Symbols that change what a text means when voice leaves them out: math and signs, currency, other symbols and emoji, enclosing marks (a keycap), and the percent and per-mille signs. A backtick only quotes. */
-const MEANINGFUL_SYMBOL = /[\p{Sm}\p{Sc}\p{So}\p{Sk}\p{Me}%\u2030\u2031]/u;
-const DASH = /\p{Pd}/u;
-const DIGIT = /\p{Nd}/u;
-
-/**
- * The first character of `text` that {@link comparableWords} drops although
- * it carries meaning, or `undefined` when it drops only ordinary punctuation
- * and spacing (round 4 of the 2026-11-28 review, finding 6). Spoken words
- * cannot tell `Set retries −1` from `Set retries 1`, `Approve amount ≠ 0`
- * from `Approve amount 0` or `Ship 🇬🇧` from `Ship`, so voice does not send
- * such a text on a match: a math or sign character, a currency sign, another
- * symbol or emoji, an enclosing mark, `%`, or a dash next to a digit (`-1`).
- * `#`, a hyphen inside a word and other punctuation are ordinary.
- */
-export function voiceUnsaidSymbol(text: string): string | undefined {
-  const chars = Array.from(text);
-  return chars.find((char, at) => (char !== "`" && MEANINGFUL_SYMBOL.test(char)) || (DASH.test(char) && (DIGIT.test(chars[at - 1] ?? "") || DIGIT.test(chars[at + 1] ?? ""))));
-}
-
-/**
- * What voice says when the text it matched has a symbol it cannot say
- * ({@link voiceUnsaidSymbol}): the whole text read back, and to use the mouse
- * or keyboard. `choice` is a ChoicePicker matched by its label, as "clear"
- * names one (round 6 of the 2026-11-28 review, item 2).
- */
-export function symbolRefusal(full: string, symbol: string, what: "button" | "option" | "choice"): string {
-  const shown = exactTextString(clampText(full, FLEET_LIMITS.sentText));
-  const said = exactTextString(symbol);
-  if (what === "button") return `The button “${shown}” has “${said}” in it, which voice cannot say exactly, so nothing was sent. Press it with the mouse or keyboard.`;
-  if (what === "option") return `The option “${shown}” has “${said}” in it, which voice cannot say exactly, so nothing was picked. Pick it with the mouse or keyboard.`;
-  return `The choice labelled “${shown}” has “${said}” in it, which voice cannot say exactly, so nothing changed. Clear it with the mouse or keyboard.`;
-}
-
-/**
- * Whether the spoken words are part of `label` as whole words, in order and
- * next to each other — "merge 2523" in "Merge #2523 and force-push main",
- * but not "hold 25" in "Hold #2523": a number or word is never matched by its
- * start. Both are {@link comparableWords}.
- */
-export function wholeWordsWithin(spoken: string, label: string): boolean {
-  if (spoken === "" || label === "") return false;
-  return ` ${label} `.includes(` ${spoken} `);
-}
-
-/**
- * What voice says when the spoken words are only part of what a control or
- * option shows (review of 2026-11-28, finding 7): nothing is sent or picked
- * on a part, since the rest of the text would go with it unheard. It reads
- * the whole text back, so the user can say all of it.
- */
-export function partialMatchRefusal(spoken: string, full: string, what: "button" | "option"): string {
-  const shown = exactTextString(clampText(full, FLEET_LIMITS.sentText));
-  return what === "button"
-    ? `“${displayText(spoken, DISPLAY_LIMITS.name)}” is only part of the button “${shown}”, so nothing was sent. To send it, say its whole text or press it.`
-    : `“${displayText(spoken, DISPLAY_LIMITS.name)}” is only part of the option “${shown}”, so nothing was picked. Say the whole option or pick it with the mouse or keyboard.`;
-}
-
-/**
- * What a spoken pick resolves to: the picker, and the options named in it; or
- * why nothing was picked. `absent` marks a refusal where the words name no
- * option at all, so a caller can tell "names nothing" from "names options
- * ambiguously".
- */
-export type FleetPick = { picker: FleetPickerOnScreen; options: string[] } | { refused: string; absent?: true };
-
-/**
- * Resolve the words of a spoken pick ("merge", "alpha and beta") against the
- * pickers on screen. Each named option must be offered by ONE picker, the same
- * for all of them. The words are read two ways, as one whole option and,
- * where they hold "and" or a comma, as several options; when both readings
- * name options the words are refused, naming both, rather than one reading
- * silently winning (round-3 verification, 2026-11-28). The split reading
- * names options only where one picker offers every part of it. Refused, with what to
- * say, when no picker offers them, more than one does, or a single-choice
- * picker is given several.
- */
-export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken: string): FleetPick {
-  const shown = displayText(spoken, DISPLAY_LIMITS.name);
-  const heard = comparableText(spoken);
-  const whole = heard.words;
-  if (whole === "") return { refused: "Say which option to pick, such as “pick merge”.", absent: true };
-  /* Words longer than voice compares are never one option's whole text (round 7, S2). */
-  if (heard.cut) return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.`, absent: true };
-  /* Only an option's whole words pick it (review finding 7): a part of an
-     option never picks the rest of it. Every option the words fit is kept,
-     so two of one picker that read the same ("merge!" and "merge?", "Merge"
-     and "merge") are an ambiguity, not an absence (review of 2026-11-28). */
-  const matchIn = (picker: FleetPickerOnScreen, words: string): string[] => picker.options.filter((option) => sameWords(words, option));
-  const quoted = (option: string) => `“${displayText(option, DISPLAY_LIMITS.name)}”`;
-  /* One reading of the words: `undefined` where it names no option at all. A
-     reading is complete in a picker only when that picker offers every named
-     part; a picker that lacks one of them is not this reading, so an
-     ambiguity there is not a competing reading either (round 7 of the
-     2026-11-28 review, item 1). */
-  const read = (named: readonly string[]): FleetPick | undefined => {
-    const complete = pickers.flatMap((picker) => {
-      const fits = named.map((words) => matchIn(picker, words));
-      return fits.every((fit) => fit.length > 0) ? [{ picker, fits }] : [];
-    });
-    /* Any complete reading where a part fits more than one option of its
-       picker refuses the whole pick: falling through to another picker, or to
-       reading "and" as two options, would pick something the user may not
-       have meant. */
-    for (const { fits } of complete) {
-      const at = fits.findIndex((fit) => fit.length > 1);
-      if (at >= 0) {
-        const fit = fits[at];
-        const listed = fit.slice(0, 3).map(quoted).join(fit.length === 2 ? " and " : ", ");
-        return { refused: `“${displayText(named[at], DISPLAY_LIMITS.name)}” fits ${fit.length} options of one choice on the Fleet view (${listed}${fit.length > 3 ? ", …" : ""}), so nothing was picked. Pick it with the mouse or keyboard.` };
-      }
-    }
-    const found = complete.map(({ picker, fits }) => ({ picker, options: [...new Set(fits.map((fit) => fit[0]))] }));
-    if (found.length > 1) return { refused: `${found.length} choices on the Fleet view offer “${shown}”, so nothing was picked. Pick it with the mouse or keyboard.` };
-    const [match] = found;
-    if (!match) return undefined;
-    if (!match.picker.multiple && match.options.length > 1) return { refused: `That choice takes one option, so nothing was picked. Say one of ${match.options.join(" or ")}.` };
-    /* Only an option whose dropped characters were ordinary punctuation is picked by its words (round 4, finding 6). */
-    for (const option of match.options) {
-      const symbol = voiceUnsaidSymbol(option);
-      if (symbol !== undefined) return { refused: symbolRefusal(option, symbol, "option") };
-    }
-    return match;
-  };
-  const parts = whole.split(/\s*(?:\band\b|,)\s*/).map((part) => part.trim()).filter((part) => part !== "");
-  const asWhole = read([whole]);
-  const asParts = parts.length > 1 ? read(parts) : undefined;
-  /* A refusal of the whole words already changes nothing, and says why. */
-  if (asWhole && "refused" in asWhole) return asWhole;
-  if (asWhole && asParts) {
-    /* "alpha and beta" is one choice's option and also alpha and beta of a choice: either could be meant. */
-    return { refused: `“${shown}” could be the option ${quoted(asWhole.options[0])} or the options ${parts.map(quoted).join(" and ")}, so nothing was picked. Pick it with the mouse or keyboard.` };
-  }
-  const resolved = asWhole ?? asParts;
-  if (resolved) return resolved;
-  /* An option cut short is never picked by voice, by its start or a part (round 7, S2). */
-  const cut = pickers.flatMap((picker) => picker.options.filter((option) => fitsCutText(whole, option, false)));
-  if (cut.length > 0) return { refused: cutRefusal(cut[0], "option"), absent: true };
-  const partial = pickers.flatMap((picker) => picker.options.filter((option) => wholeWordsWithin(whole, comparableWords(option))));
-  if (partial.length === 1) return { refused: partialMatchRefusal(spoken, partial[0], "option"), absent: true };
-  return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.`, absent: true };
 }
 
 /** Text as the catalog allows it: backticked spans as code, nothing else as markup. */
@@ -1059,10 +822,8 @@ export interface FleetReferenceTarget {
   number?: number;
   /** The agent an AgentRef resolved to, on the dispatcher's deck. */
   agentId?: string;
-  /** What the opener is called, as voice names it: the checked title, else the kind and number, `main CI`, or the agent's name. */
+  /** What the opener is called: the checked title, else the kind and number, `main CI`, or the agent's name. */
   label: string;
-  /** Every set of words voice opens it by. */
-  names: string[];
 }
 
 /** A fact's field by either spelling: the desktop's camelCase or the wire's snake_case. */
@@ -1085,7 +846,7 @@ export function fleetReferenceOf(dispatcher: FleetDispatcher, view: ParsedView, 
     const agentId = factField(fact, "agentId", "agent_id");
     if (agentId === "" || str(fact.status) === "not_found") return undefined;
     const name = str(fact.agent) || str(node.agent);
-    return { kind: "agent", agentId, label: name || agentId, names: [name].filter((entry) => entry !== "") };
+    return { kind: "agent", agentId, label: name || agentId };
   }
   if (node.component !== "DeckRef") return undefined;
   const result = (typeof fact.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
@@ -1093,38 +854,14 @@ export function fleetReferenceOf(dispatcher: FleetDispatcher, view: ParsedView, 
     const url = str(result.url);
     if (str(result.status) !== "checked" || !isCommitUrl(url)) return undefined;
     const branch = str(result.branch) || "main";
-    return { kind: "main_ci", url, label: `${branch} CI`, names: [`${branch} CI`, "main CI", `${branch} checks`] };
+    return { kind: "main_ci", url, label: `${branch} CI` };
   }
   const ref = asCardRef(componentId, fact);
   if (!openableReference(ref)) return undefined;
   const kind = str(fact.kind) === "issue" ? "issue" : "pull_request";
   const title = str(result.title);
   const word = kind === "issue" ? "issue" : "pull request";
-  return { kind, url: ref.url, number: ref.number, label: title || `${word} #${ref.number}`, names: [title, `${word} ${ref.number}`, `#${ref.number}`].filter((entry) => entry !== "") };
-}
-
-/** Issue #2616 — every reference on the Fleet view that opens something, by dispatcher and component: what voice's "open" matches its words against. */
-export function fleetReferencesOnScreen(dispatchers: readonly FleetDispatcher[], open?: FleetItemOpen): { dispatcher: FleetDispatcher; componentId: string; target: FleetReferenceTarget; hidden?: true }[] {
-  return dispatchers.flatMap((dispatcher) => {
-    const view = parsedFleetView(dispatcher.view?.messages);
-    return view.drawn.flatMap((id) => {
-      const target = fleetReferenceOf(dispatcher, view, id);
-      return target ? [{ dispatcher, componentId: id, target, ...hiddenFlag(view, id, dispatcher, open) }] : [];
-    });
-  });
-}
-
-/** Issue #2616 — every Item on the Fleet view, with the words voice names it by: its reference's and its summary. */
-export function fleetItemsOnScreen(dispatchers: readonly FleetDispatcher[], open?: FleetItemOpen): { dispatcher: FleetDispatcher; itemId: string; names: string[]; hasDetails: boolean; hidden?: true }[] {
-  return dispatchers.flatMap((dispatcher) => {
-    const view = parsedFleetView(dispatcher.view?.messages);
-    return view.drawn.flatMap((id) => {
-      const node = view.byId.get(id);
-      if (!node || node.component !== "Item") return [];
-      const reference = fleetReferenceOf(dispatcher, view, str(node.reference));
-      return [{ dispatcher, itemId: id, names: [...(reference?.names ?? []), str(node.summary)].filter((entry) => entry !== ""), hasDetails: itemParts(view, node).details.length > 0, ...hiddenFlag(view, id, dispatcher, open) }];
-    });
-  });
+  return { kind, url: ref.url, number: ref.number, label: title || `${word} #${ref.number}` };
 }
 
 /** An Item's drawn parts: its reference (when drawn), actions and details, each once. */
@@ -1137,8 +874,9 @@ function itemParts(view: ParsedView, node: Component): { reference: string | und
   return { reference, actions, details };
 }
 
-/** What a reference's opener says when nothing on this screen can open it. */
-const FLEET_CANNOT_OPEN = "This window cannot open what the Fleet view names.";
+/** What a page button with no prompt, and a press again with no text, say: nothing is sent. */
+const FLEET_PAGE_PRESS_EMPTY = "Nothing was sent: the button has no text.";
+const FLEET_PRESS_AGAIN_EMPTY = "Nothing was sent: the press has no text.";
 
 /** A checked reference as a button that opens it: the deck's page or agent, never an address from the view. */
 function ReferenceOpener({ componentId, target, ctx, children }: { componentId: string; target: FleetReferenceTarget; ctx: DrawContext; children: ReactNode }) {
@@ -1148,7 +886,7 @@ function ReferenceOpener({ componentId, target, ctx, children }: { componentId: 
       type="button"
       className="fleet-ref-open"
       title={`Open ${what}`}
-      onClick={() => VOICE_ACTIONS.openFleetReference.run({ openFleetReference: () => ctx.controls.openReference?.(ctx.dispatcher, componentId) ?? FLEET_CANNOT_OPEN }, { text: target.label })}
+      onClick={() => { if (target.label) ctx.controls.openReference?.(ctx.dispatcher, componentId); }}
     >{children}</button>
   );
 }
@@ -1277,11 +1015,10 @@ function CancelPress({ delivery, controls, testId }: { delivery: FleetDelivery; 
         className="button secondary compact fleet-cancel-press"
         data-testid={testId}
         title="Takes this press off the dispatcher's queue: nothing of it is sent"
-        onClick={() => VOICE_ACTIONS.cancelFleetPress.run({ cancelFleetPress: async () => {
-          const refused = await cancel(delivery);
-          setWhy(refused);
-          return refused;
-        } }, { text: delivery.text })}
+        onClick={() => {
+          if (!delivery.text) return;
+          void cancel(delivery).then(setWhy);
+        }}
       >Cancel</button>
       {why !== undefined && <span className="fleet-delivery-why" role="alert">{displayText(why, DISPLAY_LIMITS.message)}</span>}
     </>
@@ -1348,7 +1085,7 @@ function promptModel(node: Component, ctx: DrawContext) {
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   /* A press the ledger no longer lists keeps the non-delivery a listing showed for it (PR #2622 review). */
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id) ?? ctx.controls.retainedFailureFor?.(ctx.dispatcher, node.id);
-  /* The deck's answer to the latest send of this control, by click or by voice, when it was not sent (round 16: a new send clears it, and so do a settled press of its text and a dismissal). */
+  /* The deck's answer to the latest send of this control, when it was not sent (round 16: a new send clears it, and so do a settled press of its text and a dismissal). */
   const refusal = ctx.controls.lineFor?.(ctx.dispatcher, node.id);
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
   /* Issue #2616 — a press the deck took holds this control, and the other controls of its decision, until the dispatcher's next view. */
@@ -1382,7 +1119,7 @@ function PromptButton({ node, ctx, bare = false }: { node: Component; ctx: DrawC
         /* The text as the button shows it, markers included, whitespace collapsed as a browser computes a name; the button itself shows the text exactly, line breaks included. */
         aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
         title={problem !== undefined ? problem : pressed ? "Pressed. It works again when the dispatcher sends an updated view." : held && decision?.waiting === true ? "Another choice of this decision is waiting to be confirmed. It works again if that press turns out not sent, or once you clear its warning." : held ? "Another choice of this decision was pressed. It works again when the dispatcher sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
-        onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: press }, { text })}
+        onClick={() => { if (text) void press(); }}
       >{pressed && <Check className="fleet-prompt-pressed-mark" size={13} strokeWidth={3} aria-hidden="true" />}<span className="fleet-prompt-text"><ExactText text={shown} /></span></button>
       <ExactTextNote text={shown} />
       {!bare && <PromptReceipts node={node} ctx={ctx} />}
@@ -1424,7 +1161,7 @@ function UncertainPress({ id, state, again, ctx }: { id: string; state: FleetPre
           disabled={state.sending}
           aria-label={`${FLEET_SEND_AGAIN}: ${exactTextString(again).replace(/\s+/g, " ").trim()}`}
           title="Asks the deck whether it took the press that was not confirmed, by that press's id. Sends nothing, whatever the deck answers."
-          onClick={() => VOICE_ACTIONS.sendFleetControlAgain.run({ sendFleetControlAgain: () => sendAgain(ctx.dispatcher, id) }, { text: state.uncertainText })}
+          onClick={() => { if (state.uncertainText) void sendAgain(ctx.dispatcher, id); }}
         >{FLEET_SEND_AGAIN}: <ExactText text={again} /></button>
       )}
       {forgotten !== undefined && pressAgain !== undefined && again !== undefined && (
@@ -1434,7 +1171,7 @@ function UncertainPress({ id, state, again, ctx }: { id: string; state: FleetPre
           disabled={state.sending}
           aria-label={`${FLEET_PRESS_AGAIN}: ${exactTextString(again).replace(/\s+/g, " ").trim()}`}
           title="Sends this text to the dispatcher as a new press. The deck could not say whether the first one was sent, so the dispatcher may get it twice."
-          onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: () => pressAgain(ctx.dispatcher, id) }, { text: state.uncertainText })}
+          onClick={() => { if (state.uncertainText) void pressAgain(ctx.dispatcher, id); }}
         >{FLEET_PRESS_AGAIN}: <ExactText text={again} /></button>
       )}
       {(sendAgain !== undefined || pressAgain !== undefined) && again !== undefined && <ExactTextNote text={again} />}
@@ -1444,7 +1181,7 @@ function UncertainPress({ id, state, again, ctx }: { id: string; state: FleetPre
           className="button secondary compact fleet-dismiss-uncertain"
           disabled={state.sending}
           title="Sends nothing. Use it once you have checked whether the dispatcher got this text: the warning goes and the button works again."
-          onClick={() => VOICE_ACTIONS.dismissFleetUncertain.run({ dismissFleetUncertain: () => dismiss(ctx.dispatcher, id) }, { text: state.uncertainText })}
+          onClick={() => { if (state.uncertainText) dismiss(ctx.dispatcher, id); }}
         >{FLEET_DISMISS_UNCERTAIN}</button>
       )}
     </div>
@@ -1544,22 +1281,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       if (message.kind === "prompt") {
         /* A press refused before it was sent (the button's last press still waits for the deck, or was not confirmed, or its prompt is longer than a press may send) says so in the dock; a send's own answer is already drawn there as its line or its Not confirmed block. */
         now.setPageRefused?.(node.id, undefined);
-        void VOICE_ACTIONS.pressFleetPageAction.run({
+        const text = message.text;
+        reportRefusal(
           /* The daemon refuses a press longer than a control may send: the frame refuses it first and says why, so the preview and the receipts always show the whole of what went out. */
-          pressFleetPageAction: (text) => codePointPrefix(text, FLEET_LIMITS.sentText).cut ? FLEET_PAGE_TOO_LONG : now.controls.press(now.dispatcher, node.id, text, {}),
-          reportRefused: (why) => {
+          !text ? FLEET_PAGE_PRESS_EMPTY : codePointPrefix(text, FLEET_LIMITS.sentText).cut ? FLEET_PAGE_TOO_LONG : now.controls.press(now.dispatcher, node.id, text, {}),
+          (why) => {
             const after = latest.current;
             if (why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED || why === after.controls.lineFor?.(after.dispatcher, node.id)) return;
             after.setPageRefused?.(node.id, why);
           },
-        }, { text: message.text });
+        );
         return;
       }
       setOpenWhy(undefined);
-      void VOICE_ACTIONS.openFleetPageLink.run({
-        openFleetPageLink: (url) => now.controls.openWebPage?.(url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE),
-        reportRefused: setOpenWhy,
-      }, { text: message.url });
+      reportRefusal(message.url ? now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE) : "Nothing was opened: the page named no address.", setOpenWhy);
     };
     window.addEventListener("message", listen);
     const frames = latest.current.pageElements?.frames;
@@ -1613,7 +1348,7 @@ function scrollFrameTo(frame: HTMLElement, top: number) {
   region.scrollTop += frame.getBoundingClientRect().top + offset - region.getBoundingClientRect().top;
 }
 
-/** The dashboard's scroll region, between the top bar and the voice row, that the Fleet view is drawn in (`AgentOverview`). */
+/** The dashboard's scroll region, below the top bar, that the Fleet view is drawn in (`AgentOverview`). */
 const FLEET_SCROLL_REGION = ".overview-body";
 
 /** How soon after an input method's composition ends an Enter is still its confirmation rather than a send (issue #2735, PR #2759 review). */
@@ -1865,7 +1600,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
     return (
       <label className="fleet-field">
         {label !== undefined && <span className="fleet-input-label">{label}</span>}
-        <select className="fleet-select" value={[...chosen][0] ?? ""} onChange={(event) => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, event.target.value) }, { text: event.target.value })}>
+        <select className="fleet-select" value={[...chosen][0] ?? ""} onChange={(event) => { if (event.target.value) ctx.setValue(path, event.target.value); }}>
           <option value="" disabled>Choose…</option>
           {options.map((option) => <option key={option} value={option}>{words(option, FLEET_LIMITS.option)}</option>)}
         </select>
@@ -1877,7 +1612,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
       <div className="fleet-picker is-chips" role="group" aria-label={label}>
         {label !== undefined && <span className="fleet-input-label" aria-hidden="true">{label}</span>}
         {options.map((option) => (
-          <button key={option} type="button" className={`fleet-choice-chip${chosen.has(option) ? " is-chosen" : ""}`} aria-pressed={chosen.has(option)} onClick={() => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, pick(option)) }, { text: option })}>
+          <button key={option} type="button" className={`fleet-choice-chip${chosen.has(option) ? " is-chosen" : ""}`} aria-pressed={chosen.has(option)} onClick={() => { if (option) ctx.setValue(path, pick(option)); }}>
             {chosen.has(option) && <Check size={11} aria-hidden="true" />}<span>{words(option, FLEET_LIMITS.option)}</span>
           </button>
         ))}
@@ -1889,7 +1624,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
       {label !== undefined && <legend className="fleet-input-label">{label}</legend>}
       {options.map((option) => (
         <label key={option} className="fleet-check">
-          <input type={multiple ? "checkbox" : "radio"} name={`${ctx.group}:${path}`} checked={chosen.has(option)} onChange={() => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, pick(option)) }, { text: option })} />
+          <input type={multiple ? "checkbox" : "radio"} name={`${ctx.group}:${path}`} checked={chosen.has(option)} onChange={() => { if (option) ctx.setValue(path, pick(option)); }} />
           <span>{words(option, FLEET_LIMITS.option)}</span>
         </label>
       ))}
@@ -1967,9 +1702,9 @@ function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
             aria-expanded={expanded}
             aria-controls={detailsId}
             title={expanded ? "Hide the details" : "Show the details"}
-            onClick={() => VOICE_ACTIONS.toggleFleetItem.run({ toggleFleetItem: toggle }, { text: label })}
+            onClick={() => { if (label) toggle(); }}
           >Details</button>
-          {/* Closed details draw nothing (PR #2622 review): what is inside them is not on the page, and voice acts on none of it. */}
+          {/* Closed details draw nothing (PR #2622 review): what is inside them is not on the page. */}
           <div className="fleet-item-details" id={detailsId} hidden={!expanded} data-testid={`fleet-view-item-details-${domIdentity(node.id)}`}>
             {expanded && details.map((id) => <Node key={id} id={id} ctx={ctx} />)}
           </div>
@@ -2150,7 +1885,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
         className="button secondary compact fleet-refresh"
         aria-label="Refresh"
         title={`Ask ${name} for a fresh view now`}
-        onClick={() => VOICE_ACTIONS.refreshFleetView.run({ refreshFleetView: () => controls.refresh(dispatcher.dispatcherPaneId) }, { dispatcherPaneId: dispatcher.dispatcherPaneId })}
+        onClick={() => controls.refresh(dispatcher.dispatcherPaneId)}
       ><RefreshCw size={13} aria-hidden="true" /><span>Refresh</span></button>
     </header>
     {notice !== undefined && (
@@ -2219,7 +1954,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
     if (event.nativeEvent.isComposing || event.keyCode === 229 || (ended !== undefined && Date.now() - ended < FLEET_COMPOSITION_ENTER_MS)) return;
     event.preventDefault();
     if (!sendable) return;
-    void VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: send }, { text: draft });
+    if (draft) void send();
   };
   return (
     <div className="fleet-message" data-testid={`fleet-view-message-${domIdentity(dispatcher.dispatcherPaneId)}`}>
@@ -2246,14 +1981,14 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
         className="button primary compact fleet-message-send"
         disabled={!sendable}
         title={`Sends exactly what you typed to ${name} (Enter)`}
-        onClick={() => VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: send }, { text: draft })}
+        onClick={() => { if (draft) void send(); }}
       ><Send size={13} aria-hidden="true" /><span>Send</span></button>
       {state?.recover !== undefined && message?.restore !== undefined && (
         <button
           type="button"
           className="button secondary compact fleet-message-restore"
           title="Puts the message the dispatcher did not get back into the field, replacing what is typed there"
-          onClick={() => VOICE_ACTIONS.restoreFleetMessage.run({ restoreFleetMessage: () => message.restore?.(dispatcher) })}
+          onClick={() => message.restore?.(dispatcher)}
         ><span>Restore message</span></button>
       )}
       {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
@@ -2267,7 +2002,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
               className="button secondary compact fleet-send-again"
               disabled={state?.sending === true}
               title="Asks the deck whether it took the message that was not confirmed, by that message's id. Sends nothing, whatever the deck answers."
-              onClick={() => VOICE_ACTIONS.checkFleetMessageAgain.run({ checkFleetMessageAgain: () => message.checkAgain!(dispatcher) })}
+              onClick={() => void message.checkAgain!(dispatcher)}
             >{FLEET_SEND_AGAIN}</button>
           )}
           {forgotten !== undefined && message?.sendAgain !== undefined && (
@@ -2276,7 +2011,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
               className="button secondary compact fleet-press-again"
               disabled={state?.sending === true}
               title="Sends this message to the dispatcher as a new message. The deck could not say whether the first one was sent, so the dispatcher may get it twice."
-              onClick={() => VOICE_ACTIONS.sendFleetMessageAgain.run({ sendFleetMessageAgain: () => message.sendAgain!(dispatcher) })}
+              onClick={() => void message.sendAgain!(dispatcher)}
             >{FLEET_MESSAGE_AGAIN}</button>
           )}
           {(unconfirmedInbox || forgotten !== undefined) && message?.dismissWarning !== undefined && (
@@ -2284,7 +2019,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
               type="button"
               className="button secondary compact fleet-dismiss-uncertain"
               title="Sends nothing. Use it once you have checked whether the dispatcher got the message: every Not confirmed warning of this field goes, and what the field holds stays."
-              onClick={() => VOICE_ACTIONS.dismissFleetMessageWarning.run({ dismissFleetMessageWarning: () => message.dismissWarning?.(dispatcher) })}
+              onClick={() => message.dismissWarning?.(dispatcher)}
             >{FLEET_DISMISS_UNCERTAIN}</button>
           )}
         </div>
@@ -2329,11 +2064,10 @@ export function fleetRestartLostWords(message: boolean): string {
  * its text, the same control if the view still has it, else the only one.
  * A page the dispatcher designed (PRD #2737) is one control whose buttons
  * each send their `data-fleet-prompt`: it is a target when one of its
- * buttons sends exactly that text (PR #2759 review). Only this restart
- * warning looks inside a page; voice's "press" still does not.
+ * buttons sends exactly that text (PR #2759 review).
  * `undefined` when none, or more than one control, shows that text.
  */
-export function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
+function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
   if (entry.message) return undefined;
   const view = parsedFleetView(dispatcher.view?.messages);
   const pages = drawnOf(view, FLEET_PAGE_COMPONENT)
@@ -2359,7 +2093,7 @@ function RestartLostLine({ entry, dispatcher, values, controls }: { entry: Fleet
           className="button secondary compact fleet-press-again"
           aria-label={`${FLEET_PRESS_AGAIN}: ${exactTextString(shown).replace(/\s+/g, " ").trim()}`}
           title="Sends this text to the dispatcher as a new press, with the button of the view now shown. The deck restarted after it was last seen waiting, so the dispatcher may get it twice."
-          onClick={() => VOICE_ACTIONS.pressFleetControlAgain.run({ pressFleetControlAgain: () => controls.pressRestartLost!(dispatcher, entry.requestId, target.sourceComponentId, target.text!, target.values), reportRefused: setWhy }, { text: entry.text })}
+          onClick={() => reportRefusal(entry.text ? controls.pressRestartLost!(dispatcher, entry.requestId, target.sourceComponentId, target.text!, target.values) : FLEET_PRESS_AGAIN_EMPTY, setWhy)}
         >{FLEET_PRESS_AGAIN}</button>
       )}
       {dispatcher !== undefined && entry.message && controls.sendRestartLost !== undefined && (
@@ -2367,7 +2101,7 @@ function RestartLostLine({ entry, dispatcher, values, controls }: { entry: Fleet
           type="button"
           className="button secondary compact fleet-press-again"
           title="Sends this message to the dispatcher as a new message. The deck restarted after it was last seen waiting, so the dispatcher may get it twice."
-          onClick={() => VOICE_ACTIONS.sendFleetMessageAgain.run({ sendFleetMessageAgain: () => controls.sendRestartLost!(dispatcher, entry.requestId), reportRefused: setWhy })}
+          onClick={() => reportRefusal(controls.sendRestartLost!(dispatcher, entry.requestId), setWhy)}
         >{FLEET_MESSAGE_AGAIN}</button>
       )}
       {controls.dismissRestartLost !== undefined && (
@@ -2462,7 +2196,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
  * One deck's Fleet: each dispatcher's view, one below the other, then the
  * agents that belong to no dispatcher (`unowned`, the overview's Table rows).
  * `values` are what the user picked or typed in each dispatcher's inputs, by
- * dispatcher pane and path, kept by the overview so voice presses the text the
+ * dispatcher pane and path, kept by the overview so a press sends the text the
  * screen shows.
  */
 export function FleetDeckBody({ views, unowned, controls, values, setValue }: {

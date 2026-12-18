@@ -57,7 +57,7 @@ A pull request, issue or agent named in a view is drawn from the deck's own chec
 
 ## Items: one thing that needs you, in one place
 
-A dispatcher usually shows each thing that needs you as an **item**: one pull request, issue, CI run or agent, with its badge and title, the dispatcher's one-line summary, its recommendation, its buttons, and **Details** (closed at first; press to show or hide). Voice does not act on anything inside closed details. A part of a view your app cannot draw reads "This part needs a newer version of the app."; upgrade the app to see it.
+A dispatcher usually shows each thing that needs you as an **item**: one pull request, issue, CI run or agent, with its badge and title, the dispatcher's one-line summary, its recommendation, its buttons, and **Details** (closed at first; press to show or hide). A part of a view your app cannot draw reads "This part needs a newer version of the app."; upgrade the app to see it.
 
 ## Act on it
 
@@ -161,30 +161,6 @@ Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
 ```
 
 `fleet catalog` prints it under **Guidance for this repository**, from the `.dot-agent-deck.toml` in the folder the dispatcher runs it in. The catalog's own rules still win, and text past 8000 characters is cut ([Configuration](configuration.md#tell-dispatchers-what-to-show-in-fleet)).
-
-## By voice
-
-With [voice control](desktop/voice.md) on, on the Dashboard, say a button's, option's or message's **whole** text: "merge 2523" does not press `Merge #2523 and force-push main`; the app reads the whole text back so you can say it. When what you say matches nothing, or more than one thing, nothing happens and the app says so. With several dispatchers, name the one you mean as its header shows it, such as "tell the release dispatcher start the next issue".
-
-| Say | What happens |
-| --- | --- |
-| "show fleet" or "show the fleet view" | Switches the Dashboard to Fleet. |
-| "refresh fleet view" | Asks every dispatcher for a fresh view (while Fleet is on screen). |
-| "press" and a button's text, such as "press hold 2523" | Presses it. |
-| "check" and a press's text, then "again" | As **Check again**; sends nothing. |
-| "press" and a press's text, then "again" | As **Press again** on a restart warning; the dispatcher may get it twice. |
-| "I checked" and a press's text | As **I checked, clear this**; sends nothing. |
-| "cancel" and a waiting press's text | As **Cancel**. |
-| "pick" / "unpick" and an option's text | Picks or unpicks it; sends nothing. |
-| "clear" and a choice's label, or "clear picks" | Empties that choice. |
-| "tell the dispatcher" (or "message the dispatcher") and your message | Sends your words, as **Send** does. |
-| "restore my message", "check my message again", "send my message again", "I checked, clear the message warning" | As the box's **Restore message**, **Check again**, **Send again** and **I checked, clear this**. |
-| "open" and a reference, such as "open issue 2616", "open pull request 2523", "open main CI", or an agent's name | Opens it as a click does. |
-| "details for" and an item, such as "details for issue 2616" | Shows or hides its details. |
-
-The buttons and links of a page the dispatcher designed are not reached by voice: they change with every page, so there is nothing fixed to say. Press them with the mouse or keyboard; the message box and **Refresh** work by voice as above.
-
-Voice does not press or pick text holding a symbol that changes its meaning: a math or comparison sign, a minus next to a number, `%`, a currency sign or an emoji. "set retries 1" never sends "Set retries −1"; use the mouse or keyboard. Ordinary punctuation does not matter: "press hold 2523" sends `Hold #2523`. Text boxes are typed with the keyboard, and a held button is not pressed by voice either.
 
 ## In the TUI
 

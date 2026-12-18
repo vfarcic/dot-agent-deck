@@ -1,11 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "../test/projectTrust";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import type { AgentSession, ConnectionView, DeckAction, DeckActionResult, DeckDirectoryListing, DeckListingOptions, DeckSnapshot, NewAgentOptions, NewAgentOrchestrations } from "../types";
 import { LaunchCleanupError } from "../lib/actionError";
-import { APPROVE_AND_START, approveShownReview, shownReviewToken, CHANGED_SINCE_APPROVAL, NO_REVIEW_OPEN, NOT_APPROVED_BEFORE, REVIEW_FIRST, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
-import { VOICE_ACTIONS, type NewAgentVoiceChannel } from "../lib/voiceActions";
+import { APPROVE_AND_START, CHANGED_SINCE_APPROVAL, NOT_APPROVED_BEFORE, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import { NewAgentDialog, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
 
@@ -107,7 +106,7 @@ async function reachForm() {
   await waitFor(() => expect(screen.getByTestId("new-agent-name")).toBeEnabled());
 }
 
-describe("New agent dialog — one surface (PRD #1223, the voice-first redesign)", () => {
+describe("New agent dialog — one surface (PRD #1223)", () => {
   /**
    * Scenario: open the dialog over a fleet with one eligible deck. Every
    * control is on screen at once — the daemon field, the directory browser, and
@@ -1174,8 +1173,8 @@ describe("New agent dialog — older decks (PRD #1223 M5)", () => {
 
   /**
    * Scenario: the daemon has no options query. Command is prefilled from this
-   * app's memory of the daemon's last command. (The fallback registry is still
-   * this app's own, for voice's "use codex"; there is no picker to label.)
+   * app's memory of the daemon's last command. (The fallback registry is this
+   * app's own; there is no picker to label.)
    */
   it("falls back to this app's memory and registry on a daemon without the options query", async () => {
     const runtime = fakeRuntime({
@@ -2322,11 +2321,6 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
   const review = () => screen.findByTestId("project-trust-dialog");
   const starts = (runtime: { runAction: { mock: { calls: unknown[][] } } }) => runtime.runAction.mock.calls.filter(([action]) => (action as { type: string }).type === "start_orchestration");
 
-  afterEach(() => {
-    // Nothing a test left open may answer the next test's voice.
-    expect(approveShownReview(shownReviewToken())).toBe(NO_REVIEW_OPEN);
-  });
-
   /**
    * Scenario: the user activates an orchestration nobody approved. The deck
    * is asked first, and the review shows the TUI's title, the project, the
@@ -2600,61 +2594,4 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
     expect(runtime.approveProjectTrust).toHaveBeenCalledWith({ deckId: LOCAL, path: PROJECT, orchestration: "loop" }, "d2");
   });
 
-  /**
-   * Scenario: voice. With the review open, the shell's approve member
-   * (`approve_project_commands`, through `VOICE_ACTIONS.approveProjectCommands`)
-   * approves the shown digest and starts; voice's `close` ("cancel") reaches
-   * the dialog's close, which cancels the review and keeps the form.
-   */
-  it("is approved by voice, and cancelled by voice's close", async () => {
-    const runtime = reviewRuntime();
-    const closeRequest: { current: (() => string | undefined) | undefined } = { current: undefined };
-    const onClose = vi.fn();
-    render(<NewAgentDialog runtime={runtime} onClose={onClose} onAppeared={vi.fn()} onNotAppeared={vi.fn()} closeRequest={closeRequest} />);
-    await chooseLoop();
-    fireEvent.click(screen.getByTestId("new-agent-start"));
-    await review();
-
-    act(() => { expect(closeRequest.current?.()).toBeUndefined(); });
-    await waitFor(() => expect(screen.queryByTestId("project-trust-dialog")).toBeNull());
-    expect(onClose).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("new-agent-start"));
-    await review();
-    const reportRefused = vi.fn();
-    act(() => { VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: () => approveShownReview(shownReviewToken()), reportRefused }); });
-
-    await waitFor(() => expect(starts(runtime)).toHaveLength(1));
-    expect(reportRefused).not.toHaveBeenCalled();
-    expect(runtime.approveProjectTrust).toHaveBeenCalledWith({ deckId: LOCAL, path: PROJECT, orchestration: "loop" }, "d1");
-  });
-
-  /** Scenario: a spoken "start it" while the review is open starts nothing and says to review first. */
-  it("refuses a spoken start while the review is open", async () => {
-    const runtime = reviewRuntime();
-    const voice: NewAgentVoiceChannel = { current: undefined };
-    render(<NewAgentDialog runtime={runtime} onClose={vi.fn()} onAppeared={vi.fn()} onNotAppeared={vi.fn()} voice={voice} />);
-    await chooseLoop();
-    fireEvent.click(screen.getByTestId("new-agent-start"));
-    const dialog = await review();
-
-    let answer: string | undefined;
-    act(() => { answer = voice.current?.startNewAgent({ deckId: "", agentId: "", from: "overview" }); });
-
-    expect(answer).toBe(REVIEW_FIRST);
-    expect(starts(runtime)).toHaveLength(0);
-    expect(runtime.approveProjectTrust).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-  });
-});
-
-describe("approve_project_commands — the voice row (PRD #1885)", () => {
-  /** Scenario: the registry entry the row names is voice-reachable, and with no review open it approves nothing and says so. */
-  it("is a voice action that refuses with no review open", () => {
-    expect(VOICE_ACTIONS.approveProjectCommands.voice).toBe(true);
-    expect(VOICE_ACTIONS.cancelProjectCommands.no_voice).toMatch(/close/);
-    const reportRefused = vi.fn();
-    VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: () => approveShownReview(shownReviewToken()), reportRefused });
-    expect(reportRefused).toHaveBeenCalledWith(NO_REVIEW_OPEN);
-  });
 });

@@ -30,7 +30,7 @@ function runtimeAt(instance: string, readCardCatalog: DeckRuntimeState["readCard
     mode: "fixture", snapshot: deck, fleet: [deck], terminalData: {}, clearError: vi.fn(), runAction: vi.fn(),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined), setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(),
+    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(),
     setZoom: vi.fn(async (level: number) => level), desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
     agentCards: { [FIXTURE_DAEMON_ID]: { deckId: FIXTURE_DAEMON_ID, instanceId: instance, revision: 1, entries: [card(instance)], catalogErrors: [], tree: true, batch: true, catalogEdit: true } },
     invokeCardAction: vi.fn(), invokeCardActionBatch: vi.fn(), readCardCatalog, editCardCatalog: vi.fn(),

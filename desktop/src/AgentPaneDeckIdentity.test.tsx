@@ -354,78 +354,21 @@ describe("agent pane identity fence", () => {
   }
 
   /**
-   * Scenario: ask Voice to open Planner's pane, leaving its navigation Undo
-   * beside the pane. The trigger and Undo remain reachable while every base
-   * control is inert, and closing gives the screen back exactly as it was.
-  */
-  it("makes the base screen inert except for Voice and its Undo while a pane is open", async () => {
-    let recording = false;
-    let delivered = false;
-    const microphoneStatus = (state: "idle" | "recording" | "done") => ({
-      state,
-      capturedMs: state === "done" ? 900 : 0,
-      maxMs: 30_000,
-      capped: false,
-      available: true,
-      backend: "remote" as const,
-    });
-    const deck = harness(documentSelectingOneDeck(), {
-      resolveVoice: vi.fn(async (utterance: string) => ({
-        outcome: {
-          kind: "dispatch" as const,
-          transcript: utterance,
-          action: "open_agent",
-          invoke: "openAgent",
-          params: [{ name: "agent", kind: "agent_ref", spoken: "Planner", value: "planner", label: "Planner" }],
-          sentence: "Opening Planner.",
-        },
-        resolveMs: null,
-        backend: "stub",
-      })),
-      voiceStart: vi.fn(async () => {
-        recording = true;
-        return microphoneStatus("recording");
-      }),
-      voiceStatus: vi.fn(async () => {
-        if (!recording) return microphoneStatus("idle");
-        if (!delivered) {
-          delivered = true;
-          return microphoneStatus("done");
-        }
-        return microphoneStatus("recording");
-      }),
-      voiceStop: vi.fn(async () => ({
-        outcome: { kind: "heard" as const, transcript: "open Planner", sentence: "Heard: “open Planner”." },
-        transcribeMs: 12,
-        backend: "stub",
-        audioMs: 900,
-      })),
-      voiceCancel: vi.fn(async () => microphoneStatus("idle")),
-    });
+   * Scenario: open Planner's pane from its dashboard row. Everything behind it,
+   * the deck selector included, is inert and nothing outside the pane can be
+   * reached, while the pane's own Back works; after Back the fence is gone.
+   */
+  it("makes the base screen inert while a pane is open, and live again after Back", async () => {
+    const deck = harness(documentSelectingOneDeck());
     render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "overview" }} />);
-
-    // The control that makes this a security fix rather than an a11y one: it is
-    // on screen, and pressing it retargets the app to another deck.
+    // The control that makes this a security property: on screen, and pressing it retargets the app.
     expect(screen.getByTestId("deck-selector-toggle")).toBeVisible();
     expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("voice-trigger"));
-    const pane = await screen.findByTestId("agent-pane-overlay");
-    const undo = screen.getByRole("button", { name: "Undo" });
-
-    // Waited for, not read straight after `findByTestId`. The pane opens from
-    // the voice-status poll, an update outside `act`, so React defers
-    // `useInertBackground`'s walk to a passive-effect flush — while
-    // `findByTestId` resolves on the mutation that inserted the pane, which can
-    // land first. Under CI load it did: the walk had not run at all (no `[inert]`
-    // anywhere, focus not yet moved), and one flush later it had.
+    fireEvent.click(openControl("Plan / architecture"));
+    const pane = screen.getByTestId("agent-pane-overlay");
     await waitFor(() => expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).not.toBeNull());
-    // Voice and its report are peers, not background. Equality to this complete
-    // set keeps the containment assertion strict: any other reachable control
-    // is a regression, rather than something an allow-list filter could hide.
-    expect(reachableOutside(pane)).toEqual([screen.getByTestId("voice-trigger"), undo]);
-    // And the pane itself is genuinely live, so this is containment rather than
-    // a screen that has simply been switched off.
+    expect(reachableOutside(pane)).toEqual([]);
     expect(within(pane).getByRole("button", { name: "Back to dashboard" })).toBeVisible();
     expect(pane.contains(document.activeElement)).toBe(true);
 
@@ -435,60 +378,10 @@ describe("agent pane identity fence", () => {
     expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).toBeNull();
   });
 
-  /** Scenario: a writable pane enters sticky dictation by voice while it is
-   * modal. The only reachable controls outside it are Voice and Stop typing;
-   * Stop typing remains in the tab order as a non-voice exit. */
-  it("keeps only Voice and Stop typing reachable outside a dictating pane", async () => {
-    let recording = false;
-    let delivered = false;
-    const microphoneStatus = (state: "idle" | "recording" | "done") => ({
-      state, capturedMs: state === "done" ? 900 : 0, maxMs: 30_000,
-      capped: false, available: true, backend: "remote" as const,
-    });
-    const deck = harness(
-      documentSelectingOneDeck(),
-      {
-        resolveVoice: vi.fn(async (utterance: string) => ({
-          outcome: {
-            kind: "dispatch" as const, transcript: utterance,
-            action: "dictation_on", invoke: "startDictation", params: [],
-            sentence: "Typing to Planner.",
-          },
-          resolveMs: null, backend: "stub",
-        })),
-        voiceStart: vi.fn(async () => { recording = true; return microphoneStatus("recording"); }),
-        voiceStatus: vi.fn(async () => {
-          if (!recording) return microphoneStatus("idle");
-          if (!delivered) { delivered = true; return microphoneStatus("done"); }
-          return microphoneStatus("recording");
-        }),
-        voiceStop: vi.fn(async () => {
-          recording = false;
-          return {
-            outcome: { kind: "heard" as const, transcript: "type on", sentence: "Heard: “type on”." },
-            transcribeMs: 12, backend: "stub", audioMs: 900,
-          };
-        }),
-        voiceCancel: vi.fn(async () => microphoneStatus("idle")),
-      },
-      (agent) => agent.id === "planner" ? { ...agent, status: "running", writeLease: "write" } : agent,
-    );
-    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "overview" }} />);
-    fireEvent.click(openControl("Plan / architecture"));
-    const pane = screen.getByTestId("agent-pane-overlay");
-    fireEvent.click(screen.getByTestId("voice-trigger"));
-    const stop = await screen.findByRole("button", { name: "Stop typing" });
-    await waitFor(() => expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).not.toBeNull());
-    expect(reachableOutside(pane)).toEqual([screen.getByTestId("voice-trigger"), stop]);
-    expect(stop.tabIndex).toBeGreaterThanOrEqual(0);
-    stop.focus();
-    expect(stop).toHaveFocus();
-  });
-
   /**
    * Scenario: a failed action's notice is in the corner when Planner's pane
    * opens over the dashboard (issue #2555). The notice's X is then the one
-   * control reachable outside the pane (this runtime has no voice surface) —
+   * control reachable outside the pane —
    * the deck selector and the rest of the dashboard stay inert — and clicking it dismisses
    * the notice with the pane still open.
    */

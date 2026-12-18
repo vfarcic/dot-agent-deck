@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { CARD_ICON_NAMES, searchCardIcons } from "../lib/cardIcons";
+import { CARD_ICON_NAMES } from "../lib/cardIcons";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
-import type { CardActionsEditorMember, CardActionsWhich, VoiceActionContext } from "../lib/voiceActions";
+import { type AppControls, type CardActionsEditorMember } from "../lib/appControls";
 import type { CardActionInput, CardCatalogEdit, DeckRuntimeState, EditableCardAction, EditableCardCatalog } from "../types";
 
 /** A daemon the editor can show: its deck id, the name the dashboard gives it, and whether it advertised the editor. */
@@ -72,7 +72,7 @@ interface CardActionForm {
 
 /** The editor on screen. */
 export interface CardActionsEditorView {
-  /** The daemon the editor is bound to: the one whose ⋯ menu opened it, or the one voice named. */
+  /** The daemon the editor is bound to: the one whose ⋯ menu opened it. */
   daemon: CardActionsDaemon;
   /** The daemon's card actions, once read. */
   catalog?: EditableCardCatalog;
@@ -112,16 +112,14 @@ export interface CardActionsEditor {
   /** Whether `deckId`'s ⋯ menu offers Card actions: its daemon shows cards and the runtime can read them. */
   offeredFor: (deckId: string) => boolean;
   view: CardActionsEditorView | undefined;
-  /** The editor's members, for its controls and for voice. */
-  controls: Pick<VoiceActionContext, CardActionsEditorMember>;
+  /** The editor's members, for its controls. */
+  controls: Pick<AppControls, CardActionsEditorMember>;
   /** A keystroke into one of the form's fields. */
   setField: <K extends keyof CardActionFormValues>(key: K, value: CardActionFormValues[K]) => void;
 }
 
-export const CARD_ACTIONS_NOT_AVAILABLE = "The Card actions editor is not available here: no daemon on screen shows cards.";
+const CARD_ACTIONS_NOT_AVAILABLE = "The Card actions editor is not available here: no daemon on screen shows cards.";
 const NOT_AVAILABLE = CARD_ACTIONS_NOT_AVAILABLE;
-/** PR #2491 review T1 — over an agent's pane, an opening naming no daemon means the pane's, and that daemon has no editor. */
-const PANE_DAEMON_NO_EDITOR = "This agent's daemon shows no cards, so it has no Card actions editor.";
 const NOT_OPEN = "The Card actions editor is not open.";
 const NO_FORM = "No card action form is open.";
 const NOT_ASKING = "The editor is not asking to remove anything.";
@@ -129,16 +127,13 @@ const STILL_SAVING = "The last change is still being saved; wait for it before m
 const readOnly = (name: string) => `${name}'s daemon is from a release whose card actions cannot be edited from the app.`;
 const NOT_LOADED = "The card actions are still being read; try again in a moment.";
 const NOT_SHOWN = "That daemon is not on the dashboard, or shows no cards, so its card actions cannot be shown.";
-/** Several daemons show cards and none was named: the user is asked which, as a spoken "show host" asks. */
-export function cardActionsWhich(names: readonly string[]): string {
-  return `Several daemons are on the dashboard: say which one, like “open card actions on ${displayText(names[0] ?? "", DISPLAY_LIMITS.name)}”.`;
+/** Open the card actions editor on `deckId`; a refusal is shown through `reportRefused`. */
+export function openCardActionsEditorFor(context: Pick<AppControls, "openCardActionsEditor"> & Partial<Pick<AppControls, "reportRefused">>, deckId: string): void {
+  const refused = context.openCardActionsEditor(deckId);
+  if (refused !== undefined) context.reportRefused?.(refused);
 }
-const SAVING_FORM = "The form is being saved; wait for it before opening another.";
 
-/* PR #2491 review (Qodo 3): why a spoken edit or removal that waited for the list did not happen, when the editor stops waiting for another reason. */
-const CLOSED_BEFORE_READ = "The Card actions editor was closed before its list was read.";
-const OTHER_DAEMON = "Another daemon's card actions were shown before the list was read.";
-const SUPERSEDED = "A later request replaced this one.";
+const SAVING_FORM = "The form is being saved; wait for it before opening another.";
 
 /* PR #2491 re-audit (F1): a Refresh read the action a confirmation or a form was made from, and it is not what the user saw any more. */
 const changedBeforeRemoval = (seen: EditableCardAction, listed: boolean) => (listed
@@ -195,7 +190,7 @@ function sameAction(a: EditableCardAction, b: EditableCardAction): boolean {
     && a.default === b.default && a.overridden === b.overridden && a.hidden === b.hidden;
 }
 
-const unknownAction = (wanted: { name?: string; label?: string }) => `No single card action is called "${displayText(wanted.label ?? wanted.name ?? "", DISPLAY_LIMITS.name)}" in the editor.`;
+const unknownAction = (name: string) => `No card action is called "${displayText(name, DISPLAY_LIMITS.name)}" in the editor.`;
 
 const EMPTY_FORM: CardActionFormValues = { name: "", label: "", prompt: "", description: "", icon: null, placement: "card", confirm: false, always: false };
 
@@ -209,48 +204,13 @@ function formPlacement(placement: string | null | undefined): CardActionPlacemen
   return placement === "compact" || placement === "detail" ? placement : "card";
 }
 
-/**
- * PR #2491 decision 2026-11-25 — the daemon an opening means: the one named
- * (by its ⋯ menu, or by voice), else the only daemon showing cards. With
- * several and none named, the user is asked which rather than one being
- * guessed, the way a spoken "show host" asks. PR #2491 (2026-11-25): with
- * none named, `preferred` — the one daemon the selected cards are on — is
- * meant while it is on the dashboard. PR #2491 review T1: with an agent's
- * pane open over the dashboard, `pane` — that agent's daemon — is meant
- * instead, and nothing else: a selection behind the pane, or the only other
- * daemon showing cards, is not what the user is looking at.
- */
-function chooseDaemon(daemons: readonly CardActionsDaemon[], wanted: string | undefined, preferred?: string, pane?: string): { daemon: CardActionsDaemon } | { refused: string; which?: CardActionsWhich["which"] } {
-  if (wanted !== undefined) {
-    const named = daemons.find((candidate) => candidate.deckId === wanted);
-    return named ? { daemon: named } : { refused: NOT_SHOWN };
-  }
-  if (pane !== undefined) {
-    const own = daemons.find((candidate) => candidate.deckId === pane);
-    return own ? { daemon: own } : { refused: PANE_DAEMON_NO_EDITOR };
-  }
-  const selected = preferred === undefined ? undefined : daemons.find((candidate) => candidate.deckId === preferred);
-  if (selected) return { daemon: selected };
-  if (daemons.length === 0) return { refused: NOT_AVAILABLE };
-  if (daemons.length > 1) return { refused: cardActionsWhich(daemons.map((candidate) => candidate.name)), which: daemons.map(({ deckId, name }) => ({ deckId, name })) };
-  return { daemon: daemons[0] };
-}
 
 /** PR #2491 audit (A2) — something read from one daemon process, with that process. */
 type Held<T> = { value: T; instanceId: string | undefined };
 
-/** A spoken edit or removal, by the action's name or label. */
-type VoiceAsk = { kind: "edit" | "remove"; wanted: { name?: string; label?: string } };
-
-/** The listed action a spoken or pressed name means: by name, else by label, ignoring case; `undefined` when none or several match. */
-function findAction(catalog: EditableCardCatalog, wanted: { name?: string; label?: string }): EditableCardAction | undefined {
-  if (wanted.name !== undefined) return catalog.actions.find((action) => action.name === wanted.name);
-  const said = (wanted.label ?? "").trim().toLowerCase();
-  if (!said) return undefined;
-  const byLabel = catalog.actions.filter((action) => action.label.trim().toLowerCase() === said);
-  if (byLabel.length === 1) return byLabel[0];
-  const byName = catalog.actions.filter((action) => action.name === said.replace(/\s+/g, "-"));
-  return byName.length === 1 ? byName[0] : undefined;
+/** The listed action of that name; `undefined` when none is listed. */
+function findAction(catalog: EditableCardCatalog, name: string): EditableCardAction | undefined {
+  return catalog.actions.find((action) => action.name === name);
 }
 
 /** The edit the form's Save sends: the keys an action entry carries, an empty label, no icon or the default placement left out. */
@@ -312,21 +272,11 @@ const reason = (error: unknown) => displayText(error instanceof Error ? error.me
  */
 const outcomeUnknown = (error: unknown) => typeof error === "object" && error !== null && (error as { outcome?: unknown }).outcome === "unknown";
 
-/** The icon a spoken or pressed name means: the name itself, its words joined by dashes, or the one icon whose name holds every word. */
-function cardIconByName(said: string): string | undefined {
-  const wanted = said.trim().toLowerCase();
-  if (!wanted) return undefined;
-  const dashed = wanted.replace(/\s+/g, "-");
-  if (CARD_ICON_NAMES.includes(wanted)) return wanted;
-  if (CARD_ICON_NAMES.includes(dashed)) return dashed;
-  const found = searchCardIcons(wanted);
-  return found.length === 1 ? found[0] : undefined;
-}
 
 /**
  * PRD #2374 decision 2026-11-24 — the Card actions editor: the daemon it is
- * bound to (PR #2491 decision 2026-11-25: the one whose ⋯ menu opened it, or
- * the one voice named), that daemon's card actions as it lists them, the form for a new
+ * bound to (PR #2491 decision 2026-11-25: the one whose ⋯ menu opened it),
+ * that daemon's card actions as it lists them, the form for a new
  * or listed action, and the removal it is asking to confirm. Every change is
  * the daemon's: the editor sends one edit and shows the actions the daemon
  * answers, or the reason it refused, and decides nothing about the catalog
@@ -335,13 +285,9 @@ function cardIconByName(said: string): string | undefined {
  * the edit again. A daemon that did not advertise the editor is shown
  * read-only and sent nothing.
  */
-export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDeckId }: {
+export function useCardActionsEditor({ runtime, daemons }: {
   runtime: Pick<DeckRuntimeState, "readCardCatalog" | "editCardCatalog">;
   daemons: readonly CardActionsDaemon[];
-  /** PR #2491 (2026-11-25) — the daemon an opening that names none means, before asking which: the one the selected cards on screen are all on. */
-  preferredDeckId?: string;
-  /** PR #2491 review T1 — the daemon of the agent pane open over the dashboard, if one is: an opening that names none means it, and only it. */
-  paneDeckId?: string;
 }): CardActionsEditor {
   const read = runtime.readCardCatalog;
   const write = runtime.editCardCatalog;
@@ -370,17 +316,6 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
   /* The generation the next form gets: a Save's answer changes only the form
      it was sent from (issue #2399 review 6). */
   const formSeq = useRef(0);
-  /* What voice asked for before the catalog was read, done once it is.
-     `settle` ends the spoken request: `undefined` once its form or
-     confirmation is open, or the sentence saying why it was not (PR #2491
-     review, Qodo 3), so a request never ends in silence. */
-  const pending = useRef<(VoiceAsk & { settle: (refused: string | undefined) => void }) | undefined>(undefined);
-  /* End the waiting request, if any, with `refused`. */
-  const dropPending = useCallback((refused: string) => {
-    const asked = pending.current;
-    pending.current = undefined;
-    asked?.settle(refused);
-  }, []);
   const daemon = daemons.find((candidate) => candidate.deckId === deckId);
   /* PR #2491 audit (A2): what was read, and what was made from it, is
      offered only under the process it came from. An answer from the process
@@ -402,7 +337,6 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
     rereadSeq.current += 1;
     if (!target || !target.editable || !read) {
       setLoading(false);
-      dropPending(target ? readOnly(displayText(target.name, DISPLAY_LIMITS.name)) : NOT_AVAILABLE);
       return;
     }
     setLoading(true);
@@ -416,9 +350,8 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
       const why = `The card actions could not be read: ${reason(failure)}`;
       setError(why);
       setLoading(false);
-      dropPending(why);
     });
-  }, [dropPending, read]);
+  }, [read]);
 
   /* Read the list again, keeping the form and what it holds: Refresh, and
      once after an edit whose outcome is unknown (`check`). One read, never
@@ -485,8 +418,7 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
      the dashboard: another process now answers under the same deck id. What
      the editor read, the form made from it and every answer still on its way
      from the old process are dropped (`load` moves `readSeq` on), and the new
-     process's list is read. A spoken edit or removal still waiting for a list
-     waits for that one: the user never saw the old one. A process becoming
+     process's list is read. A process becoming
      known for the first time is read the same way (PR #2491 audit, A2): a
      list read naming none was refused, and one held from no process is not
      offered under a named one. */
@@ -557,53 +489,13 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
     return undefined;
   }, []);
 
-  /* What voice asked for before the catalog was read: done now, or refused
-     in words (an action the list does not name, a save under way). Only a
-     list read from the process shown settles it (`catalog` is no other's,
-     PR #2491 audit A2), and what it opens is bound to that process. */
-  useEffect(() => {
-    const asked = pending.current;
-    if (!asked || !catalog) return;
-    pending.current = undefined;
-    if (latest.current.busy) { asked.settle(asked.kind === "edit" ? SAVING_FORM : STILL_SAVING); return; }
-    const action = findAction(catalog, asked.wanted);
-    if (!action) { asked.settle(unknownAction(asked.wanted)); return; }
-    if (asked.kind === "edit") { startForm(action, instanceId); asked.settle(undefined); } else asked.settle(askRemove(action, instanceId));
-  }, [askRemove, catalog, instanceId, startForm]);
-
-  /* Wait for the list, then do `voiceAsk`: what it answers settles once the list is read, or the read fails. */
-  const queue = (voiceAsk: VoiceAsk): Promise<string | undefined> => new Promise((settle) => {
-    dropPending(SUPERSEDED);
-    pending.current = { ...voiceAsk, settle };
-  });
-
-  /*
-   * An editor member that needs the editor open on an editable daemon with
-   * its actions read. A spoken edit or removal (`voiceAsk`) asked before the
-   * list is read waits for it, and answers a promise of how it ended; one for
-   * a daemon whose card actions cannot be edited is refused at once, and
-   * nothing waits (PR #2491 review, Qodo 3).
-   */
-  function editing(then: (catalog: EditableCardCatalog) => string | undefined): string | undefined;
-  function editing(then: (catalog: EditableCardCatalog) => string | undefined, voiceAsk: VoiceAsk): string | undefined | Promise<string | undefined>;
-  function editing(then: (catalog: EditableCardCatalog) => string | undefined, voiceAsk?: VoiceAsk): string | undefined | Promise<string | undefined> {
+  /* An editor member that needs the editor open on an editable daemon with its actions read. */
+  function editing(then: (catalog: EditableCardCatalog) => string | undefined): string | undefined {
     const now = latest.current;
     if (!now.shown) return NOT_AVAILABLE;
-    if (!now.open) {
-      if (!voiceAsk) return NOT_OPEN;
-      const chosen = chooseDaemon(daemons, undefined, preferredDeckId, paneDeckId);
-      if ("refused" in chosen) return chosen.refused;
-      openEditor(chosen.daemon.deckId);
-      if (!chosen.daemon.editable) return readOnly(displayText(chosen.daemon.name, DISPLAY_LIMITS.name));
-      return queue(voiceAsk);
-    }
+    if (!now.open) return NOT_OPEN;
     if (!now.daemon?.editable) return readOnly(displayText(now.daemon?.name ?? "This", DISPLAY_LIMITS.name));
-    if (!now.catalog) {
-      if (!voiceAsk) return NOT_LOADED;
-      /* A read that failed is not waited on: it is read again (as Refresh does). */
-      if (!now.loading) load(now.daemon);
-      return queue(voiceAsk);
-    }
+    if (!now.catalog) return NOT_LOADED;
     return then(now.catalog);
   }
 
@@ -615,17 +507,14 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
     return undefined;
   };
 
-  /* Open the editor bound to `wanted` (its ⋯ menu's daemon, or voice's), or
-     to the only daemon showing cards. Already open on another daemon, it
-     moves to this one, closing an open form unsaved; on the same one, it
-     stays as it is. */
-  function openEditor(wanted?: string): string | CardActionsWhich | undefined {
+  /* Open the editor bound to `wanted`, the daemon whose ⋯ menu opened it.
+     Already open on another daemon, it moves to this one, closing an open
+     form unsaved; on the same one, it stays as it is. */
+  function openEditor(wanted: string): string | undefined {
     if (!latest.current.shown) return NOT_AVAILABLE;
-    const chosen = chooseDaemon(daemons, wanted, preferredDeckId, paneDeckId);
-    if ("refused" in chosen) return chosen.which ? { refused: chosen.refused, which: chosen.which } : chosen.refused;
-    const target = chosen.daemon;
+    const target = daemons.find((candidate) => candidate.deckId === wanted);
+    if (!target) return NOT_SHOWN;
     if (latest.current.open && latest.current.daemon?.deckId === target.deckId) return undefined;
-    if (latest.current.open) dropPending(OTHER_DAEMON);
     setOpen(true);
     setDeckId(target.deckId);
     wasPresent.current = true;
@@ -640,14 +529,13 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
     ? `${displayText(label, DISPLAY_LIMITS.name)} may have been ${done}: ${why}`
     : `${displayText(label, DISPLAY_LIMITS.name)} was not ${done}: ${why}`);
 
-  const controls: Pick<VoiceActionContext, CardActionsEditorMember> = {
+  const controls: Pick<AppControls, CardActionsEditorMember> = {
     openCardActionsEditor: openEditor,
     closeCardActionsEditor: () => {
       if (!latest.current.open) return NOT_OPEN;
       if (latest.current.removing) { setRemoving(undefined); return undefined; }
       readSeq.current += 1;
       rereadSeq.current += 1;
-      dropPending(CLOSED_BEFORE_READ);
       setReread(undefined);
       setOpen(false);
       setHeld(undefined);
@@ -669,30 +557,25 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
       const now = latest.current;
       if (!now.shown) return NOT_AVAILABLE;
       if (now.busy) return SAVING_FORM;
-      let target = now.daemon;
-      if (!now.open) {
-        const chosen = chooseDaemon(daemons, undefined, preferredDeckId, paneDeckId);
-        if ("refused" in chosen) return chosen.refused;
-        target = chosen.daemon;
-        openEditor(target.deckId);
-      }
+      if (!now.open) return NOT_OPEN;
+      const target = now.daemon;
       if (!target?.editable) return readOnly(displayText(target?.name ?? "This", DISPLAY_LIMITS.name));
       startForm(undefined, target.instanceId);
       return undefined;
     },
-    editCardAction: (wanted) => editing((listed) => {
-      const action = findAction(listed, wanted);
-      if (!action) return unknown(wanted);
+    editCardAction: (name) => editing((listed) => {
+      const action = findAction(listed, name);
+      if (!action) return unknown(name);
       if (latest.current.busy) return SAVING_FORM;
       startForm(action, latest.current.daemon?.instanceId);
       return undefined;
-    }, { kind: "edit", wanted }),
-    removeCardAction: (wanted) => editing((listed) => {
-      const action = findAction(listed, wanted);
-      if (!action) return unknown(wanted);
+    }),
+    removeCardAction: (name) => editing((listed) => {
+      const action = findAction(listed, name);
+      if (!action) return unknown(name);
       if (latest.current.busy) return STILL_SAVING;
       return askRemove(action, latest.current.daemon?.instanceId);
-    }, { kind: "remove", wanted }),
+    }),
     confirmRemoveCardAction: () => {
       const asking = latest.current.removing;
       if (!asking) return NOT_ASKING;
@@ -709,14 +592,14 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
     },
     hideCardAction: (name) => editing((listed) => {
       const action = listed.actions.find((candidate) => candidate.name === name);
-      if (!action?.default) return unknown({ name });
+      if (!action?.default) return unknown(name);
       if (latest.current.busy) return STILL_SAVING;
       send({ kind: "hide", name, base: action }, latest.current.daemon?.instanceId, outcome(action.label, "hidden"));
       return undefined;
     }),
     restoreCardAction: (name) => editing((listed) => {
       const action = listed.actions.find((candidate) => candidate.name === name);
-      if (!action?.default) return unknown({ name });
+      if (!action?.default) return unknown(name);
       if (latest.current.busy) return STILL_SAVING;
       send({ kind: "restore", name, base: action }, latest.current.daemon?.instanceId, outcome(action.label, "restored"), () => {
         setForm((current) => (current?.original?.name === name ? undefined : current));
@@ -743,10 +626,9 @@ export function useCardActionsEditor({ runtime, daemons, preferredDeckId, paneDe
       setForm(undefined);
       return undefined;
     },
-    chooseCardActionIcon: (said) => {
+    chooseCardActionIcon: (name) => {
       if (!latest.current.form) return NO_FORM;
-      const name = cardIconByName(said);
-      if (!name) return `No single icon is called "${displayText(said, DISPLAY_LIMITS.name)}": Choose icon in the form shows them all, with their names.`;
+      if (!CARD_ICON_NAMES.includes(name)) return `No icon is called "${displayText(name, DISPLAY_LIMITS.name)}": Choose icon in the form shows them all, with their names.`;
       return formValue((values) => ({ ...values, icon: name }));
     },
     setCardActionFlag: (flag, on) => formValue((values) => ({ ...values, [flag]: on })),

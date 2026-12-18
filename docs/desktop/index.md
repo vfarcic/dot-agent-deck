@@ -19,7 +19,7 @@ While connected, the app counts as a client, so the daemon stays up ([Installati
 
 ## What you can do in it
 
-The rail on the left has **Dashboard** and **Settings**; the **Voice** button sits at the bottom of the window.
+The rail on the left has **Dashboard** and **Settings**.
 
 | Task | Where | Page |
 | --- | --- | --- |
@@ -32,7 +32,6 @@ The rail on the left has **Dashboard** and **Settings**; the **Voice** button si
 | Watch, start or upgrade a daemon, here or over ssh | **Settings → Daemons**, the daemon's Dashboard section | [Daemons](daemons.md) |
 | Upgrade the app (and the CLI when it is behind) | The rail's upgrade button, or **Upgrade…** on the Dashboard's banner | [Upgrade the app](#upgrade-the-app) |
 | Change appearance, zoom or the GitHub sign-in | **Settings** | [Settings](settings.md) |
-| Drive the app by voice | **Voice** button | [Voice Control](voice.md) |
 
 ## What the TUI has and the desktop app does not
 
@@ -41,7 +40,7 @@ The rail on the left has **Dashboard** and **Settings**; the **Voice** button si
 - Saving and restoring the workspace, and the quit dialog's **Detach** / **Stop**.
 - Installing the deck on a remote machine (`dot-agent-deck remote add`); the app can then [start](daemons.md#start-a-daemon-from-the-app) and [upgrade](daemons.md#upgrade-a-remote-daemon) its daemon.
 
-Desktop-only: one Dashboard over several [daemons](daemons.md), [voice control](voice.md), [agent cards](agent-cards.md) with batches and the **Card actions** editor, and, with the `experimental` flag, [Fleet View](../fleet-view.md).
+Desktop-only: one Dashboard over several [daemons](daemons.md), [agent cards](agent-cards.md) with batches and the **Card actions** editor, and, with the `experimental` flag, [Fleet View](../fleet-view.md).
 
 ## Upgrade the app
 
@@ -86,7 +85,7 @@ About once every 10 launches, the app asks at start, **Enjoying DOT Deck?**, whe
 | **Later** | `l` or `Esc` | Asks again after another 10 launches. |
 | **Don't ask again** | `d` | Stops the reminder. |
 
-By voice, say "star the repo", "remind me later" or "don't ask again" ([Voice Control → The star reminder](voice-commands.md#the-star-reminder)). The reminder is shared with the TUI on the same machine: launches of either count, and **Star** or **Don't ask again** in either stops it in both. It waits for any other startup dialog, such as an upgrade offer, to close.
+The reminder is shared with the TUI on the same machine: launches of either count, and **Star** or **Don't ask again** in either stops it in both. It waits for any other startup dialog, such as an upgrade offer, to close.
 
 ## Features behind the `experimental` flag
 
@@ -99,5 +98,6 @@ The Dashboard's [Fleet view](../fleet-view.md) is hidden unless the `experimenta
 - **A daemon section with a title instead of agents:** [Dashboard → When a daemon is not there](dashboard.md#when-a-daemon-is-not-there).
 - **A remote daemon will not connect:** press **Test connection** in **Settings → Daemons** ([Daemons → Test connection](daemons.md#test-connection)).
 - **The app cannot read its settings file:** [Settings → The settings file](settings.md#the-settings-file).
+- **Voice control is gone:** the desktop app no longer has it. To delete the API keys an earlier version stored in your keychain, see [Settings → Settings and keys left by voice control](settings.md#settings-and-keys-left-by-voice-control).
 - **Messages from the app itself** go to standard error; on Linux, run `dot-agent-deck-desktop` from a terminal to see them.
 - **A log for a bug report:** start the daemon with logging on ([Troubleshooting → With the desktop app](../troubleshooting.md#with-the-desktop-app)).

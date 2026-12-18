@@ -485,51 +485,6 @@ none = []
 regex = []
 
 [[question]]
-id = "desktop-voice-01"
-page = "desktop/voice"
-question = "I want to use voice control in the desktop app with the default local speech service. Which port does that local speech container listen on by default?"
-all = ["18000"]
-any = []
-none = []
-regex = []
-
-[[question]]
-id = "desktop-voice-02"
-page = "desktop/voice-typing"
-question = "In the desktop app's voice typing mode, what do I say to remove the words I just dictated without clearing the rest of the prompt?"
-all = []
-any = ["scratch that", "scratch it", "delete that", "undo that"]
-none = []
-regex = []
-
-[[question]]
-id = "desktop-voice-03"
-page = "desktop/voice"
-question = "If I switch the voice Commands service to the Anthropic API, which model does the desktop app fill in by default?"
-all = ["claude-haiku-4-5"]
-any = []
-none = []
-regex = []
-
-[[question]]
-id = "desktop-voice-04"
-page = "desktop/voice-reading"
-question = "With voice Reading turned on, what is the maximum number of agents a single daemon lets be read aloud at once?"
-all = []
-any = []
-none = []
-regex = ['\b32\b']
-
-[[question]]
-id = "desktop-voice-05"
-page = "desktop/voice-commands"
-question = "What can I say on the desktop dashboard to open a daemon's host figures (disk, load, memory) by voice?"
-all = []
-any = ["show host", "open host info", "show resource usage"]
-none = []
-regex = []
-
-[[question]]
 id = "desktop-agent-cards-01"
 page = "desktop/agent-cards"
 question = "What command does an agent run to publish its agent card to the deck?"

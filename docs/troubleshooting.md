@@ -122,7 +122,7 @@ The restarted deck brings back the agents it can and says so, for example `The d
 
 #### An action says "that agent is gone (the deck restarted)"
 
-You acted on an agent from before the restart (for example through an open confirmation or a voice command), so nothing was sent. Act on the agents the deck lists now. `the deck did not identify itself, so the action on that agent was not sent`: restart the deck and try again.
+You acted on an agent from before the restart (for example through an open confirmation), so nothing was sent. Act on the agents the deck lists now. `the deck did not identify itself, so the action on that agent was not sent`: restart the deck and try again.
 
 ### The deck is missing cards — a role or agent I know is running has no card
 

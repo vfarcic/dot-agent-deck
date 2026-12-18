@@ -1,22 +1,19 @@
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useState } from "react";
 import { Star } from "lucide-react";
 
-import { insideVoicePeer, overlayAbove, OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
 import {
   DONT_ASK_AGAIN,
   LATER,
-  publishStarPrompt,
   STAR,
   STAR_BODY_FIRST,
   STAR_BODY_SECOND,
   STAR_KEYS_ARM_MS,
-  STAR_PROMPT_COVERED,
   STAR_REPO_DISPLAY,
   STAR_TITLE,
   type StarChoice,
 } from "../lib/starPrompt";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 /**
  * PRD #2174 — whether the reminder is up: once it is `due` and `ready` (the
@@ -45,30 +42,11 @@ const KEYS: Record<string, StarChoice> = { s: "star", l: "later", Escape: "later
  * ask again) stops it.
  *
  * On the overlay stack, so the rest of the window is fenced while it is open,
- * focus goes back to where it was when it closes, and voice's `close`
- * ("cancel", "never mind") is Later, as `Esc` is. It owns the keyboard
- * ({@link useReminderKeys}), as the Antigravity notice does. Each
- * button dispatches through the voice action registry (CLAUDE.md rule 23):
- * `starRepo`, `remindStarLater` and `dismissStarPrompt` are the
- * `star_repo`, `remind_star_later` and `dismiss_star_prompt` rows, which
- * choose only while this dialog is on screen and nothing is drawn over it.
+ * and focus goes back to where it was when it closes. `Esc` is Later. It owns
+ * the keyboard ({@link useReminderKeys}), as the Antigravity notice does.
  */
 export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) => void }) {
-  const later = useCallback(() => onChoose("later"), [onChoose]);
-  const [inVoicePeer, setInVoicePeer] = useState<boolean>();
-  const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
-  const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, later);
-
-  /* Voice's three choices, published while the dialog is on screen. A LAYOUT
-     effect, so they are published in the commit that draws the dialog and
-     taken back in the one that removes it. */
-  useLayoutEffect(() => publishStarPrompt({
-    choose: (choice) => {
-      if (overlayAbove(ref.current)) return STAR_PROMPT_COVERED;
-      onChoose(choice);
-      return undefined;
-    },
-  }), [onChoose, ref]);
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   /* The keys choose only once it has been on screen for `STAR_KEYS_ARM_MS`:
      it opens on its own, so a key already being typed elsewhere must not
@@ -83,7 +61,7 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
     return undefined;
   };
 
-  return <div ref={placed} className="dialog-backdrop" role="presentation">
+  return <div className="dialog-backdrop" role="presentation">
     <section
       ref={ref}
       tabIndex={-1}
@@ -101,9 +79,9 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
       <p id="star-body">{STAR_BODY_FIRST}<br />{STAR_BODY_SECOND}</p>
       <p className="star-repo">{STAR_REPO_DISPLAY}</p>
       <div>
-        <button className="button secondary" onClick={(event) => VOICE_ACTIONS.dismissStarPrompt.run({ dismissStarPrompt: here("dismiss", event) })}><kbd>d</kbd> {DONT_ASK_AGAIN}</button>
-        <button className="button secondary" onClick={(event) => VOICE_ACTIONS.remindStarLater.run({ remindStarLater: here("later", event) })}><kbd>l</kbd> {LATER}</button>
-        <button className="button primary" onClick={(event) => VOICE_ACTIONS.starRepo.run({ starRepo: here("star", event) })}><kbd>s</kbd> {STAR}</button>
+        <button className="button secondary" onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_ASK_AGAIN}</button>
+        <button className="button secondary" onClick={(event) => here("later", event)()}><kbd>l</kbd> {LATER}</button>
+        <button className="button primary" onClick={(event) => here("star", event)()}><kbd>s</kbd> {STAR}</button>
       </div>
     </section>
   </div>;

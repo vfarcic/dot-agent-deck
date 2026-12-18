@@ -27,9 +27,9 @@
      only 1.9 L* above that, so using it would leave the two nearly equal. Keeping
      a full, visible step BELOW --faint instead was a choice, not a necessity, and
      it lands --muted where --ink-soft used to be (L* 31.4). That is why
-     --ink-soft moved as well — `.voice-help-section p` renders in --ink-soft and
-     in --muted as a deliberate undimmed/dimmed pair, so the two going equal
-     would flatten a distinction the markup relies on.
+     --ink-soft moved as well — a help section rendered its text in --ink-soft
+     and in --muted as a deliberate undimmed/dimmed pair, so the two going equal
+     would flatten that distinction.
 
      The four now sit ~8.7 L* apart (13.8 / 22.4 / 31.2 / 40.1), which is a more
      even ladder than the 17.6 / 14.9 / 14.3 it replaces and no smaller a step
@@ -190,36 +190,19 @@
   --text-lg: 15px;
   --text-xl: 17px;
   --text-2xl: 21px;
-  /* How much larger the voice row's status reads while voice is on (PR #1451):
-     half as large again as its resting step. */
-  --voice-on-text-scale: 1.5;
 
   /* Layout, not colour. */
   --rail-width: 74px;
   --drawer-width: 358px;
   --radius: 6px;
 
-  /* PRD #802's reserved voice row. Declared HERE rather than beside `.voice-row`
-     at the foot of this file, and that is load-bearing: `--bottom-rail-height`
-     is overridden by a `:root` rule inside `@media (max-width: 680px)`, media
-     queries add no specificity, and a custom property declared later in source
-     order would win over it unconditionally. See `.voice-row` for what each one
-     is and which surfaces subtract it. */
-  --voice-row-height: 40px;
-  /* The row's least height while voice is ON (PR #1451): the resting height,
-     a constant rather than `--voice-row-height` itself, because that variable
-     is overwritten with the row's measured height while voice is on and a
-     least height that read it could only ever grow. The row grows past this
-     when its larger text needs more, or a sentence wraps, and then
-     `VoiceControlPanel` writes the measured height into `--voice-row-height`
-     on the root, so every surface below still keeps clear of it. */
-  --voice-row-min-height: 40px;
   /* The rail's height when it is a BOTTOM bar, which it is only under
-     `max-width: 680px`. Zero everywhere else, so the row sits on the window's
-     own bottom edge. */
+     `max-width: 680px`, and what a viewport-anchored surface leaves alone at
+     the bottom. Zero everywhere else. Declared HERE rather than further down:
+     it is overridden by a `:root` rule inside `@media (max-width: 680px)`,
+     media queries add no specificity, and a custom property declared later in
+     source order would win over it unconditionally. */
   --bottom-rail-height: 0px;
-  /* What a viewport-anchored surface has to leave alone at the bottom. */
-  --voice-reserved: calc(var(--voice-row-height) + var(--bottom-rail-height));
 }
 
 /* Dark values (PRD #743 M3), delivered twice because both paths are required:
@@ -481,10 +464,7 @@ button:disabled { cursor: not-allowed; opacity: .46; }
 code, kbd, .instrument strong, .agent-instruments strong, time { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
 
 .control-deck { min-height: 100vh; background: var(--canvas); }
-/* `padding-bottom` is the voice row (see `.voice-row`): border-box, so the
-   100vh minimum still holds and the CONTENT box is what shrinks. Not a margin,
-   because the narrow-width rule below owns the margin for the bottom rail. */
-.deck-main { min-height: 100vh; margin-left: var(--rail-width); padding-bottom: var(--voice-row-height); transition: margin-right .18s ease; }
+.deck-main { min-height: 100vh; margin-left: var(--rail-width); transition: margin-right .18s ease; }
 
 .rail { position: fixed; z-index: 40; inset: 0 auto 0 0; width: var(--rail-width); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; background: var(--shell); color: var(--shell-ink); border-right: 1px solid var(--shell-line-deep); }
 .brand-mark { width: 36px; height: 36px; display: block; }
@@ -766,17 +746,9 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 .sheet-backdrop, .dialog-backdrop { position: fixed; z-index: 80; inset: 0; display: flex; justify-content: flex-end; background: rgb(var(--scrim-rgb) / .42); }
-/* PR #1680 review — a sheet opened over the agent's pane (90) or the pull
-   request browser (92), from the deck's command menu, is what the user just
-   asked for: drawn above both, and still below the voice row (95) and every
-   dialog (100). `OVERLAY_LAYER` in `useInertBackground.ts` holds these
-   numbers as the order voice's "close" walks; `overlayLayers.test.ts` reads
-   them back from this file. */
-.sheet-backdrop.is-raised { z-index: 93; }
-/* voice row: the row (z-index 95) is drawn over the sheets, so a sheet's box
-   stops at its top edge while the backdrop still covers the window; otherwise a
-   sheet's footer, pinned to the bottom, sits under the row. */
-.sheet-backdrop { padding-bottom: var(--voice-reserved); }
+/* A sheet's box stops above the bottom rail on a narrow window while the
+   backdrop still covers the window. */
+.sheet-backdrop { padding-bottom: var(--bottom-rail-height); }
 .config-sheet { width: min(780px, calc(100vw - 74px)); height: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--line-strong); background: var(--paper); box-shadow: -12px 0 32px rgb(var(--scrim-rgb) / .12); }
 .sheet-header { min-height: 92px; padding: 18px 20px; display: flex; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .sheet-header h2 { margin: 3px 0 5px; font-size: var(--text-2xl); letter-spacing: -.02em; }
@@ -912,9 +884,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* A credential row's control (PRD #802 M4): the field plus its one or two
    buttons, as ONE grid item, so the row keeps the 132px label column and two
    children that `e2e/settings-rows.spec.ts` can measure. */
-.voice-secret { width: 100%; display: flex; align-items: center; gap: 7px; }
-.voice-secret .settings-input { flex: 1 1 auto; }
-.voice-secret .button { flex: 0 0 auto; }
 /* What is wrong with a field. Below the row it belongs to and inside the label
    column's gutter, so it reads as attached to the control rather than as a new
    setting. */
@@ -1154,24 +1123,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-chip { min-height: 26px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 13px; color: var(--ink); background: var(--paper); cursor: pointer; font-size: var(--text-base); font-weight: 650; }
 .new-agent-chip.is-active { border-color: var(--teal-deep); color: var(--on-accent); background: var(--teal); }
 .new-agent-chip.is-disabled { border-style: dashed; color: var(--faint); cursor: not-allowed; }
-/*
-  PR #1451 round 3, change 4 — while voice is on, the dialog takes its full
-  height and the directory rows fill what the body leaves, as a grid of as many
-  columns as fit (`NewAgentDialog` measures the list and pages it to what it
-  holds), so nothing voice can choose is scrolled out of sight. The list never
-  scrolls then: its height comes from the space, not from its rows. The Mode
-  chips become a grid of the field's width, paged to the rows the body shows.
-*/
-.new-agent-dialog.is-voice-pages { width: min(880px, 100%); height: calc(100vh - 11vh - 40px); }
-.new-agent-dialog.is-voice-pages .new-agent-body { flex: 1 1 auto; }
-.new-agent-dialog.is-voice-pages .new-agent-directory-panel { flex: 1 0 auto; }
-.new-agent-list.is-directories.is-paged { flex: 1 1 0; min-height: 106px; max-height: none; overflow: hidden; display: grid; grid-auto-flow: column; gap: 2px; align-content: stretch; }
-.new-agent-list.is-paged .new-agent-row { min-width: 0; flex-wrap: nowrap; }
-.new-agent-chips.is-paged { display: grid; gap: 5px; }
-.new-agent-chips.is-paged .new-agent-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-agent-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 9px; }
-.new-agent-page { color: var(--muted); font-size: var(--text-base); font-weight: 650; white-space: nowrap; }
-.new-agent-field > span .new-agent-page { display: block; margin-top: 2px; font-weight: 500; }
 /* The overview's own line for what the New agent flow could not finish on
    screen — an agent that started and has not been listed yet. */
 .overview-banner { padding: 8px 10px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--amber-rim); border-radius: 5px; color: var(--amber-ink); background: var(--amber-bright); font-size: var(--text-base); }
@@ -1185,12 +1137,10 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* PR #2491 decision 2026-11-25 — the daemon's ⋯ sits just left of New agent, the two packed to the right as New agent alone was. */
 .daemon-more { margin-left: auto; }
 .daemon-pips + .daemon-more, .daemon-upgrade + .daemon-more, .daemon-stop + .daemon-more, .daemon-more + .daemon-new-agent { margin-left: 0; }
-/* Lifted clear of the voice row (see `.voice-row`). It is z-index 120 and would
-   otherwise sit on top of the report text, which is the same corner. The STACK
-   is what is positioned (issue #1234): each undismissed cleanup warning is its
+/* Lifted clear of the bottom rail on a narrow window. The STACK is what is positioned (issue #1234): each undismissed cleanup warning is its
    own box above the message, so a column of them scrolls rather than running
    off the top of the window. */
-.toast-stack { max-width: min(470px, calc(100vw - 30px)); max-height: calc(100vh - var(--voice-reserved) - 32px); position: fixed; z-index: 120; right: 18px; bottom: calc(var(--voice-reserved) + 16px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; overflow-y: auto; }
+.toast-stack { max-width: min(470px, calc(100vw - 30px)); max-height: calc(100vh - var(--bottom-rail-height) - 32px); position: fixed; z-index: 120; right: 18px; bottom: calc(var(--bottom-rail-height) + 16px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; overflow-y: auto; }
 .toast { max-width: 100%; min-height: 42px; padding: 8px 9px; flex: 0 0 auto; display: grid; grid-template-columns: 18px minmax(0, 1fr) 24px; align-items: center; gap: 5px; border: 1px solid var(--amber-rim); border-radius: 5px; color: var(--amber-ink); background: var(--amber-bright); box-shadow: 0 8px 22px rgb(var(--scrim-rgb) / .13); font-size: var(--text-base); }
 .toast-body { display: grid; gap: 3px; min-width: 0; }
 /* PRD #1666 part 2 (G-fix7d): the restart notice names every agent it holds, so a long list scrolls inside the toast rather than run off it. */
@@ -1234,8 +1184,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 }
 
 @media (max-width: 680px) {
-  /* The rail is a 54px BOTTOM bar here, so the voice row sits on top of it
-     rather than on the window's edge. See `.voice-row`. */
+  /* The rail is a 54px BOTTOM bar here. */
   :root { --rail-width: 0px; --bottom-rail-height: 54px; }
   .rail { width: 100%; height: 54px; inset: auto 0 0; padding: 4px 8px; flex-direction: row; border: 0; border-top: 1px solid var(--shell-line-deep); }
   .brand-mark, .rail-bottom { display: none; }
@@ -1315,14 +1264,13 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    that there can be several, and with one deck it changes nothing. */
 .overview-body { padding: 14px 16px 20px; display: flex; flex-direction: column; gap: 12px; }
 /* Issue #1492: the dashboard's daemons scroll in their own region, between the
-   top bar and the voice row, rather than the whole window scrolling. Its
+   top bar and the window's foot, rather than the whole window scrolling. Its
    scrollbar is then the dashboard's own and is drawn at rest: macOS and most
    Linux desktops otherwise show a scrollbar only while it is being scrolled,
    so a dashboard with more below looked complete. Styling it is what keeps
    WebKit and WebView2 from treating it as an overlay that fades; it is still
    drawn only when the daemons overflow. A region rather than the window, so
-   the full-window layers over the dashboard (an agent pane, a dialog, the
-   voice row) keep the whole window's width. Not beside
+   the full-window layers over the dashboard (an agent pane, a dialog) keep the whole window's width. Not beside
    `scrollbar-color`/`scrollbar-width`, which make Chromium ignore these rules. */
 .overview-screen .deck-main { height: calc(100vh - var(--bottom-rail-height)); min-height: 0; display: flex; flex-direction: column; }
 /* Only the region below shrinks and scrolls. A bar above it (the filter line,
@@ -1343,8 +1291,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .overview-body::-webkit-scrollbar-track { background: var(--canvas); }
 .overview-body::-webkit-scrollbar-thumb { min-height: 40px; border: 3px solid var(--canvas); border-radius: 6px; background: var(--line-strong); }
 .overview-body::-webkit-scrollbar-thumb:hover { background: var(--faint); }
-/* Issue #1492: a row scrolled into view by voice (`revealAgent`) stops a
-   little inside the dashboard's scroll region rather than flush with its edge. */
+/* Issue #1492: a row scrolled into view stops a little inside the dashboard's
+   scroll region rather than flush with its edge. */
 .overview-row { scroll-margin: 12px 0; }
 .daemon-group { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); }
 /* A deck that is not answering, sitting beside decks that are. Dimmed rather
@@ -1611,7 +1559,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    margin is what makes the box the window, which is what the browser tier
    measures. Beneath `.dialog-backdrop` (100): a modal dialog still belongs on
    top of a pane. */
-.agent-pane-overlay { position: fixed; z-index: 90; inset: 0; margin: 0; display: flex; padding: 14px 14px calc(14px + var(--voice-reserved)); background: rgb(var(--scrim-rgb) / .74); }
+.agent-pane-overlay { position: fixed; z-index: 90; inset: 0; margin: 0; display: flex; padding: 14px 14px calc(14px + var(--bottom-rail-height)); background: rgb(var(--scrim-rgb) / .74); }
 /* Every rule below is keyed off `data-presentation`, the seam the pane and
    `EndedCardPane` carry, and every one of them exists to outrank a base
    `.agent-*` rule or one of its media queries: each carries one attribute
@@ -1668,202 +1616,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .overview-row.is-openable:focus { outline: none; }
 .overview-row.is-openable:focus-visible { outline: 2px solid var(--teal-focus); outline-offset: -2px; }
 
-/* PRD #802 M6 — the voice surface: ONE RESERVED ROW at the bottom.
-
-   The product owner's own shape: *"a dedicated row at the bottom for the button
-   and, if it's turned on, the text that it hears to the right next to it in the
-   same row that does not overlap anything (including the overlay with the agent
-   enlarged)"*.
-
-   **What it replaces.** The trigger and the report were two independently fixed
-   boxes at z-index 90, the report stacked above the button and growing upward as
-   it filled. Floating means overlapping, and the collision that mattered was the
-   agent pane: that pane is where the user is working, and a sentence describing
-   a navigation was drawn over the terminal they had enlarged to read it. Moving
-   the boxes buys a different collision rather than none, because a floating
-   box's height is its content's and no other element can set room aside for it.
-
-   **A row can, and `--voice-row-height` is the contract.** Every surface below
-   that would otherwise reach the bottom edge subtracts it: `.deck-main` (both
-   screens), `.agent-pane-overlay`, `.sheet-backdrop`,
-   `.evidence-drawer` and `.toast-stack`. Each of those edits is marked `voice row` where it sits, so a later
-   full-height surface can be checked against this list.
-
-   **Two deliberate exclusions, because the unqualified claim would be false.**
-   `.dialog-backdrop` (z-index 100) still covers this row, and that is correct:
-   it is modal, the voice surface is not exempted from `useInertBackground` for
-   it the way it is for the agent pane, and shrinking it would make a control
-   clickable underneath a modal that is claiming the whole window.
-   `.sheet-backdrop` (80, raised 93) is painted beneath this row, so it shrinks
-   its CONTENT box, as the pane does, and its scrim still covers the window:
-   before it did, a sheet's footer, pinned to the bottom, was drawn under this
-   row (issue #824's Orchestrations sheet). And `.rail` is not on the list because it never overlaps the row
-   — at desktop widths the row starts at the rail's right edge, and at the narrow
-   width where the rail becomes a bottom bar the row sits on top of it, which is
-   what `--bottom-rail-height` is for.
-
-   **z-index 95** — above `.agent-pane-overlay` (90),
-   below `.dialog-backdrop` (100) for the reason above. The row is opaque, so it
-   is the pane's scrim that stops at its top edge rather than the pane's box: the
-   overlay still covers the window, which is what a modal scrim should do, and
-   its CONTENT box stops above this row. */
-.voice-row { position: fixed; z-index: 95; left: var(--rail-width); right: 0; bottom: var(--bottom-rail-height); height: var(--voice-row-height); padding: 0 14px; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line-strong); background: var(--paper-strong); }
-/* The left cell. No longer positioned — the row places it — and `flex: 0 0 auto`
-   so a long sentence beside it never shrinks the one control that is always
-   there. */
-.voice-trigger { flex: 0 0 auto; min-height: 26px; padding: 0 11px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--teal-deep); border-radius: 13px; color: var(--on-accent); background: var(--teal); cursor: pointer; font-size: var(--text-base); font-weight: 650; }
-.voice-trigger:hover { background: var(--teal-deep); }
-/* Off is the resting state and reads as one: the control is quiet until it is
-   doing something, and the filled teal above is reserved for "listening". */
-.voice-trigger[aria-pressed="false"] { border-color: var(--line-strong); color: var(--ink); background: var(--paper-strong); }
-.voice-trigger[aria-pressed="false"]:hover { background: var(--paper); }
-.voice-note { flex: 0 0 auto; margin: 0; color: var(--muted); white-space: nowrap; font-size: var(--text-base); }
-/* The right cell: what the microphone heard and what came of it, on the button's
-   own line. It is NOT a dialog and takes no focus — continuous voice means the
-   next utterance arrives without anything being dismissed first.
-
-   `min-width: 0` on both this and the card is what lets the sentences inside
-   them elide instead of pushing the row wider than the window: a flex item's
-   automatic minimum size is its content's, and without this the ellipsis below
-   never engages. */
-.voice-report { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }
-/* The card, not the region: the live region itself is always mounted so a screen
-   reader is listening before the first sentence lands. It carries no border,
-   background or shadow any more — it is a group inside the row rather than a box
-   over the screen. */
-.voice-report-card { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; }
-/* One sentence, one element, nothing else inside it: the transcript embedded in
-   it has to reach the DOM exactly as Rust rendered it. Elided rather than
-   wrapped, because the row's height is the reservation other surfaces made and a
-   row that grew would be back to overlapping them; the full text is on `title`,
-   already clamped and scrubbed by `displayText`. */
-.voice-sentence { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--text-base); }
-/* Never elided and never squeezed: the Undo is a real control, so a long
-   transcript loses characters before this loses the button. `margin-left: auto`
-   pins it to the row's right end while the sentences pack against the button —
-   `flex: 0 1 auto` above is what keeps them at their natural width instead of
-   sharing the row's spare space between them. */
-.voice-outcome-foot { flex: 0 0 auto; margin-left: auto; display: flex; align-items: center; gap: 7px; }
-.voice-cost { color: var(--faint); white-space: nowrap; font-size: var(--text-sm); }
-/* PRD #802 — the empty state, in the report cell before the first utterance.
-   Quieter than a sentence and elided the same way, because the row's height is
-   the reservation every other surface made and this must not be what grows it. */
-.voice-hint { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-base); }
-
-/* PRD #802 D7 — the discovery overlay.
-
-   A CHILD of `.voice-row` in the DOM and a `position: fixed` box on screen, and
-   the split is deliberate: the parent carries `VOICE_PEER_PROPS`, so being
-   inside it is what keeps this clickable behind an open agent pane, while
-   `fixed` takes it out of the row's one-line flow entirely. A row 40px high
-   cannot hold a list of every command, which is the whole reason the
-   requirement says overlay.
-
-   z-index 96 — one above `.voice-row` so the list covers the report rather than
-   being cut off by it, and still below `.dialog-backdrop` (100), because a real
-   modal claiming the whole window must cover this too. */
-.voice-help-backdrop { position: fixed; z-index: 96; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(var(--scrim-rgb) / .42); }
-/* Bounded rather than sized: the list is as tall as it needs to be until it
-   reaches the viewport, and then it scrolls inside itself. `min()` against
-   `vh` is what stops a long table pushing its own Close button off screen. */
-.voice-help { width: min(680px, 100%); max-height: min(560px, 100%); display: flex; flex-direction: column; border: 1px solid var(--dialog-edge); border-radius: 8px; background: var(--paper); box-shadow: 0 18px 50px rgb(var(--scrim-rgb) / .22); }
-.voice-help-head { flex: 0 0 auto; padding: 13px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
-.voice-help-head h2 { margin: 0; font-size: var(--text-xl); font-weight: 650; }
-.voice-help-problem { margin: 0; padding: 14px 16px; color: var(--ink-soft); font-size: var(--text-base); }
-/* The scroll region is this and not the panel, so the heading and the Close
-   button stay put while the list moves under them. */
-.voice-help-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 14px; }
-.voice-help-section { margin-top: 12px; }
-.voice-help-section h3 { margin: 0 0 7px; color: var(--muted); font-size: var(--text-base); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
-.voice-help-section ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 9px; }
-.voice-help-section li { display: grid; gap: 3px; }
-.voice-help-section code { justify-self: start; padding: 1px 6px; border-radius: 4px; color: var(--teal-wash-ink); background: var(--teal-wash); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); }
-.voice-help-section p { margin: 0; color: var(--ink-soft); font-size: var(--text-base); line-height: 1.45; }
-/* Dimmed rather than hidden. A command the user cannot say here is still worth
-   knowing exists — that is most of what discovery is for — and the contrast
-   step is what says which half of the list they are reading without a second
-   sentence saying so. */
-.voice-help-section[data-where="elsewhere"] code { color: var(--faint); background: var(--paper-sunken); }
-.voice-help-section[data-where="elsewhere"] p { color: var(--muted); }
-/* PRD #802 D6 — where the microphone is aimed, and the countdown to a send.
-   In the reserved row like every other sentence, and elided like them: a
-   countdown that wrapped would grow the row every time it reached a long agent
-   name. `--amber` rather than the muted ink the hint uses, because this is the
-   one line in the row that says something is ABOUT to happen. */
-.voice-dictation { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--amber-ink); font-size: var(--text-base); font-weight: 600; }
-/* PRD #1260 — the dictation mode's non-voice exit, beside the Voice button and
-   never squeezed out by a long report. */
-.voice-stop-typing { flex: 0 0 auto; }
-/* PRD #1497 decision 6 — typing's and reading's marks side by side on ONE row,
-   pinned to the top edge of the window over the content area, and so over the
-   open agent pane's top edge, where typing's mark used to sit alone. Reading is
-   deck-wide, so its mark shows on every screen. A child of `.voice-row` (for
-   its `VOICE_PEER_PROPS`), escaping it with a `position: fixed` of its own, and
-   so above the agent pane overlay as the row is. It holds no control. */
-.voice-indicators { position: fixed; top: 0; left: calc(var(--rail-width) + (100vw - var(--rail-width)) / 2); transform: translateX(-50%); max-width: calc(100vw - var(--rail-width) - 28px); display: flex; gap: 6px; pointer-events: none; }
-.voice-indicator { min-width: 0; margin: 0; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 0 0 7px 7px; color: var(--on-accent); font-size: var(--text-base); font-weight: 650; line-height: 14px; }
-.voice-indicator.is-typing { background: var(--amber-ink); }
-.voice-indicator.is-reading { flex: 0 0 auto; background: var(--teal-deep); }
-/* PR #1451 — typing mode's nudge to send: the "“send it” to send" words lit
-   after a pause with dictated text unsent. Styling only — the sentence reads
-   the same lit or not — and a pulse that runs twice rather than forever, so it
-   catches the eye and then stays put. */
-.voice-send-hint { border-radius: 4px; transition: background-color .2s ease, color .2s ease; }
-.voice-send-hint[data-nudge="on"] { padding: 0 .3em; color: var(--ink); background: var(--amber-soft); box-shadow: 0 0 0 1px var(--amber-rim); animation: voice-nudge 1.1s ease-in-out 2; }
-@keyframes voice-nudge { 50% { box-shadow: 0 0 0 3px var(--amber-rim); } }
-@media (prefers-reduced-motion: reduce) { .voice-send-hint[data-nudge="on"] { animation: none; } }
-
-/* PR #1451 — while voice is ON what the row SAYS is half as large again, so it
-   can be read at a glance from the keyboard. Every text size below is 1.5
-   times its resting value above. The Voice button keeps its resting size: a
-   1.5x button made the row taller than its text, and the difference was empty
-   space (the maintainer's hand test). So the row is only as tall as what it
-   holds, never under `--voice-row-min-height`.
-
-   **It wraps instead of eliding while on**, which is a change to the row's
-   contract rather than an exception to it: the reservation every other surface
-   makes is `--voice-row-height`, and while voice is on that is the row's
-   measured height (see `--voice-row-min-height`), so a wrapped sentence grows
-   the reservation with it instead of running under the screen. At a narrow
-   window the larger text would otherwise lose most of a sentence to the
-   ellipsis. Off, none of this applies and the row is its resting 40px. */
-.voice-row[data-voice="on"] { height: auto; min-height: var(--voice-row-min-height); padding-top: 4px; padding-bottom: 4px; }
-.voice-row[data-voice="on"] .voice-report-card { flex-wrap: wrap; row-gap: 4px; column-gap: 15px; }
-.voice-row[data-voice="on"] .voice-sentence,
-.voice-row[data-voice="on"] .voice-dictation,
-.voice-row[data-voice="on"] .voice-hint { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
-.voice-row[data-voice="on"] .voice-sentence,
-.voice-row[data-voice="on"] .voice-dictation { font-size: calc(var(--text-base) * var(--voice-on-text-scale)); }
-.voice-row[data-voice="on"] .voice-hint { font-size: calc(var(--text-base) * var(--voice-on-text-scale)); }
-.voice-row[data-voice="on"] .voice-note { font-size: calc(var(--text-base) * var(--voice-on-text-scale)); }
-.voice-row[data-voice="on"] .voice-cost { font-size: calc(var(--text-sm) * var(--voice-on-text-scale)); }
-
-/* PRD #1261 — the numbered choice, a dialog centred over the screen in
-   `ConfirmDialog`'s card (`.confirm-dialog` on the same element) rather than a
-   strip in this row (PR #1451 round 3).
-
-   It is a DOM child of `.voice-row` so that it keeps the row's modal-peer
-   exemption, and a child cannot be drawn above its parent's stacking context —
-   so while a choice is open the ROW is raised over `.dialog-backdrop` (100),
-   which is what puts the choice above the New agent dialog, where the
-   daemon, directory and mode ties happen. The scrim stops at the row's top
-   edge (`--voice-reserved`), so the row stays readable below it, saying what
-   was heard. A D5 confirmation closes the choice, so the two never stack. */
-.voice-row[data-choice="open"] { z-index: 101; }
-.voice-choice-backdrop { position: fixed; inset: 0 0 var(--voice-reserved) 0; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(var(--scrim-rgb) / .42); }
-.voice-choice { width: min(420px, 100%); max-height: 100%; overflow-y: auto; }
-.voice-choice p { font-size: var(--text-base); }
-.voice-choice-list { margin: 0 0 14px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
-.voice-choice-list button { width: 100%; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xl); text-align: left; }
-.voice-choice > div:last-child { align-items: center; gap: 12px; }
-/* Amber for the dictation countdown's reason — it is the one thing here that
-   says something is about to END. */
-.voice-choice-timer { color: var(--amber-ink); font-size: var(--text-xl); font-weight: 600; white-space: nowrap; }
-
-/* PR #1451 round 3, change 3 — the number an item shows while voice is on,
-   before its name. One look on every numbered list: the dashboard's rows and
-   the New agent dialog's daemons, directories and modes. Tabular figures, so 9 and 10 take the same width down a list. */
-.voice-number { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; min-width: 20px; height: 16px; padding: 0 4px; border-radius: 3px; color: var(--teal-deep); background: var(--teal-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
 
 /* PRD #1401 — an agent's pull request: its badge, and GitHub's page over the
    agent's screen. */
@@ -1892,12 +1644,12 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .pr-review-changes_requested .pr-badge-review { background: var(--gh-danger-emphasis); }
 .pr-review-review_required .pr-badge-review { background: var(--gh-attention-emphasis); }
 
-/* The browser. Over the agent's pane (90) and below the voice row (95) and
-   every modal (100): the page is drawn by a native webview in `.pr-browser-frame`,
-   which sits above everything this document renders, so the frame stops at the
-   voice row's top edge (`--voice-reserved`) the way the pane does, and the page
-   is hidden while a modal is open over it. */
-.pr-browser-overlay { position: fixed; z-index: 92; inset: 0; display: flex; padding: 14px 14px calc(14px + var(--voice-reserved)); background: rgb(var(--scrim-rgb) / .74); }
+/* The browser. Over the agent's pane (90) and below every modal (100): the
+   page is drawn by a native webview in `.pr-browser-frame`, which sits above
+   everything this document renders, so the frame stops above the bottom rail
+   (`--bottom-rail-height`) the way the pane does, and the page is hidden while
+   a modal is open over it. */
+.pr-browser-overlay { position: fixed; z-index: 92; inset: 0; display: flex; padding: 14px 14px calc(14px + var(--bottom-rail-height)); background: rgb(var(--scrim-rgb) / .74); }
 .pr-browser-panel { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--teal-focus); border-radius: 6px; overflow: hidden; background: var(--paper); box-shadow: 0 28px 70px rgb(var(--scrim-rgb) / .55); }
 .pr-browser-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 40px; padding: 0 10px; border-bottom: 1px solid var(--line-strong); background: var(--paper-strong); }
 .pr-browser-title { min-width: 0; display: flex; align-items: center; gap: 7px; color: var(--ink); font-size: var(--text-lg); }
@@ -2163,7 +1915,7 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
    Each exact prompt wraps inside it rather than scrolling sideways. */
 /* PR #2491 review — the selection bar: the last thing in the dashboard's scroll region, stuck to its foot while cards are selected, so it stays in reach
    wherever the region is scrolled; scrolled to the end it sits below the last card, which is the room the cards get for it. It is inside the region,
-   which ends above the voice row, so it never covers that. `margin-top: auto` puts it at the region's foot when the cards are fewer than fill it.
+   so it never covers what is below the region. `margin-top: auto` puts it at the region's foot when the cards are fewer than fill it.
    Its actions wrap inside their group on a narrow window. */
 /* PR #2491 (the maintainer, 2026-11-25): the bar is a floating toolbar, not more of the page, so it has a look of its own: the accent tint, an accent
    border and an elevation shadow. The action group inside it keeps the group's own look, the same as on a card and in an overlay. Clear's border is the

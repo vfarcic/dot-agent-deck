@@ -2,8 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { UpgradeStopSet } from "../lib/upgrade";
-import { UPGRADE_ALL_RUNNING_CLOSE_BLOCKED, upgradeAllOffered, type UpgradeAllEvent, type UpgradeAllPlan, type UpgradeAllReport } from "../lib/upgradeAll";
-import { topmostOverlayClose } from "../hooks/useInertBackground";
+import { upgradeAllOffered, type UpgradeAllEvent, type UpgradeAllPlan, type UpgradeAllReport } from "../lib/upgradeAll";
 import type { ConnectionView } from "../types";
 import { UpgradeAllDialog } from "./UpgradeAllDialog";
 
@@ -109,7 +108,7 @@ describe("UpgradeAllDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  /** Scenario: Escape at a daemon's question keeps its current daemon, and Escape while the batch runs is Stop after this daemon, which voice's close does not do. */
+  /** Scenario: Escape at a daemon's question keeps its current daemon, and Escape while the batch runs is Stop after this daemon. */
   it("keeps on Escape at a question and stops after this daemon on Escape while running", async () => {
     const { runtime, check, emit } = controlledRuntime();
     render(<UpgradeAllDialog runtime={runtime} onClose={vi.fn()} />);
@@ -120,7 +119,6 @@ describe("UpgradeAllDialog", () => {
     await act(async () => { fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" }); });
     expect(runtime.decideUpgrade).toHaveBeenCalledWith("upgrade-1", 2, "keep-current");
 
-    expect(topmostOverlayClose()?.()).toBe(UPGRADE_ALL_RUNNING_CLOSE_BLOCKED);
     expect(runtime.upgradeAll.stop).not.toHaveBeenCalled();
     await act(async () => { fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" }); });
     expect(runtime.upgradeAll.stop).toHaveBeenCalledWith("batch-1");

@@ -131,13 +131,13 @@ mod tests {
         slug: "orchestration",
         title: "Orchestration",
         description: "Run a team of agents.",
-        markdown: "# Orchestration\n\nSee [voice](desktop/voice.md#setup).\n",
+        markdown: "# Orchestration\n\nSee [theme](desktop/theme.md#setup).\n",
     };
     const NESTED: EmbeddedPage = EmbeddedPage {
-        slug: "desktop/voice",
-        title: "Voice",
-        description: "Talk to agents.",
-        markdown: "# Voice\n\n## Setup\n\nno trailing newline",
+        slug: "desktop/theme",
+        title: "Theme",
+        description: "Pick colours.",
+        markdown: "# Theme\n\n## Setup\n\nno trailing newline",
     };
     const PAGES_FIXTURE: [EmbeddedPage; 2] = [TOP, NESTED];
 
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn preamble_is_one_line_naming_the_page_directory() {
         let top = link_preamble("orchestration");
-        let nested = link_preamble("desktop/voice");
+        let nested = link_preamble("desktop/theme");
         assert!(!top.contains('\n') && !nested.contains('\n'));
         assert!(top.contains("dot-agent-deck docs orchestration"));
         assert!(top.contains("the docs root"));
@@ -184,17 +184,17 @@ mod tests {
         assert_eq!(
             list,
             "orchestration  Run a team of agents.\n\
-             desktop/voice  Talk to agents.\n"
+             desktop/theme  Pick colours.\n"
         );
     }
 
     #[test]
     fn topic_prints_preamble_then_markdown_unmodified() {
-        let DocsOutput::Stdout(out) = run(&PAGES_FIXTURE, Some("desktop/voice"), false) else {
+        let DocsOutput::Stdout(out) = run(&PAGES_FIXTURE, Some("desktop/theme"), false) else {
             panic!("known topic must succeed");
         };
         let (first, rest) = out.split_once('\n').expect("preamble line");
-        assert_eq!(first, link_preamble("desktop/voice"));
+        assert_eq!(first, link_preamble("desktop/theme"));
         assert_eq!(rest, NESTED.markdown);
     }
 
@@ -204,7 +204,7 @@ mod tests {
             panic!("unknown topic must fail");
         };
         assert!(err.contains("\"nope\""));
-        assert!(err.contains("orchestration") && err.contains("desktop/voice"));
+        assert!(err.contains("orchestration") && err.contains("desktop/theme"));
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
         let nested = out.find(NESTED.markdown).expect("nested page present");
         assert!(top < nested, "manifest order");
         assert!(out.contains("<!-- page: orchestration -->"));
-        assert!(out.contains("<!-- page: desktop/voice -->"));
+        assert!(out.contains("<!-- page: desktop/theme -->"));
         assert!(out.ends_with("no trailing newline\n"));
     }
 

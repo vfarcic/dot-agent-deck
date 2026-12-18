@@ -23,8 +23,7 @@
 //! ([`SavedSelections::superseded`]) stops before the rest of its teardown, and
 //! the next pass applies the newer list.
 //!
-//! Only the deck work waits here. The settings write, and the voice settings
-//! a save puts in force before its deck work starts, do not.
+//! Only the deck work waits here. The settings write does not.
 
 use std::sync::Mutex;
 
