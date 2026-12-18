@@ -3411,10 +3411,12 @@ pub enum GitExcludeOutcome {
 /// through a link the daemon did not place is a write to somewhere it never
 /// decided to write.
 ///
-/// **A `.git` counts only when git would accept it**: `HEAD` in the git
-/// directory, `objects` and `refs` in the common one. A `.git` directory
-/// without them, such as an empty one left in a temp directory, is walked
-/// past, as git walks past it.
+/// **A `.git` counts only when it has the entries git looks for first**:
+/// `HEAD` in the git directory, `objects` and `refs` in the common one. A
+/// `.git` directory without them, such as an empty one left in a temp
+/// directory, is walked past, as git walks past it. `HEAD`'s contents are not
+/// read, so a `.git` that git refuses only for a malformed `HEAD` still counts
+/// here.
 ///
 /// This is the **non-Unix** arm, and it works by pathname: the walk is over
 /// the path's lexical ancestors. On Unix [`git_common_dir_at`] makes the same
@@ -3429,8 +3431,8 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
             base.join(candidate)
         }
     };
-    // Whether git would accept `git_dir` (with `common` as its common
-    // directory): see the Unix arm's `is_git_directory_at`.
+    // Whether `git_dir` (with `common` as its common directory) has the
+    // entries git looks for first: see the Unix arm's `is_git_directory_at`.
     let is_git_directory = |git_dir: &std::path::Path, common: &std::path::Path| {
         std::fs::symlink_metadata(git_dir.join("HEAD"))
             .is_ok_and(|m| m.file_type().is_file() || m.file_type().is_symlink())
@@ -3550,11 +3552,12 @@ fn open_pointed_dir(base: &std::fs::File, target: &str) -> Option<std::fs::File>
 ///   that cannot be read for any other reason answers `None` rather than
 ///   guessing that the per-worktree directory is the common one.
 /// * **Pointer targets are followed by name** — see [`open_pointed_dir`].
-/// * **A `.git` counts only when git would accept it** ([`is_git_directory_at`]).
-///   A `.git` directory without `HEAD`, `objects` and `refs`, such as an empty
-///   one left in `/tmp`, is walked past, as git walks past it; without this the
-///   deck created `info/exclude` inside it and took a non-repository for a
-///   checkout that git itself denied.
+/// * **A `.git` counts only when it has the entries git looks for first**
+///   ([`is_git_directory_at`]). A `.git` directory without `HEAD`, `objects`
+///   and `refs`, such as an empty one left in `/tmp`, is walked past, as git
+///   walks past it; without this the deck created `info/exclude` inside it and
+///   took a non-repository for a checkout that git itself denied. `HEAD`'s
+///   contents are not read.
 #[cfg(unix)]
 fn git_common_dir_at(project: &ProjectDirGuard) -> Option<std::fs::File> {
     let mut current = project.try_clone().ok()?;
@@ -3674,11 +3677,15 @@ fn common_dir_of(git_dir: &std::fs::File) -> Option<std::fs::File> {
     }
 }
 
-/// Whether git would accept `git_dir` as a git directory, as its own
-/// `is_git_directory` decides: a `HEAD` in the (per-worktree) git directory,
-/// and `objects` and `refs` directories in the common one. Only looked at,
-/// never written through; `objects` and `refs` are followed as git follows
-/// them.
+/// Whether `git_dir` has the entries git's own `is_git_directory` looks for:
+/// a `HEAD` in the (per-worktree) git directory, and `objects` and `refs`
+/// directories in the common one. Only looked at, never written through;
+/// `objects` and `refs` are followed as git follows them.
+///
+/// Git also reads `HEAD` and refuses one that names neither a ref nor an
+/// object; this does not read it, so a `.git` whose `HEAD` holds anything else
+/// still counts here (PRD #164 review R7). What it catches is the structural
+/// case: a `.git` missing one of the three, such as an empty one.
 ///
 /// Issue #2467 is one way an invalid `.git` appears: Codex's
 /// `workspace-write` sandbox shows a sandboxed command an empty, read-only
