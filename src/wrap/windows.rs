@@ -237,6 +237,70 @@ fn report_exit(emitter: &Emitter, code: Option<i32>) -> i32 {
     code.unwrap_or(1)
 }
 
+/// The command [`run_pipe`] starts, before its streams are set: `launch` in
+/// the wrapper's working directory, with the wrapper's environment, the
+/// line's variables and the pinned `CODEX_HOME`, and with the working
+/// directory taken out of the program search ([`no_working_directory_search`]).
+fn pipe_command(launch: &Launch, pinned_codex_home: Option<&std::path::Path>) -> StdCommand {
+    let mut cmd = StdCommand::new(&launch.program);
+    cmd.args(&launch.args).envs(launch.env.iter().copied());
+    if let Some(home) = pinned_codex_home {
+        cmd.env("CODEX_HOME", home);
+    }
+    if let Ok(dir) = std::env::current_dir() {
+        cmd.current_dir(dir);
+    }
+    let (name, value) = no_working_directory_search();
+    cmd.env(name, value);
+    cmd
+}
+
+/// The command [`run_console`] starts in its pseudoconsole: the same as
+/// [`pipe_command`]'s, built for `portable-pty`.
+fn console_command(
+    launch: &Launch,
+    pinned_codex_home: Option<&std::path::Path>,
+) -> portable_pty::CommandBuilder {
+    let mut cmd = portable_pty::CommandBuilder::new(&launch.program);
+    // The wrapper's own environment, exactly: on Windows `portable-pty` starts
+    // from the process's variables and then lays the registry's System and
+    // User ones over them, which would put back the registry's `PATH` in
+    // place of the one the pane gave the wrapper.
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        cmd.env(name, value);
+    }
+    cmd.args(&launch.args);
+    for (name, value) in &launch.env {
+        cmd.env(name, value);
+    }
+    if let Some(home) = pinned_codex_home {
+        cmd.env("CODEX_HOME", home);
+    }
+    // Given explicitly: without one, `portable-pty` starts the child in the
+    // user's profile folder rather than the wrapper's.
+    if let Ok(dir) = std::env::current_dir() {
+        cmd.cwd(dir);
+    }
+    let (name, value) = no_working_directory_search();
+    cmd.env(name, value);
+    cmd
+}
+
+/// The variable that keeps the child, and what it starts, from finding a
+/// program in the working directory (SEC-3).
+///
+/// [`Launch::resolve`] looks the program itself up without the working
+/// directory, but what that program runs is looked up by `cmd.exe` and by
+/// Windows: npm's `codex.cmd` runs a bare `node`, which, in a project folder
+/// holding a `node.exe` or `node.cmd`, would start that one. A deck pane sets
+/// the variable for the wrapper already (`agent_pty`), but a wrapper started
+/// on its own may not have it, so it is set on the child after the rest of its
+/// environment. A program named by a path, such as `.\build.cmd`, still runs.
+fn no_working_directory_search() -> (&'static str, &'static str) {
+    (crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH, "1")
+}
+
 /// No stream is a console: the child gets a pipe for each, its stdout and
 /// stderr copied to the wrapper's unchanged and kept apart, and the wrapper's
 /// stdin copied to it and then closed.
@@ -246,14 +310,7 @@ fn run_pipe(
     emitter: &Arc<Emitter>,
     pinned_codex_home: Option<&std::path::Path>,
 ) -> i32 {
-    let mut cmd = StdCommand::new(&launch.program);
-    cmd.args(&launch.args).envs(launch.env.iter().copied());
-    if let Some(home) = pinned_codex_home {
-        cmd.env("CODEX_HOME", home);
-    }
-    if let Ok(dir) = std::env::current_dir() {
-        cmd.current_dir(dir);
-    }
+    let mut cmd = pipe_command(&launch, pinned_codex_home);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -332,7 +389,7 @@ fn run_console(
     pinned_codex_home: Option<&std::path::Path>,
 ) -> i32 {
     use crate::platform::console::ConsoleModes;
-    use portable_pty::{CommandBuilder, PtyPair, PtySize, native_pty_system};
+    use portable_pty::{PtyPair, PtySize, native_pty_system};
 
     // The child's console is drawn on the wrapper's stdout when that is a
     // console, else on its stderr when that is one, else on stdout.
@@ -361,28 +418,10 @@ fn run_console(
             return 1;
         }
     };
-    let mut cmd = CommandBuilder::new(&launch.program);
-    // The wrapper's own environment, exactly: on Windows `portable-pty` starts
-    // from the process's variables and then lays the registry's System and
-    // User ones over them, which would put back the registry's `PATH` in
-    // place of the one the pane gave the wrapper.
-    cmd.env_clear();
-    for (name, value) in std::env::vars_os() {
-        cmd.env(name, value);
-    }
-    cmd.args(&launch.args);
-    for (name, value) in &launch.env {
-        cmd.env(name, value);
-    }
-    if let Some(home) = pinned_codex_home {
-        cmd.env("CODEX_HOME", home);
-    }
-    // Given explicitly: without one, `portable-pty` starts the child in the
-    // user's profile folder rather than the wrapper's.
-    if let Ok(dir) = std::env::current_dir() {
-        cmd.cwd(dir);
-    }
-    let mut child = match pair.slave.spawn_command(cmd) {
+    let mut child = match pair
+        .slave
+        .spawn_command(console_command(&launch, pinned_codex_home))
+    {
         Ok(child) => child,
         Err(e) => {
             eprintln!("Error: failed to spawn `{program}`: {e}");
@@ -512,4 +551,133 @@ fn forward_input(mut writer: Box<dyn Write + Send>) {
     // Closing a pseudoconsole's input ends the pseudoconsole, and the child on
     // it with it: an ended stdin must leave the child running.
     std::mem::forget(writer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project folder holding a decoy `node.cmd`, and a tools folder, first on
+    /// `PATH`, holding npm's `codex.cmd` (which runs a bare `node`) and the
+    /// legitimate `node.cmd`. The process is moved into the project with the
+    /// working-directory variable unset, as a wrapper started by hand in a
+    /// downloaded project would be. Nextest runs each test in its own process,
+    /// so changing this one's directory and environment touches no other test.
+    fn planted_project() -> (tempfile::TempDir, std::path::PathBuf) {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let tools = temp.path().join("tools");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(project.join("node.cmd"), "@echo decoy-node\r\n").unwrap();
+        std::fs::write(tools.join("node.cmd"), "@echo legit-node\r\n").unwrap();
+        std::fs::write(
+            tools.join("codex.cmd"),
+            "@ECHO off\r\nnode \"%~dp0codex.js\" %*\r\n",
+        )
+        .unwrap();
+        let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        // SAFETY: this test process has no other thread reading the
+        // environment while it is changed.
+        unsafe {
+            std::env::set_var("PATH", path);
+            std::env::remove_var(crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH);
+        }
+        std::env::set_current_dir(&project).unwrap();
+        (temp, project)
+    }
+
+    /// `command`'s stdout, failing the test when it has not ended within a
+    /// minute.
+    fn stdout_of(mut command: StdCommand) -> String {
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(command.output());
+        });
+        let output = received
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the child ended")
+            .expect("the child started");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// SEC-3, the pipe path: in a project folder holding a decoy `node.cmd`,
+    /// npm's `codex.cmd` started the way the wrapper's pipe path starts it runs
+    /// the `node` on `PATH`. The control, the same launch without the
+    /// wrapper's variable, runs the decoy, which is what the wrapper used to do.
+    #[test]
+    fn the_pipe_path_does_not_run_a_projects_planted_interpreter() {
+        let (_temp, _project) = planted_project();
+        let launch = Launch::resolve("codex", &[]).unwrap();
+
+        let mut control = StdCommand::new(&launch.program);
+        control.args(&launch.args).envs(launch.env.iter().copied());
+        let control = stdout_of(control);
+        assert!(
+            control.contains("decoy-node"),
+            "precondition: without the variable, cmd.exe finds the project's node first: {control:?}"
+        );
+
+        let ran = stdout_of(pipe_command(&launch, None));
+        assert!(
+            ran.contains("legit-node") && !ran.contains("decoy-node"),
+            "the pipe path ran {ran:?}"
+        );
+    }
+
+    /// SEC-3, the console path: the same layout, with npm's `codex.cmd`
+    /// started in a pseudoconsole the way the wrapper's console path starts
+    /// it, prints the `node` on `PATH` to its console and never the decoy.
+    #[test]
+    fn the_console_path_does_not_run_a_projects_planted_interpreter() {
+        use std::io::Read as _;
+        let (_temp, _project) = planted_project();
+        let launch = Launch::resolve("codex", &[]).unwrap();
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut child = pair
+            .slave
+            .spawn_command(console_command(&launch, None))
+            .unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let screen = Arc::new(Mutex::new(Vec::new()));
+        let shown = Arc::clone(&screen);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                shown.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let text = loop {
+            let text = String::from_utf8_lossy(&screen.lock().unwrap()).into_owned();
+            if text.contains("legit-node") || text.contains("decoy-node") {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the console showed neither interpreter: {text:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let _ = child.wait();
+        drop(pair);
+        assert!(
+            text.contains("legit-node") && !text.contains("decoy-node"),
+            "the console path ran {text:?}"
+        );
+    }
 }
