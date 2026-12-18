@@ -50,6 +50,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
+/// PRD #164 item 6: the wrapper's runtime on Windows.
+#[cfg(windows)]
+mod windows;
+
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
 use crate::event::{
     AGENT_EVENT_SCHEMA_VERSION, AgentEvent, AgentType, EventType, LiveTarget,
@@ -1936,7 +1940,6 @@ fn monotonic_millis() -> i64 {
 /// one that is async-signal-safe: time since this process first asked, plus
 /// one, so it never reads as [`InterfaceWatch`]'s "nothing written yet" `0`.
 #[cfg(not(unix))]
-#[allow(dead_code)]
 fn monotonic_millis() -> i64 {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     millis_saturating(EPOCH.get_or_init(Instant::now).elapsed()).saturating_add(1)
@@ -2723,7 +2726,6 @@ fn output_classified_metadata() -> HashMap<String, String> {
 /// draw nothing before the wrapper reports it Idle. Measured against Codex
 /// 0.160.0 on a pty: the idle TUI is silent once its boot paint ends (~3 s),
 /// while a running turn redraws its elapsed-time header at least once a second.
-#[cfg(unix)]
 const CODEX_QUIET_OUTPUT_IDLE: Duration = Duration::from_secs(3);
 
 /// Issue #1493: the classification output going quiet (or resuming) calls
@@ -2769,12 +2771,10 @@ fn quiet_output_transition(
 /// state twice, and in this mode both send through the emitter's
 /// [`LatestSend`], so their frames leave in order and this loop — which
 /// forwards the user's signals — never waits on the daemon.
-#[cfg(unix)]
 struct QuietOutputIdle {
     quiet_reported_at_output_ms: Option<i64>,
 }
 
-#[cfg(unix)]
 impl QuietOutputIdle {
     fn new() -> Self {
         Self {
@@ -2854,30 +2854,29 @@ fn wait_flag(flag: &AtomicBool, timeout: Duration) -> bool {
 /// stdin are preserved. Both paths tee the child's output through pattern
 /// detection into `AgentEvent`s and return the child's exit code.
 ///
-/// PRD #42 M8: Windows compiling stub — the interactive wrapper runtime needs a
-/// ConPTY + Job-Object port (tracked by #163/#164), so on non-Unix this returns
-/// a failure rather than silently pretending to wrap. The pure
-/// [`wrap_launch_command`] rewrite and the detection layer remain available
-/// cross-platform.
-#[cfg(not(unix))]
+/// On Windows the runtime is [`windows`]'s (PRD #164 item 6), which exits with
+/// the child's exit code rather than returning.
+#[cfg(windows)]
+pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
+    windows::run_wrap(agent_override, command)
+}
+
+/// A platform that is neither Unix nor Windows has no wrapper runtime.
+#[cfg(not(any(unix, windows)))]
 pub fn run_wrap(_agent_override: Option<&str>, _command: &[String]) -> ExitCode {
     eprintln!("Error: `dot-agent-deck wrap` is not supported on this platform yet.");
     ExitCode::FAILURE
 }
 
-#[cfg(unix)]
-pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
-    let Some((program, args)) = command.split_first() else {
-        eprintln!(
-            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
-        );
-        return ExitCode::FAILURE;
-    };
-
-    // Armed before either spawn path so a wrapper orphaned during setup is
-    // still covered (mirrors `SignalGuard::install`'s spawn-window rationale).
-    arm_wrap_self_defense();
-
+/// What both platforms' wrappers set up before they start the child: the
+/// agent's identity, the session the deck files its events under, and, for a
+/// Codex, the deck's hooks installed and trusted in the `CODEX_HOME` the child
+/// is then pinned to.
+fn start_session(
+    agent_override: Option<&str>,
+    program: &str,
+    args: &[String],
+) -> (Arc<Emitter>, Option<std::path::PathBuf>) {
     let agent_type = resolve_agent_type(agent_override, program);
     let pane_id = std::env::var(DOT_AGENT_DECK_PANE_ID).ok();
     // Optional — the daemon injects this on spawn (same pattern as the hook /
@@ -2940,6 +2939,23 @@ pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
         classified_sender: (agent_type_is_codex && prompt_reports_unavailable)
             .then(LatestSend::spawn),
     });
+    (emitter, pinned_home)
+}
+
+#[cfg(unix)]
+pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
+    let Some((program, args)) = command.split_first() else {
+        eprintln!(
+            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
+        );
+        return ExitCode::FAILURE;
+    };
+
+    // Armed before either spawn path so a wrapper orphaned during setup is
+    // still covered (mirrors `SignalGuard::install`'s spawn-window rationale).
+    arm_wrap_self_defense();
+
+    let (emitter, pinned_home) = start_session(agent_override, program, args);
 
     // R20-012 / finding #11: genuine per-descriptor routing. Detect the
     // tty-or-redirected nature of EACH standard descriptor independently. If any
