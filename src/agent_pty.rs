@@ -3662,27 +3662,6 @@ impl AgentBus {
         self.state.lock().unwrap().evidence.frame_unchanged(mark)
     }
 
-    /// PRD #211 (audit B3): run `commit` while the Clean frame `mark` was
-    /// read from still stands, holding the output lock through it, so no
-    /// output the reader takes and no layout edge can land between the check
-    /// and `commit` (both take this lock). The lock is only tried: `None`,
-    /// running nothing, when anything else holds it now, when the frame
-    /// moved, or when it is poisoned. `commit` must not wait on anything: it
-    /// runs under the lock every output push takes.
-    fn commit_if_frame_unchanged<R>(
-        &self,
-        mark: crate::evidence_state::FrameMark,
-        commit: impl FnOnce() -> R,
-    ) -> Option<R> {
-        let state = self.state.try_lock().ok()?;
-        if !state.evidence.frame_unchanged(mark) {
-            return None;
-        }
-        let committed = commit();
-        drop(state);
-        Some(committed)
-    }
-
     /// The current frame, read losslessly, while the evidence state is Clean.
     pub fn clean_frame(&self) -> Option<crate::doorbell_screen::Grid> {
         self.state.lock().unwrap().evidence.clean_frame()
@@ -5308,25 +5287,6 @@ pub struct AgentRecord {
     /// `last_activity_ms` and `spawned_at_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_name: Option<String>,
-    /// PRD #1541: the keys that interrupt this agent's turn and edit its
-    /// prompt, resolved from the **daemon's** copy of
-    /// [`crate::agent_registry`] for the identity this record reports — so a
-    /// deck answers for the agent versions on its own host, the way
-    /// [`Self::cli_name`] answers which binary it forked (issue #856, rule 18).
-    ///
-    /// Stamped at the wire boundary by [`attach_prompt_keys`], after the
-    /// `ListAgents` live join, for the reason [`Self::cli_name`] gives.
-    ///
-    /// **`None` is a refusal, never a licence to guess.** It means this daemon
-    /// has no measured keys for the agent — Devin, [`AgentType::None`] (which
-    /// also absorbs a type from a NEWER daemon), a record with no reported type
-    /// — or the daemon predates the field. A client refuses the command with a
-    /// reason rather than falling back to a table of its own.
-    ///
-    /// Additive optional, so no `PROTOCOL_VERSION` bump — same basis as
-    /// `cli_name`, `spawned_at_ms` and `live`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_keys: Option<crate::agent_registry::PromptKeys>,
     /// Issue #868: `Some(true)` when the agent's process exited on its own
     /// rather than via a deliberate `close_agent`/`respawn_agent_for_pane`
     /// teardown. The name says "crashed", but the flag fires on ANY natural
@@ -5469,20 +5429,6 @@ pub fn attach_cli_names(records: &mut [AgentRecord]) {
             .reported_agent_type()
             .and_then(|agent_type| crate::agent_registry::spec(agent_type).default_command)
             .map(str::to_string);
-    }
-}
-
-/// PRD #1541: stamp each record with the prompt keys the DAEMON's agent
-/// registry measured for the identity that record reports.
-///
-/// The sibling of [`attach_cli_names`], run beside it at the wire boundary and
-/// for the same reasons: after the live join, unconditional, and `None` when
-/// this daemon's registry has no keys for the reported type.
-pub fn attach_prompt_keys(records: &mut [AgentRecord]) {
-    for record in records {
-        record.prompt_keys = record
-            .reported_agent_type()
-            .and_then(|agent_type| crate::agent_registry::spec(agent_type).prompt_keys.clone());
     }
 }
 
@@ -5857,10 +5803,9 @@ struct PaneInputState {
     /// against a question's arrival and the deck's own answer keys without a
     /// clock. [`Self::input_seq`] is the counter, global and monotonic, and
     /// moves only on a human keystroke; [`Self::human_input_seq`] holds, per
-    /// pane, the counter value of that pane's last one. A voice answer's keys
-    /// ([`ByteSource::Answer`]) never move it, so "has a human typed since X"
-    /// is `human_input_seq > X`, read under the same lock that records the
-    /// keystroke. Only bytes written through [`PaneWriter`]'s `Write` impl (the
+    /// pane, the counter value of that pane's last one, so "has a human typed
+    /// since X" is `human_input_seq > X`, read under the same lock that records
+    /// the keystroke. Only bytes written through [`PaneWriter`]'s `Write` impl (the
     /// attach STREAM_IN path) and the explicit
     /// [`AgentPtyRegistry::note_user_input`] move it — daemon-initiated writes
     /// go through [`PaneWriter::daemon`] and do not. Issue #542: both maps here
@@ -5912,7 +5857,14 @@ impl PaneInputState {
     /// framing, and the user's own submits and clears that lift a suspended
     /// doorbell, [`crate::composer_probe::recovery`]).
     fn note_user_bytes(&mut self, pane_id_env: &str, bytes: &[u8]) {
-        self.note_user_bytes_as(pane_id_env, bytes, true);
+        if is_sentinel_pane_id(pane_id_env) || bytes.is_empty() {
+            return;
+        }
+        self.note_user_input(pane_id_env);
+        self.input
+            .entry(pane_id_env.to_string())
+            .or_default()
+            .record(bytes, crate::composer_probe::recovery::Origin::User);
     }
 
     /// PRD #1666 part 3 (Q35-21, OQ2): how many times the user's own bytes
@@ -5922,21 +5874,6 @@ impl PaneInputState {
         self.input
             .get(pane_id_env)
             .map_or(0, |stream| stream.recovery.clears())
-    }
-
-    /// [`Self::note_user_bytes`], for a human's bytes (`human`) or a voice
-    /// answer's, which leave the human-input sequence alone (PRD #1631).
-    fn note_user_bytes_as(&mut self, pane_id_env: &str, bytes: &[u8], human: bool) {
-        if is_sentinel_pane_id(pane_id_env) || bytes.is_empty() {
-            return;
-        }
-        if human {
-            self.note_user_input(pane_id_env);
-        }
-        self.input
-            .entry(pane_id_env.to_string())
-            .or_default()
-            .record(bytes, crate::composer_probe::recovery::Origin::User);
     }
 
     /// Drop everything recorded for `pane_id_env` — a different agent now owns
@@ -6045,25 +5982,10 @@ pub(crate) struct UserFrame {
     /// PRD #1666 part 3 (Q35-16): the cut op this is a sub-op of, once it was
     /// split. The ticket stays with the op's last sub-op.
     part: Option<Arc<SubOps>>,
-    /// PRD #1666 part 3 (Q35-17, core §8.4): a voice answer's keys rather
-    /// than a person's frame: written as an answer, under its question's
-    /// gate, and its outcome sent to whoever awaits it. Never cut: an answer
-    /// the planner would cut is refused before acceptance.
-    answer: Option<HeldAnswer>,
     /// PRD #1666 part 3 (Q35-20): the input framing at its first byte, as
     /// the planner read it when the gate took it: what a release reads it
     /// from to stop short of a candidate.
     framing: Option<crate::composer_probe::framing::Framing>,
-}
-
-/// PRD #1666 part 3 (Q35-17, core §8.4): what a voice answer's keys carry
-/// through a fence: the gate the writer thread checks before writing them,
-/// with the answer's reservation, and where the job's outcome goes. Dropped
-/// unwritten (retirement, a failed release check), its reply closes and its
-/// reservation clears.
-struct HeldAnswer {
-    gate: AnswerGate,
-    reply: oneshot::Sender<PtyJobDone>,
 }
 
 impl UserFrame {
@@ -6078,7 +6000,6 @@ impl UserFrame {
             notice,
             cut: None,
             part: None,
-            answer: None,
             framing: None,
         }
     }
@@ -6112,7 +6033,6 @@ impl UserFrame {
                 notice: self.notice.clone(),
                 cut: None,
                 part: Some(part),
-                answer: None,
                 framing: None,
             },
             taken,
@@ -6297,17 +6217,13 @@ impl PaneGate {
     /// leaves the in-flight count once; full waiters wake to see it. Returns
     /// how many writes and bytes of a person's typing it discarded
     /// (Q35-20e), or `None` when the gate had already retired, which retires
-    /// nothing (R-E-U2-01). A held answer isn't counted (auditor U3-7): the
-    /// successor's card says "your held typing", and the answer's refusal
-    /// already tells its answerer.
+    /// nothing (R-E-U2-01).
     pub(crate) fn retire(&self) -> Option<(usize, usize)> {
         let (held, _) = self.gate.retire_counted()?;
         let (mut ops, mut bytes) = (0, 0);
         for frame in held {
-            if frame.answer.is_none() {
-                ops += 1;
-                bytes += frame.bytes.len();
-            }
+            ops += 1;
+            bytes += frame.bytes.len();
             frame.refuse_accepted("exited");
             self.in_flight.leave();
         }
@@ -6378,11 +6294,6 @@ pub struct PaneWriter {
     /// held input, until it returns `true`.
     #[cfg(all(test, target_os = "linux"))]
     mid_pass: Mutex<Option<Box<dyn FnMut() -> bool + Send>>>,
-    /// Test-only (Q16-1's forced interleave): run once by
-    /// [`Self::write_answer`] after its acceptance-time read of whether the
-    /// planner would cut the answer and before the gate takes it.
-    #[cfg(test)]
-    answer_decided: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// PRD #1666 part 3 (Q160b): whether the pane's terminal is canonical
     /// now ([`crate::doorbell_generation::GenerationDoorbell::canonical`]),
     /// which the release driver reads behind a check's `Unarmed` editor;
@@ -6431,8 +6342,6 @@ impl PaneWriter {
             exited,
             #[cfg(all(test, target_os = "linux"))]
             mid_pass: Mutex::new(None),
-            #[cfg(test)]
-            answer_decided: Mutex::new(None),
             #[cfg(target_os = "linux")]
             canonical,
         }
@@ -6443,17 +6352,6 @@ impl PaneWriter {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn set_canonical(&mut self, canonical: Box<dyn Fn() -> Option<bool> + Send + Sync>) {
         self.canonical = canonical;
-    }
-
-    /// Test-only: run `hook` once in the next [`Self::write_answer`],
-    /// between its read of whether the planner would cut the answer and the
-    /// gate's acceptance of it (Q16-1).
-    #[cfg(test)]
-    pub(crate) fn set_answer_decided(&self, hook: Box<dyn FnOnce() + Send>) {
-        *self
-            .answer_decided
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
     /// PRD #1666 part 3 (Q35-15): this generation's fence gate.
@@ -6745,185 +6643,6 @@ impl PaneWriter {
         Ok(())
     }
 
-    /// PRD #1631 (audit N1): write a voice answer's keys, like a person's
-    /// write but as [`ByteSource::Answer`], and return the
-    /// human-input counter as it stood once the PTY took them — read while the
-    /// caller still holds this writer, which every human keystroke also needs,
-    /// so no keystroke can fall between the write and the value. A later human
-    /// keystroke on the pane has a higher sequence number than the one
-    /// returned.
-    ///
-    /// Audit T1: the PTY thread writes the keys only if `gate` still holds when
-    /// it comes to them — [`AnswerWrite::Superseded`], with nothing written,
-    /// otherwise.
-    ///
-    /// PRD #1666 part 3 (Q35-17, core §8.4): the keys pass the generation's
-    /// fence gate as a person's frame does. With no fence they are written now
-    /// and awaited, as before, `queued` called once they are queued. While a
-    /// fence holds input they are held in acceptance order and this returns
-    /// [`AnswerWrite::Held`] at once, without calling `queued`: the caller
-    /// drops this writer and its other locks and awaits the outcome, which
-    /// arrives when a release writes them (the gate checked then) or when they
-    /// are dropped unwritten. A held answer's sequence number is the one at
-    /// its acceptance, so a keystroke accepted after it counts as typed since.
-    pub(crate) async fn write_answer(
-        &self,
-        bytes: &[u8],
-        gate: AnswerGate,
-        queued: impl FnOnce(),
-        ticket: Option<crate::ingress_ledger::TicketGuard>,
-    ) -> std::io::Result<AnswerWrite> {
-        use crate::composer_probe::epoch::{Plan, Writer};
-        use crate::composer_probe::gate::Admission;
-        // Q35-16 (core §4.3): an answer the planner would cut is refused at
-        // acceptance, whole, rather than split. This read decides for an
-        // answer the gate lets through with no fence, which is written
-        // unplanned: a liability out with no fence closed refuses it here.
-        // Outside the `e2e` build's control verb, a liability goes out only
-        // in a probe's arm section, which closes the fence under the gate's
-        // lock; the caller holds this writer, so no probe is queued until the
-        // answer's job reaches the writer, and the gate takes back one queued
-        // before. An arm section that runs after this read finds the answer
-        // held, and the gate decides that case again under its lock (Q16-1).
-        if self
-            .pty
-            .input
-            .would_cut(Writer::Answer, bytes, self.gate.gate.status().fenced)
-            .is_some()
-        {
-            if let Some(ticket) = ticket {
-                ticket.refuse(ANSWER_HOLDS_CTRL_G);
-            }
-            queued();
-            return Ok(AnswerWrite::Refused);
-        }
-        #[cfg(test)]
-        if let Some(hook) = self
-            .answer_decided
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            hook();
-        }
-        let (reply, done) = oneshot::channel();
-        let frame = UserFrame {
-            answer: Some(HeldAnswer { gate, reply }),
-            ..UserFrame::new(bytes.to_vec(), ticket, None)
-        };
-        let input = &self.pty.input;
-        let in_flight = &self.pty.in_flight;
-        let admitted = self.gate.gate.admit_unless(
-            frame,
-            bytes.len(),
-            None,
-            // An answer is never a reply to a query: it passes no fence.
-            |_, _| false,
-            |frame| {
-                // PRD #211 (audit B3): a key authorised by the screen it was
-                // checked against is not held for later, when that screen
-                // may be gone.
-                if frame
-                    .answer
-                    .as_ref()
-                    .is_some_and(|answer| answer.gate.screen.is_some())
-                {
-                    return false;
-                }
-                // As a person's held frame: in flight and its epoch moved
-                // from acceptance. Q16-1: whether the planner cuts it is
-                // decided again here, in the same hold of the epoch's lock
-                // as its acceptance and under the gate's, so an arm section
-                // that closed this fence and raised a liability after the
-                // read above can't give it a cut a release would split away
-                // from its gate: it is refused whole instead.
-                match input.enqueue_planned_uncut(Writer::Answer, &frame.bytes, Plan::Held) {
-                    Ok(planned) => {
-                        debug_assert!(planned.cut.is_none(), "refused when cut");
-                        frame.framing = planned.framing;
-                        in_flight.count.fetch_add(1, Ordering::SeqCst);
-                        true
-                    }
-                    Err(_) => false,
-                }
-            },
-        );
-        let frame = match admitted {
-            Admission::Open(frame) => frame,
-            Admission::Held => {
-                input.held_accepted();
-                return Ok(AnswerWrite::Held(HeldAnswerWrite {
-                    at: self.state.lock().unwrap().input_seq,
-                    done,
-                }));
-            }
-            Admission::Retired(frame) => {
-                if let Some(ticket) = frame.ticket {
-                    ticket.refuse("exited");
-                }
-                queued();
-                return Ok(AnswerWrite::Exited);
-            }
-            Admission::Full(frame, _place) => {
-                // No room behind the fence: refused whole rather than waited
-                // for under the question's lifecycle.
-                if let Some(ticket) = frame.ticket {
-                    ticket.refuse(ANSWER_INPUT_FULL);
-                }
-                queued();
-                return Ok(AnswerWrite::Full);
-            }
-            Admission::Refused(frame)
-                if frame
-                    .answer
-                    .as_ref()
-                    .is_some_and(|answer| answer.gate.screen.is_some()) =>
-            {
-                if let Some(ticket) = frame.ticket {
-                    ticket.refuse(ANSWER_SCREEN_NOT_HELD);
-                }
-                queued();
-                return Ok(AnswerWrite::NotDeferred);
-            }
-            Admission::Refused(frame) => {
-                // Q16-1: a liability went out after the read above.
-                if let Some(ticket) = frame.ticket {
-                    ticket.refuse(ANSWER_HOLDS_CTRL_G);
-                }
-                queued();
-                return Ok(AnswerWrite::Refused);
-            }
-            Admission::PassAhead(_) | Admission::Settled(_) => {
-                unreachable!("an answer passes no fence and its keys carry bytes")
-            }
-        };
-        let HeldAnswer { gate, .. } = frame.answer.expect("an answer frame");
-        match self
-            .pty
-            .run_queued(PtyOp::Answer(frame.bytes, gate), queued, frame.ticket)
-            .await
-        {
-            PtyJobOutcome::Done(PtyJobDone { result: Err(e), .. })
-                if e.get_ref()
-                    .is_some_and(|inner| inner.is::<AnswerSuperseded>()) =>
-            {
-                return Ok(AnswerWrite::Superseded);
-            }
-            PtyJobOutcome::Done(PtyJobDone { result: Err(e), .. })
-                if e.get_ref()
-                    .is_some_and(|inner| inner.is::<AnswerScreenNotHeld>()) =>
-            {
-                return Ok(AnswerWrite::ScreenMoved);
-            }
-            PtyJobOutcome::Done(done) => done.result?,
-            PtyJobOutcome::Gone => return Err(PtyWriterThread::gone()),
-            PtyJobOutcome::Withdrawn | PtyJobOutcome::Stalled => {
-                unreachable!("an unbounded job is neither withdrawn nor stalled")
-            }
-        }
-        Ok(AnswerWrite::Written(self.state.lock().unwrap().input_seq))
-    }
-
     /// Issue #525: resolve once no write handed to this pane's PTY thread is
     /// still waiting for, or inside, the PTY. A guarded delivery waits here,
     /// within its own bound, before its payload, so a write an earlier caller
@@ -7159,10 +6878,6 @@ enum ByteSource {
     /// `Submitted` reconcile can find its own line the last thing in.
     Ring(crate::composer_probe::epoch::DeckJobId),
     User,
-    /// PRD #1631: a voice answer's keys — recorded as the user's input (they
-    /// are the user's answer) without moving the human-input sequence (audit
-    /// N1), so the deck's own keys are never mistaken for a human's.
-    Answer,
 }
 
 impl ByteSource {
@@ -7174,7 +6889,7 @@ impl ByteSource {
             #[cfg(target_os = "linux")]
             ByteSource::Probe(_) => true,
             ByteSource::Ring(_) => true,
-            ByteSource::User | ByteSource::Answer => false,
+            ByteSource::User => false,
         }
     }
 }
@@ -7214,7 +6929,6 @@ impl InputRecorder {
             ByteSource::Probe(_) => state.note_deck_bytes(pane_id, accepted),
             ByteSource::Ring(_) => state.note_deck_bytes(pane_id, accepted),
             ByteSource::User => state.note_user_bytes(pane_id, accepted),
-            ByteSource::Answer => state.note_user_bytes_as(pane_id, accepted, false),
         }
         // PRD #1666 part 3 (Q35-21, OQ2): the user's own submit or clear, in
         // the order the PTY took it, lifts a suspended doorbell
@@ -7227,8 +6941,8 @@ impl InputRecorder {
         {
             tracing::info!(target: "doorbell", pane_id, ?latch, "doorbell latch: user");
         }
-        // PRD #1741: a person's keys, typed or a voice answer, can be an
-        // intervention; the deck's own never are.
+        // PRD #1741: a person's keys can be an intervention; the deck's own
+        // never are.
         let telemetry = state.telemetry.clone();
         drop(state);
         let human = !source.is_deck();
@@ -7294,10 +7008,6 @@ enum PtyOp {
     /// one round trip to this thread instead of two matters on a starved
     /// machine, where each costs a scheduling delay.
     WriteAll(Vec<u8>, ByteSource, bool),
-    /// PRD #1631 (audit T1): a voice answer's keys — a flushed
-    /// [`Self::WriteAll`] as [`ByteSource::Answer`], written only if its
-    /// [`AnswerGate`] still holds when the thread comes to it.
-    Answer(Vec<u8>, AnswerGate),
     #[cfg(test)]
     Flush,
     /// Test seam: hand the PTY writer back and stop the thread — see
@@ -7595,13 +7305,11 @@ impl PtyOp {
             ByteSource::Probe(job) => Writer::Deck(job),
             ByteSource::Ring(job) => Writer::Deck(job),
             ByteSource::User => Writer::Human,
-            ByteSource::Answer => Writer::Answer,
         };
         match self {
             #[cfg(test)]
             PtyOp::Write(buf, source) => Some((writer(*source), buf)),
             PtyOp::WriteAll(buf, source, _) => Some((writer(*source), buf)),
-            PtyOp::Answer(buf, _) => Some((writer(ByteSource::Answer), buf)),
             #[cfg(test)]
             PtyOp::Flush => None,
             #[cfg(test)]
@@ -7612,7 +7320,7 @@ impl PtyOp {
     /// How many bytes the job hands the PTY.
     fn len(&self) -> usize {
         match self {
-            PtyOp::WriteAll(buf, _, _) | PtyOp::Answer(buf, _) => buf.len(),
+            PtyOp::WriteAll(buf, _, _) => buf.len(),
             #[cfg(test)]
             PtyOp::Write(buf, _) => buf.len(),
             #[cfg(test)]
@@ -7895,7 +7603,7 @@ impl PtyWriterThread {
                     };
                     let len = op.len();
                     #[cfg(any(test, feature = "e2e"))]
-                    thread_controls.begin_job(matches!(op, PtyOp::Answer(..)));
+                    thread_controls.begin_job();
                     let done = match op {
                         #[cfg(test)]
                         PtyOp::Write(buf, source) => {
@@ -7930,40 +7638,6 @@ impl PtyWriterThread {
                                 done.flushed = Some(inner.flush());
                             }
                             done
-                        }
-                        PtyOp::Answer(buf, mut gate) => {
-                            let pending = gate.still_pending();
-                            if pending && let Some(witness) = gate.screen.as_ref() {
-                                // PRD #211 (audit B3): checked once more,
-                                // and written, under the output lock.
-                                let mut done = write_witnessed(
-                                    inner.as_mut(),
-                                    &buf,
-                                    witness,
-                                    &recorder,
-                                    &mut tracking,
-                                );
-                                if done.result.is_ok() {
-                                    done.flushed = Some(inner.flush());
-                                }
-                                done
-                            } else if pending {
-                                let mut done = write_all_recorded(
-                                    inner.as_mut(),
-                                    &buf,
-                                    &recorder,
-                                    ByteSource::Answer,
-                                    &mut tracking,
-                                );
-                                done.flushed = Some(inner.flush());
-                                done
-                            } else {
-                                PtyJobDone {
-                                    accepted: 0,
-                                    result: Err(std::io::Error::other(AnswerSuperseded)),
-                                    flushed: None,
-                                }
-                            }
                         }
                         #[cfg(test)]
                         PtyOp::Flush => PtyJobDone {
@@ -8009,17 +7683,10 @@ impl PtyWriterThread {
                         None => (len, done.accepted),
                     };
                     // PRD #1666 part 3, round 5-wake: the human operation's
-                    // ticket settles with what the PTY took. A voice answer
-                    // superseded before its keys were written wrote nothing.
+                    // ticket settles with what the PTY took.
                     if let Some(ticket) = ticket {
                         let error = done.result.as_ref().err();
-                        if error.is_some_and(|e| {
-                            e.get_ref().is_some_and(|i| i.is::<AnswerSuperseded>())
-                        }) {
-                            ticket.settle_cancelled();
-                        } else {
-                            ticket.settle_written(len, accepted, error.map(std::io::Error::kind));
-                        }
+                        ticket.settle_written(len, accepted, error.map(std::io::Error::kind));
                     }
                     // Answered BEFORE it counts as finished, so a caller whose
                     // bound runs out in between finds the answer rather than
@@ -8058,6 +7725,7 @@ impl PtyWriterThread {
             .map(|(state, _)| state)
     }
 
+    #[cfg(test)]
     /// `submit`, carrying a human operation's ticket: its ownership
     /// moves into the job, and the ledger's job mark with it, in one hold of
     /// the ledger around the queueing (PRD #1666 part 3, round 5-wake).
@@ -8073,6 +7741,7 @@ impl PtyWriterThread {
         self.submit_claimed(op, reply, ticket, Arc::default())
     }
 
+    #[cfg(test)]
     /// [`Self::submit_ticketed`] with the job's claim word supplied by the
     /// caller: a doorbell transaction queues its job under the claim it
     /// already holds, so its take-back and the writer's start move one word
@@ -8092,21 +7761,15 @@ impl PtyWriterThread {
 
     /// PRD #1666 part 3 (Q35-15): submit an op a fence held. It moved the
     /// epoch and entered the in-flight count when it was accepted, so it does
-    /// neither again; nobody awaits it but a held voice answer's handler
-    /// (Q35-17), and the writer checks its generation
+    /// neither again; nobody awaits it, and the writer checks its generation
     /// and `exited`, its target's exit token, before writing it. Its frame's
     /// notice goes with it, so a refusal or a failed write on the thread
     /// reaches its connection (R-U2-03).
     fn submit_released(&self, frame: UserFrame, exited: Arc<AtomicBool>) {
-        // Q35-17: a voice answer is written as one, under its gate, and its
-        // outcome goes to whoever awaits it.
-        let (op, tx) = match frame.answer {
-            Some(answer) => (PtyOp::Answer(frame.bytes, answer.gate), answer.reply),
-            None => (
-                PtyOp::WriteAll(frame.bytes, ByteSource::User, true),
-                oneshot::channel().0,
-            ),
-        };
+        let (op, tx) = (
+            PtyOp::WriteAll(frame.bytes, ByteSource::User, true),
+            oneshot::channel().0,
+        );
         let _ = self.submit_job(
             op,
             PtyReply::Async(tx),
@@ -8174,7 +7837,7 @@ impl PtyWriterThread {
             let mut natives = planned;
             if accept_now && let Some((writer, bytes)) = op.epoch_writer() {
                 use crate::composer_probe::epoch::{Plan, Writer};
-                if matches!(writer, Writer::Human | Writer::Answer) {
+                if writer == Writer::Human {
                     natives = self
                         .input
                         .enqueue_planned(writer, bytes, Plan::Bypass)
@@ -8295,10 +7958,10 @@ impl PtyWriterThread {
     /// `queued` runs has fixed where its bytes land relative to every later
     /// JOB without holding that lock across the write itself. That orders
     /// nothing else: whatever the lock serialises can happen after `queued`
-    /// and before the thread reaches the job, which is why a voice answer's
-    /// key re-checks its question on the thread ([`AnswerGate`], PRD #1631
-    /// audit T1). A job still queued when the caller is dropped is withdrawn,
-    /// as [`Self::run`]'s is, and so never written.
+    /// and before the thread reaches the job. A job still queued when the
+    /// caller is dropped is withdrawn, as [`Self::run`]'s is, and so never
+    /// written.
+    #[cfg(test)]
     async fn run_queued(
         &self,
         op: PtyOp,
@@ -8467,101 +8130,6 @@ impl Tracking<'_> {
     }
 }
 
-/// PRD #211 (audit B3): write a screen-witnessed answer key — one byte — only
-/// while the frame its check read still stands, with the check and the
-/// `write(2)` in one hold of the output lock ([`AgentBus::commit_if_frame_unchanged`]),
-/// so no output the reader takes and no resize can land between them.
-///
-/// The output lock is only tried, and the byte is written only when the PTY
-/// master reports room for it
-/// ([`crate::doorbell_generation::GenerationDoorbell::master_has_room`]): this
-/// does not wait for the lock, for a frame that moved or for room. A held
-/// lock, a moved frame, no room, a key of more than one byte, a pane with no
-/// master to ask, and a `write(2)` interrupted (`EINTR`) or refused for room
-/// (`EAGAIN`) all write nothing and report [`AnswerScreenNotHeld`]
-/// ([`commit_answer_byte`]); none of them is tried again.
-///
-/// Accepted availability limit (fourth audit, suggestion 1): the master stays
-/// a blocking descriptor — the reader shares its file description, so its
-/// `O_NONBLOCK` is not toggled here — and room reported by `poll` is not
-/// reserved. A one-byte `write(2)` that blocks after `POLLOUT` (the master's
-/// output stopped in between, as `TCOOFF` does) blocks with the output lock
-/// held, so the reader, the screen queries and a resize of this pane wait
-/// until it returns. What this cannot see is output the agent wrote that the
-/// reader has not taken in yet.
-fn write_witnessed(
-    w: &mut (dyn std::io::Write + Send),
-    buf: &[u8],
-    witness: &ScreenWitness,
-    recorder: &InputRecorder,
-    tracking: &mut Tracking<'_>,
-) -> PtyJobDone {
-    let not_held = || PtyJobDone {
-        accepted: 0,
-        result: Err(std::io::Error::other(AnswerScreenNotHeld)),
-        flushed: None,
-    };
-    // Test seam: after the PTY thread's gate check, before the commit.
-    #[cfg(test)]
-    recorder.pause_at(PtyWritePause::BeforeWrite);
-    if buf.len() != 1 {
-        return not_held();
-    }
-    let has_room = || {
-        recorder
-            .doorbell
-            .as_ref()
-            .is_some_and(|doorbell| doorbell.master_has_room())
-    };
-    let wrote = witness.bus.commit_if_frame_unchanged(witness.mark, || {
-        if !has_room() {
-            return None;
-        }
-        Some(commit_answer_byte(w, buf))
-    });
-    let n = match wrote.flatten() {
-        None | Some(Ok(0)) => return not_held(),
-        Some(Ok(n)) => n.min(buf.len()),
-        Some(Err(e)) => {
-            return PtyJobDone {
-                accepted: 0,
-                result: Err(e),
-                flushed: None,
-            };
-        }
-    };
-    tracking.written(&buf[..n]);
-    #[cfg(test)]
-    recorder.pause_at(PtyWritePause::AfterWrite);
-    #[cfg(test)]
-    recorder.pause_at(PtyWritePause::BeforeRecord);
-    recorder.record(ByteSource::Answer, &buf[..n]);
-    PtyJobDone {
-        accepted: n,
-        result: Ok(()),
-        flushed: None,
-    }
-}
-
-/// PRD #211 (fourth audit, suggestion 1): the one `write(2)` of a
-/// screen-witnessed answer key, under the output lock
-/// ([`write_witnessed`]). A write interrupted by a signal (`EINTR`) or refused
-/// for room (`EAGAIN`) took nothing and is not tried again under the lock:
-/// `Ok(0)`, which refuses the answer as written nothing.
-fn commit_answer_byte(w: &mut (dyn std::io::Write + Send), buf: &[u8]) -> std::io::Result<usize> {
-    match w.write(buf) {
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
-            ) =>
-        {
-            Ok(0)
-        }
-        other => other,
-    }
-}
-
 /// Issue #525: [`write_all_tracked`]'s loop, recording each accepted slice as
 /// the PTY takes it — each one ordered against the agent's turns on its own
 /// ([`write_once_recorded`]), a partial write included.
@@ -8615,8 +8183,8 @@ fn write_all_recorded(
 ///
 /// Test-only (Q16-2): it writes past the fence gate, so no production path
 /// may type through it. A person's bytes reach the PTY through
-/// [`PaneWriter::accept`] (the attach loop, `write_user_bytes`) or
-/// [`PaneWriter::write_answer`], both of which pass the gate.
+/// [`PaneWriter::accept`] (the attach loop, `write_user_bytes`), which passes
+/// the gate.
 #[cfg(test)]
 impl std::io::Write for PaneWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -8716,27 +8284,28 @@ impl Drop for AdmissionFreeze<'_> {
     }
 }
 
-/// PRD #1631: the hook-socket connections producers hold open for a
-/// question's answer, keyed by the pane that raised it AND its question id.
+/// PRD #1631, PRD #2875: the hook-socket connections producers hold open
+/// while their agent shows a question, keyed by the pane that raised it AND its
+/// question id.
 ///
 /// A producer — the Claude Code `PermissionRequest` hook, the OpenCode
 /// plugin's and Pi extension's `await-answer` child — sends
-/// `DaemonMessage::Question` with `hold` and waits on its connection. The hook
-/// loop registers it here ([`Self::hold`]) and then waits on the receiver and
-/// on the connection at once. The daemon's `AnswerQuestion` handler sends the
-/// answer ([`Self::answer`]); every path that makes a question stop being the
-/// pending one releases its hold ([`Self::release_pane_except`]), and a
-/// producer that dies closes the connection, which the hook loop reports by
-/// dropping the hold ([`Self::forget`]).
+/// `DaemonMessage::Question` with `hold` and keeps its connection open for as
+/// long as its agent's dialog is up. The hold signals presence only: the deck
+/// never answers on it. The hook loop registers it here ([`Self::hold`]) and
+/// then waits on the receiver and on the connection at once. Every path that
+/// makes a question stop being the pending one releases its hold
+/// ([`Self::release_pane_except`]), and a producer that goes closes the
+/// connection, which the hook loop reports by dropping the hold
+/// ([`Self::forget`]) and clearing the question.
 ///
 /// **Owned, not global (audit A5).** A question id is the producer's own
 /// (OpenCode's request id, a Codex `tool_use_id`) or minted by it, so two panes
-/// can carry the same one. A hold is therefore keyed by its pane, records the
-/// agent its provenance gate attested, and is answered only for that pane AND
-/// that agent. Each registration also gets a unique generation, and
-/// [`Self::forget`] removes a hold only when the generation matches — so a
-/// superseded handler whose connection closes late cannot drop the hold that
-/// replaced it.
+/// can carry the same one. A hold is therefore keyed by its pane and records
+/// the agent its provenance gate attested. Each registration also gets a
+/// unique generation, and [`Self::forget`] removes a hold only when the
+/// generation matches — so a superseded handler whose connection closes late
+/// cannot drop the hold that replaced it.
 ///
 /// **The generation is the question's revision (audit A4).** The daemon stamps
 /// a held question with the generation its own registration captured — carried
@@ -8744,12 +8313,8 @@ impl Drop for AdmissionFreeze<'_> {
 /// that registration is no longer the one held (audit R1) — and mints every
 /// other question's revision from the same counter ([`Self::mint_revision`]),
 /// so one number names one registration, and one content, on a pane.
-/// Registration, publication, reconciliation and answering all run under the
-/// pane's question lifecycle ([`QuestionAnswers::lock_lifecycle`]).
-/// [`Self::answer`] delivers only to the registration whose generation is the
-/// revision the answer was validated against: a same-id replacement that
-/// registered in between has another one, and the answer is refused rather
-/// than handed to a question it was not checked against.
+/// Registration, publication and reconciliation all run under the pane's
+/// question lifecycle ([`QuestionAnswers::lock_lifecycle`]).
 #[derive(Default)]
 pub struct HeldQuestions {
     holds: Mutex<HashMap<(String, String), HeldQuestion>>,
@@ -8757,45 +8322,15 @@ pub struct HeldQuestions {
 }
 
 struct HeldQuestion {
-    agent_id: String,
     generation: u64,
-    tx: tokio::sync::oneshot::Sender<HeldReply>,
+    tx: tokio::sync::oneshot::Sender<crate::question::QuestionReply>,
 }
 
-/// What a held connection's handler is handed: the reply to write, and — for
-/// an answer — where to report what became of it ([`ReplyDelivery`]).
-pub struct HeldReply {
-    pub reply: crate::question::QuestionReply,
-    pub delivery: Option<tokio::sync::oneshot::Sender<ReplyDelivery>>,
-}
-
-impl HeldReply {
-    fn released(question_id: &str, reason: crate::question::ReleaseReason) -> Self {
-        Self {
-            reply: crate::question::QuestionReply::released(question_id, reason),
-            delivery: None,
-        }
-    }
-}
-
-/// PRD #1631: what became of a held answer once the handler wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplyDelivery {
-    /// Written to a producer that does not acknowledge (it acts on the line
-    /// itself), or acknowledged as taken by the agent.
-    Delivered,
-    /// The producer reported that the agent did not take it, and why.
-    NotAccepted(String),
-    /// The producer asked to acknowledge and did not, in time — or the line
-    /// could not be written. The agent may or may not have the answer.
-    Unconfirmed,
-}
-
-/// One registration in [`HeldQuestions`]: the receiver the answer arrives on,
-/// and the generation [`HeldQuestions::forget`] must name.
+/// One registration in [`HeldQuestions`]: the receiver its release arrives
+/// on, and the generation [`HeldQuestions::forget`] must name.
 pub struct QuestionHold {
     pub generation: u64,
-    pub rx: tokio::sync::oneshot::Receiver<HeldReply>,
+    pub rx: tokio::sync::oneshot::Receiver<crate::question::QuestionReply>,
 }
 
 impl HeldQuestions {
@@ -8803,19 +8338,15 @@ impl HeldQuestions {
     /// the agent the provenance gate attested, not one the event claims. A
     /// hold already registered for the same pane and id is released as
     /// superseded: one question is one connection.
-    pub fn hold(&self, pane_id: &str, agent_id: &str, question_id: &str) -> QuestionHold {
+    pub fn hold(&self, pane_id: &str, _agent_id: &str, question_id: &str) -> QuestionHold {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let previous = self.holds.lock().unwrap().insert(
             (pane_id.to_string(), question_id.to_string()),
-            HeldQuestion {
-                agent_id: agent_id.to_string(),
-                generation,
-                tx,
-            },
+            HeldQuestion { generation, tx },
         );
         if let Some(previous) = previous {
-            let _ = previous.tx.send(HeldReply::released(
+            let _ = previous.tx.send(crate::question::QuestionReply::released(
                 question_id,
                 crate::question::ReleaseReason::Superseded,
             ));
@@ -8857,42 +8388,6 @@ impl HeldQuestions {
         self.len() == 0
     }
 
-    /// Send the answer down the connection holding `question_id` on `pane_id`,
-    /// when `agent_id` is the agent that registered it and `revision` is that
-    /// registration's generation — the revision the answer was validated
-    /// against (audit A4). `false` when nothing holds it, it belongs to another
-    /// agent or another registration (either of which is left alone), or the
-    /// holder has already gone; otherwise the receiver the handler reports
-    /// the answer's [`ReplyDelivery`] on, once it has written it.
-    pub fn answer(
-        &self,
-        pane_id: &str,
-        agent_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        reply: crate::question::QuestionReply,
-    ) -> Option<tokio::sync::oneshot::Receiver<ReplyDelivery>> {
-        let held = {
-            let mut holds = self.holds.lock().unwrap();
-            let key = (pane_id.to_string(), question_id.to_string());
-            match holds.get(&key) {
-                Some(held) if held.agent_id == agent_id && Some(held.generation) == revision => {
-                    holds.remove(&key)
-                }
-                _ => None,
-            }
-        };
-        let (delivery, delivered) = tokio::sync::oneshot::channel();
-        held?
-            .tx
-            .send(HeldReply {
-                reply,
-                delivery: Some(delivery),
-            })
-            .ok()?;
-        Some(delivered)
-    }
-
     /// Release every hold on `pane_id` except `keep` — the question pending
     /// there now, if any, as its id and revision. A hold is kept only when it
     /// IS that registration: its id and its generation both match (audit R3),
@@ -8925,7 +8420,9 @@ impl HeldQuestions {
         };
         let count = released.len();
         for (id, held) in released {
-            let _ = held.tx.send(HeldReply::released(&id, reason));
+            let _ = held
+                .tx
+                .send(crate::question::QuestionReply::released(&id, reason));
         }
         count
     }
@@ -8935,15 +8432,16 @@ impl HeldQuestions {
         let all: Vec<((String, String), HeldQuestion)> =
             self.holds.lock().unwrap().drain().collect();
         for ((_, id), held) in all {
-            let _ = held.tx.send(HeldReply::released(&id, reason));
+            let _ = held
+                .tx
+                .send(crate::question::QuestionReply::released(&id, reason));
         }
     }
 
-    /// Drop the hold `generation` registered for `question_id` on `pane_id`
-    /// without answering — its connection closed, or its deadline passed.
-    /// Returns whether it was still held — `false` after an answer or a release
-    /// already took it, and `false`, leaving it alone, when a later
-    /// registration replaced it.
+    /// Drop the hold `generation` registered for `question_id` on `pane_id` —
+    /// its connection closed. Returns whether it was still held — `false`
+    /// after a release already took it, and `false`, leaving it alone, when a
+    /// later registration replaced it.
     pub fn forget(&self, pane_id: &str, question_id: &str, generation: u64) -> bool {
         let mut holds = self.holds.lock().unwrap();
         let key = (pane_id.to_string(), question_id.to_string());
@@ -8959,57 +8457,22 @@ impl HeldQuestions {
     }
 }
 
-/// PRD #1631 (audit A4): what the daemon's `AnswerQuestion` handler keeps so
-/// two answers can never both reach the agent.
+/// PRD #1631: what the daemon keeps per pane about the question pending there.
 ///
-/// - **One answer at a time per agent.** [`Self::slot`] is a lock the handler
-///   holds from its first read of the pending question to its last write. It
-///   is taken with `try_lock`, never waited for: a second client's answer that
-///   finds it held is refused at once
-///   ([`crate::question::AnswerRefusal::AnswerInProgress`]) rather than queued
-///   behind a delivery that may be slow, since by the time that delivery
-///   lands the question it names is gone or changed. A slot holds nothing
-///   else, so pruning an idle one loses nothing.
-/// - **Not answered twice in a row.** [`Self::mark_answered`] remembers, per
-///   pane, the LAST question the deck emitted an answer for — its id and the
-///   revision answered — so that revision is refused even if the event that
-///   clears it was not applied. Once the answer is settled
-///   ([`Self::settle_answered`]) the mark covers the id at every revision, so
-///   the producer raising it again under the same id before anything else is
-///   answered there is refused too. A same-id replacement registered while the
-///   answer was still being sent is not covered: the mark is not settled when
-///   the replacement is what is pending at the end (audit A4, Qodo #1561), so
-///   the replacement stays answerable. It is one id per pane, not a history:
-///   once the deck answers another question on the pane, an earlier id raised
-///   again is no longer recognised. Kept per pane and never pruned while the
-///   daemon runs — one mark per pane ever seen, the same bound the registry's
-///   per-pane dispatch locks accept.
 /// - **When the question arrived.** [`Self::note_pending`] records, per pane,
 ///   the pending question's id and revision and the human-input sequence
-///   number at the moment the daemon first saw that revision (audit N1), so the
-///   keys channel can tell whether a human typed into the pane after it — keys
-///   typed into a prompt the keyboard has already moved on would land
-///   somewhere else.
-///
+///   number at the moment the daemon first saw that revision (audit N1), so
+///   [`AgentPtyRegistry::user_typed_since_question`] can tell whether a human
+///   typed into the pane after it.
 /// - **One question transition at a time per pane** — the question lifecycle
 ///   ([`Self::lock_lifecycle`]), below.
-/// - **An accepted answer's reservation** (PRD #1666 part 3, Q35-17, core
-///   §8.4). A key a fence holds is accepted, and the handler drops the
-///   writer and the lifecycle there and awaits its outcome outside them. The
-///   key carries a reservation ([`Self::reserve`]) keyed by the pane, the
-///   generation, the question and its revision, and an acceptance number; it
-///   clears when the key's job ends or the key is dropped unwritten, not
-///   when the handler stops waiting, and clears only the reservation it
-///   names. While one is set for the agent, another answer is refused
-///   [`crate::question::AnswerRefusal::AnswerInProgress`], as a held slot
-///   refuses it ([`Self::answer_reserved`]).
 ///
 /// # The question lifecycle (audit R1–R3)
 ///
-/// Every change the daemon makes to a pane's question — in its state, its
-/// holds, or by delivering an answer — is made holding that pane's lifecycle
-/// lock, over the span each item below names, and re-checks the registration
-/// it acts on at the point it commits:
+/// Every change the daemon makes to a pane's question — in its state or its
+/// holds — is made holding that pane's lifecycle lock, over the span each
+/// item below names, and re-checks the registration it acts on at the point
+/// it commits:
 ///
 /// - **registration and publication** — a held question's hold is registered
 ///   and its event ingested under one acquisition, so no other transition ever
@@ -9019,99 +8482,28 @@ impl HeldQuestions {
 /// - **every ingested event** on the pane (`crate::daemon::ingest_event`), any
 ///   of which can raise, replace or clear the question, and the reconciliation
 ///   of holds it ends with;
-/// - **cleanup** of a hold whose producer went or whose deadline passed;
-/// - **the keyboard-only mark** on a question the deck typed part of an
-///   answer into;
-/// - **delivery** of an answer: a held reply from its revalidation to the
-///   deck's clearing event, and each key from its revalidation until it is
-///   accepted: queued on the pane's PTY thread, or held by a fence (Q35-17),
-///   in which case the question's `answer_queued` is set before the lifecycle
-///   is released. The lifecycle is not held across the
-///   write itself, so the thread checks the key's question again before
-///   writing it ([`AnswerGate`], audit T1) — against the record
-///   [`Self::note_pending`] keeps, updated wherever the daemon changes which
-///   question is pending on the pane.
+/// - **cleanup** of a hold whose producer went.
 ///
 /// Every transition above that the daemon ingests as an event takes the
 /// lifecycle of the pane the event lands on: the pane it names, or, for an
 /// event that names none, the pane of the session it resolves to (audit T2).
 ///
-/// **Lock order**, and every path keeps it: the agent's answer
-/// [`Self::slot`] → the pane's writer → the pane's question lifecycle → the
-/// daemon's `AppState` lock → the registry's own `std` mutexes (the hold map,
-/// these maps, the registry's inner state). Nothing that holds the lifecycle
-/// waits on a writer or a slot, and the lifecycle is never awaited with the
-/// `AppState` lock held.
+/// **Lock order**, and every path keeps it: the pane's question lifecycle →
+/// the daemon's `AppState` lock → the registry's own `std` mutexes (the hold
+/// map, these maps, the registry's inner state). The lifecycle is never
+/// awaited with the `AppState` lock held.
 #[derive(Default)]
 pub struct QuestionAnswers {
-    slots: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     lifecycles: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    /// Shared with every [`AnswerGate`], which reads it on a PTY thread.
-    raised: Arc<Mutex<HashMap<String, RaisedQuestion>>>,
-    answered: Mutex<HashMap<String, AnsweredMark>>,
-    /// PRD #1666 part 3 (Q35-17): per pane, the accepted answer key that
-    /// holds the reservation ([`Self::reserve`]).
-    reserved: Arc<Mutex<HashMap<String, Reserved>>>,
-    acceptances: std::sync::atomic::AtomicU64,
+    raised: Mutex<HashMap<String, RaisedQuestion>>,
     #[cfg(test)]
     barriers: Mutex<HashMap<&'static str, QuestionBarrier>>,
-}
-
-/// The accepted answer key holding a pane's reservation
-/// ([`QuestionAnswers::reserve`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Reserved {
-    generation: String,
-    question_id: String,
-    revision: Option<u64>,
-    acceptance: u64,
-}
-
-/// PRD #1666 part 3 (Q35-17, core §8.4): an accepted answer key's
-/// reservation. Dropping it clears the pane's reservation when it is still
-/// this one, and nothing otherwise: a late end of an earlier key never
-/// clears a newer key's reservation.
-#[derive(Debug)]
-pub(crate) struct AnswerReservation {
-    reserved: Arc<Mutex<HashMap<String, Reserved>>>,
-    pane_id: String,
-    acceptance: u64,
-}
-
-impl Drop for AnswerReservation {
-    fn drop(&mut self) {
-        let mut reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
-        if reserved
-            .get(&self.pane_id)
-            .is_some_and(|held| held.acceptance == self.acceptance)
-            && let Some(held) = reserved.remove(&self.pane_id)
-        {
-            tracing::debug!(
-                pane_id = %self.pane_id,
-                generation = %held.generation,
-                question_id = %held.question_id,
-                revision = ?held.revision,
-                acceptance = held.acceptance,
-                "question: an accepted answer key settled; its reservation cleared"
-            );
-        }
-    }
 }
 
 /// See [`QuestionAnswers::arm_barrier`]: the "reached" sender and the
 /// "resume" receiver of one armed barrier.
 #[cfg(test)]
 type QuestionBarrier = (oneshot::Sender<()>, oneshot::Receiver<()>);
-
-/// The last question the deck answered on a pane — see
-/// [`QuestionAnswers::mark_answered`].
-struct AnsweredMark {
-    id: String,
-    revision: Option<u64>,
-    /// Covers `id` at every revision, not only `revision` — set by
-    /// [`QuestionAnswers::settle_answered`].
-    settled: bool,
-}
 
 /// The question pending on a pane, as [`QuestionAnswers::note_pending`] saw it
 /// arrive.
@@ -9121,245 +8513,9 @@ struct RaisedQuestion {
     input_seq: u64,
 }
 
-/// PRD #1631 (audit T1): what a voice answer's key is written under — the
-/// question pending on its pane must still be the one, at the revision, the
-/// key was checked against. Carried by the key's PTY job and checked by the
-/// pane's PTY thread immediately before it writes the key, against the record
-/// [`QuestionAnswers::note_pending`] keeps, which is updated under the pane's
-/// lifecycle wherever the daemon changes which question is pending there. A question replaced or cleared
-/// while the key waited in the queue drops it unwritten.
-///
-/// What it cannot stop is a change that lands after the check: once the
-/// thread has found the question unchanged it writes the key, and a
-/// replacement ingested in that instant, or one the agent draws with no event
-/// at all, receives it.
-pub(crate) struct AnswerGate {
-    raised: Arc<Mutex<HashMap<String, RaisedQuestion>>>,
-    pane_id: String,
-    question_id: String,
-    revision: Option<u64>,
-    /// PRD #1666 part 3 (Q35-17, core §8.4): the answer's reservation, which
-    /// clears when this gate is dropped: when the writer thread has checked
-    /// it and written the keys or not, or when they are dropped unwritten.
-    /// So it outlives a handler that stopped waiting for them.
-    reservation: Option<AnswerReservation>,
-    /// PRD #211 (audit B3): for a key whose authority is that the agent's
-    /// screen showed the menu it answers, the frame that check read. The key
-    /// is written only while no output has changed that frame since; it is
-    /// never held behind a fence ([`PaneWriter::write_answer`]).
-    screen: Option<ScreenWitness>,
-    /// Test seam: the PTY thread stops here before its check — see
-    /// [`QuestionAnswers::arm_barrier`] and [`ANSWER_KEY_ON_PTY_THREAD`].
-    #[cfg(test)]
-    pause: Option<QuestionBarrier>,
-}
-
-/// PRD #211 (audit B3): the agent's screen as one answer's check read it — a
-/// Clean frame of the generation's evidence state, marked where it stood in
-/// the output and the layout ([`crate::evidence_state::FrameMark`]).
-/// PRD #211 (audit B3): whether a screen's rows show what an answer's key
-/// answers ([`AgentPtyRegistry::write_answer_keys`]).
-pub(crate) type ScreenPredicate<'a> = dyn Fn(&[String]) -> bool + Send + Sync + 'a;
-
-pub(crate) struct ScreenWitness {
-    bus: Arc<AgentBus>,
-    mark: crate::evidence_state::FrameMark,
-}
-
-impl ScreenWitness {
-    /// Whether the frame the check read is still the screen: Clean, the same
-    /// layout, no output taken since.
-    fn holds(&self) -> bool {
-        self.bus.frame_unchanged(self.mark)
-    }
-}
-
-impl AnswerGate {
-    /// Whether the question the key was checked against is still the one
-    /// pending on its pane. Called on the PTY thread.
-    fn still_pending(&mut self) -> bool {
-        #[cfg(test)]
-        if let Some((reached, resume)) = self.pause.take() {
-            let _ = reached.send(());
-            let _ = resume.blocking_recv();
-        }
-        self.raised
-            .lock()
-            .unwrap()
-            .get(&self.pane_id)
-            .is_some_and(|seen| seen.id == self.question_id && seen.revision == self.revision)
-            && self.screen.as_ref().is_none_or(ScreenWitness::holds)
-    }
-}
-
-/// How [`PaneWriter::write_answer`] ended when the PTY thread did not fail.
-pub(crate) enum AnswerWrite {
-    /// PRD #211 (audit B3): a fence held the pane's input, and a key whose
-    /// authority is the screen it was checked against is not held.
-    NotDeferred,
-    /// PRD #211 (audit B3): at its commit, a screen-witnessed key found the
-    /// frame its check read moved, the output lock taken, or the PTY with no
-    /// room, or its `write(2)` was interrupted or refused for room: nothing
-    /// was written ([`write_witnessed`]).
-    ScreenMoved,
-    /// The keys are written; the human-input sequence number they were
-    /// committed at.
-    Written(u64),
-    /// The question changed while the keys were queued: nothing was written
-    /// (audit T1).
-    Superseded,
-    /// PRD #1666 part 3 (Q35-16, core §4.3): the keys hold a Ctrl+G candidate
-    /// while a check is open or a liability is out, so they were refused at
-    /// acceptance: splitting them would break the answer's all-or-nothing
-    /// write. Nothing was written.
-    Refused,
-    /// PRD #1666 part 3 (Q35-17): a fence holds input, and the keys are held
-    /// behind it: their outcome comes later ([`HeldAnswerWrite::settled`]).
-    Held(HeldAnswerWrite),
-    /// The generation retired before the keys were accepted: nothing was
-    /// written.
-    Exited,
-    /// PRD #1666 part 3 (Q35-17): a fence holds input and has no room left
-    /// for the keys: refused, nothing written.
-    Full,
-}
-
-/// PRD #1666 part 3 (Q35-17, core §8.4): a voice answer's keys a fence
-/// accepted and holds.
-pub(crate) struct HeldAnswerWrite {
-    /// The human-input sequence number at their acceptance.
-    at: u64,
-    done: oneshot::Receiver<PtyJobDone>,
-}
-
-/// How a [`HeldAnswerWrite`] ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeldAnswerOutcome {
-    /// Written in full, after a release.
-    Written,
-    /// The question changed before the keys were reached: nothing written.
-    Superseded,
-    /// The PTY failed the write, after taking `accepted` bytes of it.
-    Failed { accepted: usize },
-    /// Dropped unwritten: the generation retired, or the release found its
-    /// target no longer writable.
-    Gone,
-}
-
-impl HeldAnswerWrite {
-    /// The human-input sequence number at the keys' acceptance.
-    pub(crate) fn at(&self) -> u64 {
-        self.at
-    }
-
-    /// Await the keys' physical outcome, holding nothing.
-    pub(crate) async fn settled(self) -> HeldAnswerOutcome {
-        match self.done.await {
-            Ok(PtyJobDone { result: Ok(()), .. }) => HeldAnswerOutcome::Written,
-            Ok(PtyJobDone {
-                result: Err(e),
-                accepted,
-                ..
-            }) => {
-                if e.get_ref()
-                    .is_some_and(|inner| inner.is::<AnswerSuperseded>())
-                {
-                    HeldAnswerOutcome::Superseded
-                } else {
-                    HeldAnswerOutcome::Failed { accepted }
-                }
-            }
-            Err(_) => HeldAnswerOutcome::Gone,
-        }
-    }
-}
-
-/// PRD #1666 part 3 (Q35-17): why a voice answer was refused when a fence
-/// holding input had no room for its keys.
-pub(crate) const ANSWER_INPUT_FULL: &str =
-    "the deck is holding the agent's input and has no room for the answer";
-
-/// Why a voice answer's key wasn't typed: its question changed first.
-pub(crate) const ANSWER_QUESTION_CHANGED: &str = "the question changed before the keys were typed";
-
-/// Why a voice answer's key wasn't typed: the PTY failed the write.
-pub(crate) const ANSWER_WRITE_FAILED: &str = "writing to the agent's terminal failed";
-
-/// A voice answer's key the PTY took ([`AgentPtyRegistry::write_answer_keys`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KeyWritten {
-    /// The human-input sequence number it was committed at: the one when it
-    /// was written, or when a fence accepted it (Q35-17).
-    pub(crate) at: u64,
-    /// A fence held it before it was written.
-    pub(crate) held: bool,
-}
-
-/// A voice answer's key that wasn't typed, in full.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KeyNotWritten {
-    pub(crate) detail: &'static str,
-    /// A fence held it first (Q35-17).
-    pub(crate) held: bool,
-    /// What it comes to as an answer's physical outcome, were it the first
-    /// key ([`crate::question::SettlementOutcome`]).
-    pub(crate) outcome: crate::question::SettlementOutcome,
-}
-
-impl KeyNotWritten {
-    fn now(detail: &'static str, outcome: crate::question::SettlementOutcome) -> Self {
-        Self {
-            detail,
-            held: false,
-            outcome,
-        }
-    }
-}
-
-/// PRD #1666 part 3 (Q35-16, core §4.3): why a voice answer whose keys hold a
-/// Ctrl+G candidate is refused while a check is open or a liability is out.
-pub(crate) const ANSWER_HOLDS_CTRL_G: &str = "the answer contains a key the deck can't hold safely";
-
-/// PRD #211 (audit B3): an answer checked against the agent's screen that the
-/// deck could not type while that screen stood: the screen changed, or the
-/// pane's input was held.
-pub(crate) const ANSWER_SCREEN_NOT_HELD: &str =
-    "the agent's screen changed after the deck checked the menu, so the answer was not typed";
-
-/// The error a PTY thread reports for an answer whose [`AnswerGate`] no longer
-/// held — told apart from a failed write by its type.
-#[derive(Debug)]
-struct AnswerSuperseded;
-
-impl std::fmt::Display for AnswerSuperseded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the question changed before the key was written")
-    }
-}
-
-impl std::error::Error for AnswerSuperseded {}
-
-/// PRD #211 (audit B3): the error a PTY thread reports for a screen-witnessed
-/// answer key it did not write at its commit ([`write_witnessed`]).
-#[derive(Debug)]
-struct AnswerScreenNotHeld;
-
-impl std::fmt::Display for AnswerScreenNotHeld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(ANSWER_SCREEN_NOT_HELD)
-    }
-}
-
-impl std::error::Error for AnswerScreenNotHeld {}
-
-/// Test seam: the barrier name an [`AnswerGate`] stops the PTY thread at.
-#[cfg(test)]
-pub(crate) const ANSWER_KEY_ON_PTY_THREAD: &str = "answer_key:on_pty_thread";
-
-/// Slots kept before idle ones are pruned: one per agent that was ever
-/// answered, so this only matters to a very long-lived daemon. The same bound
-/// applies to the per-pane lifecycle locks.
-const QUESTION_ANSWER_SLOTS_PRUNE_AT: usize = 256;
+/// Per-pane lifecycle locks kept before idle ones are pruned, so this only
+/// matters to a very long-lived daemon.
+const QUESTION_LIFECYCLES_PRUNE_AT: usize = 256;
 
 /// One pane's question lifecycle, held — see
 /// [`QuestionAnswers::lock_lifecycle`]. Dropping it lets the next transition
@@ -9382,13 +8538,13 @@ impl QuestionAnswers {
     /// while another transition on the pane holds it.
     ///
     /// An idle lock (nobody holds or waits on it) is pruned past
-    /// [`QUESTION_ANSWER_SLOTS_PRUNE_AT`]; that is safe because a lock is
+    /// [`QUESTION_LIFECYCLES_PRUNE_AT`]; that is safe because a lock is
     /// handed out only under this map's mutex, so a pruned one has no holder
     /// a fresh one could fail to serialize against.
     pub async fn lock_lifecycle(&self, pane_id: &str) -> QuestionLifecycle {
         let lock = {
             let mut lifecycles = self.lifecycles.lock().unwrap();
-            if lifecycles.len() >= QUESTION_ANSWER_SLOTS_PRUNE_AT {
+            if lifecycles.len() >= QUESTION_LIFECYCLES_PRUNE_AT {
                 lifecycles.retain(|_, lock| Arc::strong_count(lock) > 1);
             }
             Arc::clone(lifecycles.entry(pane_id.to_string()).or_default())
@@ -9399,68 +8555,13 @@ impl QuestionAnswers {
         }
     }
 
-    /// PRD #1666 part 3 (Q35-17, core §8.4): reserve `pane_id` for the answer
-    /// key `generation` is about to accept for `question_id` at `revision`,
-    /// replacing any reservation there. Taken under the pane's lifecycle, with
-    /// the agent's slot held.
-    pub(crate) fn reserve(
-        &self,
-        pane_id: &str,
-        generation: &str,
-        question_id: &str,
-        revision: Option<u64>,
-    ) -> AnswerReservation {
-        let acceptance = self.acceptances.fetch_add(1, Ordering::SeqCst) + 1;
-        self.reserved
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                pane_id.to_string(),
-                Reserved {
-                    generation: generation.to_string(),
-                    question_id: question_id.to_string(),
-                    revision,
-                    acceptance,
-                },
-            );
-        AnswerReservation {
-            reserved: Arc::clone(&self.reserved),
-            pane_id: pane_id.to_string(),
-            acceptance,
-        }
-    }
-
-    /// Whether an accepted answer key of `generation` still holds `pane_id`'s
-    /// reservation. A predecessor's on the same pane doesn't count: its key
-    /// can't reach the successor ([`PaneGate::retire`]).
-    pub fn answer_reserved(&self, pane_id: &str, generation: &str) -> bool {
-        self.reserved
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(pane_id)
-            .is_some_and(|held| held.generation == generation)
-    }
-
-    /// `agent_id`'s answer lock.
-    pub fn slot(&self, agent_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut slots = self.slots.lock().unwrap();
-        if slots.len() >= QUESTION_ANSWER_SLOTS_PRUNE_AT {
-            // An idle slot (nobody holds or waits on it) carries no state.
-            slots.retain(|_, slot| Arc::strong_count(slot) > 1);
-        }
-        Arc::clone(slots.entry(agent_id.to_string()).or_default())
-    }
-
     /// Record that `pending` — a question id and its revision — is the question
     /// pending on `pane_id` now (`None`: nothing is), first seen when the
     /// human-input sequence stood at `input_seq`. The record is kept from the
     /// first time a revision is seen, so a later event repeating the same
-    /// question does not move it.
-    ///
-    /// It is also what a queued answer key is checked against on the PTY
-    /// thread ([`AnswerGate`], audit T1), so every path that changes a pane's
-    /// pending question calls this after it, under the pane's question
-    /// lifecycle and the `AppState` lock that applied the change.
+    /// question does not move it. Every path that changes a pane's pending
+    /// question calls this after it, under the pane's question lifecycle and
+    /// the `AppState` lock that applied the change.
     pub fn note_pending(
         &self,
         pane_id: &str,
@@ -9507,68 +8608,6 @@ impl QuestionAnswers {
             .map(|seen| seen.input_seq)
     }
 
-    /// Whether the deck already emitted an answer for `question_id` at
-    /// `revision` on `pane_id` — or for `question_id` at any revision, once
-    /// that answer was settled ([`Self::settle_answered`]).
-    pub fn is_answered(&self, pane_id: &str, question_id: &str, revision: Option<u64>) -> bool {
-        self.answered
-            .lock()
-            .unwrap()
-            .get(pane_id)
-            .is_some_and(|mark| {
-                mark.id == question_id && (mark.settled || mark.revision == revision)
-            })
-    }
-
-    /// Record that the deck emitted (part of) an answer for `question_id` at
-    /// `revision` on `pane_id`. Until it is settled the mark covers that
-    /// revision only, so a same-id replacement registered while the answer is
-    /// still being sent is not refused as already answered.
-    pub fn mark_answered(&self, pane_id: &str, question_id: &str, revision: Option<u64>) {
-        self.answered.lock().unwrap().insert(
-            pane_id.to_string(),
-            AnsweredMark {
-                id: question_id.to_string(),
-                revision,
-                settled: false,
-            },
-        );
-    }
-
-    /// Widen the mark [`Self::mark_answered`] made for `question_id` at
-    /// `revision` on `pane_id` to the id at every revision, when it is still
-    /// the pane's mark — so the producer raising the answered question again
-    /// is refused. Called under the pane's question lifecycle once the answer
-    /// is over, and only when the pane's pending question is not a same-id
-    /// replacement registered while it was being sent: that one was never
-    /// answered and stays answerable.
-    pub fn settle_answered(&self, pane_id: &str, question_id: &str, revision: Option<u64>) {
-        if let Some(mark) = self.answered.lock().unwrap().get_mut(pane_id)
-            && mark.id == question_id
-            && mark.revision == revision
-        {
-            mark.settled = true;
-        }
-    }
-
-    /// Forget that the deck answered `question_id` at `revision` on
-    /// `pane_id`, when that answer's mark is still the pane's — the agent
-    /// reported that it did not take the answer, so the same question raised
-    /// again must be answerable. Bound to the revision as
-    /// [`Self::settle_answered`] is: a mark a later answer to a same-id
-    /// question made while this one waited for its acknowledgement is that
-    /// answer's, and stays (PR #1698 review). Called under the pane's question
-    /// lifecycle, as the settle is.
-    pub fn unmark_answered(&self, pane_id: &str, question_id: &str, revision: Option<u64>) {
-        let mut answered = self.answered.lock().unwrap();
-        if answered
-            .get(pane_id)
-            .is_some_and(|mark| mark.id == question_id && mark.revision == revision)
-        {
-            answered.remove(pane_id);
-        }
-    }
-
     /// Test seam: make the next [`Self::barrier`] named `name` report that it
     /// was reached and then wait until the test resumes it.
     #[cfg(test)]
@@ -9580,30 +8619,6 @@ impl QuestionAnswers {
             .unwrap()
             .insert(name, (reached_tx, resume_rx));
         (reached_rx, resume_tx)
-    }
-
-    /// The [`AnswerGate`] a key answering `question_id` at `revision` on
-    /// `pane_id` is written under.
-    pub(crate) fn answer_gate(
-        &self,
-        pane_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-    ) -> AnswerGate {
-        AnswerGate {
-            raised: Arc::clone(&self.raised),
-            pane_id: pane_id.to_string(),
-            question_id: question_id.to_string(),
-            revision,
-            reservation: None,
-            screen: None,
-            #[cfg(test)]
-            pause: self
-                .barriers
-                .lock()
-                .unwrap()
-                .remove(ANSWER_KEY_ON_PTY_THREAD),
-        }
     }
 
     /// A point a test can stop the question paths at ([`Self::arm_barrier`]);
@@ -9956,8 +8971,6 @@ pub struct AgentPtyRegistry {
     focus_applied: tokio::sync::watch::Sender<u64>,
     /// Issue #714: see [`Self::codex_rollout_arms`].
     codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms,
-    /// PRD #1497: see [`Self::turn_replies`].
-    turn_replies: crate::turn_reply::TurnReplyHub,
     /// PRD #1666: see [`AgentPtyRegistry::inbox`].
     inbox: std::sync::OnceLock<Arc<crate::inbox_hub::InboxHub>>,
     /// PRD #1889: see [`AgentPtyRegistry::work`].
@@ -11717,8 +10730,7 @@ struct RegistryInner {
     ///
     /// The sibling of [`DelegationTracker::close_waiters`]: a wait that is
     /// really about a target's liveness must not be expressed as a poll (issue
-    /// #584). Today's waiter is a `subscribe-turn-replies` stream, which ends
-    /// when the agent it follows exits. Resolved by
+    /// #584). Resolved by
     /// [`AgentPtyRegistry::signal_agent_exit`], which `pump_reader` calls in the
     /// same breath as setting `exited`.
     ///
@@ -12561,7 +11573,6 @@ impl AgentPtyRegistry {
             focus_pass: Mutex::new(()),
             focus_applied: tokio::sync::watch::Sender::new(0),
             codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms::default(),
-            turn_replies: crate::turn_reply::TurnReplyHub::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
             permissions: crate::agent_permissions::AgentPermissions::default(),
@@ -12614,20 +11625,17 @@ impl AgentPtyRegistry {
         &self.question_holds
     }
 
-    /// PRD #1631 (audit A4): per-agent answer state — see [`QuestionAnswers`].
+    /// PRD #1631 (audit A4): per-pane question state — see [`QuestionAnswers`].
     pub fn question_answers(&self) -> &QuestionAnswers {
         &self.question_answers
     }
 
     /// PRD #1631 (audit A4/N1): whether a HUMAN keystroke reached `pane_id`
     /// after the daemon first saw `question_id` at `revision` pending there, and
-    /// after `committed` — the human-input sequence number the deck's own last
-    /// answer key was written at ([`Self::write_answer_keys`]). Sequence
-    /// numbers, not clocks: the deck's keys never move the sequence, and the
-    /// value they return was read under the writer every human keystroke also
-    /// needs, so no keystroke can be mistaken for the deck's. With no record of
-    /// when the question arrived, any human keystroke ever counts — the safe
-    /// reading for a channel that types into the pane; every question the
+    /// after `committed` — a human-input sequence number the caller read
+    /// earlier ([`Self::human_input_counter`]). Sequence numbers, not clocks:
+    /// only a person's keystroke moves the sequence. With no record of when the
+    /// question arrived, any human keystroke ever counts; every question the
     /// daemon ingests has one.
     pub fn user_typed_since_question(
         &self,
@@ -12650,182 +11658,6 @@ impl AgentPtyRegistry {
     /// arriving now is compared against.
     pub fn human_input_counter(&self) -> u64 {
         self.pane_input.lock().unwrap().input_seq
-    }
-
-    /// PRD #1631: type `keys` into `agent_id`'s PTY to answer a question, with
-    /// no Enter after them, under that agent's writer — the keys channel.
-    ///
-    /// `revalidate` is asked with the writer held, immediately before the
-    /// write, and a `false` writes nothing: the daemon passes "is the question
-    /// still the pending revision, and has no human typed since", so keys aimed
-    /// at a question the keyboard already answered are never typed into
-    /// whatever replaced it. Written as the user's answer
-    /// ([`PaneWriter::write_answer`]) — it IS the user's answer, given by voice
-    /// — without moving the human-input sequence, and returns the sequence
-    /// number it was committed at, for the next key's check (audit N1).
-    ///
-    /// **Under the pane's question lifecycle (audit R2).** `pane_id`'s lifecycle
-    /// ([`QuestionAnswers::lock_lifecycle`]) is taken after the writer and held
-    /// from `revalidate` until the write is queued on the PTY thread, so no
-    /// event that replaces or clears the question can be ingested between the
-    /// check and the queueing.
-    ///
-    /// **Checked again on the PTY thread (audit T1).** Queued is not written:
-    /// the lifecycle is released at the queueing — holding it across a PTY
-    /// write would hold every event for the pane behind an agent that is not
-    /// reading — and the thread may reach the key later. So the key carries
-    /// `question_id` at `revision` ([`AnswerGate`]), and the thread writes it
-    /// only if that is still the question pending on the pane when it comes to
-    /// it; a replacement or clear ingested in between drops it unwritten. One
-    /// ingested after that check is not stopped: the key is already going to
-    /// the PTY, and only the next key's check detects the change. A redraw the
-    /// agent makes with no hook is detected by neither check.
-    ///
-    /// **Through a fence (PRD #1666 part 3, Q35-17, core §8.4).** While a
-    /// fence holds the pane's input, the key is accepted and held: the writer
-    /// is dropped, `held` runs under the lifecycle (the daemon marks the
-    /// question `answer_queued`), the lifecycle is dropped, and the outcome is
-    /// awaited outside every lock, so the pane's events, a question-clearing
-    /// one included, are ingested meanwhile and a release can take the writer.
-    /// The key carries the answer's reservation ([`QuestionAnswers::reserve`])
-    /// until its job ends. With no fence, nothing changes: acceptance is the
-    /// queueing, just before the write, and `held` doesn't run.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn write_answer_keys<Fut, HeldFut>(
-        &self,
-        agent_id: &str,
-        pane_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        keys: &[u8],
-        screen: Option<&ScreenPredicate<'_>>,
-        revalidate: impl FnOnce() -> Fut,
-        held: impl FnOnce() -> HeldFut,
-    ) -> Result<KeyWritten, KeyNotWritten>
-    where
-        Fut: std::future::Future<Output = bool>,
-        HeldFut: std::future::Future<Output = ()>,
-    {
-        use crate::question::SettlementOutcome;
-        // PRD #1666 part 3, round 5-wake: a voice answer's keys are a human
-        // operation on the agent's input, admitted before any await.
-        let ticket = self.admit_ingress(agent_id);
-        let refuse = |ticket: Option<crate::ingress_ledger::TicketGuard>,
-                      detail: &'static str,
-                      outcome: SettlementOutcome| {
-            if let Some(ticket) = ticket {
-                ticket.refuse(detail);
-            }
-            Err(KeyNotWritten::now(detail, outcome))
-        };
-        let Some(target) = self.writer_target_for_agent(agent_id) else {
-            return refuse(
-                ticket,
-                "the agent is not running",
-                SettlementOutcome::Retired,
-            );
-        };
-        let writer = target.writer.lock().await;
-        let lifecycle = self.question_answers.lock_lifecycle(pane_id).await;
-        if target.exited.load(Ordering::SeqCst) {
-            return refuse(ticket, "the agent exited", SettlementOutcome::Retired);
-        }
-        if !revalidate().await {
-            return refuse(
-                ticket,
-                ANSWER_QUESTION_CHANGED,
-                SettlementOutcome::Superseded,
-            );
-        }
-        // PRD #211 (audit B3): the screen this key's authority rests on, read
-        // here under the writer and the lifecycle, and carried to the PTY
-        // thread's last check before the write.
-        let witness = match screen {
-            Some(shows) => match self.screen_witness(agent_id) {
-                Some((rows, witness)) if shows(&rows) => Some(witness),
-                _ => {
-                    return refuse(
-                        ticket,
-                        ANSWER_SCREEN_NOT_HELD,
-                        SettlementOutcome::Superseded,
-                    );
-                }
-            },
-            None => None,
-        };
-        self.question_answers
-            .barrier("answer_keys:revalidated")
-            .await;
-        let mut gate = self
-            .question_answers
-            .answer_gate(pane_id, question_id, revision);
-        gate.screen = witness;
-        gate.reservation =
-            Some(
-                self.question_answers
-                    .reserve(pane_id, agent_id, question_id, revision),
-            );
-        let mut lifecycle = Some(lifecycle);
-        let wrote = writer
-            .write_answer(keys, gate, || drop(lifecycle.take()), ticket)
-            .await;
-        let failed = |detail| KeyNotWritten::now(detail, SettlementOutcome::WriteFailed);
-        let pending = match wrote {
-            Ok(AnswerWrite::Written(at)) => return Ok(KeyWritten { at, held: false }),
-            Ok(AnswerWrite::Superseded) => {
-                return Err(KeyNotWritten::now(
-                    ANSWER_QUESTION_CHANGED,
-                    SettlementOutcome::Superseded,
-                ));
-            }
-            Ok(AnswerWrite::Refused) => return Err(failed(ANSWER_HOLDS_CTRL_G)),
-            Ok(AnswerWrite::NotDeferred) => return Err(failed(ANSWER_SCREEN_NOT_HELD)),
-            Ok(AnswerWrite::ScreenMoved) => {
-                return Err(KeyNotWritten::now(
-                    ANSWER_SCREEN_NOT_HELD,
-                    SettlementOutcome::Superseded,
-                ));
-            }
-            Ok(AnswerWrite::Full) => return Err(failed(ANSWER_INPUT_FULL)),
-            Ok(AnswerWrite::Exited) => {
-                return Err(KeyNotWritten::now(
-                    "the agent exited",
-                    SettlementOutcome::Retired,
-                ));
-            }
-            Err(_) => return Err(failed(ANSWER_WRITE_FAILED)),
-            Ok(AnswerWrite::Held(pending)) => pending,
-        };
-        // Q35-17 (core §8.4): accepted and held. A release needs the writer,
-        // and the pane's events need the lifecycle, so neither is kept across
-        // the wait; the question is marked queued first, under the lifecycle.
-        drop(writer);
-        held().await;
-        drop(lifecycle);
-        self.question_answers.barrier("answer_keys:held").await;
-        let at = pending.at();
-        let not_written = |detail, outcome| {
-            Err(KeyNotWritten {
-                detail,
-                held: true,
-                outcome,
-            })
-        };
-        match pending.settled().await {
-            HeldAnswerOutcome::Written => Ok(KeyWritten { at, held: true }),
-            HeldAnswerOutcome::Superseded => {
-                not_written(ANSWER_QUESTION_CHANGED, SettlementOutcome::Superseded)
-            }
-            HeldAnswerOutcome::Failed { accepted } => not_written(
-                ANSWER_WRITE_FAILED,
-                if accepted > 0 {
-                    SettlementOutcome::Partial
-                } else {
-                    SettlementOutcome::WriteFailed
-                },
-            ),
-            HeldAnswerOutcome::Gone => not_written("the agent exited", SettlementOutcome::Retired),
-        }
     }
 
     /// PRD #1666: this daemon's inbox. Held here because the hook loop, the
@@ -12974,28 +11806,6 @@ impl AgentPtyRegistry {
     /// object both already share.
     pub fn codex_rollout_arms(&self) -> &crate::codex_rollout_tail::CodexRolloutArms {
         &self.codex_rollout_arms
-    }
-
-    /// PRD #1497: the fan-out of finished-turn replies to
-    /// `subscribe-turn-replies` connections. Held here because the hook loop,
-    /// the Codex rollout monitor and the attach server all share the registry.
-    pub fn turn_replies(&self) -> &crate::turn_reply::TurnReplyHub {
-        &self.turn_replies
-    }
-
-    /// PRD #1497: publish `reply` as `agent_id`'s finished turn in `pane_id`,
-    /// only while `agent_id` is that pane's live owner, so no payload can speak
-    /// for another pane's agent. Returns the delivered sequence number.
-    pub fn publish_turn_reply(
-        &self,
-        pane_id: &str,
-        agent_id: &str,
-        reply: crate::daemon_protocol::FinalReply,
-    ) -> Option<u64> {
-        if !self.is_live_owner(pane_id, agent_id) {
-            return None;
-        }
-        self.turn_replies.publish(agent_id, pane_id, reply)
     }
 
     /// Record the hook-ingestion socket the owning daemon bound, so
@@ -15375,52 +14185,6 @@ impl AgentPtyRegistry {
         }
         let release = bus.state.lock().unwrap().release.latched_for(agent);
         Some(release)
-    }
-
-    /// PRD #211 (audit, CWE-345): the rows generation `agent_id`'s screen
-    /// shows now, read losslessly while its evidence state is Clean
-    /// ([`AgentBus::clean_frame`]). `None` when there is no such generation or
-    /// its screen cannot be read faithfully now.
-    pub fn screen_rows(&self, agent_id: &str) -> Option<Vec<String>> {
-        let bus = {
-            let inner = self.inner.lock();
-            Arc::clone(&inner.agents.get(agent_id)?.bus)
-        };
-        let grid = bus.clean_frame()?;
-        Some((0..grid.rows).map(|row| grid.text_from(row, 0)).collect())
-    }
-
-    /// PRD #211 (audit B3): [`Self::screen_rows`], with the witness of the
-    /// frame they were read from.
-    pub(crate) fn screen_witness(&self, agent_id: &str) -> Option<(Vec<String>, ScreenWitness)> {
-        let bus = {
-            let inner = self.inner.lock();
-            Arc::clone(&inner.agents.get(agent_id)?.bus)
-        };
-        let (grid, mark) = bus.clean_frame_marked()?;
-        let rows = (0..grid.rows).map(|row| grid.text_from(row, 0)).collect();
-        Some((rows, ScreenWitness { bus, mark }))
-    }
-
-    /// Test seam: take `agent_id`'s output lock on another thread and hold it
-    /// until the returned sender is dropped or sent on — as the reader does
-    /// while it takes output in. Returns once the lock is held.
-    #[cfg(test)]
-    #[cfg(unix)]
-    pub(crate) fn hold_output_lock_for_test(&self, agent_id: &str) -> std::sync::mpsc::Sender<()> {
-        let bus = {
-            let inner = self.inner.lock();
-            Arc::clone(&inner.agents.get(agent_id).expect("a running agent").bus)
-        };
-        let (held_tx, held) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            let _state = bus.state.lock().unwrap();
-            let _ = held_tx.send(());
-            let _ = released.recv();
-        });
-        held.recv().expect("the output lock is held");
-        release
     }
 
     /// `agent_id`'s release capture ([`AgentBus::release`]).
@@ -18068,23 +16832,6 @@ impl AgentPtyRegistry {
                 && !a.exited.load(Ordering::SeqCst)
                 && a.bus.receiver_count() > 0
         })
-    }
-
-    /// The live (non-exited) writer target for an AGENT id rather than for a
-    /// pane — what a voice answer's keys are written through (PRD #1631), bound
-    /// to the agent the question belongs to. Skips exited entries, like
-    /// [`Self::writer_target_for_pane`].
-    fn writer_target_for_agent(&self, agent_id: &str) -> Option<PaneWriterTarget> {
-        let inner = self.inner.lock();
-        inner
-            .agents
-            .get(agent_id)
-            .filter(|a| !a.exited.load(Ordering::SeqCst))
-            .map(|a| PaneWriterTarget {
-                writer: a.writer.clone(),
-                agent_id: agent_id.to_string(),
-                exited: a.exited.clone(),
-            })
     }
 
     fn writer_target_for_pane(&self, pane_id: &str) -> Option<PaneWriterTarget> {
@@ -21236,7 +19983,6 @@ impl AgentPtyRegistry {
             // reports. This path (`agent_record_any`) is a CLEANUP lookup and
             // reaches no client at all.
             cli_name: None,
-            prompt_keys: None,
             crashed: agent.crashed,
             orchestrator_context_path: None,
             authoring_kind: agent.authoring_kind,
@@ -21632,7 +20378,6 @@ impl AgentPtyRegistry {
                 // boundary, after the `ListAgents` handler's live join. See
                 // `AgentRecord::cli_name`.
                 cli_name: None,
-                prompt_keys: None,
                 crashed: agent.crashed,
                 // Issue #1395: the registry does not know it; the `ListAgents`
                 // handler stamps it from `AppState`. See
@@ -30379,12 +29124,10 @@ mod spawn_tests {
                 pull_request_revision: None,
                 background: None,
                 background_revision: None,
-                answer_settlements: Vec::new(),
                 input_held: None,
             }),
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -30555,32 +29298,6 @@ mod spawn_tests {
         assert_eq!(records[0].cli_name, None);
     }
 
-    /// PRD #1541: each record gets the prompt keys THIS daemon's registry holds
-    /// for the identity it reports — the live session's type ahead of the
-    /// spawn-time one, as for `cli_name` — and none for Devin, `None`, or no
-    /// type at all. Unconditional, so a stale value never shows through.
-    #[test]
-    fn attach_prompt_keys_follows_the_reported_identity() {
-        let keys_of =
-            |agent_type: AgentType| crate::agent_registry::spec(&agent_type).prompt_keys.clone();
-        let mut records = [
-            typed_record(Some(AgentType::Codex), Some(Some(AgentType::OpenCode))),
-            typed_record(Some(AgentType::ClaudeCode), Some(None)),
-            typed_record(Some(AgentType::Devin), None),
-            typed_record(Some(AgentType::None), None),
-            typed_record(None, None),
-        ];
-        records[2].prompt_keys = keys_of(AgentType::Pi);
-        attach_prompt_keys(&mut records);
-        assert_eq!(records[0].prompt_keys, keys_of(AgentType::OpenCode));
-        assert!(records[0].prompt_keys.is_some());
-        assert_eq!(records[1].prompt_keys, keys_of(AgentType::ClaudeCode));
-        assert!(records[1].prompt_keys.is_some());
-        assert_eq!(records[2].prompt_keys, None, "Devin is unmeasured");
-        assert_eq!(records[3].prompt_keys, None);
-        assert_eq!(records[4].prompt_keys, None);
-    }
-
     #[test]
     fn agent_record_round_trips_explicit_rows_cols() {
         let rec = AgentRecord {
@@ -30595,7 +29312,6 @@ mod spawn_tests {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -35981,7 +34697,6 @@ mod spawn_tests {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -42524,76 +41239,5 @@ mod paced_withdrawal_tests {
             "the line, one Ctrl+U in its own write, then the draft intact"
         );
         registry.shutdown_all();
-    }
-}
-
-/// PRD #211 (fourth audit, suggestion 1): the one-byte commit of a
-/// screen-witnessed answer key ([`commit_answer_byte`]).
-#[cfg(test)]
-mod answer_byte_tests {
-    use super::commit_answer_byte;
-    use std::io::{Error, ErrorKind, Write};
-
-    /// A writer that fails its first `failures.len()` writes with those
-    /// kinds, then takes everything, counting each call.
-    struct Scripted {
-        failures: Vec<ErrorKind>,
-        calls: usize,
-        taken: Vec<u8>,
-    }
-
-    impl Write for Scripted {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.calls += 1;
-            if let Some(kind) = (!self.failures.is_empty()).then(|| self.failures.remove(0)) {
-                return Err(Error::from(kind));
-            }
-            self.taken.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Scenario: the one `write(2)` of an answer key is interrupted by a
-    /// signal, or refused for room. The key is not written and the write is
-    /// not tried again: the commit reports nothing written, which refuses the
-    /// answer.
-    #[test]
-    fn an_interrupted_or_full_commit_refuses_the_answer_without_retrying() {
-        for kind in [ErrorKind::Interrupted, ErrorKind::WouldBlock] {
-            let mut w = Scripted {
-                failures: vec![kind],
-                calls: 0,
-                taken: Vec::new(),
-            };
-            let wrote = commit_answer_byte(&mut w, b"1");
-            assert_eq!(wrote.ok(), Some(0), "{kind:?}");
-            assert_eq!(w.calls, 1, "{kind:?}: tried again under the lock");
-            assert!(w.taken.is_empty(), "{kind:?}");
-        }
-    }
-
-    /// Scenario: the commit's write succeeds, or fails for another reason. The
-    /// byte is written once, or the error is reported as it is.
-    #[test]
-    fn a_commit_writes_the_byte_once_or_reports_its_error() {
-        let mut w = Scripted {
-            failures: Vec::new(),
-            calls: 0,
-            taken: Vec::new(),
-        };
-        assert_eq!(commit_answer_byte(&mut w, b"1").ok(), Some(1));
-        assert_eq!((w.calls, w.taken.as_slice()), (1, b"1".as_slice()));
-        let mut w = Scripted {
-            failures: vec![ErrorKind::BrokenPipe],
-            calls: 0,
-            taken: Vec::new(),
-        };
-        let wrote = commit_answer_byte(&mut w, b"1");
-        assert_eq!(wrote.map_err(|e| e.kind()), Err(ErrorKind::BrokenPipe));
-        assert_eq!(w.calls, 1);
     }
 }

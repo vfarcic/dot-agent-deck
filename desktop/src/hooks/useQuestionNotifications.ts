@@ -24,14 +24,13 @@ export const QUESTION_NOTIFY_TICK_MS = 15_000;
 /**
  * Every question waiting in `fleet`, as the notifier reads it: on a deck the
  * app is connected to, so a cached question on a deck it can no longer reach
- * is not taken as still waiting, and not one whose answer the daemon has
- * already accepted and is delivering (PR #2208 review).
+ * is not taken as still waiting (PR #2208 review).
  */
 export function waitingQuestionsOf(fleet: DeckFleet): WaitingQuestion[] {
   return fleet.filter((deck) => deck.connection?.status === "connected").flatMap((deck) =>
     deck.agents.flatMap((agent): WaitingQuestion[] => {
       const question = agent.pendingQuestion;
-      if (!question || question.answerQueued) return [];
+      if (!question) return [];
       return [{
         deckId: agent.daemonId,
         agentId: agent.id,

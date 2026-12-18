@@ -1,14 +1,14 @@
 #![cfg(all(feature = "e2e", feature = "e2e-live", unix))]
 
-//! Issue #1673 — lane-2 proof, per agent, of the route the desktop's voice
-//! "scroll up" / "scroll down" take over an open agent pane.
+//! Issue #1673 — lane-2 proof, per agent, of how an open agent pane scrolls
+//! back through what the agent wrote.
 //!
-//! The desktop decides by the pane's state, not by the agent's name
-//! (`desktop/src/lib/paneScroll.ts`): a pane on the alternate screen is sent
-//! PageUp / PageDown, and a pane on the main screen scrolls the terminal's own
-//! history. Each test here starts a REAL interactive agent on its cheap test
-//! model in the isolated `TuiDeck` harness, has it write a numbered list longer
-//! than the pane, and checks the route its pane takes:
+//! What scrolls depends on the pane's state, not on the agent's name: a pane
+//! on the alternate screen takes PageUp / PageDown, and a pane on the main
+//! screen scrolls the terminal's own history. Each test here starts a REAL
+//! interactive agent on its cheap test model in the isolated `TuiDeck`
+//! harness, has it write a numbered list longer than the pane, and checks the
+//! route its pane takes:
 //!
 //! - Claude Code with its full-screen renderer, OpenCode, Codex and Pi: the
 //!   PageUp / PageDown bytes are written on an attach stream, the way the

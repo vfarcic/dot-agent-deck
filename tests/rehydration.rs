@@ -3073,7 +3073,6 @@ fn live_005_post_reconnect_session_start_remaps_onto_seeded_card() {
         pull_request_revision: None,
         background: None,
         background_revision: None,
-        answer_settlements: Vec::new(),
         input_held: None,
     };
 
@@ -3238,12 +3237,10 @@ async fn run_hostile_live_list_server(listener: UnixListener) {
                         pull_request_revision: None,
                         background: None,
                         background_revision: None,
-                        answer_settlements: Vec::new(),
                         input_held: None,
                     }),
                     spawned_at_ms: None,
                     cli_name: None,
-                    prompt_keys: None,
                     crashed: None,
                     orchestrator_context_path: None,
                     authoring_kind: None,

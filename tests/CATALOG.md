@@ -1463,7 +1463,6 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the match between a saved pane and a launch record (`journal/restore/018`); the `warn!` line itself or a real slow daemon.
 - **Platform coverage:** mac+linux.
 
-
 ##### journal/restore/046 — A Codex started by a launcher is confirmed from its rollout file.
 
 - **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore.rs`).
@@ -4158,7 +4157,6 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** that the stale event is dropped entirely (it may still surface its own card; what must hold is that the LIVE card survives).
 - **Platform coverage:** mac+linux+windows.
 
-
 #### status/supersede
 
 ##### status/supersede/001 — A real scheduler agent supersedes its friendly `No agent` placeholder without creating a duplicate card or losing the task name.
@@ -5453,56 +5451,6 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** Create a dispatcher while the TUI subscriber drops its session events. The daemon still binds the seed to the correct pane and its in-pane CLI fetch acknowledges and visibly renders the seed.
 - **Test:** `pane_input_044_a_seed_whose_session_start_the_deck_missed_is_still_delivered` in `tests/e2e_seed_late_announcement.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
-- **Platform coverage:** mac+linux.
-
-#### prompt/voice-keys
-
-The per-agent prompt keys the deck serves for voice control of the open agent's prompt (PRD #1541): interrupt the turn, clear the prompt, delete characters. Each test reads the keys from the daemon's own `ListAgents` answer (`AgentRecord::prompt_keys`) and writes them as raw `KIND_STREAM_IN` frames on an attach stream to the agent — the desktop's terminal-write path — rather than as keystrokes through the TUI. File: `tests/e2e_prompt_keys_live.rs` (lane 2).
-
-Agent coverage (rule 20): Claude Code (001–003), Codex (004) and OpenCode (005). **Pi is not covered**: the harness's Pi path authenticates only through `ANTHROPIC_API_KEY` (there is no importer for Pi's own login into the per-test HOME), and that key was not set on the box that wrote these. **Devin carries no prompt keys** (PRD #1541 M1 decision 9), so there is nothing to exercise. Codex and OpenCode run on `common::codex_test_model()` / `common::opencode_test_model()`; Codex picks its default from the login's auth mode (issue #656); with a ChatGPT-subscription login and no Anthropic key set `DOT_AGENT_DECK_OPENCODE_TEST_MODEL=openai/gpt-5.6-luna` (the OpenCode default is refused by that login, and the preflight says so).
-
-Measured while writing these, against Claude Code 2.1.289 through this path, and worth knowing for whoever sends the clear key: **separate writes are not separate reads.** Two writes of 32 `Ctrl+U` sent back to back left Claude's prompt untouched, exactly as one write of 64 does (Claude ignores a read holding 64 or more); two 250 ms apart did too on a box at load 174; two 1 s apart cleared it; a single write of 32 always did. `DEL` × 100 in one write was exact, and on 2026-10-04 so were single writes of 400 and 800 `DEL`s against Claude Code 2.1.289, Codex 0.160.0 and OpenCode 1.18.34. The paste-collapse threshold applies to what the agent reads, not to one write: an 8-character write followed at once by an 800-character one was read by Claude as one 808-character paste and collapsed, so 003 writes its long dictation only once the prompt before it is on screen. An `Enter` written in the same burst as the text before it is taken as part of a paste and inserts a newline, so the tests let typed text settle before `Enter`.
-
-##### prompt/voice-keys/001 — The served interrupt key ends a REAL interactive Claude turn mid-task, keeps the agent running, and the agent answers the next prompt.
-- **Layer:** L2 PTY-attached (the real binary in the vt100 `TuiDeck` harness; records a cast), lane 2.
-- **Agent:** REAL interactive Claude Code on `claude-haiku-4-5-20251001`, onboarding and project trust seeded, `--allowedTools Bash Read`; no `-p`.
-- **Asserts:** the daemon serves `prompt_keys` for the Claude pane and no interrupt step contains `0x03`; a directive long-list prompt written on the attach stream puts Claude visibly to work (`esc to interrupt`); writing the served interrupt steps (honouring each `pause_after_ms`) makes Claude show `Interrupted` with no working indicator, which stays away for 3 s; the agent record is still present and not `crashed`; and a follow-up prompt asking for the uniquely named fixture file `voicekeys_interrupt_sentinel_4e7b.txt` is answered with that name on screen.
-- **Does not assert:** the panel's repeat guard or its working-status check (`voiceActions` / `VoiceControlPanel` unit tests); the draft typed mid-turn surviving the interrupt; the exact wording Claude renders beyond `Interrupted`.
-- **Platform coverage:** mac+linux.
-
-##### prompt/voice-keys/002 — The served clear key, pressed as the desktop presses it, empties a REAL interactive Claude prompt.
-- **Layer:** L2 PTY-attached, lane 2.
-- **Agent:** REAL interactive Claude Code on Haiku, set up as in `prompt/voice-keys/001`. Nothing is submitted, so no tokens are spent on a turn.
-- **Asserts:** a draft written on the attach stream appears in Claude's input row; the served clear key is `per_wrapped_row`, so it is pressed 64 times in writes of at most the served `max_presses_per_write` (two writes of 32, the served `pause_between_writes_ms` — 1 s — apart; see the section note on why the gap); the input row then holds none of the draft, a word written after it is the input row's whole text, and the agent is still registered and not `crashed`.
-- **Does not assert:** Undo of a clear (panel unit tests); a multi-line draft typed with Shift+Enter.
-- **Platform coverage:** mac+linux.
-
-##### prompt/voice-keys/003 — The served delete key, once per character, removes exactly the last characters of a REAL interactive Claude prompt, a 500-character dictation included.
-- **Layer:** L2 PTY-attached, lane 2.
-- **Agent:** REAL interactive Claude Code on Haiku, set up as in `prompt/voice-keys/001`. Nothing is submitted.
-- **Asserts:** a kept word and a dictated tail (trailing space included, as voice writes it) appear in Claude's input row; one write of the served delete key repeated once per tail character, followed by a next word, leaves the input row reading the kept word, its space and the next word contiguously — so exactly the tail went, no more and no less; a 500-character dictation written after that settles without collapsing into a `[Pasted text]` placeholder, and one write of 500 deletes followed by a final word leaves the input row reading the earlier text and the final word contiguously; the agent is still registered and not `crashed`.
-- **Does not assert:** the scratch-that stack or its refusals (panel unit tests); paste collapse above 800 characters.
-- **Platform coverage:** mac+linux.
-
-##### prompt/voice-keys/004 — A REAL interactive Codex honours the served delete, clear and interrupt keys, and answers the next prompt.
-- **Layer:** L2 PTY-attached, lane 2.
-- **Agent:** REAL interactive Codex on `common::codex_test_model()`, `--sandbox workspace-write --ask-for-approval never`, credentials imported.
-- **Asserts:** in one session, on the whole pane rather than a framed input row: one write of the served delete key per character of a dictated tail, then a next word, leaves the kept word, its space and the next word contiguous; the served clear key (`per_line`, 16 presses in one write) leaves nothing of the prompt; a long numbered-list prompt visibly streams, the served interrupt key stops the list growing (stable for 4 s, short of 600) with the agent still registered and not `crashed`; a follow-up prompt asking for `voicekeys_parity_sentinel_codex_3c8a.txt` is answered with that name on screen.
-- **Does not assert:** Codex's own interrupt wording; the idle-Esc hazard (the panel's guard, unit-tested).
-- **Platform coverage:** mac+linux.
-
-##### prompt/voice-keys/005 — A REAL interactive OpenCode honours the served delete, clear and two-step interrupt keys, and answers the next prompt.
-- **Layer:** L2 PTY-attached, lane 2.
-- **Agent:** REAL interactive OpenCode on `common::opencode_test_model()`, credentials imported.
-- **Asserts:** as `prompt/voice-keys/004`, with the sentinel `voicekeys_parity_sentinel_opencode_7f15.txt`, plus that the served interrupt is two steps (Esc, the served pause, Esc) — written in order with that pause.
-- **Does not assert:** OpenCode's own interrupt wording.
-- **Platform coverage:** mac+linux.
-
-##### prompt/voice-keys/006 — A real Antigravity pane honours the daemon's delete, clear and interrupt keys.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_prompt_keys_live.rs`).
-- **Agent:** Real interactive `agy` on the cheap default test model (`antigravity_test_model`), isolated credentials and seeded onboarding, with tools pre-approved for the bounded fixture task.
-- **Asserts:** The keys arrive through `ListAgents`; raw attach input follows the served delete cap and pause to remove exactly a dictated tail, clears a draft, interrupts a visibly streaming numbered list before completion and leaves the agent running to answer a follow-up with the fixture sentinel name. The first-run announcement is dismissed even if it arrives after the composer.
-- **Does not assert:** The permission menu, covered separately by `question/live/009`.
 - **Platform coverage:** mac+linux.
 
 #### prompt/quit
@@ -6817,7 +6765,6 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Does not assert:** the consented restart with live agents; a service whose build is another version, which the TUI stops as before; real systemd (verified by hand as for 010).
 - **Platform coverage:** linux+mac.
 
-
 #### lifecycle/wire-stop
 
 ##### lifecycle/wire-stop/001 — `StopDaemon` REFUSES over the wire while orchestration roles are live, and carries the panes, the roles and both renderings back (issue #1049).
@@ -6882,7 +6829,6 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Asserts:** the `force: true` stop is accepted and drains the registry, and the daemon's log carries the issue #1109 teardown inventory under the `stop-daemon` path — the three agents, both roles, which one is the orchestrator — which the wire stop used to omit, logging only counts.
 - **Does not assert:** the inventory's wording (`lifecycle/teardown-inventory/001`); that it precedes the drain beyond the inventory being non-empty, which only holds when it does (`lifecycle/teardown-inventory/002`).
 - **Platform coverage:** linux+mac (`#![cfg(unix)]`).
-
 
 #### lifecycle/restart
 
@@ -7066,7 +7012,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Platform coverage:** mac+linux.
 
 ##### lifecycle/handshake/013 — An action aimed at an agent or viewer reaches the daemon process that issued its id, never a same-build restart that reuses it.
-- **Layer:** unit/in-process (scripted daemons restarted at the same socket under a new process identity with the same build): `daemon_client::incarnation_binding_tests`, `embedded_pane::incarnation_binding_tests`, UI restart-drop pins and the desktop crate's `restart_binding_tests`; L1 `TestBackend` + `insta` (`render_restart_notice`); L2 PTY/vt100 (`e2e_handshake`, real binary and private same-build daemon restart); desktop vitest (`AgentOverviewStop`, `AgentTileIncarnation`, `AgentPaneRestartIdentity`, `RestartNoticeToast`, `InboxAttention`, `VoiceQuestion`, `VoiceAgentBinding`, `lib/bridgeIncarnation`).
+- **Layer:** unit/in-process (scripted daemons restarted at the same socket under a new process identity with the same build): `daemon_client::incarnation_binding_tests`, `embedded_pane::incarnation_binding_tests`, UI restart-drop pins and the desktop crate's `restart_binding_tests`; L1 `TestBackend` + `insta` (`render_restart_notice`); L2 PTY/vt100 (`e2e_handshake`, real binary and private same-build daemon restart); desktop vitest (`AgentOverviewStop`, `AgentTileIncarnation`, `AgentPaneRestartIdentity`, `RestartNoticeToast`, `InboxAttention`, `lib/bridgeIncarnation`).
 - **Agent:** synthetic (L2 Python terminal stand-in); none for scripted-daemon and webview tests. No agent credential.
 - **Asserts (restart presentation):** the TUI drops cards and local panes of agents the restart stopped, removes emptied orchestration tabs and clears remembered Dashboard selection even while another tab is active. Both clients show one notice naming the stopped agents, each agent once, held until the user dismisses it; the desktop closes an open overview or grid pane. Unit coverage asserts the drop asks neither daemon for anything — no stop, close or new request reaches the restarted deck — and leaves a unit worktree's files intact. Later drops join the notice while it is held, and other status messages do not erase it; a notice the user dismissed is not extended. The TUI's notice has a footer row of its own that stays visible through Filter and Rename and after leaving them, its `a` key lists every name (scrolling to the last of a long list) and its `c` key dismisses it (L1 `render_restart_notice` snapshots); the desktop toast names every agent of a long list unclamped and keeps a later restart's agents beside the earlier ones (`RestartNoticeToast`). A placeholder learned from a process the deck is known to have replaced never evicts the restarted deck's card on its pane, sends that deck nothing and is named once with its agent's dropped card. The TUI's deck-messages picker closes rather than refresh with another process's rows.
 - **Asserts (PTY):** an empty TUI learns and selects a daemon-surfaced card without attaching it. A same-build restart reuses its pane and agent ids; holding event subscriptions behind a test-owned proxy lets stale close, digit focus and Enter refuse visibly before the subscriber drops the card. Those actions attach nothing, send no terminal input and leave the successor alive and unrenamed; same-process controls close or attach the original. Once the restart is learned, the old card disappears with the notice, selection falls back to a fresh lower-id card rather than the same-pane successor, and Enter opens only that fresh card. An attached old pane and a genuinely dispatched single unit disappear while the unit's git worktree, committed contents and branch survive and a different-pane successor with its reused agent id stays alive; a fresh TUI can close that successor.
@@ -8165,7 +8111,6 @@ without depending on the config struct API.
 
 #### orchestration/work-done
 
-
 ##### orchestration/work-done/001 — A `work-done` from a worker with NO outstanding delegation is reported to the orchestrator as unsolicited, and does not overwrite the last commissioned report (issue #448).
 - **Layer:** fast integration (real `handle_work_done` against daemon-owned PTYs; `cat` stand-ins, no LLM and no `e2e` feature gate).
 - **Agent:** none (a raw no-echo `cat` orchestrator observer, whose inbox is the observable, plus a `cat` worker).
@@ -9039,7 +8984,6 @@ without depending on the config struct API.
 - **Why it exists:** real-agent tests drive agents through these two fixtures as well as through `TuiDeck` (`e2e_pi_orchestrator.rs`, `e2e_codex_worker.rs`, `e2e_pi_worker.rs`, the inbox doorbell tests), and each spells the deck into agent text from its own executable path.
 - **Does not assert:** the dashboard launch (`/006`); the headless daemon half on macOS, which has no `/proc`.
 - **Platform coverage:** linux for the headless half; mac+linux for the in-process half.
-
 
 #### dispatch/return
 
@@ -12084,7 +12028,6 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 - **Does not assert:** the native clipboard (the harness turns it off); paging, which `copymode/keys/001` covers.
 - **Platform coverage:** mac+linux.
 
-
 ### Theme contrast
 
 Under PRD #13's terminal-relative color model there is no baked light/dark palette, so the per-theme snapshot *pairs* collapse into structural-property assertions: the dashboard may emit no absolute `Color::Rgb(..)` on any contrast-critical surface — backgrounds resolve to `Color::Reset` (the terminal's own background) and selection/active-tab highlights are cued without an absolute background tint.
@@ -12178,7 +12121,6 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Asserts:** for every agent status and in BOTH `UiMode::Normal` and `UiMode::PaneInput`, a SELECTED card's border resolves to `palette::SELECTED` (`Color::Reset`) and never to that status's role colour, thickens its glyph from `│` to `┃`, and never carries `Modifier::DIM`. The CONTROL in the same loop is that the UNSELECTED card is untouched — still its status role, still `│` — so an idle agent keeps receding. Guards issue #442 in both of its reported forms: selection dimmed into the `palette::STATUS_IDLE` band (the original report), and a selected idle card inheriting DarkGray so that thickening its border changed nothing (the follow-up).
 - **Does not assert:** the `▸ ` title marker (covered by `theme/palette/003` / `theme/guard/001`); the BOLD-vs-plain mode emphasis (covered by `mode/deck/001`); embedded-pane borders (covered by `theme/palette/002`, `004`, `005`).
 - **Platform coverage:** mac+linux+windows.
-
 
 ### Mode indication (PRD #341)
 
@@ -12977,7 +12919,6 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Does not assert:** what the orchestrator was handed (`scheduler/spawn/002`); a real agent; the desktop's titles.
 - **Platform coverage:** mac+linux.
 
-
 ### Daemon-side project resolution (PRD #819)
 
 #### project/resolve
@@ -13053,7 +12994,6 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Asserts:** after both prepared instances start, stopping the first instance's only pane removes its unique context file within a bounded wait. The second instance remains live with its file intact, and neither preparation wrote a fixed-path `orchestrator-context.md` (issue #1395).
 - **Does not assert:** TUI rendering or cleanup of a preparation that never started.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]`).
-
 
 #### project/role-commands
 
@@ -13262,60 +13202,6 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Asserts:** an absent-path listing starts at the daemon's HOME; a child path copied verbatim from that reply browses into a fixture with no `.dot-agent-deck.toml` and `is_project: false`; the Claude registry entry's returned `default_command` forms the start command; `StartAgent` uses the second listing's canonical path; after readiness-gated prompt delivery, the unique on-disk filename omitted from the prompt appears in the real agent pane and on the attached TUI's rendered vt100 grid.
 - **Does not assert:** the real Tauri window or its form controls (no `tauri-driver` tier, #953); alternate agents or models; authoring and orchestration modes; desktop fallback against missing capabilities; model prose beyond the literal sentinel filename.
 - **Platform coverage:** mac+linux, developer machine only (`#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]` — lane 2 needs a developer's Claude credential and the harness uses Unix-domain sockets and Unix PTYs).
-
-### Voice reading
-
-#### voice/reading-reply
-
-##### voice/reading-reply/001 — A per-agent reading subscription delivers final replies only for turns finished after reading starts, and a turn with no final reply as one empty reply.
-- **Layer:** L2 lane 1, PTY-attached (real binary and isolated daemon; production client library and hook CLI).
-- **Agent:** none (daemon-owned `cat` stand-in exporting its own hook capability; synthetic Claude Stop payloads).
-- **Asserts:** a Stop processed before subscription is not replayed; two later Stop payloads deliver their exact final-reply sentinels once, with the selected agent and pane ids, normal-turn outcomes, and increasing sequence numbers; unrelated terminal text is not included; a subagent's Stop carrying a sentinel delivers nothing, and the turn that then ends with a Stop carrying no final message delivers exactly one empty reply (the explicit turn with nothing to read).
-- **Does not assert:** provider speech, desktop summarisation or reading controls, genuine agent work, other-agent filtering, permission/error announcement text, Codex rollout tailing, or OpenCode reply capture.
-- **Platform coverage:** mac+linux (`#[cfg(unix)]` inside the lane-1 `e2e`-gated hook-delivery file).
-
-##### voice/reading-reply/002 — A REAL interactive Claude Haiku turn delivers its discovered sentinel filename through the subscribed final-reply stream.
-- **Layer:** L2 lane 2, PTY-attached (real binary, isolated daemon, production client library, and genuine Claude Stop hook).
-- **Agent:** REAL interactive Claude Code on Haiku, using the `prompt/voice-keys/001` harness with imported credentials, seeded onboarding and per-folder trust, and `--allowedTools Bash Read`.
-- **Asserts:** a client subscribes before submitting a directive to list fixture files; within 180 seconds it receives a successful final reply for the selected agent containing the uniquely named sentinel file discovered by Claude; the sentinel is also visible in the attached pane and the agent remains running. The full filename is never supplied in the prompt, and reply phrasing is unconstrained.
-- **Does not assert:** desktop reading controls, summaries, speech, permission/error announcements, other-agent filtering, or other agents' reply sources.
-- **Platform coverage:** mac+linux (`e2e,e2e-live,unix`-gated `e2e_prompt_keys_live.rs`); requires local Claude authentication and runs nowhere in CI.
-
-##### voice/reading-reply/003 — A Codex turn reported by both its Stop hook and its rollout is delivered once, and the stream ends when the agent exits.
-- **Layer:** L2 lane 1, PTY-attached (real binary and isolated daemon; production client library, Codex hook CLI and rollout tailer).
-- **Agent:** none (daemon-owned `cat` stand-in exporting its own hook capability, reported through the Codex hook CLI; Codex-shaped hook payloads and a rollout file holding the captured `task_complete` record with its turn id and reply replaced).
-- **Asserts:** with the rollout's `task_complete` first and the Stop hook (which names no turn) second, and again in the reverse order, each turn's reply arrives once, carrying the turn id its `UserPromptSubmit` began, and no second copy follows within two rollout polls; stopping the agent ends the subscription cleanly.
-- **Does not assert:** a real Codex process, a failed or quota-blocked Codex turn's reply, the desktop's handling of the ended stream, or other agents' reply sources.
-- **Platform coverage:** mac+linux (`#[cfg(unix)]` inside the lane-1 `e2e`-gated hook-delivery file).
-
-##### voice/reading-reply/004 — A REAL interactive OpenCode turn delivers its discovered sentinel filename exactly once through the subscribed final-reply stream.
-- **Layer:** L2 lane 2, PTY-attached (real binary, isolated daemon, production client library, and genuine OpenCode plugin events).
-- **Agent:** REAL interactive OpenCode on the cheap test model, using the `prompt/voice-keys/005` harness with imported credentials.
-- **Asserts:** a client subscribes before submitting a directive to list fixture files; within 180 seconds it receives a successful final reply for the selected agent containing the uniquely named sentinel discovered by OpenCode; the sentinel is visible in the attached pane, no second reply arrives during a five-second observation window, and the agent remains running. The prompt supplies only a filename prefix; reply phrasing is unconstrained.
-- **Does not assert:** desktop reading controls, summaries, speech, permission/error announcements, subagent filtering, or other agents' reply sources.
-- **Platform coverage:** mac+linux (`e2e,e2e-live,unix`-gated `e2e_prompt_keys_live.rs`); requires local OpenCode authentication and runs nowhere in CI.
-
-##### voice/reading-reply/005 — A REAL interactive Codex turn delivers its discovered sentinel filename exactly once despite its Stop hook and rollout reporting completion.
-- **Layer:** L2 lane 2, PTY-attached (real binary, isolated daemon, production client library, genuine Codex Stop hook and rollout tailer).
-- **Agent:** REAL interactive Codex on the cheap test model, using the `prompt/voice-keys/004` harness with imported credentials; the model follows the login's auth mode and `DOT_AGENT_DECK_CODEX_TEST_MODEL` overrides it.
-- **Asserts:** a client subscribes before submitting a directive to list fixture files; within 180 seconds it receives a successful final reply for the selected agent containing the uniquely named sentinel discovered by Codex; the sentinel is visible in the attached pane, no second reply arrives during a five-second observation window spanning multiple rollout polls, and the agent remains running. The prompt supplies only a filename prefix; reply phrasing is unconstrained.
-- **Does not assert:** desktop reading controls, summaries, speech, permission/error announcements, failed turns, either specific arrival order of hook and rollout, or other agents' reply sources.
-- **Platform coverage:** mac+linux (`e2e,e2e-live,unix`-gated `e2e_prompt_keys_live.rs`); requires local Codex authentication and runs nowhere in CI.
-
-##### voice/reading-reply/006 — A REAL interactive Pi (GPT, `common::pi_test_model()`) turn delivers its discovered sentinel filename exactly once through the subscribed final-reply stream.
-- **Layer:** L2 lane 2, PTY-attached (real binary, isolated daemon, production client library, and genuine bundled Pi extension).
-- **Agent:** REAL interactive Pi on `common::pi_test_model()` (`openai-codex/gpt-5.6-luna` by default on the stored ChatGPT login, PRD #1666) with `--approve`, using the `pi/live/001` startup path where the daemon materializes the bundled extension in the isolated HOME.
-- **Asserts:** a client subscribes before submitting a directive to list fixture files; within 90 seconds it receives a successful final reply for the selected agent containing the uniquely named sentinel discovered by Pi; the sentinel is visible in the attached pane, no second reply arrives during a five-second observation window, and the agent remains running. The prompt supplies only a filename prefix; reply phrasing is unconstrained.
-- **Does not assert:** desktop reading controls, summaries, speech, permission/error announcements, failed turns, or other agents' reply sources.
-- **Platform coverage:** mac+linux (`e2e,e2e-live,unix`-gated `e2e_prompt_keys_live.rs`); requires local Pi and `ANTHROPIC_API_KEY` and runs nowhere in CI.
-
-##### voice/reading-reply/007 — Antigravity transcript replies reach the reading subscriber only when the turn finishes.
-
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_antigravity_inbox.rs`), production reading subscription, daemon and real hook CLI.
-- **Agent:** captured-hook Antigravity stand-in with a sanitized measured JSONL transcript; no model.
-- **Asserts:** a workspace transcript publishes no reply; a plain Stop with its conversation-matching transcript in the isolated HOME publishes its final reply once with the pane's identity; a Stop handed queued mail returns continue without an interim reply, and the final continued Stop publishes the new final text once with an increasing sequence.
-- **Does not assert:** real Antigravity transcript timing, desktop speech or summaries generated by a model.
-- **Platform coverage:** mac+linux.
 
 ### Test harness composer controls
 
@@ -14519,8 +14405,8 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 ##### inbox/doorbell/035 — Every human operation on an agent's input is a ticket that leaves the outstanding set exactly once.
 - **Layer:** Fast (`src/agent_pty.rs`, `spawn_tests`, against a real `cat` PTY and the pane's own writer thread; `src/ingress_ledger.rs`, pure).
 - **Agent:** none (`cat`).
-- **Asserts:** an operation admitted to its generation's ledger leaves the outstanding set once, settled as refused, cancelled (its caller dropped it before its bytes were queued) or written with the bytes the PTY took; the watermark moves for every admission, so one already settled still shows (the ABA case), and the job mark moves only when a ticket's bytes are queued for the PTY, in the same hold of the ledger as the queueing; the deck's own bytes move neither, and two operations admitted together are two tickets. A frame whose job is already inside the PTY write keeps its ticket outstanding after its caller is dropped, until its bytes are written; one still queued behind it is taken back with its caller, settles cancelled at once and never reaches the pane. A job that cannot be queued settles failed without moving the job mark, and one dropped unrun settles failed. Retiring a generation closes its ledger, marks what was outstanding retired and leaves nothing outstanding, its settlement log then recording a retired ticket's guard dropped afterwards as cancelled too, and leaves a successor on the same pane an empty ledger of its own. The ledger is not yet the doorbell's input: with a voice answer's ticket outstanding a doorbell is typed whole, and once an attach frame's caller is dropped the doorbell reads no frame in flight although the frame's started job keeps its ticket outstanding, as the caller-lifetime count it still reads has always done.
-- **Does not assert:** a doorbell admission reading the marks (activation, which switches the doorbell from the count to the ledger), the voice-answer path end to end (its tickets ride the same writer thread), or a frame from a client other than the attach stream.
+- **Asserts:** an operation admitted to its generation's ledger leaves the outstanding set once, settled as refused, cancelled (its caller dropped it before its bytes were queued) or written with the bytes the PTY took; the watermark moves for every admission, so one already settled still shows (the ABA case), and the job mark moves only when a ticket's bytes are queued for the PTY, in the same hold of the ledger as the queueing; the deck's own bytes move neither, and two operations admitted together are two tickets. A frame whose job is already inside the PTY write keeps its ticket outstanding after its caller is dropped, until its bytes are written; one still queued behind it is taken back with its caller, settles cancelled at once and never reaches the pane. A job that cannot be queued settles failed without moving the job mark, and one dropped unrun settles failed. Retiring a generation closes its ledger, marks what was outstanding retired and leaves nothing outstanding, its settlement log then recording a retired ticket's guard dropped afterwards as cancelled too, and leaves a successor on the same pane an empty ledger of its own. The ledger is not yet the doorbell's input: once an attach frame's caller is dropped the doorbell reads no frame in flight although the frame's started job keeps its ticket outstanding, as the caller-lifetime count it still reads has always done.
+- **Does not assert:** a doorbell admission reading the marks (activation, which switches the doorbell from the count to the ledger), or a frame from a client other than the attach stream.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/doorbell/036 — The doorbell's screen profiles and release header read real launches.
@@ -14779,14 +14665,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/probe/001 — Every PTY op that carries bytes moves the generation's input epoch before the writer thread can see it.
 - **Layer:** Fast, in-module in `src/agent_pty_input_epoch_tests.rs`: the real `PtyWriterThread` and `PaneWriter` over a test writer that records the epoch it finds at each `write`, gated so a job stays queued; no PTY, agent or daemon.
 - **Agent:** none.
-- **Asserts:** every production `PtyOp` constructor with every `ByteSource` (`Write` and `WriteAll`, flushed or not, as deck, user and answer bytes; a voice `Answer`; `Flush`), checked against an exhaustive constructor match so a new op fails until it is listed, is queued behind a write the PTY hasn't taken: each byte-carrying op has moved the epoch by one, as foreign input with no deck job named, by the time its submit returns and while it is still queued, and the writer finds that moved epoch when it writes the op's bytes; a flush moves nothing. Each `PaneWriter` path (a person's frame with and without an ingress ticket, the `std::io::Write` impl, a voice answer that is superseded and writes nothing, a doorbell transaction's deck job) moves it once before its bytes are written. A job withdrawn before it starts moved the epoch at its enqueue and is never written. With focus reporting on, a whole focus report queued as a person's bytes is exempt and moves nothing, while the same report as deck bytes, as answer bytes or as a voice answer moves it.
+- **Asserts:** every production `PtyOp` constructor with every `ByteSource` (`Write` and `WriteAll`, flushed or not, as deck and user bytes; `Flush`), checked against an exhaustive constructor match so a new op fails until it is listed, is queued behind a write the PTY hasn't taken: each byte-carrying op has moved the epoch by one, as foreign input with no deck job named, by the time its submit returns and while it is still queued, and the writer finds that moved epoch when it writes the op's bytes; a flush moves nothing. Each `PaneWriter` path (a person's frame with and without an ingress ticket, the `std::io::Write` impl, a doorbell transaction's deck job) moves it once before its bytes are written. A job withdrawn before it starts moved the epoch at its enqueue and is never written. With focus reporting on, a whole focus report queued as a person's bytes is exempt and moves nothing, while the same report as deck bytes moves it.
 - **Does not assert:** that the move precedes the send to the writer's queue rather than following it before the submit returns (no test can see between the two; the order is the code's); that the epoch moves at physical acceptance rather than enqueue (Q35-15); a deck job named as the epoch's owner, which no production write does yet (Q35-19, Q35-21); anything reading the epoch (Q35-19, Q35-21).
 - **Platform coverage:** all.
 
 ##### inbox/probe/002 — The box is empty again only through a probe whose own byte is the last input, which read it empty with nothing foreign since; a prompt hook never empties it.
 - **Layer:** Fast. Pure in `tests/input_epoch.rs` (`GenerationInput`, `src/composer_probe/epoch.rs`, and the real `OutputHook` for the report modes), and in-module in `src/composer_probe/epoch.rs` (the epoch at its last value) `src/agent_pty_input_epoch_tests.rs` (on Unix, the registry's turn paths on a real `/bin/cat` pane) and `src/daemon.rs`'s `hook_ingestion_tests` (on Unix, the daemon's own ingest of hook events for a live pane).
 - **Agent:** none.
-- **Asserts:** one human byte, one probe admitted with its own byte next, and an empty read with nothing else applies the observation and the box is not touched, until the next byte. Between admission and settlement, a voice answer, a human byte, a deck write with no job named, another deck job's byte, an external edit, a focus report with focus reporting off, an unsolicited DA1 reply, and a CPR reply to an outstanding query in a modified F3 key's shape (`CSI 1;2R`) each refuse it and the box stays touched; so do a non-empty read, a retired generation (in the observation or through the generation's input), a stale admission epoch and another job's observation. Whole focus reports with 1004 on, whole SGR mouse reports with a tracking mode and 1006 on, and whole DA1 and OSC 11 replies to outstanding queries are exempt and leave the observation applicable; the same report split, prefixed, written by the deck or as a voice answer, inside a bracketed paste, with focus reporting off, with the encoding switched to 1005, with tracking reset or after RIS moves the epoch, and a reset naming a tracking mode not in force leaves the one in force on. Through the real output hook, `?1004;1003;1006h` in one sequence makes both reports exempt, RIS ends that, and resetting 1004, the 1006 encoding or the tracking mode in force each ends its report's exemption. The epoch at its last value stays there, touched, and applies nothing. Through the registry, turn edges delivered after a person typed, or before, leave the epoch exactly as the typing left it. Through the daemon's hook ingestion, after a person typed into a live Claude Code pane, the agent's thinking report, a tool starting, its prompt hook's report of a prompt it took, the deck's own line it recognised, the turn ending, a prompt report from the pane's previous generation and a subagent's prompt report each leave the epoch unchanged and the box touched.
+- **Asserts:** one human byte, one probe admitted with its own byte next, and an empty read with nothing else applies the observation and the box is not touched, until the next byte. Between admission and settlement, a human byte, a deck write with no job named, another deck job's byte, an external edit, a focus report with focus reporting off, an unsolicited DA1 reply, and a CPR reply to an outstanding query in a modified F3 key's shape (`CSI 1;2R`) each refuse it and the box stays touched; so do a non-empty read, a retired generation (in the observation or through the generation's input), a stale admission epoch and another job's observation. Whole focus reports with 1004 on, whole SGR mouse reports with a tracking mode and 1006 on, and whole DA1 and OSC 11 replies to outstanding queries are exempt and leave the observation applicable; the same report split, prefixed, written by the deck, inside a bracketed paste, with focus reporting off, with the encoding switched to 1005, with tracking reset or after RIS moves the epoch, and a reset naming a tracking mode not in force leaves the one in force on. Through the real output hook, `?1004;1003;1006h` in one sequence makes both reports exempt, RIS ends that, and resetting 1004, the 1006 encoding or the tracking mode in force each ends its report's exemption. The epoch at its last value stays there, touched, and applies nothing. Through the registry, turn edges delivered after a person typed, or before, leave the epoch exactly as the typing left it. Through the daemon's hook ingestion, after a person typed into a live Claude Code pane, the agent's thinking report, a tool starting, its prompt hook's report of a prompt it took, the deck's own line it recognised, the turn ending, a prompt report from the pane's previous generation and a subagent's prompt report each leave the epoch unchanged and the box touched.
 - **Does not assert:** the probe's real admission, claim or read (Q35-19, Q35-20); the ring's reconcile (R3 §3.5, Q35-21); the release's `replies_inert` record for D3′'s forms, which no record carries yet (M35); how a real agent or terminal treats the reports.
 - **Platform coverage:** all; the registry's hook paths on Unix.
 
@@ -14935,7 +14821,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L1 (`tests/render_input_held.rs`, `TestBackend` + `insta`); desktop vitest (`desktop/src/components/InboxSurfaces.test.tsx`).
 - **Agent:** none.
 - **Asserts:** a card hydrated from a daemon record that holds typing and carries no live hook snapshot (U3-04) shows each of the seven causes' words from `tests/fixtures/inbox-display.json` (snapshots `probe_080_<cause>`); drawn just wider than each sentence's first clause, the card keeps that clause whole and cuts only after it (`probe_080_<cause>_narrow`); a live update that the hold ended clears the row (`probe_080_cleared`) and another shows it again; the successor card that took the pane shows `inputNotDelivered`, which starts with `notDelivered` and names typing (`probe_080_not_delivered`, `_narrow`), until an update ends it. The desktop tile shows the same words from `inputDiscarded`, a hold of its own replacing them, and clears them on the next snapshot.
-- **Does not assert:** that a running daemon sends any of these (`inbox/probe/046`); the voice panel's queued answer.
+- **Does not assert:** that a running daemon sends any of these (`inbox/probe/046`).
 - **Platform coverage:** all.
 
 ##### inbox/probe/081 — Held typing on the TUI card is bound to the generation the daemon names, and hydrated from the record.
@@ -14951,7 +14837,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** Fast (`src/agent_pty_discard_tests.rs`): the real registry over spawned `/usr/bin/true` and `/bin/sh` generations sharing a pane, their real fence gates holding frames.
 - **Agent:** none.
-- **Asserts:** with an already-retired record and an exited one holding typing both on the pane, a third generation's publish reports the exited one's typing whichever of the two the publish visits first (fresh registries until both orders occur); closing an old predecessor's lingering record leaves its successor's notice; a stop then a spawn into the same pane keeps the notice for the successor (`probe_046`'s history), a later retirement that held nothing leaves it standing, and a person's keystroke on the pane ends it and prunes the entry; past 64 panes the oldest retirement's notice goes, by retirement order even with no keystroke between retirements and later ones naming lower generations (review U3-d), and even when the held notices share one wall-clock millisecond or the clock steps back before the last (review U3-d's tie); a held voice answer isn't counted as typing, alone or beside typed keys (R-E-U2-01, R-E-U3-02, auditor U3-1, U3-2, U3-7).
+- **Asserts:** with an already-retired record and an exited one holding typing both on the pane, a third generation's publish reports the exited one's typing whichever of the two the publish visits first (fresh registries until both orders occur); closing an old predecessor's lingering record leaves its successor's notice; a stop then a spawn into the same pane keeps the notice for the successor (`probe_046`'s history), a later retirement that held nothing leaves it standing, and a person's keystroke on the pane ends it and prunes the entry; past 64 panes the oldest retirement's notice goes, by retirement order even with no keystroke between retirements and later ones naming lower generations (review U3-d), and even when the held notices share one wall-clock millisecond or the clock steps back before the last (review U3-d's tie).
 - **Mutation pins (PRD #1666 part 3 mutation run, 2026-11-02):** `probe_082_a_keystroke_elsewhere_does_not_end_the_notice` (fast, `src/agent_pty_discard_tests.rs`): a keystroke on another pane before the retirement does not let the pane's later retirements prune its notice, and a keystroke on the pane then ends it (kills the prune's comparison inverted). `probe_082_a_newer_retirement_replaces_the_older_notice` (fast): a successor that also retires holding typing, with no keystroke since, replaces the older notice with its own (kills the older-notice comparison replaced with `==` or `>`).
 - **Does not assert:** the watcher broadcasting the notice (`inbox/probe/046`) or either client's display of it (`inbox/probe/080`, `081`); a pane closed for good, which the daemon can't tell from a stop its successor follows, so the bound is what limits it.
 - **Platform coverage:** Unix.
@@ -15001,7 +14887,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/probe/010 — The planner reads each person's op once, at acceptance: while a check is open or a liability is out a Ctrl+G candidate cuts it, the bytes through it going ahead and the rest held behind it (on a generation with segments, behind the segment it opens; on one without, behind the fence the cut closes); otherwise its candidates are native, numbered and published before the write and entered into the hazard FIFO as the PTY takes them.
 - **Layer:** Fast. `src/agent_pty_planner_tests.rs`: the real `PaneWriter`, its writer thread, the fence gate (`src/composer_probe/gate.rs`), the generation's input epoch with its planner (`src/composer_probe/epoch.rs`, `src/composer_probe/planner.rs`), its records and ingress ledger, over a scripted PTY writer that can be shut and take a budget of bytes, and a recording arm page; the planner alone through `GenerationInput::enqueue_planned`. `tests/input_planner.rs`: `src/composer_probe/planner.rs` alone (`is_candidate`, `first_cut`, `next_cut`, `NativeRun`).
 - **Agent:** none.
-- **Asserts:** behind a check a held frame is written through its first candidate and its rest stays held and in flight until the next release, one ticket settling once, as the whole frame written, after the last sub-op, the epoch moved once; every held candidate cuts one release at a time, a candidate at a frame's last byte keeping the next frame held; with a liability out and no check, on a generation with no segments attached, a frame is cut at its CSI-u Ctrl+G, its prefix written at once and its rest and the next frame held behind the fence that cut closed, and the cut key takes no native number (the next native BEL is numbered 1); a PTY that fails part-way through a sub-op ends the rest unwritten at its dequeue and settles the ticket once, partial, its connection told once; retirement refuses a cut frame's rest as written in part, told `exited`; the blocking `Write` returns a short count at the cut and the next call carries the rest, one op each; a voice answer holding a BEL is refused at acceptance with core's words while a liability is out, writing nothing and moving no epoch, and is written with none out; an answer that read no cut and is stopped before the gate takes it while a probe's arm section closes the fence and raises a liability is refused whole there too (Q16-1: the gate decides again under its lock, in the epoch hold of its acceptance), nothing held for a release to split from its answer gate; with nothing out, native candidates are numbered at acceptance and the last number is on the arm page before the PTY takes a byte, entering the FIFO only as the PTY takes them, in order; an OSC 10/11 reply ended by BEL is no candidate only as one whole reply to a kept query, so a duplicate, an unsolicited and a split one number or cut; a 16 MiB frame of BELs held behind a check is cut one byte per release with one held node, and written with nothing out and a cursor position query outstanding it is numbered as one range, published once, the FIFO keeping sixteen latched entries and counting the rest; two clients interleaving a CSI and a BEL are read as one stream; core §4.11's framing cases (Ctrl+G and text, a paste split over frames with a BEL inside, a delayed ESC then BEL, CAN and SUB, an overlong CSI-u, every candidate form) cut right after each candidate behind a check and are numbered instead with nothing out, and the deck's own bytes are neither; the rest of a cut frame is cut lazily from each cut's saved state, and a CSI a BEL's cut split still completes as a Ctrl+G in the rest; only a solicited whole reply's ending BEL is no candidate; a native run reports each candidate once, in order, when the PTY takes the byte that completes it, and nothing past its last number. §3.7's accounting oracle, over 64 seeded scripts of frames, checks opened and released, liabilities raised and lowered and colour queries asked, predicts from the script alone the exact bytes the PTY took in order, each frame's single settlement, an empty held queue at quiescence and the last native number published, with a reply passing a check only when its query came after that check's trigger (Q35-15's provenance) and replies to no query, to a query before the trigger and a second reply to one query held and cut. A writer thread that panics after the PTY took a cut frame's prefix and before counting it, while retirement refused the rest, settles the ticket once, refused `exited` with nothing counted, tells the connection once, and leaves nothing waiting on it: a later write fails at once; a rest that can't be queued after a failed prefix doesn't tell the connection a second time. Q35-20 (`tests/live_gate.rs`): over generated streams of held ops (text, BELs, CSI-u Ctrl+G parts, lone ESCs) cut where the planner reads a candidate, random segment releases and triggers write every byte once and in acceptance order, a release goes exactly as far as the last ground point before the next candidate and never into it, the gate's held byte count matching, a trigger always ends at a candidate's end, and with no candidate held a release that may open the fence writes everything and opens it; and §3.7's release-authority oracle on the production driver (`src/agent_pty_release_oracle_tests.rs`, Linux): generated scripts on a real `PaneWriter`, gate, writer thread, input, output hook and release driver task, a probe closed by the gate's arm section, helpers, editors, reports, exits, return markers, fast agents, phantom liabilities (a liability raised with no segment, so a Ctrl+G typed with no segment open cuts its op and opens a `HumanG`, counted by its own floor) and retirement, judged after every step by the release table's own model (exact bytes taken, each Ctrl+G alone after its number, nothing after retirement, the probe's schedule at its settlement, telling an empty read from a non-empty one and a failed check), with each of the 14 release-table tuples the oracle requires (`ROWS`: agent, segment kind, decision, editor seen, start failed, released or held, counted once per segment) reached in the fast tier's 40 seeds and at least three times in lane 1's 240 (`probe_010_the_long_run_follows_the_release_table`, `e2e` feature), the Q35-20 review's traces as fixed scripts, a held frame waking the driver (R-U2-03), a completed probe keeping its deferred settlement (R-U2-05), and a helper draining with no report inside a driver pass, between its read of the front segment and its extraction of what is held, leaving the held bytes held (R-B-U2-02). Those 14 tuples are a selected floor, not the whole release table: no Claude failed-start tuple and no tuple without a decision is required, and the key does not tell an ending by a drain or an unknown wait from a running editor (the cut-off has its own floor). Its generated scripts exercise no admission: every probe there is admitted (`inbox/probe/084` asks it on one rig). The oracle assumes production's `EcPolicy::Hold`: no EC or frontier row and no Authority-policy EC completion is modelled, and a change of policy (Q76) needs those rows first.
+- **Asserts:** behind a check a held frame is written through its first candidate and its rest stays held and in flight until the next release, one ticket settling once, as the whole frame written, after the last sub-op, the epoch moved once; every held candidate cuts one release at a time, a candidate at a frame's last byte keeping the next frame held; with a liability out and no check, on a generation with no segments attached, a frame is cut at its CSI-u Ctrl+G, its prefix written at once and its rest and the next frame held behind the fence that cut closed, and the cut key takes no native number (the next native BEL is numbered 1); a PTY that fails part-way through a sub-op ends the rest unwritten at its dequeue and settles the ticket once, partial, its connection told once; retirement refuses a cut frame's rest as written in part, told `exited`; the blocking `Write` returns a short count at the cut and the next call carries the rest, one op each; with nothing out, native candidates are numbered at acceptance and the last number is on the arm page before the PTY takes a byte, entering the FIFO only as the PTY takes them, in order; an OSC 10/11 reply ended by BEL is no candidate only as one whole reply to a kept query, so a duplicate, an unsolicited and a split one number or cut; a 16 MiB frame of BELs held behind a check is cut one byte per release with one held node, and written with nothing out and a cursor position query outstanding it is numbered as one range, published once, the FIFO keeping sixteen latched entries and counting the rest; two clients interleaving a CSI and a BEL are read as one stream; core §4.11's framing cases (Ctrl+G and text, a paste split over frames with a BEL inside, a delayed ESC then BEL, CAN and SUB, an overlong CSI-u, every candidate form) cut right after each candidate behind a check and are numbered instead with nothing out, and the deck's own bytes are neither; the rest of a cut frame is cut lazily from each cut's saved state, and a CSI a BEL's cut split still completes as a Ctrl+G in the rest; only a solicited whole reply's ending BEL is no candidate; a native run reports each candidate once, in order, when the PTY takes the byte that completes it, and nothing past its last number. §3.7's accounting oracle, over 64 seeded scripts of frames, checks opened and released, liabilities raised and lowered and colour queries asked, predicts from the script alone the exact bytes the PTY took in order, each frame's single settlement, an empty held queue at quiescence and the last native number published, with a reply passing a check only when its query came after that check's trigger (Q35-15's provenance) and replies to no query, to a query before the trigger and a second reply to one query held and cut. A writer thread that panics after the PTY took a cut frame's prefix and before counting it, while retirement refused the rest, settles the ticket once, refused `exited` with nothing counted, tells the connection once, and leaves nothing waiting on it: a later write fails at once; a rest that can't be queued after a failed prefix doesn't tell the connection a second time. Q35-20 (`tests/live_gate.rs`): over generated streams of held ops (text, BELs, CSI-u Ctrl+G parts, lone ESCs) cut where the planner reads a candidate, random segment releases and triggers write every byte once and in acceptance order, a release goes exactly as far as the last ground point before the next candidate and never into it, the gate's held byte count matching, a trigger always ends at a candidate's end, and with no candidate held a release that may open the fence writes everything and opens it; and §3.7's release-authority oracle on the production driver (`src/agent_pty_release_oracle_tests.rs`, Linux): generated scripts on a real `PaneWriter`, gate, writer thread, input, output hook and release driver task, a probe closed by the gate's arm section, helpers, editors, reports, exits, return markers, fast agents, phantom liabilities (a liability raised with no segment, so a Ctrl+G typed with no segment open cuts its op and opens a `HumanG`, counted by its own floor) and retirement, judged after every step by the release table's own model (exact bytes taken, each Ctrl+G alone after its number, nothing after retirement, the probe's schedule at its settlement, telling an empty read from a non-empty one and a failed check), with each of the 14 release-table tuples the oracle requires (`ROWS`: agent, segment kind, decision, editor seen, start failed, released or held, counted once per segment) reached in the fast tier's 40 seeds and at least three times in lane 1's 240 (`probe_010_the_long_run_follows_the_release_table`, `e2e` feature), the Q35-20 review's traces as fixed scripts, a held frame waking the driver (R-U2-03), a completed probe keeping its deferred settlement (R-U2-05), and a helper draining with no report inside a driver pass, between its read of the front segment and its extraction of what is held, leaving the held bytes held (R-B-U2-02). Those 14 tuples are a selected floor, not the whole release table: no Claude failed-start tuple and no tuple without a decision is required, and the key does not tell an ending by a drain or an unknown wait from a running editor (the cut-off has its own floor). Its generated scripts exercise no admission: every probe there is admitted (`inbox/probe/084` asks it on one rig). The oracle assumes production's `EcPolicy::Hold`: no EC or frontier row and no Authority-policy EC completion is modelled, and a change of policy (Q76) needs those rows first.
 - **An editor that ended unseen, judged by the release table (A-20d-15, d21):** the model releases a Claude `HumanG` whose `Unarmed` helper's clean report was in at its drained exit, as production does (`Model`'s release row; a report after the drain does not count). `probe_010_typing_behind_an_editor_that_ended_unseen_follows_the_release_table` (`src/agent_pty_release_oracle_tests.rs`, Linux) runs that shape on the production driver for Claude and Codex, judged step by step: Claude's held typing goes at the drain and later typing follows; Codex's stays held, since A-20d-15's release is Claude's alone (the revd21 review's U2-1). The generated runs seldom reach the row, so no floor requires it.
 - **A later Ctrl+G behind a segment that can never complete, judged by the release table (R-HOLD's bounded refusal, e21):** the model refuses the Ctrl+G first in what is held behind a released segment whose writer scope is open, with everything held after it, once the release has gone up to it (`Model::step`'s released arm), and opens the scope at a `Survivors` or `Done(Unknown)` report as `Records::report` does. The generated runs reach that row (43 times in the fast tier's 40 seeds and 185 in lane 1's 240 when added), and a floor requires it; production's bytes match the model's at every step. Its fixed script is `inbox/probe/087`'s.
 - **A key the line discipline acts on, behind a Claude release on an `Armed` decision (PRD #1666 part 3, Q147b, fence28):** `probe_010_a_line_discipline_key_waits_for_claudes_return` (`src/agent_pty_release_oracle_tests.rs`, Linux) types a letter and then a Ctrl+C, an Enter or a Backspace (or a second letter) at each point of a Claude check: before its helper is seen, after its `Armed` decision, after its exit and between Claude's `?2004l` and `?2004h`. The letter goes as the release table lets it; the Ctrl+C, Enter or Backspace is held, with everything after it, until Claude's `?2004h` is read (Q151b: not the helper's exit drain, which fence28 also waited for), then written once, in order, and the check completes and settles. On the activation's code (`0d03590b`) it failed at its first step: the PTY took `\x07x\x03` at the decision, where the table allows `\x07x`, which is the act28 lane-2 failure (a Ctrl+C released while Claude was out of raw mode for its editor became a SIGINT). The model carries the rule (its own `line_discipline_key`, from `termios(3)`'s defaults), the generator maps three of its letters to Ctrl+C, Enter and Backspace without changing any seed's draws, and a floor requires the row (158 holds over the fast tier's 40 seeds when it was added; 15, and 33 over lane 1's 240, once Q151b released at Claude's `?2004h` without the drain). **The settlement behind it:** a probe whose read is non-empty settles the schedule so that an op entering the input after the probe's byte (a key held behind the check, or typed after it, but not an editor pair the deck inferred, which can be the probe's own round trip read before its record) makes the next check due at once; before, the wait started from the epoch at settlement, which already counted such a key, so a Ctrl+C that emptied the box during a check left the task held with no further check until the person typed again or 30 minutes passed (fence28's first fixed lane-2 runs: 6 of 20 reviewer sequences, Claude alive each time). The model expects `due` at a non-empty settlement exactly when the person typed after the probe was written; without the change both tests fail at that settlement.
@@ -15242,7 +15128,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **The gate's lock rank (A-20d-9):** `probe_011_a_debug_build_checks_the_gates_place_in_the_lock_order` (`tests/fence_gate.rs`, debug builds only): the gate's mutex is `crate::lock_rank::GATE`, between `R5` and `R6`; taken under `R4` with `R6` taken in its acceptance it runs, and taken with `R6` held it panics naming the held rank. It checks the ranked edges only: the pane writer's async lock, the seam's lock and the ingress ledger are unranked, and their order around the gate is still the lock-order diagram's word.
 - **Q16-2 (Q35-20d, coder):** `probe_011_typing_through_the_registry_waits_behind_a_closed_fence` (`src/agent_pty.rs`, `spawn_tests`, a `cat` pane under the model editor): with the generation's fence closed, `AgentPtyRegistry::write_user_bytes` hands the keys to the gate, which holds them with their ticket outstanding and nothing typed; a release writes them once. The blocking `std::io::Write` for `PaneWriter`, which wrote past the gate, is now test-only; `tests/pane_restart.rs`'s draft goes through `write_user_bytes`.
 - **Asserts:** with no fence, a frame, an empty frame and another are written and awaited, settle with what the PTY took and move the epoch once each; a short write answers the error after its prefix and settles partial, a failed one settles failed, and at the attach boundary each ends the connection at that write with the next frame neither admitted nor written, while the control writes every frame in order (`inbox/probe/015`'s forced rows, which its lane-1 harness can't force). Fenced frames are held, write nothing, move the epoch at acceptance and not again, are in flight with their tickets outstanding and no job queued, and a release writes them once in acceptance order. Empty frames settle at acceptance with no held op; the 1,025th held op is full; exactly 1 MiB is held and a byte more is full; one larger frame is held alone. Full waiters are served in arrival order, open or fenced, a fresh frame queues behind them, and a cancelled waiter's frame is never written and its place passes on; at the attach boundary, a connection closed while its frame waits for room gives up its place, its ticket settles cancelled once, its viewer is released, and after the release neither that frame nor one queued behind it in the socket is written; a connection shut for writing while still reading counts as closed the same way and its reader sees the stream end; on a connection that stays, a frame that waited for room and one queued behind it in the socket are both written after the release, in order. Retirement refuses each held frame `exited` once, tells its connection, empties the in-flight count, wakes the full waiter and refuses its frame; a release reached on the writer thread after retirement, or after its target exited with the generation not retired, writes nothing, is refused `exited` once and tells its connection, and a release to an exited target submits nothing; a released write the PTY fails while its target is live and its generation not retired (a broken pipe, partial or whole, or a zero-length write) settles partial or failed once and tells its connection `write-failed` once, not `exited`; a release whose captured target fails refuses every held frame with that reason; a release to a gone writer settles broken pipe once and tells its connection once, `write-failed` while its target is live and `exited` once it exited. A whole DA1 reply to a query asked after the trigger is written past the closed fence while the key waits, is in flight, moves no epoch and takes no held op or byte, and a deck job that never came through acceptance is written and not held (I-5). With DA1 queries on both sides of the trigger, both replies are exempt but only the later query's passes ahead; a CPR reply to a query noted before the trigger, two replies in one frame, a reply to no query and a split reply are held. A reply decided to pass ahead stays exempt when the output saturates the query ledger before its job reaches the writer, moving no epoch, and one offered after the saturation is held and moves it, with the held key never overtaken. A held frame, an empty one included, moves the pane's human-input clock at acceptance, before any release. A parked acceptance shows the epoch moved before the writer is handed the job. A job taken back before its ledger closes reports cancelled once; one taken back after the close reports cancelled once after its retirement row; a job its writer's queue disposes of before the queueing hold armed it reports failed once, and so does one whose drop looked at it before the hold armed it and moves its state after; and a job inside the PTY at retirement leaves the outstanding set but stays unreported until the writer reports it written, once. Each way a generation retires (close, restart, a spawn over an exited agent) refuses a frame its fence held, and exiting alone retires nothing. The peer-close watch, set up only after failing at first, is tried again and sees the close; one that never sets up is tried a bounded number of times and then stays pending, not reporting a close it didn't see. The bounds are 1,024 ops and 1 MiB; the classifier is asked only while fenced, with the fence's own trigger. Q35-20 (`tests/live_gate.rs`, O-20.2): a person's op accepted before a probe's arm section takes the job back and the section never runs or closes a fence; one accepted after a successful section is held behind the fence it closed and takes nothing back; a refused section closes nothing; retirement and a superseded job refuse without running the section; a withdrawal after a successful section undoes it, the composed fence opening again. A closed fence refuses the deck's own line at the writer (`src/agent_pty_fence_tests.rs`).
-- **Does not assert:** a real agent or terminal, which `inbox/probe/023` and `015` cover through real attach sockets; a voice answer or a deck line through a fence (Q35-17, Q35-16/20); the accounting oracle as a property test (`inbox/probe/010`); segment-driven release (Q35-20); at the attach boundary, a wait for room that only the output task's end can stop because the peer-close watch can't be set up, except as Q15-1's private test runs it (the watch's own half is the `peer_closed_tests` rows); in that test, a real write error ending the output task (the control ends it, which the loop sees as the same task completion) and a platform with no half-close (the degraded watch is a switch over the real platform's watch).
+- **Does not assert:** a real agent or terminal, which `inbox/probe/023` and `015` cover through real attach sockets; a deck line through a fence (Q35-16/20); the accounting oracle as a property test (`inbox/probe/010`); segment-driven release (Q35-20); at the attach boundary, a wait for room that only the output task's end can stop because the peer-close watch can't be set up, except as Q15-1's private test runs it (the watch's own half is the `peer_closed_tests` rows); in that test, a real write error ending the output task (the control ends it, which the loop sees as the same task completion) and a platform with no half-close (the degraded watch is a switch over the real platform's watch).
 - **Platform coverage:** all; the attach rows on Unix.
 
 ##### inbox/probe/013 — The editor helper splits editor values literally and chooses each agent's editor, export shape, branch, exit and marker as specified.
@@ -15358,7 +15244,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_live_segments.rs`, `tests/support/live_segments.rs`).
 - **Agent:** native test executable with the reviewed F2 Python composer and real installed helper/editor; no real agent or credential.
-- **Asserts:** The unresolved live segment holds human keys and sends none into its replacement. The existing answer/fence lifecycle companions remain in 036 and question/answer/023.
+- **Asserts:** The unresolved live segment holds human keys and sends none into its replacement. The fence's retirement companion is `inbox/probe/036`.
 - **S-21 authority:** `tests/e2e_probe_delivery.rs` queues mail while the real Codex helper has exited but its return is held, observes no notice, then requires one actual hand-over after the composer completes E1.
 - **Does not assert:** A deck line accepted through a live segment or U-R. On the pre-Q35-20 base, the live request/epoch contracts are intentionally RED at the missing operations; later assertions await the coder's GREEN run. S-21's post-check delivery assertions await Q35-21.
 - **Platform coverage:** Linux.
@@ -15372,11 +15258,11 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** C1, artificial exhaustion of u64 numbering, or measured availability. Nor that a spawn into the pane straight after its stop is admitted at once: the live-segments fixture's `Fixture::replace()` retries the exact `Duplicate pane id: live-segments` refusal for up to 10 seconds, because the stop's reply can arrive before its pane-cleanup hold is dropped (#1218); any other refusal fails at once. On the pre-Q35-20 base, the live request/epoch contracts are intentionally RED at the missing operations; later assertions await the coder's GREEN run. The standalone helper/lifecycle controls can already pass. S-21's card-authority assertions await Q35-21.
 - **Platform coverage:** Linux.
 
-##### inbox/probe/036 — Retirement ends held typing, a tokened answer and a Full waiter together.
+##### inbox/probe/036 — Retirement ends held typing and a Full waiter together.
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_input_fence.rs`, `tests/support/input_fence.rs`), the existing native recorder and real attach connections.
-- **Agent:** native test executable with the real installed generation and a synthetic keyboard question; no real agent or credential.
-- **Asserts:** L2 in tests/e2e_input_fence.rs extends the existing native recorder: hold an answer plus a paste filling the fence and a third producer waiting Full, replace the generation, receive an honest answer outcome and both connection ends, and observe only fresh successor bytes with no predecessor settlement.
+- **Agent:** native test executable with the real installed generation; no real agent or credential.
+- **Asserts:** `probe_036_retirement_settles_typing_and_full_waiter_once`: typing filling the fence is held and a second connection waits Full; the agent exits and the generation is replaced; both connections end, the old release is not reported ok, no predecessor byte reaches the successor, and the successor takes only its own fresh keys. PRD #2875 removed the deck's held answer this test also carried; what is left overlaps `inbox/probe/023`.
 - **Does not assert:** A live probe arm interleaving, a public per-ticket callback count, or partial-write fault injection. This recorder control uses the existing explicit fence and release operations; it does not depend on the missing live probe-request or epoch operations.
 - **Platform coverage:** Linux.
 
@@ -15497,9 +15383,9 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** Linux.
 
 ##### inbox/probe/016 — The composer probe's wire declarations cross versions both ways, tolerate what a newer deck adds, and the invocation is answered unsupported and withheld without the capability.
-- **Layer:** Fast. Pure in `tests/composer_wire.rs`: this build's types against frozen copies of the v0.49.0 readers (vendored test-only structs copied from the `v0.49.0` tag: the answer request, pending question, pane snapshot, inbox summary and notice with their flattened card notices and the notice's provenance, capabilities answer, hook verbs and the agent-event fallback; nested values the commit does not touch kept as JSON), and the shared sender (`dot_agent_deck::hook::send_composer_invocation`) against a scripted Unix-socket daemon. In-module in `src/daemon.rs` (`composer_invocation_tests`): the real hook loop on a temp socket, with a reserved spawn's token and no PTY.
+- **Layer:** Fast. Pure in `tests/composer_wire.rs`: this build's types against frozen copies of the v0.49.0 readers (vendored test-only structs copied from the `v0.49.0` tag: the pending question, pane snapshot, inbox summary and notice with their flattened card notices and the notice's provenance, capabilities answer, hook verbs and the agent-event fallback; nested values the commit does not touch kept as JSON), and the shared sender (`dot_agent_deck::hook::send_composer_invocation`) against a scripted Unix-socket daemon. In-module in `src/daemon.rs` (`composer_invocation_tests`): the real hook loop on a temp socket, with a reserved spawn's token and no PTY.
 - **Agent:** none.
-- **Asserts:** a v0.49.0 reader decodes a pane snapshot carrying `input_held` (every cause), `answer_settlements` (every outcome) and a question with `answer_queued`, an inbox summary and notice carrying `needs_fetch` or `cannot_check` with a `hold_detail`, and a capabilities answer naming `composer_probe`, keeping its own fields, the card notices and the notice's provenance included; this build decodes each v0.49.0 payload with nothing queued, held, settled or detailed and the probe not served, and writes no key for an unset new field. An answer request with `client_token` is the same answer to a v0.49.0 daemon, a request without one writes no key, and a v0.49.0 request reads with none. Every new value keeps its spelling; an unknown settlement outcome, input-held cause, hold cause, hold reason, invocation outcome, export read, decision or claim reads as unknown, alone and inside a snapshot, notice or reply; the pre-Q35 hold set reads the two new reasons as unknown; a card carries each through its journal; the two reasons have their words and overdue-notice clause and no alone words; hold detail strings are cut to 256 characters, built here or read off the wire. A `composer_invocation` line is neither a v0.49.0 verb nor an agent event. The daemon answers an attested invocation with exactly one line, refused `unsupported` with no outcome, and refuses an unattested one at the gate; its capabilities answer names task-scoped completion but not the composer probe. The sender sends no invocation to a daemon whose answer omits the probe, names version 0 or 2, refuses the question (its code returned) or answers something else, and sends it once, on the same connection, to one naming version 1.
+- **Asserts:** a v0.49.0 reader decodes a pane snapshot carrying `input_held` (every cause) and a question, an inbox summary and notice carrying `needs_fetch` or `cannot_check` with a `hold_detail`, and a capabilities answer naming `composer_probe`, keeping its own fields, the card notices and the notice's provenance included; this build decodes each v0.49.0 payload with nothing queued, held, settled or detailed and the probe not served, and writes no key for an unset new field. Every new value keeps its spelling; an unknown input-held cause, hold cause, hold reason, invocation outcome, export read, decision or claim reads as unknown, alone and inside a snapshot, notice or reply; the pre-Q35 hold set reads the two new reasons as unknown; a card carries each through its journal; the two reasons have their words and overdue-notice clause and no alone words; hold detail strings are cut to 256 characters, built here or read off the wire. A `composer_invocation` line is neither a v0.49.0 verb nor an agent event. The daemon answers an attested invocation with exactly one line, refused `unsupported` with no outcome, and refuses an unattested one at the gate; its capabilities answer names task-scoped completion but not the composer probe. The sender sends no invocation to a daemon whose answer omits the probe, names version 0 or 2, refuses the question (its code returned) or answers something else, and sends it once, on the same connection, to one naming version 1.
 - **Does not assert:** a v0.49.x daemon or client binary (the readers are copies; `cargo xver` runs the binaries); the desktop or TUI rendering any new field (`inbox/probe/017`, `018`); a daemon setting any of them (Q35-14b, Q35-17, Q35-20); the helper's own use of the sender (Q35-12).
 - **Platform coverage:** all; the sender and daemon cases on Unix.
 
@@ -15535,7 +15421,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/probe/060 — `B` holds while the agent may be waiting for a cursor position report, by the rule its screen profile declares, and never because the query ledger saturated.
 - **Layer:** Fast. Pure in `tests/query_ledger.rs` (`Backlog` and `GenerationInput` with the real `OutputHook`); in-module in `src/composer_probe/query_ledger.rs` (the count at its cap), `src/composer_probe/epoch.rs` (a hand-built pasted marker token, and the marker predicate asked with no caller's guard) and `src/agent_pty_input_epoch_tests.rs` (buses built with the real Codex and Claude profiles).
 - **Agent:** none.
-- **Asserts:** on the frame rule (Codex's profile), a CPR query then A1 §2.2's exact marker, the bytes `ESC [ ? 2026 h`, ends `B`; no other spelling does (2026 combined with other modes, as in `?1049;2026h`, an extra or empty parameter, a sub-parameter, a leading zero, an intermediate byte, a BEL, DEL or skipped high byte inside the CSI, any C0 control other than CAN, SUB and ESC, DEL or a high byte between the ESC and the `[`, alone, several together, in one push or split at every offset, no or another private marker, another final byte), while a fresh exact marker after such an interrupted escape does, whatever state the interruption reached; neither does a hand-built marker token read inside a paste, and the marker predicate itself refuses no or another private marker and another final byte without its caller's guard, while a combined form's report modes (1004, 1000 and 1006, the last with an intermediate, and 1004 again with a BEL between its ESC and `[`) are still turned on and make a person's focus and SGR mouse reports exempt; a `?2026h` before the query, a `?2026l`, and `?2026h` text in an OSC or DCS payload don't end it either, a query only as payload text doesn't start it while one after an ESC that ended the string does, and every split of the pair at every offset ends it once whole; Codex's start-up prefix leaves `B` true until its first frame, which ends it with the queries still outstanding; a reply doesn't end a frame-ended wait. On the counted rule (Claude's profile, an unprofiled bus), whole replies from a person, a voice answer or the deck count down, a split one once whole, a pasted one never, floored at zero, and a frame doesn't end it; the count at its cap stays true through replies. Nine DA1 queries saturate the ledger and leave `B` false on both rules; nine CPR queries saturate it and `B` still follows its own count.
+- **Asserts:** on the frame rule (Codex's profile), a CPR query then A1 §2.2's exact marker, the bytes `ESC [ ? 2026 h`, ends `B`; no other spelling does (2026 combined with other modes, as in `?1049;2026h`, an extra or empty parameter, a sub-parameter, a leading zero, an intermediate byte, a BEL, DEL or skipped high byte inside the CSI, any C0 control other than CAN, SUB and ESC, DEL or a high byte between the ESC and the `[`, alone, several together, in one push or split at every offset, no or another private marker, another final byte), while a fresh exact marker after such an interrupted escape does, whatever state the interruption reached; neither does a hand-built marker token read inside a paste, and the marker predicate itself refuses no or another private marker and another final byte without its caller's guard, while a combined form's report modes (1004, 1000 and 1006, the last with an intermediate, and 1004 again with a BEL between its ESC and `[`) are still turned on and make a person's focus and SGR mouse reports exempt; a `?2026h` before the query, a `?2026l`, and `?2026h` text in an OSC or DCS payload don't end it either, a query only as payload text doesn't start it while one after an ESC that ended the string does, and every split of the pair at every offset ends it once whole; Codex's start-up prefix leaves `B` true until its first frame, which ends it with the queries still outstanding; a reply doesn't end a frame-ended wait. On the counted rule (Claude's profile, an unprofiled bus), whole replies from a person or the deck count down, a split one once whole, a pasted one never, floored at zero, and a frame doesn't end it; the count at its cap stays true through replies. Nine DA1 queries saturate the ledger and leave `B` false on both rules; nine CPR queries saturate it and `B` still follows its own count.
 - **Does not assert:** P-WE itself, that every Codex CPR wait ends before its next `?2026h` (M-WE); that Claude emits no CPR (P-CQ); anything reading `B` (Q35-19).
 - **Platform coverage:** all.
 
@@ -16312,7 +16198,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_status.rs`), attached real TUI and daemon.
 - **Agent:** profiled synthetic editor stand-ins; no real agent or credential.
 - **Asserts:** a worker report waits behind an orchestrator's unsent draft (held as `cannot_type` since Q35-21: a touched box no check can read) while one other recipient is held; dashboard chrome names the orchestrator first and then that other recipient after `✉ held: `, without the hold's words or the unheld worker, also on another tab, and the other recipient's card carries `held` in its top border (issue #2387). On the team's tab, clicking the other recipient's name in the header shows the Dashboard with its card. Each navigation waits for the destination's distinct recipient card before checking attention, including the reattached Dashboard. Attention survives a tab round-trip and a clean detach/reattach and clears when the drafts are cleared and the messages taken.
-- **Does not assert:** recovery controls, voice actions or persistence beyond the daemon's lifetime.
+- **Does not assert:** recovery controls or persistence beyond the daemon's lifetime.
 - **Platform coverage:** Unix PTY.
 
 ##### inbox/status/032 — Termination notices report what happened to the pane command, without asserting that the agent exited.
@@ -16335,7 +16221,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Agent:** none.
 - **Asserts:** every wake update the inbox broadcasts carries the current stall and the current reason, so the notice decoded as a released client decodes it (no `wake_hold`) keeps `wake_stalled` true while the reason changes; an unchanged reason is not told again, a hold asked for with nothing queued records nothing, the stall ending keeps the reason, the same reason told again after the oldest message is taken while another waits sends nothing and keeps naming the message it was last told against, and the agent exiting clears both in one update that names that message. A TUI card attached to the real inbox follows the reason from those updates, keeping the count on its line and the reason on its notice row, and returns to the stall's words when the hold ends; a summary naming a reason no build knows yet, and one from an older daemon with no reason, read as the stall's words in the TUI and the desktop tile. The desktop DTO carries each known reason by its wire spelling, an unknown one as `unknown`, and none when the summary has none.
 - **Desktop attention:** the real shell's visible header names held Coordinator first and the held Helper after it, giving Coordinator's hold on hover, before and after selecting Helper, then after a dashboard round-trip and selecting Helper again, with each selection visibly checked; a separate unselected Coordinator tile shows its hold on its Diff tab. The header never carries the hold's words or a role name it was not given (issue #2387). A reason change and clear update an already-mounted shell's tile and header directly from broadcasts shaped like the daemon's (`wake_update: true`, with `state: queued` for the waiting message); clearing Captain's hold removes its header detail while the remaining worker stays counted. Reconnect restores header attention from a snapshot alone, and a predecessor's delayed update cannot mark its clean successor; a successor's own update appears under its role. Start-role membership, not a literal `orchestrator` role name, determines prominence. These are acceptance assertions; assertions beyond the initial RED failure require the implementation's GREEN rerun.
-- **Does not assert:** a released binary run against this one (the cross-version job), or new recovery/voice controls.
+- **Does not assert:** a released binary run against this one (the cross-version job), or new recovery controls.
 - **Platform coverage:** all.
 
 ##### inbox/status/035 — An agent notice on the card leaves the held doorbell's words on the inbox line.
@@ -16961,7 +16847,6 @@ The kept-on-Enter draft function moves to `tests/e2e_probe_delivery.rs` in S-21,
 - **Does not assert:** a real Codex's rollout or a real interrupt (`inbox/codex/032`); a payload with no `transcript_path` (`inbox/codex/019`).
 - **Platform coverage:** mac+linux.
 
-
 ### Test harness: Claude Code prompt submission
 
 #### harness/claude-prompt
@@ -16975,7 +16860,7 @@ The kept-on-Enter draft function moves to `tests/e2e_probe_delivery.rs` in S-21,
 
 ### Agent questions (PRD #1631)
 
-The question an agent is waiting on — a permission prompt, a menu, a form — as the daemon knows it (`pending_question` on the session's snapshot), and the `answer-question` verb that answers it through the agent's own channel. `question/live/001`–`005` run real agents in lane 2; `006` exercises an offline Pi extension dialog in lane 1.
+The question an agent is waiting on — a permission prompt, a menu, a form — as the daemon knows it (`pending_question` on the session's snapshot). The person answers it at the agent's own prompt; PRD #2875 removed the deck's answering verb. `question/live/001`–`005` run real agents in lane 2; `006` exercises an offline Pi extension dialog in lane 1.
 
 #### question/model
 
@@ -17031,8 +16916,8 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/model/008 — The mark for an option the agent may leave out is additive.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none.
-- **Asserts:** an option marked `maybe_hidden` is written with the key and read back unchanged, and sanitizing keeps it; an unmarked option writes no key, and a question without the key reads every option unmarked; a deserializer without the field (an older build's option) reads the marked question's numbers, labels, roles and keyboard-only flags as before; `Question::screen_numbers` gives `[1]`, `[2]`, `[3]`, `[3, 4]` for Yes, Always, the marked option and No, and `number_certain` is true only before the marked option.
-- **Does not assert:** the producer setting the mark (`question/detect/019`); the desktop's handling of it (`question/desktop/031`).
+- **Asserts:** an option marked `maybe_hidden` is written with the key and read back unchanged, and sanitizing keeps it; an unmarked option writes no key, and a question without the key reads every option unmarked; a deserializer without the field (an older build's option) reads the marked question's numbers, labels, roles and keyboard-only flags as before.
+- **Does not assert:** the producer setting the mark (`question/detect/019`).
 - **Platform coverage:** mac+linux.
 
 #### question/detect
@@ -17060,18 +16945,18 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** that a real two-question form's payload matches the reconstruction (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
-##### question/detect/004 — Claude Code's plan approval is answered by keys and not held.
+##### question/detect/004 — Claude Code's plan approval is a keys-channel question and not held.
 - **Layer:** L1/fast unit (`src/hook.rs`, captured `ExitPlanMode` payload).
 - **Agent:** none.
-- **Asserts:** a Plan question on the keys channel, its third option keyboard-only, the hook not holding it (a hook decision does not dismiss the plan dialog), and "manually approve" answered by the key `2`.
-- **Does not assert:** the key `1`, which is inferred.
+- **Asserts:** a Plan question on the keys channel, its third option keyboard-only, and the hook not holding it (a hook decision does not dismiss the plan dialog).
+- **Does not assert:** the keys the dialog takes.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/005 — Codex's `request_user_input` form rides its `ToolStart` and is answered by keys.
+##### question/detect/005 — Codex's `request_user_input` form rides its `ToolStart`.
 - **Layer:** L1/fast unit (`src/hook.rs`, captured Codex 0.160.0 `PreToolUse`).
 - **Agent:** none.
 - **Asserts:** the event stays a `ToolStart` and carries a Choice question whose id and tool use id are the call's `tool_use_id`; each question ends in a keyboard-only "None of the above"; none is multi-select.
-- **Does not assert:** the keys themselves (`question/answer/003`).
+- **Does not assert:** what the agent draws on screen.
 - **Platform coverage:** mac+linux.
 
 ##### question/detect/006 — A Codex approval is answered by `1`, `p` and `3`, and Codex's `Interrupt` reads as Idle.
@@ -17082,17 +16967,17 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** that Codex accepts those keys (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
-##### question/detect/007 — The OpenCode plugin holds a question through `await-answer` and replies through OpenCode.
-- **Layer:** L1/fast real-Node integration (`src/opencode_manage.rs`: the generated plugin loaded by Node with its binary pinned to a recorder and a stand-in OpenCode client, captured OpenCode 1.18.34 events).
+##### question/detect/007 — The OpenCode plugin holds a question with the deck through `await-answer` and posts nothing to OpenCode.
+- **Layer:** L1/fast real-Node integration (`src/opencode_manage.rs`, `question_detect_007_opencode_plugin_holds_its_questions_with_the_deck`: the generated plugin loaded by Node with its binary pinned to a recorder and a stand-in OpenCode client, captured OpenCode 1.18.34 events).
 - **Agent:** none (stand-in client and recorder).
-- **Asserts:** `question.asked` starts `await-answer --agent opencode --ack` with the event's properties as its first stdin line and the plugin posts the printed answer to `/question/{requestID}/reply`; a `permission.asked` still waiting when OpenCode reports `permission.replied` gets its child stopped and nothing posted; `permission.replied` and `question.rejected` are forwarded with their request id, which the hook CLI turns into a resolved-question marker; each child that printed an answer is told what OpenCode made of it, and a reply OpenCode refuses (an error response, which the SDK reports rather than throws) is reported `{"delivered": false, "detail": "OpenCode answered 500"}` and the question raised again, whose second reply is reported delivered. Skips where `node` is missing.
-- **Does not assert:** a real OpenCode dismissing its dialog on that post (`question/live/*`); the Rust side's question building and reply mapping, which the hook CLI's own unit test covers.
+- **Asserts:** `question.asked` starts `await-answer --agent opencode` with the event's properties as its stdin, and a `permission.asked` starts a second one; the plugin posts nothing to OpenCode's reply endpoints, even when a child prints an answer as an older deck's would; a `permission.asked` still waiting when OpenCode reports `permission.replied` gets its child stopped; `permission.replied` and `question.rejected` are forwarded with their request id, which the hook CLI turns into a resolved-question marker. Skips where `node` is missing.
+- **Does not assert:** a real OpenCode (`question/live/*`); the Rust side's question building, which the hook CLI's own unit tests cover.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/008 — Pi dialogs map to held questions and back, and the deck's `ctx.ui` wrapper races them.
-- **Layer:** L1/fast unit (`src/hook.rs`), running `pi-extension/test/questions.test.ts` under Node when it can strip TypeScript types (23.6+).
+##### question/detect/008 — Pi dialogs map to held questions, and the deck's `ctx.ui` wrapper holds them with the deck while the keyboard answers.
+- **Layer:** L1/fast unit (`src/hook.rs`, `question_detect_008_pi_dialogs_become_held_questions`), running `pi-extension/test/questions.test.ts` under Node when it can strip TypeScript types (23.6+).
 - **Agent:** none (stand-in `ctx.ui` and `exec`).
-- **Asserts:** a `select`, `confirm` and `input` description become held questions and each answer maps back to the option string, true/false or the typed text; the wrapper builds the `await-answer` argv, a deck answer aborts the original dialog and resolves the caller, a keyboard answer aborts the `await-answer` child, an empty reply leaves the dialog to the keyboard, a deck that cannot be launched leaves it to the keyboard too, wrapping twice wraps once, and a missing or read-only `ctx.ui` is left alone.
+- **Asserts:** a `select`, `confirm` and `input` description become held questions showing the dialog's options, a Yes and a No, or a field, and an `editor` raises none; the wrapper builds the `await-answer` argv, what `await-answer` prints never answers the dialog, a keyboard answer aborts the `await-answer` child and wins, an `await-answer` that ends first or cannot be launched leaves the dialog to the keyboard, a caller's cancel stops the wait, wrapping twice (also behind another extension's decorator) leaves one wait, and a missing or read-only `ctx.ui` is left alone.
 - **Does not assert:** a real Pi (`question/live/*`); the JS half where Node is older than 23.6, which prints `SKIP:`.
 - **Platform coverage:** mac+linux.
 
@@ -17103,7 +16988,7 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** anything about a real Devin: the table is documentation-derived and untested.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/010 — A question answered by keys leaves the hook through the provenance gate, with a plain fallback.
+##### question/detect/010 — A keys-channel question leaves the hook through the provenance gate, with a plain fallback.
 - **Layer:** L1/fast unit (`src/hook.rs`, stand-in daemons on a Unix socket).
 - **Agent:** none (a captured Codex payload).
 - **Asserts:** a Codex approval is sent as an unheld `question` message (`hold: false`) for its pane, carrying the question, and the daemon's one reply line ends it; when no reply comes (an older daemon) or the gate refuses it, the event is re-sent as a plain event with no question metadata.
@@ -17170,7 +17055,7 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Layer:** L1/fast unit (`src/hook.rs`, the captured and reconstructed payloads in `tests/fixtures/agent-questions/`).
 - **Agent:** none.
 - **Asserts:** a Claude Code Bash `PermissionRequest` in the `default` mode, with and without an `addDirectories` suggestion, marks "Yes, and switch to auto mode" `maybe_hidden` and no other option; in `plan` mode nothing is marked; Claude Code's Write, plan and `AskUserQuestion` questions and Codex's approval and form mark nothing; across every agent's option tables in `agent_registry::ALL`, the auto-mode entry is the only marked one.
-- **Does not assert:** whether Claude draws the option (nothing in the payload says); the desktop's handling of the mark (`question/desktop/031`).
+- **Does not assert:** whether Claude draws the option (nothing in the payload says).
 - **Platform coverage:** mac+linux.
 
 ##### question/detect/020 — A permission question is tied to its own call, from real payloads.
@@ -17183,7 +17068,7 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Layer:** L2 real-binary subprocess (`tests/e2e_question_versions.rs`), lane 1.
 - **Agent:** none (version-only shell stand-ins for Codex and Claude Code; a socket stand-in captures and releases the hook's question).
 - **Asserts:** separate hook processes reuse the version probe for an unchanged executable and probe again after a same-size edit; failed probes keep the unknown-version fallback, are reused briefly and are retried after cache expiry; a successful probe also expires when an unchanged launcher delegates to an upgraded target; Codex 0.160.99 remains answerable, 0.161.0 is unsupported with keyboard-only options, and an unparseable version keeps the unknown-version fallback; Claude 2.2 plan approval becomes keyboard-only while its held Bash, Write and form answers remain answerable without running a version command.
-- **Does not assert:** the version of a running process when PATH or the installed agent changed; microphone, voice matching or rendering; a real agent accepting an answer.
+- **Does not assert:** the version of a running process when PATH or the installed agent changed; rendering; a real agent accepting an answer.
 - **Platform coverage:** mac+linux.
 
 #### question/state
@@ -17251,203 +17136,22 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** a `ToolStart` applied after its `PermissionRequest` (untied, falls back by name).
 - **Platform coverage:** mac+linux.
 
-#### question/answer
-
-##### question/answer/001 — Every refusal of an answer, each with its own reason.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, the `AnswerQuestion` handler against a real registry with a `cat` stand-in and real state).
-- **Agent:** none (`/bin/cat` stand-in).
-- **Asserts:** agent not found, no pending question, a stale id (naming the current one), answers that do not fit (index out of range, missing question, nothing chosen, two options on a single-select question, text without a free-text option), keyboard-only, always-allow unconfirmed, unsupported channel, and a held question nothing holds — which also drops the question; refusals before it change nothing.
-- **Does not assert:** the TUI, which does not answer (decision 9).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/002 — A held answer reaches its holder and moves the card on.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`).
-- **Agent:** none (`/bin/cat` stand-in).
-- **Asserts:** the holder receives one `answered` reply with the chosen option's index, label and role; the question clears; the card reads Thinking; the daemon broadcasts its own answered event, marked daemon-synthetic.
-- **Does not assert:** the producer's decision format (`question/hold/001`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/003 — A keys answer types the table's keys in order and re-checks the question between them.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, keys read back from the stand-in's PTY echo).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** a Codex "don't ask again" types `p` with no Enter; a two-question form answered out of order types one digit per question in question order; when the question changes after the first key, the second is never typed and the answer fails as a write failure.
-- **Does not assert:** that Codex acts on the keys (`question/live/*`); the 400 ms gap's adequacy, which is chosen.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/004 — `answer-question` is capability-gated in the client library.
-- **Layer:** L1/fast unit (`src/daemon_client.rs`, stand-in older daemons and an in-process attach server).
-- **Agent:** none.
-- **Asserts:** both platforms' capability lists name the verb; against a daemon advertising no capabilities, and one advertising up to `focus-gained`, the client withholds and sends nothing; `still_wanted` returning false drops the answer; this build's daemon answers, and its refusal arrives as an outcome naming the reason.
-- **Does not assert:** a real older release (rule 12's cross-version run).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/005 — Answer validation and the request and refusal wire.
-- **Layer:** L1/fast unit (`src/question.rs`).
-- **Agent:** none.
-- **Asserts:** every malformed answer is refused as invalid, keyboard-only, unconfirmed or unsupported in the documented order; a valid form resolves to its labels and trimmed free text; the `answer-question` request and every refusal round-trip; `confirmed_always` defaults to false; an older daemon's response without `answer_refusal` decodes.
-- **Does not assert:** the handler's agent and id checks (`question/answer/001`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/006 — The keys channel refuses a pane the keyboard has started on.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, questions raised through the daemon's ingest, keys read back from the stand-in's PTY echo).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** after a keystroke reaches the pane following the question, a Codex form and a Codex approval are each refused `KeyboardStarted`, nothing is typed and the question stays pending; a keystroke from before the question does not refuse it.
-- **Does not assert:** Codex's own dialog position (`question/live/*`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/007 — Two simultaneous answers reach the agent once.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`).
-- **Agent:** none (`/bin/cat` stand-ins for Codex and Claude Code).
-- **Asserts:** two concurrent answers to one keys question type its key once and exactly one succeeds; two to one held question deliver one reply and exactly one succeeds; a question the deck already answered is refused as stale if it reappears under the same id.
-- **Does not assert:** two separate client processes (the handler is what serialises them).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/008 — A half-typed answer leaves the question keyboard-only.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** when the user types into the pane between the first and second digit of a form's answer, the second is never typed, the refusal is `KeyboardStarted`, and the question stays pending with an `unsupported` channel at a new revision, which a second answer cannot use; a client folding the daemon's broadcast events sees the same keyboard-only question at that revision, with the card still waiting on it.
-- **Does not assert:** a write failure from the PTY itself (the same branch).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/009 — A deny answered by the deck does not show Thinking.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`).
-- **Agent:** none (`/bin/cat` stand-in for Claude Code).
-- **Asserts:** a held deny reaches the holder, clears the question and leaves the card on Needs Input; the deck's broadcast event is `unknown`, names the question and is daemon-synthetic.
-- **Does not assert:** the agent's next event (the agent's own).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/010 — An answer is bound to the revision it was checked against.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier between validation and delivery).
-- **Agent:** none (`/bin/cat` stand-ins for Claude Code and Codex).
-- **Asserts:** the daemon stamps a revision and a repeat of the pending question keeps it; a same-id hold registered between validation and delivery makes the held answer stale, the first holder is let go as superseded, the replacement stays held and pending and its own answer reaches it; a request naming a revision no longer pending is refused stale; a Codex question re-raised under its id with other content between validation and the first key is refused stale and no key is typed.
-- **Does not assert:** a client sending the revision (`question/desktop/006` covers the webview's staleness check).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/011 — A keystroke right after the deck's own key is not mistaken for it.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier after the first key's write returns).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** a human keystroke recorded after the deck's first form digit was written, but before the deck continues, refuses the second digit with `keyboard_started`; the second digit is never typed and the question becomes keyboard-only.
-- **Does not assert:** a real Codex form (`question/live/*`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/012 — No question change lands between a key's check and its queueing.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier after a key's revalidation and before it is queued on the PTY).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** an event replacing the form under its id, or one clearing it, waits while the deck's first digit is between its check and its queueing on the PTY thread (audit R2); once it is queued, the change applies and the digit is either typed — and the answer then fails at the second digit — or dropped unwritten and the answer refused stale (audit T1), whichever the PTY thread reaches first; the second digit is never typed; a replacement stays pending at its own revision and is not marked keyboard-only.
-- **Does not assert:** which of the two orders a run takes (`question/answer/013` pins the dropped one); a real Codex form (`question/live/*`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/013 — A queued key is dropped when its question changes first.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier on the pane's PTY thread after the first key is queued and before the thread checks it).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** with the PTY thread stalled on the queued first digit, an event replacing the form under its id, or one clearing it, is ingested without waiting (audit T1); on release the digit is not typed and the answer is refused stale, naming the replacement or nothing; with no change the same stall ends with both digits typed.
-- **Does not assert:** a change that lands after the PTY thread's check, which the key is not protected from (the accepted residual in `docs/develop/agent-questions.md`); a real Codex form (`question/live/*`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/014 — An event naming no pane waits for its session's pane, and reaches no question of a deck agent on a pane.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, the registry's ownership oracle installed and the pane outside the managed set, as on an ordinary daemon pane; a barrier after a key's revalidation).
-- **Agent:** none (`/bin/cat` stand-ins for Codex and Claude Code).
-- **Asserts:** a bare `Idle` naming the session but no pane, ingested through `ingest_event`, waits while the deck's first digit is between its check and its queueing (audit T2) — the pane-less event is serialised with the key's check-to-queue window; once applied it changes nothing, because a pane-less report from an agent spawned on a pane is admitted only as an outside agent's (issue #601) and reaches no proven card: the question stays pending at the revision checked, both digits are typed and the answer is sent; the same event leaves a held question pending and its producer holding.
-- **Does not assert:** a pane-less report from an agent spawned without a pane (it has no pane whose question it could reach); the hook socket's framing (the event enters at `ingest_event`, which the hook loop calls); a real agent.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/015 — An event naming no pane follows its session onto a pane.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier after a pane-less event resolves its session's pane).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** a pane-less `Idle` that resolved its session to no pane, and whose session then moves onto a pane during that pane's question transition, is applied only after the transition releases the pane's lifecycle (audit T2's re-check under the state lock).
-- **Does not assert:** a session leaving a pane, which no event can do while the pane's lifecycle is held.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/016 — A second answer while one is being sent is refused at once.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier after the first answer is validated).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** while one answer to an agent is stopped part way, a second answer to the same agent is refused with `answer_in_progress` within 2 s instead of waiting for the agent's answer slot; the first then completes and its key is typed once, and the refused answer types nothing.
-- **Does not assert:** answers to two different agents, which never share a slot.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/017 — A same-id replacement during a key answer stays answerable.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a barrier after the key is written and before the answer is marked).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** a question raised again under the same id with other content, at the moment the deck's key has been written, stays pending at its new revision and is answered by its own key rather than refused as already answered; once that answer is over, the same id raised again is refused as stale.
-- **Does not assert:** whether the replacement was a new prompt or a redraw of the answered one, which the deck cannot tell apart.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/018 — A late "not taken" leaves a later answer to the same id settled.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, held producers whose acknowledgement the test sends by hand).
-- **Agent:** none (`/bin/cat` stand-ins for Claude Code, before and after a respawn of the pane).
-- **Asserts:** while a held answer waits for its acknowledgement, the pane's agent is respawned and the new one has another question and then the same question id answered; when the first answer's acknowledgement then reports the agent did not take it, that answer is refused `write_failed`, and the new agent's answered question raised again is refused as stale rather than handed to its producer a second time (PR #1698 review: the "not taken" forgets only its own revision's mark).
-- **Does not assert:** that the refused answer's own question is answerable again, which `question/hold/015` covers; the hook loop's acknowledgement reading.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/019 — A question cleared while its answer is held ends the answer superseded.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, the generation's fence closed and released by the test, PRD #1666 part 3, Q35-17).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** a voice answer that names a client token, sent while a fence holds the agent's input, is held and its question shows `answer_queued`, and the agent repeating the question keeps its revision and that mark; an Idle event clearing the question is ingested within 2 s, not behind the answer; on release nothing is typed, the answer is refused `stale`, the agent's snapshot carries one settlement naming that token as `superseded`, and no reservation is left.
-- **Does not assert:** a real probe opening the fence (Q35-20); the desktop's words for the settlement (`question/answer/024`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/020 — Hooks flow and a repeat is refused while an answer is held.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a closed fence).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** while a voice answer is held behind a fence, a tool-start hook is ingested within 2 s and reaches the card with the question still pending; a second answer is refused `answer_in_progress` within 2 s; after the first answer's handler is aborted, the held key's reservation still refuses a third answer; on release the held key is typed once and the refused answers type nothing, the reservation clears once the key's job ends, and the agent's next question is answered.
-- **Does not assert:** a handler cancelled by its connection closing in production, where the attach handler runs the answer on a task of its own.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/021 — Settlements name their own token and outcome; retirement clears the reservation.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, a closed fence, and `AppState`'s settlement list directly).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** a held answer released and written settles `written` under its token, and a concurrent watcher of the agent's snapshot never sees `answer_queued` gone without that settlement; a two-key answer held in a pane the person typed in before the question has both keys typed after the release (its next key is checked against the first key's acceptance); an answer held when its agent is closed is not reported written, types nothing, clears its reservation, settles `retired` and leaves the question unqueued; dropping an older reservation leaves a newer one on the same pane, and a reservation belongs to its generation; the list keeps the 8 newest settlements per generation, newest first, until 120 s after each.
-- **Does not assert:** the `partial` and `write_failed` outcomes, which need a PTY that fails a held write (the mapping from the writer's outcome is in `src/agent_pty.rs`, `HeldAnswerWrite::settled`).
-- **Platform coverage:** mac+linux.
-
-##### question/answer/022 — With no fence an answer settles as before.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`, no fence).
-- **Agent:** none (`/bin/cat` stand-in for Codex).
-- **Asserts:** with no fence, a voice answer naming a client token is typed and answered, the question never shows `answer_queued`, no settlement is recorded and nothing stays reserved; one whose question is cleared while its key waits on the PTY thread is refused `stale`, types nothing and records no settlement. `question/answer/016`–`018` run unchanged.
-- **Does not assert:** a tokenless held answer, which `question/answer/023` covers end to end.
-- **Platform coverage:** mac+linux.
-
-##### question/answer/023 — A released voice client's fenced answer remains unconfirmed until its physical outcome.
-
-- **S-20 lifecycle additions:** `question_answer_023_tokened_disconnect_keeps_accepted_answer_owned` cancels a current tokened client only after acceptance and requires one physical digit and one matching Written settlement after release. `question_answer_023_a_full_fence_refuses_the_answer_without_a_digit` requires prompt input-full refusal with no answer digit or written settlement; the original paste still arrives exactly. The frozen released-client functions below remain unchanged.
-- **S-20d Q17-1 faults:** `question_answer_023_held_faults_settle_the_exact_written_prefix` accepts a three-key answer behind the fence and injects `jobs=answer` faults with (skip, accept) of (0,0), (0,1) and (1,0); `skip` counts the answer's jobs, one job per entry of `answer_keys`, one `write_answer_keys` call each. The exact PTY prefixes are empty, one byte and one completed key; matching token outcomes are WriteFailed, Partial and Partial once, with queued cleanup, the same question/revision retryable when nothing was written, and keyboard-only treatment plus a fresh question accepted after an earlier key completed. Current answer tables produce one-byte key jobs, so the one-byte budget and one-job skip reach the same boundary; this does not exercise a short write inside a multi-byte key or an interrupted inner write's fault-budget accounting.
-- **Layer:** L2 lane 1 (`tests/e2e_input_fence.rs`, native raw-terminal recorder and the spawned daemon).
-- **Agent:** none; synthetic recorder, no voice hardware.
-- **Control:** `question_answer_023_released_client_open_control` runs the frozen sender without a fence, verifies one terminal digit, and checks that its request has no token and its snapshot has no settlement entry.
-- **Asserts:** `question_answer_023_released_voice_timeout_then_one_write` uses the hash-pinned `v0.49.2` request/timeout fixture, holds past its real 15-second timeout, checks its unconfirmed warning, refuses a repeat with existing `answer_in_progress`, ingests a tool-status hook during the hold and after timeout, then releases exactly one terminal digit. Its requests omit `client_token` and its snapshots have no settlement entry. `question_answer_023_released_answer_superseded_or_retired` replaces the question or retires/replaces the agent while held, checks no old answer reaches either recorder, and answers the fresh question once.
-- **Does not assert:** a whole previous-release desktop build, voice resolution, held hook-reply channels, remote admission, the TUI grid, or cross-version negotiation; the vendored adapter's scope and copied source ranges are in `tests/fixtures/released-answer-client/README.md` and `provenance.json`. On the S-16 baseline the missing generation-bound `fence` control is the expected RED prerequisite; the remaining assertions must pass after Q35-15/Q35-17 before claiming rule-12 evidence.
-- **Platform coverage:** Linux. CI lane 1 selects these tests.
-
-##### question/answer/025 — The answer sender names its token only to a daemon that advertises answer settlements.
-- **Layer:** L1/fast unit (`src/daemon_client.rs`, a scripted Unix-socket daemon that answers `Hello` with a chosen capability list and records every other request).
-- **Agent:** none.
-- **Asserts:** `DaemonClient::answer_question_with_token_while` with token 42 sends `client_token: 42` in the `answer-question` request when the daemon advertises `answer-question` and `answer-settlement`, and sends the same request with no `client_token` key when it advertises only `answer-question`; both report the answer as answered (PRD #1666 part 3, Q35-10 review R3510-U3-03).
-- **Does not assert:** the desktop's own call of the sender or the daemon's handling of the token (this build's daemon advertises `answer-settlement` since Q35-17; `question/answer/019`–`022` cover its handling); a daemon advertising no `answer-question`, which `question/answer/004` covers.
-- **Platform coverage:** mac+linux.
-
 #### question/desktop
 
 The desktop's question age and its notification. These tests live in the webview (run by `pnpm test` in `desktop/`), which linkage-check does not walk, so they are named here by test rather than as `#[spec]` IDs.
 
 - **question/desktop/035** — vitest `question/desktop/035: the age reads as the TUI card writes it` (`desktop/src/lib/questionAge.test.ts`, issue #2075): the tile writes a question's age exactly as the TUI card's `format_elapsed` does (`0s`, `3s`, `1m 30s`, `1m`, `1h 5m`, `1h`, no day unit), a clock behind the question's time reads `0s`, and the badge reads `QUESTION <age>`, or `QUESTION` alone for a question with no time.
-- **question/desktop/036** — vitest `question/desktop/036: …`, five tests (`desktop/src/lib/questionNotifier.test.ts`, issue #2075): with the setting at 10 minutes, nothing before ten minutes, one notification at ten and none after; a question answered sooner never notifies and the same question never twice; the setting at 0 posts nothing and a question with no time is skipped; the record of what was notified names the daemon and the pane, and the body is cut at 120 characters; the hook, on a fake timer at the default, posts once, and never when the setting is Off; a question still waiting keeps its record when more than the ledger's 1,000 other questions have been notified, so it never notifies twice; and nothing is posted before the saved settings are read, so a fleet that arrives first cannot notify at the default when the saved setting is Off; a question whose answer is queued, or on a deck the app is not connected to, is not waiting; a post the system refuses is tried again on the next check and, once posted, never again (PR #2208 review). Does not assert that the OS shows the notification.
+- **question/desktop/036** — vitest `question/desktop/036: …`, five tests (`desktop/src/lib/questionNotifier.test.ts`, issue #2075): with the setting at 10 minutes, nothing before ten minutes, one notification at ten and none after; a question answered sooner never notifies and the same question never twice; the setting at 0 posts nothing and a question with no time is skipped; the record of what was notified names the daemon and the pane, and the body is cut at 120 characters; the hook, on a fake timer at the default, posts once, and never when the setting is Off; a question still waiting keeps its record when more than the ledger's 1,000 other questions have been notified, so it never notifies twice; and nothing is posted before the saved settings are read, so a fleet that arrives first cannot notify at the default when the saved setting is Off; a question on a deck the app is not connected to is not waiting; a post the system refuses is tried again on the next check and, once posted, never again (PR #2208 review). Does not assert that the OS shows the notification.
 - **question/desktop/037** — vitest `question/desktop/037: …`, two tests (`desktop/src/components/AgentTileQuestion.test.tsx`, issue #2075): the tile reads `QUESTION 12m` and `QUESTION 13m` a minute later; a tile with no question has no badge, and an untimed question shows `QUESTION` alone.
 - **question/desktop/038** — vitest `question/desktop/038: defaults to ten minutes, saves the choice, and keeps an absent section absent` (`desktop/src/components/AgentTileQuestion.test.tsx`, issue #2075): Settings → Notifications reads "After 10 minutes", choosing Off saves `questions.notify = 0`; the bridge keeps an absent `[questions]` section absent, keeps and offers a hand-edited 7, and reads -1 as 10.
 
 #### question/hold
 
-##### question/hold/001 — The held Claude Code hook prints exactly the decision for its own question.
-- **Layer:** L1/fast unit (`src/hook.rs`, a one-shot stand-in daemon on a Unix socket).
-- **Agent:** none (captured payloads).
-- **Asserts:** the hook sends a held `question` message for its pane; allow once prints `allow`; always prints `allow` with the payload's first `permission_suggestions` entry, alone, as `updatedPermissions`; deny prints `deny`; a form prints `allow` with `updatedInput` = the payload's questions unchanged plus `answers` (a label, an array for the multi-select question, or the typed text).
-- **Does not assert:** Claude Code acting on the decision (`question/live/*`).
-- **Platform coverage:** mac+linux.
-
-##### question/hold/002 — The held hook decides nothing without its own answer.
-- **Layer:** L1/fast unit (`src/hook.rs`).
-- **Agent:** none.
-- **Asserts:** no decision on EOF, on a release, on a reply for another question, on an unparseable line or an unreachable socket; a provenance refusal is recognised, which is what makes the hook re-send the event as a plain one.
-- **Does not assert:** the re-send itself, which writes to the production socket.
+##### question/hold/002 — A reply in place of `held` ends the held hook's wait, and a provenance refusal is re-sent as a plain event.
+- **Layer:** L1/fast unit (`src/hook.rs`, `question_hold_002_a_reply_in_place_of_held_ends_the_hold`, a stand-in daemon on a Unix socket).
+- **Agent:** none (a captured Claude Code permission payload).
+- **Asserts:** the hook sends one held `question` message for its pane; a `released`/`not_held` reply in place of `held` ends the hook with nothing more sent, since the daemon applied the question; a `released`/`refused` reply ends it with the event re-sent as a plain one carrying no question metadata.
+- **Does not assert:** the real daemon's replies (`question/hold/003`, `question/hold/021`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/003 — On the real hook loop, a held question stays while its connection is open and clears, keeping Needs Input, when it closes.
@@ -17462,13 +17166,6 @@ The desktop's question age and its notification. These tests live in the webview
 - **Agent:** none (`/bin/sh` stand-in).
 - **Asserts:** when a producer holding a question closes its connection without an answer, the daemon broadcasts an event carrying `question_resolved_id` and its own release marker; a client applying the broadcast drops the question and keeps Needs Input, as the daemon does; the frame's `event_type` is `unknown`, which an older client reads as a no-op. The producer's `question` line is written as raw JSON.
 - **Does not assert:** the desktop's projection of the snapshot (`question/desktop/001`), or two clients seeing the same sequence (`question/hold/026`).
-- **Platform coverage:** mac+linux.
-
-##### question/hold/005 — Always allow grants exactly what the confirmation names.
-- **Layer:** L1/fast unit (`src/question.rs`, the captured two-suggestion Bash payload).
-- **Agent:** none (captured payloads).
-- **Asserts:** the always option's scope describes the first suggestion, with its `session` destination, and the decision's `updatedPermissions` is that one update, whose own description equals the confirmed scope — the later `setMode` is not sent; per-mode and per-destination wording; an update the deck cannot describe makes the option keyboard-only and produces no decision.
-- **Does not assert:** Claude Code applying the update (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/006 — Identical question ids on two panes stay apart.
@@ -17499,13 +17196,6 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** that a producer waits that long (`question/hold/025`, `hooks/install/018`), or a real agent's hook (`question/live/008`).
 - **Platform coverage:** mac+linux.
 
-##### question/hold/010 — An always-allow too long or too odd to show whole is keyboard-only.
-- **Layer:** L1/fast unit (`src/question.rs`, through the event's own sanitizing).
-- **Agent:** none (synthetic suggestions in Claude Code's shape).
-- **Asserts:** a first suggestion whose description would pass the snapshot's 300-byte cap (many directories with the broadest last, many rules), or whose target sanitizing would alter (a bidi character) or that reads ambiguously (a comma), has no scope, reaches the card as a keyboard-only always option, is refused `keyboard_only` by validation, and produces no decision for a forged reply; a short one shows the same scope after sanitizing that the decision is checked against, and is sent.
-- **Does not assert:** the desktop's confirmation rendering (`question/desktop/*`).
-- **Platform coverage:** mac+linux.
-
 ##### question/hold/011 — A late cleanup cannot clear a same-id replacement.
 - **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop, barriers after the old cleanup's `forget` and after the replacement's hold registration).
 - **Agent:** none (`/bin/sh` stand-in).
@@ -17518,34 +17208,6 @@ The desktop's question age and its notification. These tests live in the webview
 - **Agent:** none (`/bin/sh` stand-ins).
 - **Asserts:** a second producer asking the same id with other content waits while the first is registered but unpublished (audit R1), then replaces it: the first producer is let go as superseded, the pane shows the second command at the second registration's revision, an answer naming the first revision is refused stale and the answer reaches the second producer; an event ingested late for the superseded registration is refused and changes nothing; an unheld event naming a held id with other content gets a fresh revision and the hold is released.
 - **Does not assert:** a real producer's timing.
-- **Platform coverage:** mac+linux.
-
-##### question/hold/013 — An answer's clearing event cannot release a new registration.
-- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop, a barrier after the held reply and before the deck's clearing event).
-- **Agent:** none (`/bin/sh` stand-in).
-- **Asserts:** the same id asked again right after the deck's held answer reached its producer is not registered until the deck's clearing event is applied (audit R3); it then stays held and pending at its own revision.
-- **Does not assert:** answering the re-asked question — the pane's last-answered id refuses the same id by design (`question/answer/007`).
-- **Platform coverage:** mac+linux.
-
-##### question/hold/014 — OpenCode's and Codex's always options are shown whole or keyboard-only.
-- **Layer:** L1/fast unit (`src/question.rs`, through the event's own sanitizing).
-- **Agent:** none (synthetic payloads in OpenCode's, Codex's and Devin's shapes).
-- **Asserts:** an OpenCode `always` list whose sentence would pass the snapshot's 300-byte cap, a pattern sanitizing would alter (a bidi character), one that reads ambiguously (a comma) or an empty list has no scope, reaches the card as a keyboard-only "Allow always", is refused `keyboard_only` by validation, and a forged reply maps to no `always`; a Codex command too long, spanning lines, carrying a bidi character or missing does the same for `p`, and `answer_keys` refuses it; a short pattern list shows every pattern and replies `always`, a short command is named whole and types `p`; Devin's "allow for …" options are keyboard-only with no scope.
-- **Does not assert:** the desktop's confirmation rendering (`question/desktop/*`), or what prefix Codex itself grants.
-- **Platform coverage:** mac+linux.
-
-##### question/hold/015 — An answer the agent does not take is reported and answerable again.
-- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop with a short acknowledgement wait).
-- **Agent:** none (`/bin/sh` stand-in; a raw socket producer acknowledging as the OpenCode plugin's child does).
-- **Asserts:** a producer that asks to acknowledge reports the agent refused the answer: the deck's answer is refused `write_failed`, naming the sanitized reason and that the agent is asking again; the same id raised again is answerable and, reported taken, answered once; a producer that reports nothing within the wait leaves the answer `unconfirmed`, and the question is not offered again.
-- **Does not assert:** the plugin's own report or re-raise (`question/detect/007`), or the child's bridge (`question/hold/016`).
-- **Platform coverage:** mac+linux.
-
-##### question/hold/016 — The OpenCode child passes on what OpenCode made of the reply.
-- **Layer:** L1/fast unit (`src/hook.rs`, a one-shot stand-in daemon on a Unix socket that reads the held message, answers, and reads the acknowledgement).
-- **Agent:** none (captured OpenCode 1.18.34 `permission.asked`).
-- **Asserts:** `await-answer --ack`'s hold carries `ack`; the child prints OpenCode's `once` reply, then passes the plugin's report — OpenCode refused it, and why — to the daemon on the same connection; a report that never comes or does not parse is passed on as nothing.
-- **Does not assert:** the daemon's handling of the report (`question/hold/015`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/017 — A late question from a superseded session leaves the live one.
@@ -17567,13 +17229,6 @@ The desktop's question age and its notification. These tests live in the webview
 - **Agent:** none (`/bin/sh` stand-in; a raw socket producer acknowledging as the OpenCode plugin's child does; captured OpenCode 1.18.34 `permission.asked` re-pointed at a child session).
 - **Asserts:** a child session's `permission.asked` carrying `subagent_id` is held as the pane's pending question with that `subagent_id`, the card is on Needs Input with the wait held by that subagent, `AnswerQuestion` answers it and the producer's acknowledgement makes it succeed; the child's `permission.replied` carrying `request_id` is a subagent permission reply that names the question, and it takes the card off Needs Input with nothing pending.
 - **Does not assert:** that the plugin routes the child's ask through `await-answer` (`question/detect/007` and `opencode_plugin_attributes_a_childs_permission_prompt_to_its_subagent`), or the reply posted to OpenCode.
-- **Platform coverage:** mac+linux.
-
-##### question/hold/020 — An answer a non-acknowledging producer never received is not reported delivered.
-- **Layer:** L1/fast unit (`src/daemon.rs`, `write_held_reply` over an in-memory duplex).
-- **Agent:** none.
-- **Asserts:** for a producer that does not acknowledge (Claude Code's hook, Pi's child), a reply whose write fails because the producer closed its end is reported `Unconfirmed`, and a reply written to an open producer is reported `Delivered`.
-- **Does not assert:** the desktop's sentence for an unconfirmed answer (`question_desktop_every_refusal_has_its_sentence`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/021 — A hold the daemon never takes is shown as a plain prompt at once.
@@ -17604,10 +17259,10 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** the stall over a real Unix socket, whose send buffer would have to be filled to within one line of full; the write deadline itself is `write_hook_reply`'s, as for `hooks/ingest/007`.
 - **Platform coverage:** mac+linux.
 
-##### question/hold/025 — A held hook waits until its deadline, or with none until its answer (issue #2075).
-- **Layer:** L1/fast unit (`src/hook.rs`, `hold_question_within_at` against a stand-in socket that says `held` and then nothing).
+##### question/hold/025 — A held hook waits until its deadline, or with none until the daemon releases the question (issue #2075).
+- **Layer:** L1/fast unit (`src/hook.rs`, `question_hold_025_a_hold_waits_until_its_deadline_or_its_release`, `hold_question_within_at` against a stand-in socket that says `held` and then nothing, or a release later).
 - **Agent:** none (a captured Claude Code `AskUserQuestion` form).
-- **Asserts:** with a 2 s deadline, as Claude Code's hook has, the hook gives up at it with no decision and the stand-in sees the connection close; with no deadline, as an `await-answer` child has, it is still waiting four hold-start bounds after `held` and acts on the reply sent then (red if the per-read timeout armed for the hold-start read is left in place); Claude Code's real hold deadline, about 24.8 days, is accepted as a socket read and write timeout; no plain event follows a held question.
+- **Asserts:** with a 2 s deadline, as Claude Code's hook has, the hook gives up at it and the stand-in sees the connection close; with no deadline, as an `await-answer` child has, it is still waiting four hold-start bounds after `held` and ends promptly at the release sent then (red if the per-read timeout armed for the hold-start read is left in place); Claude Code's real hold deadline, about 24.8 days, is accepted as a socket read and write timeout; no plain event follows a held question.
 - **Does not assert:** the parent-death exit of a holding producer, or Claude Code's own `timeout` (`hooks/install/018`).
 - **Platform coverage:** mac+linux.
 
@@ -17947,7 +17602,7 @@ The desktop app's card actions editor (PRD #2374 decision 2026-11-24, issue #239
 - **Layer:** L2 PTY-attached, lane 2; developer machine only.
 - **Agent:** interactive Claude Code on Haiku, with seeded trust and onboarding; one `cat` stand-in card without the action.
 - **Asserts:** Haiku publishes the user-catalog action; batch preview includes its exact prompt and skips the other card with a reason without creating the sentinel; execution creates the unique sentinel, its name appears in the attached agent pane, and Haiku's card records the delivered message while the skipped card has no delivery.
-- **Does not assert:** native desktop transport or microphone capture.
+- **Does not assert:** native desktop transport.
 - **Platform coverage:** mac+linux.
 
 ### Docs cross-reference skips
@@ -18073,7 +17728,6 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 - **Cost:** two or three cheap model turns.
 
 `inbox/codex/012`–`017` are retired, and with them the Codex composer gate they pinned, its retained-draft hold, the flush of a stranded line and the cleanup CR. The deck still types into a measured Codex release, in two stages (`inbox/codex/027`); `inbox/codex/004`–`006` and `024` pin that nothing is typed into a Codex whose release the deck cannot read.
-
 
 #### inbox/opencode
 
@@ -20138,7 +19792,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Layer:** desktop jsdom Vitest (`desktop/src/hooks/useDesktopSettings.test.ts`).
 - **Agent:** none; deferred saves, settings reads and listener registration the test settles by hand.
 - **Asserts:** an event arriving while a save is in flight is applied after that save's reply and keeps its change; an event followed by a newer save gives way to that save's reply when it succeeds, and is held for that save rather than dropped: when the save, or a deck rename, fails without a disk document the event's deck list and selection are shown as the disk holds them, so its deck appears, while the failed edit's other sections, such as appearance, stay on screen unsaved and are carried into the next save (Qodo, PR #2676); the failed edit's deck change is dropped rather than merged, and the next save's base holds the disk deck list unmodified, so a failed removal of a deck does not remove a same-named deck re-added at another host, a deck the failed save added is not sent, and a disk document with no deck section shows no remote decks and the local selection (auditor review R23); a save that succeeds after the held event was read, but is superseded by a deck rename and so not shown, is what the window falls back to when that rename is refused, by revision, so the saved appearance choice stays on screen beside the event's deck rather than the older event's (auditor review R25); a shown deck-list event clears an older read's unreadable-file warning, and such a warning answered after it is not shown; an older document delivered after a completed save does not undo that save; an older initial settings reply completes loading and supplies the file path without hiding a deck delivered by a newer event; a newer initial reply that is not shown because the user already edited does not make that edit's save reply, or a partial save's disk document, look older, so what the save merged in still appears; the bridge does not drop a deck-list event because a load stamped after it was answered (`desktop/src/lib/bridge.test.ts`); settings load from the first read, taken at once, even when registering the listener never finishes; once the listener is registered the settings are read again, so a deck announced before registration is still shown; that second read answering late with an older revision does not hide a newer deck-list event; when the two reads answer in the reverse of the order they were sent, the one with the newer revision is shown, whichever answers last; an older read's unreadable-file warning answered after a newer healthy read does not return, and a newer healthy read answered after an older unreadable one clears it; the subscription ends on unmount.
-- **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
+- **Does not assert:** the backend's own serialisation with saves, or a native webview.
 - **Platform coverage:** jsdom on Node.
 
 ##### desktop/add-deck/007 — The picker names each agent as the product is written.
@@ -20410,14 +20064,6 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_telemetry_intervention_kinds.rs`, `telemetry_otlp_032_typed_answer_intervention`); real binary, attached TUI and isolated OTLP HTTP/JSON receiver.
 - **Agent:** raw-input shell/cat stand-in; no model or credential.
 - **Asserts:** permission-request and plain waiting-for-input hooks precede private typed answers in separate runs; each exports one answer without its content.
-- **Does not assert:** real-agent prompt rendering, mouse input, unbracketed-paste detection, or burst separation after five seconds.
-- **Platform coverage:** mac+linux.
-
-##### telemetry/otlp/033 — A held-channel deck answer counts as a human intervention.
-
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_telemetry_intervention_kinds.rs`, `telemetry_otlp_033_deck_held_answer_intervention`); real binary, attached TUI and isolated OTLP HTTP/JSON receiver.
-- **Agent:** raw-input shell/cat stand-in; no model or credential.
-- **Asserts:** a held synthetic permission hook receives an answer submitted through the question client API; no answer keys enter the pane, and its run exports one answer intervention.
 - **Does not assert:** real-agent prompt rendering, mouse input, unbracketed-paste detection, or burst separation after five seconds.
 - **Platform coverage:** mac+linux.
 

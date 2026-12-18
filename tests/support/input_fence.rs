@@ -225,14 +225,6 @@ impl Fixture {
         Client::attach(&self.daemon.attach_socket, &self.id)
     }
 
-    pub fn answer_socket(&self) -> PathBuf {
-        self.daemon.attach_socket.clone()
-    }
-
-    pub fn agent_id(&self) -> &str {
-        &self.id
-    }
-
     pub fn live(&self) -> Option<dot_agent_deck::state::SessionSnapshot> {
         common::agent_records_on(&self.daemon.attach_socket)
             .into_iter()
