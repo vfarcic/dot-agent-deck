@@ -19463,12 +19463,19 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** selecting one card on each daemon previews each daemon's own entry; every confirmation and result row names its daemon; the local daemon's nameless `failed` result is shown under the local agent's name and the remote delivery under the remote agent's; each daemon is executed with its own instance; React reports no duplicate keys (#2399 review 1, audit S1).
 - **Does not assert:** a real daemon pair (agent-report/batch/001–003 run one daemon).
 
+##### desktop/agent-cards/035 — A batch being sent cannot be dismissed or replaced.
+
+- **Test:** vitest `desktop/agent-cards/035: a batch being sent cannot be dismissed or replaced, by Escape or Cancel` in `desktop/src/components/AgentCardsBatch.test.tsx`.
+- **Layer:** desktop overview (jsdom), a batch bridge that holds the execution until released.
+- **Asserts:** with the root card ticked (selecting it and the card under it), a Go ahead batch started from the selection bar and Send pressed while the execution is held: `Escape` leaves the dialog open and it says it is still sending; Cancel is disabled; the selection bar behind it is inert, so no new batch can start; once released, each agent's result is shown, the sentence goes, and `Escape` closes the dialog (#2399 review 2 and 4).
+- **Does not assert:** daemon-side execution.
+
 ##### desktop/agent-cards/037 — Escape dismisses a batch confirmation that is not being sent.
 
 - **Test:** vitest `desktop/agent-cards/037: …` in `desktop/src/components/AgentCardsBatch.test.tsx`.
 - **Layer:** desktop overview (jsdom), stubbed batch bridge.
 - **Asserts:** `Escape` in an open confirmation closes it and sends nothing, as Cancel does (#2399 review 4).
-- **Does not assert:** a confirmation that is already sending, whose test (`desktop/agent-cards/035`) went with voice control in PRD #2875.
+- **Does not assert:** the sending case (desktop/agent-cards/035).
 
 ##### desktop/agent-cards/038 — A batch the daemon never answers ends as "No answer", and the dialog can be closed.
 
@@ -20264,8 +20271,8 @@ These desktop Rust and Vitest tests live outside the root Rust spec scanner, as 
 - **Agent:** none.
 - **Tests:** `describe("desktop/config-gen/002: Generate config from the agent's pane")` in `desktop/src/AgentPaneOverlay.test.tsx`.
 - **Existing config:** the pane's button and the confirmation's title and question read Update for `projectConfigExists: true`; false and unknown keep Generate, each with its own question.
-- **Asserts:** the pane's button opens a Yes/No question with no destructive styling; No closes it and sends nothing; Yes sends the pane's daemon, agent, pane and process once and shows the daemon's success sentence in the pane; an unsupported or failed answer shows its own sentence and nothing claims the request was sent.
-- **Does not assert:** the same action on the dashboard row, or a late result after the user dismissed a pending generation or moved to another agent — their tests went with voice control in PRD #2875 and were not re-homed; Tauri transport (covered by desktop/config-gen/001); real agents or a TUI-style desktop command-key layer (none exists).
+- **Asserts:** the pane's button opens a Yes/No question with no destructive styling; No closes it and sends nothing; Yes sends the pane's daemon, agent, pane and process once and shows the daemon's success sentence in the pane; an unsupported or failed answer shows its own sentence and nothing claims the request was sent. After No dismisses a pending generation: a second request's success is kept when the first fails late; a late success does not follow the user into another agent's pane, and nothing reopens; and once the daemon lists the agent's id under a new process, the old request's late answer does not show in the new process's pane.
+- **Does not assert:** a Generate config action on the dashboard row, which has had none since #2454 (the pane's button is the one way in); Tauri transport (covered by desktop/config-gen/001); real agents or a TUI-style desktop command-key layer (none exists).
 - **Platform coverage:** mac+linux+windows.
 
 ## Desktop native network scenarios
