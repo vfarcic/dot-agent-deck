@@ -596,14 +596,14 @@ export const FIXTURE_UNCONFIRMED_ID = "m-oj4hazfz-5d1c2e7a90b34f61";
 
 /**
  * PRD #2662 M9a — what an agent started under `?substrate=start-failed` or
- * `?substrate=restarted` shows, as the daemon writes it into the pane
- * (`[dot-agent-deck] …` lines) and onto the card: a start the cluster had no
- * room for, which ended for good, or an agent taken back after the deck
- * restarted, its pane naming a message it had not confirmed. The sentences
- * are the crate's (`RESTART_NOTICE` and `unconfirmed_notice` in
- * `src/agent_link/remote_pty.rs`, `START_FAILED_LEAD` in `src/agent_pty.rs`).
+ * `?substrate=restarted` shows: a start the cluster had no room for, which
+ * ended for good, its pane's last line and its card saying why; or an agent
+ * taken back after the deck restarted, whose pane header says so and names a
+ * message it had not confirmed, while its terminal shows only what the agent
+ * drew, a full-screen repaint. The words are the crate's (`START_FAILED_LEAD`,
+ * `RESTARTED_LINE` and `UNCONFIRMED_LEAD` in `src/agent_pty.rs`).
  */
-export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "status" | "daemonStatus">> | undefined {
+export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "restartLines" | "status" | "daemonStatus">> | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
   const line = (sentence: string) => `\r\n[dot-agent-deck] ${sentence}\r\n`;
   if (requested === "start-failed") {
@@ -613,9 +613,12 @@ export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Part
   }
   if (requested === "restarted") {
     return {
-      transcript:
-        line("DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.") +
-        line(`Messages sent to this agent before DOT Deck restarted may not have reached it, and are not sent again: ${FIXTURE_UNCONFIRMED_ID}. Ask their senders to send them again if they are still needed.`),
+      // A full-screen agent's repaint: the alternate screen, cleared.
+      transcript: "\x1b[?1049h\x1b[H\x1b[2JReady for a task.\r\n",
+      restartLines: [
+        "DOT Deck restarted: earlier output is gone; check your last input arrived.",
+        `May not have arrived, not sent again: ${FIXTURE_UNCONFIRMED_ID}`,
+      ],
     };
   }
   return undefined;

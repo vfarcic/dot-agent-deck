@@ -494,6 +494,8 @@ export interface DesktopAgentDto {
   networkNote?: string | null;
   /** PRD #2662 M9a — the card's line for a start that failed for good, in the crate's words. */
   startFailedLine?: string | null;
+  /** PRD #2662 M9a — the lines for an agent taken back after the deck restarted, in the crate's words. */
+  restartLines?: unknown;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -3493,6 +3495,8 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.startFailedLine === "string" && agent.startFailedLine.trim() !== ""
       ? { startFailedLine: displayText(agent.startFailedLine, DISPLAY_LIMITS.prompt) }
       : {}),
+    // PRD #2662 M9a — taken back after the deck restarted, the TUI card's lines.
+    ...restartLinesFromDto(agent.restartLines),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -7749,4 +7753,18 @@ export function selectRuntimeMode(): RuntimeMode {
 
 export function createDeckBridge(mode = selectRuntimeMode()): DeckBridge {
   return mode === "live" ? new TauriDeckBridge() : new FixtureDeckBridge();
+}
+
+/**
+ * PRD #2662 M9a — the lines the daemon reports for an agent it took back
+ * after the deck restarted (`restart_lines` in `desktop/src-tauri/src/dto.rs`),
+ * kept only when they are a list of non-empty strings, at most two.
+ */
+export function restartLinesFromDto(lines: unknown): { restartLines?: string[] } {
+  if (!Array.isArray(lines)) return {};
+  const kept = lines
+    .filter((line): line is string => typeof line === "string" && line.trim() !== "")
+    .slice(0, 2)
+    .map((line) => displayText(line, DISPLAY_LIMITS.prompt));
+  return kept.length > 0 ? { restartLines: kept } : {};
 }

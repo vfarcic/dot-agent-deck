@@ -154,15 +154,17 @@ pub fn host_dirs(state_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 /// A client viewing agent `id` at its own size, as the desktop attaches a
-/// terminal: a sized, shown viewer that takes part in the size policy. Holds
-/// the connection, and with it the viewer, until dropped.
+/// terminal: a sized, shown viewer that takes part in the size policy. What it
+/// is sent is rendered on a terminal screen of its size, as the desktop's
+/// terminal renders it. Holds the connection, and with it the viewer, until
+/// dropped.
 #[allow(dead_code)]
 pub struct Viewer {
     stream: std::os::unix::net::UnixStream,
     socket: std::path::PathBuf,
     id: String,
     token: Option<String>,
-    seen: Vec<u8>,
+    screen: vt100::Parser,
 }
 
 #[allow(dead_code)]
@@ -203,11 +205,11 @@ impl Viewer {
             socket: socket.to_path_buf(),
             id: id.to_string(),
             token: response["viewer"].as_str().map(str::to_string),
-            seen: Vec::new(),
+            screen: dot_agent_deck::vt_grid::parser(rows, cols, 0),
         }
     }
 
-    /// Whether this viewer's output, the replay it was sent first included,
+    /// Whether this viewer's screen, what it was sent rendered at its size,
     /// shows every one of `needles` within `timeout`.
     pub fn shows(&mut self, needles: &[&str], timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
@@ -224,7 +226,7 @@ impl Viewer {
                 Ok(Some((kind, payload)))
                     if kind == dot_agent_deck::daemon_protocol::KIND_STREAM_OUT =>
                 {
-                    self.seen.extend(payload);
+                    self.screen.process(&payload);
                 }
                 Ok(_) => {}
                 Err(_) => return false,
@@ -232,14 +234,15 @@ impl Viewer {
         }
     }
 
-    /// What this viewer was sent so far, as text.
+    /// What this viewer's screen shows now.
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.seen).into_owned()
+        self.screen.screen().contents()
     }
 
     /// Resize this viewer to `rows` × `cols`, as a client whose terminal
     /// changed size asks.
-    pub fn resize(&self, (rows, cols): (u16, u16)) -> serde_json::Value {
+    pub fn resize(&mut self, (rows, cols): (u16, u16)) -> serde_json::Value {
+        dot_agent_deck::vt_grid::set_size(self.screen.screen_mut(), rows, cols);
         use dot_agent_deck::daemon_protocol::AttachRequest;
         let mut stream = std::os::unix::net::UnixStream::connect(&self.socket).expect("connect");
         let request = serde_json::json!({

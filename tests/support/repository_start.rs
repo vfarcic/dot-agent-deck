@@ -15,7 +15,29 @@ use std::time::Duration;
 
 pub const LIMIT: Duration = Duration::from_secs(30);
 pub const URL: &str = "https://example.test/team/widgets.git";
-pub const RESTART_NOTICE: &str = "DOT Deck restarted.";
+/// How the line both clients show for an agent taken back after the deck
+/// restarted begins ([`dot_agent_deck::agent_pty::RESTARTED_LINE`]).
+pub const RESTART_NOTICE: &str = "DOT Deck restarted:";
+
+/// The restart the deck at `socket` reports for agent `id`, as its listing
+/// carries it to the clients, once it does within [`LIMIT`].
+pub fn reported_restart(
+    socket: &Path,
+    id: &str,
+) -> Option<dot_agent_deck::agent_pty::RestartedView> {
+    let deadline = std::time::Instant::now() + LIMIT;
+    loop {
+        let restarted = crate::common::agent_records_on(socket)
+            .into_iter()
+            .find(|record| record.id == id)
+            .and_then(|record| record.placement)
+            .and_then(|placement| placement.restarted);
+        if restarted.is_some() || std::time::Instant::now() >= deadline {
+            return restarted;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 pub fn wait(mut predicate: impl FnMut() -> bool) -> bool {
     wait_for(LIMIT, &mut predicate)

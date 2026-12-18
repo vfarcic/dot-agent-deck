@@ -570,7 +570,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "substrate-restart-unconfirmed",
-        description: "An agent in Substrate after the deck restarted: its pane says DOT Deck restarted and names the messages sent before it that the agent had not confirmed.",
+        description: "An agent in Substrate after the deck restarted: its TUI card and desktop pane header say DOT Deck restarted and name the messages sent before it that the agent had not confirmed.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

@@ -1687,6 +1687,14 @@ export interface AgentSession {
    */
   startFailedLine?: string;
   /**
+   * HONEST. PRD #2662 M9a — the lines for an agent the daemon took back after
+   * the deck restarted, in the crate's words, the same the TUI's card shows:
+   * that the deck restarted, then the deck messages that may not have reached
+   * the agent. The pane's header shows them, outside its terminal, so nothing
+   * the agent draws hides them. Present for the agent's run under that daemon.
+   */
+  restartLines?: string[];
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as

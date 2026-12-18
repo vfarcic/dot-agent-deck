@@ -152,12 +152,20 @@ fn replacement(signal: i32, hold_input_done: bool) {
         .expect("reattach to the same agent");
     timing.attached = Some(timing.started.elapsed());
     let mut after = String::new();
-    rt.block_on(until(&mut resumed, &mut after, RESTART_NOTICE));
+    // PRD #2662 M9a: the clients show the restart from the agent's listing,
+    // not from its output.
+    let restarted = reported_restart(&deck.socket, &id)
+        .expect("the deck reports the agent taken back after the restart");
     timing.notice = Some(timing.started.elapsed());
-    let notice = after.to_lowercase();
+    let lines = dot_agent_deck::agent_pty::PlacementView {
+        restarted: Some(restarted),
+        ..Default::default()
+    }
+    .restart_lines();
+    let notice = lines.join(" ").to_lowercase();
     assert!(
-        notice.contains("earlier output") && notice.contains("check") && notice.contains("repeat"),
-        "the notice must explain lost output and uncertain input, and ask the person to check before repeating:\n{after}"
+        notice.contains("earlier output") && notice.contains("check") && notice.contains("input"),
+        "the notice must explain lost output and uncertain input, and ask the person to check:\n{lines:?}"
     );
     // The host may replay its unacknowledged tail. The notice describes the
     // daemon's lost history; a repeated old sentinel alone cannot distinguish

@@ -3069,11 +3069,6 @@ fn run_id_of(env: &[(String, String)]) -> Option<&str> {
 /// scrollback pages; the policy is "ring buffer, evict oldest on overflow".
 const SCROLLBACK_CAP_BYTES: usize = 1024 * 1024;
 
-/// PRD #2662 M9a: the most a pane's notice keeps ([`AgentBus::set_notice`]).
-/// An adopted agent's restart notice, its unconfirmed messages named, is
-/// well under it.
-const NOTICE_CAP_BYTES: usize = 4096;
-
 /// Capacity of the per-agent broadcast channel for live PTY output. Lossy
 /// by design (tokio broadcast semantics) — a slow subscriber that lags past
 /// this many messages observes `RecvError::Lagged` and is disconnected by
@@ -3213,9 +3208,6 @@ struct AgentBusState {
     shell_mark: u64,
     /// The terminal's size, for the scan of a new session's header.
     size: (u16, u16),
-    /// PRD #2662 M9a: what the deck tells the pane about the agent, kept
-    /// outside the ring ([`AgentBus::set_notice`]); empty for most.
-    notice: Vec<u8>,
 }
 
 /// PRD #211 (second review, findings 3 and 4): an OSC 7501 agent's session
@@ -3247,13 +3239,11 @@ pub enum ShellReaderChange {
 }
 
 impl AgentBusState {
-    /// The replay a fresh reader parses: the deck's notice, when there is one
-    /// (PRD #2662 M9a), then the modes in force at the ring's first byte
-    /// (issue #1537), then the ring. The preamble is empty for a stream whose
-    /// tracked modes are all at their defaults.
+    /// The replay a fresh reader parses: the modes in force at the ring's first
+    /// byte (issue #1537), then the ring. The preamble is empty for a stream
+    /// whose tracked modes are all at their defaults.
     fn snapshot(&self) -> Vec<u8> {
-        let mut snapshot = self.notice.clone();
-        snapshot.extend(self.ring_start_modes.preamble());
+        let mut snapshot = self.ring_start_modes.preamble();
         snapshot.extend(self.scrollback.iter().copied());
         snapshot
     }
@@ -3325,7 +3315,6 @@ impl AgentBus {
                 output_total: 0,
                 shell_mark: 0,
                 size: (rows, cols),
-                notice: Vec::new(),
             }),
             label: String::new(),
             #[cfg(test)]
@@ -3802,30 +3791,6 @@ impl AgentBus {
     /// streams, as it changes.
     pub fn streams_ended(&self) -> tokio::sync::watch::Receiver<bool> {
         self.ended.subscribe()
-    }
-
-    /// PRD #2662 M9a: keep `notice`, text the deck tells the pane rather
-    /// than the agent's output, at the start of every replay from now on, and
-    /// send it once to the viewers subscribed now. It is outside the ring,
-    /// so a resize, which clears the ring (PRD #104 M3), does not take it:
-    /// a viewer that attaches at another size than the agent's still gets it.
-    /// For an adopted agent's restart notice
-    /// ([`crate::agent_link::remote_pty::RemoteLaunch::on_notice`]); it
-    /// replaces any notice before it, and is cut to [`NOTICE_CAP_BYTES`].
-    /// It is not the agent's output, so the evidence, release and status
-    /// readers do not see it.
-    pub fn set_notice(&self, notice: &[u8]) {
-        let mut end = notice.len().min(NOTICE_CAP_BYTES);
-        // Cut before a character, not inside one.
-        while end < notice.len() && end > 0 && notice[end] & 0xC0 == 0x80 {
-            end -= 1;
-        }
-        let notice = notice[..end].to_vec();
-        let mut state = self.state.lock().unwrap();
-        state.notice = notice.clone();
-        // Under the lock `subscribe` takes: a viewer subscribed before this
-        // gets it live, and one subscribed after in its snapshot.
-        let _ = self.tx.send(Arc::new(notice));
     }
 
     /// Take just the scrollback snapshot, no subscription.
@@ -5558,7 +5523,35 @@ pub struct PlacementView {
     /// without the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
+    /// PRD #2662 M9a: this daemon process took the agent back after the deck
+    /// restarted ([`Self::restart_lines`]); `None` for an agent it started.
+    /// Additive: an older daemon sends nothing, and an older client ignores
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<RestartedView>,
 }
+
+/// PRD #2662 M9a: an agent taken back after the deck restarted, and the deck
+/// messages sent to it that it had not confirmed when the deck before went:
+/// they may not have reached it, and are not sent again.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestartedView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
+}
+
+/// PRD #2662 M9a: the first line both clients show for an agent taken back
+/// after the deck restarted ([`PlacementView::restart_lines`]).
+pub const RESTARTED_LINE: &str =
+    "DOT Deck restarted: earlier output is gone; check your last input arrived.";
+
+/// PRD #2662 M9a: how the line naming the unconfirmed messages begins
+/// ([`PlacementView::restart_lines`]).
+pub const UNCONFIRMED_LEAD: &str = "May not have arrived, not sent again: ";
+
+/// PRD #2662 M9a: the most message ids the unconfirmed line names; the rest
+/// are counted.
+pub const UNCONFIRMED_NAMED: usize = 3;
 
 /// PRD #2662: what closing one agent in Substrate, or a `team` of them,
 /// deletes, as the close question of both clients says it (the desktop's
@@ -5597,6 +5590,44 @@ impl PlacementView {
     /// line says it (Substrate's words without their frame); `None` for any
     /// other agent.
     pub fn start_failed_line(&self) -> Option<String> {
+        self.start_failed_text()
+    }
+
+    /// PRD #2662 M9a: the lines both clients show, on the agent's card and
+    /// in its pane's header, for an agent this daemon process took back
+    /// after the deck restarted: [`RESTARTED_LINE`], then, when the agent
+    /// had not confirmed some deck messages, [`UNCONFIRMED_LEAD`] and their
+    /// ids, at most [`UNCONFIRMED_NAMED`] named and the rest counted. Only
+    /// ids shaped as inbox message ids are shown. Empty for any other agent.
+    /// The clients draw them as their own text, so nothing the agent draws
+    /// in its terminal hides them.
+    pub fn restart_lines(&self) -> Vec<String> {
+        let Some(restarted) = &self.restarted else {
+            return Vec::new();
+        };
+        let mut lines = vec![RESTARTED_LINE.to_string()];
+        let ids: Vec<&str> = restarted
+            .unconfirmed
+            .iter()
+            .map(String::as_str)
+            .filter(|id| crate::inbox::is_valid_message_id(id))
+            .collect();
+        if !ids.is_empty() {
+            let mut named = ids
+                .iter()
+                .take(UNCONFIRMED_NAMED)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ids.len() > UNCONFIRMED_NAMED {
+                named.push_str(&format!(" (+{} more)", ids.len() - UNCONFIRMED_NAMED));
+            }
+            lines.push(format!("{UNCONFIRMED_LEAD}{named}"));
+        }
+        lines
+    }
+
+    fn start_failed_text(&self) -> Option<String> {
         let why = self
             .start_error
             .as_deref()
@@ -17085,13 +17116,18 @@ impl AgentPtyRegistry {
                         "the deck's actor map could not be written: {e}. The agent was not restarted."
                     ))
                 })?;
-            return launch.start(start).inspect_err(|_| {
-                if let Some(before) = before
-                    && let Err(e) = state.update(&key, |kept| *kept = before)
-                {
-                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-                }
-            });
+            return launch
+                .start(start)
+                // Recheck 5 of M9a, F2: the adopted run's unconfirmed messages
+                // were sent to it, not to the run starting now.
+                .inspect(|_| state.drop_unconfirmed(&key))
+                .inspect_err(|_| {
+                    if let Some(before) = before
+                        && let Err(e) = state.update(&key, |kept| *kept = before)
+                    {
+                        tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                    }
+                });
         }
         entry.generation = 1;
         state.save(entry).map_err(|e| {
@@ -18581,17 +18617,6 @@ impl AgentPtyRegistry {
             AgentBus::for_generation(&preallocated_id, profile, captured_rows, captured_cols)
                 .spawned_as(spawn_agent_type.clone()),
         );
-        // PRD #2662 M9a: an adopted agent's restart notice is kept by its
-        // pane outside the replay, which a resize clears.
-        #[cfg(unix)]
-        if let Some(launch) = host.as_ref() {
-            let pane = Arc::downgrade(&bus);
-            launch.on_notice(Arc::new(move |notice: &[u8]| {
-                if let Some(bus) = pane.upgrade() {
-                    bus.set_notice(notice);
-                }
-            }));
-        }
         let bus_for_thread = bus.clone();
         let exited = Arc::new(AtomicBool::new(false));
         let exited_for_thread = exited.clone();
@@ -22827,6 +22852,8 @@ impl AgentPtyRegistry {
             let launch = weak.upgrade();
             let blocked = launch.as_ref().and_then(|launch| launch.blocked());
             let network_note = launch.as_ref().and_then(|launch| launch.network_note());
+            // PRD #2662 M9a: taken back after the deck restarted.
+            let restarted = launch.as_ref().and_then(|launch| launch.restarted());
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22836,6 +22863,7 @@ impl AgentPtyRegistry {
                     start_error,
                     blocked,
                     network_note,
+                    restarted,
                 },
             }));
         };
@@ -33060,53 +33088,6 @@ mod spawn_tests {
             " ".repeat(cols as usize - text.chars().count())
         )
         .into_bytes()
-    }
-
-    /// Scenario: An adopted agent's pane is given the deck's restart notice while one viewer watches, after the agent wrote a line. The watching viewer is sent the notice once; every replay starts with it, the agent's output after it; a resize, which empties the replay, leaves the notice; and a notice over the cap is cut before a character.
-    #[spec("substrate/restart/045")]
-    #[test]
-    fn restart_045_a_pane_notice_survives_a_resize_and_leads_every_replay() {
-        let bus = AgentBus::for_generation("g-notice", None, 24, 80);
-        bus.push(b"agent-before\r\n".to_vec());
-        let (_, mut live) = bus.subscribe();
-        let notice = b"\r\n[dot-agent-deck] DOT Deck restarted.\r\n";
-        bus.set_notice(notice);
-        assert_eq!(live.try_recv().unwrap().as_slice(), notice);
-        assert!(live.try_recv().is_err(), "sent once");
-        bus.push(b"agent-after\r\n".to_vec());
-        let replay = String::from_utf8(bus.snapshot()).unwrap();
-        assert!(
-            replay.starts_with("\r\n[dot-agent-deck] DOT Deck restarted.")
-                && replay.ends_with("agent-before\r\nagent-after\r\n"),
-            "{replay:?}"
-        );
-
-        bus.resize_and_clear(30, 100, || Ok::<(), ()>(())).unwrap();
-        assert_eq!(
-            bus.snapshot(),
-            notice,
-            "the resize empties the replay, not the notice"
-        );
-        bus.push(b"redrawn\r\n".to_vec());
-        let (replay, _) = bus.subscribe();
-        assert_eq!(
-            String::from_utf8(replay).unwrap(),
-            "\r\n[dot-agent-deck] DOT Deck restarted.\r\nredrawn\r\n"
-        );
-
-        let long = "é".repeat(NOTICE_CAP_BYTES);
-        bus.set_notice(long.as_bytes());
-        let (replay, _) = bus.subscribe();
-        let kept = String::from_utf8(replay).expect("cut before a character");
-        assert!(
-            kept.len() <= NOTICE_CAP_BYTES + "redrawn\r\n".len(),
-            "{}",
-            kept.len()
-        );
-        assert!(
-            kept.starts_with("éé") && kept.ends_with("éredrawn\r\n"),
-            "{kept:?}"
-        );
     }
 
     /// Scenario: A Codex-profiled bus is started at 4096 × 4096 and fed a full redraw: it builds no evidence parser, recognises nothing and its release scanner refuses the geometry too. Resized to 50 × 200 it runs a parser again and a redraw for that width turns it Clean; resized to exactly the cell budget it runs one, and one row more drops it again.

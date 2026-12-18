@@ -1099,6 +1099,13 @@ pub struct DesktopAgent {
     /// absent otherwise, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_failed_line: Option<String>,
+    /// PRD #2662 M9a: the lines for an agent this daemon process took back
+    /// after the deck restarted, in the TUI card's words
+    /// ([`dot_agent_deck::agent_pty::PlacementView::restart_lines`]): the
+    /// pane's header shows them, outside its terminal. Empty for any other
+    /// agent, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restart_lines: Vec<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2913,6 +2920,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .and_then(|p| p.start_failed_line())
             .map(safe_message),
+        restart_lines: record
+            .placement
+            .as_ref()
+            .map(|p| p.restart_lines().into_iter().map(safe_message).collect())
+            .unwrap_or_default(),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -6369,6 +6381,36 @@ mod tests {
         assert_eq!(placed(LinkView::StartFailed, false), "error");
         assert_eq!(placed(LinkView::StartFailed, true), "error");
         assert_eq!(placed(LinkView::Connected, false), "running");
+    }
+
+    /// PRD #2662 M9a (rule 22): an agent the daemon took back after the deck
+    /// restarted carries the TUI card's restart lines, its unconfirmed
+    /// messages named; any other agent, and a record from a daemon without
+    /// the field, carries none.
+    #[test]
+    fn record_taken_back_after_a_restart_carries_the_restart_lines() {
+        use dot_agent_deck::agent_pty::{PlacementView, RESTARTED_LINE, RestartedView};
+        let id = "m-k3xzq2ab-0f3c9a71d2e4b850";
+        let mut record = fixture_record();
+        record.placement = Some(PlacementView {
+            restarted: Some(RestartedView {
+                unconfirmed: vec![id.into()],
+            }),
+            ..PlacementView::default()
+        });
+        let lines = map_agent(record.clone()).restart_lines;
+        assert_eq!(lines[0], RESTARTED_LINE);
+        assert_eq!(
+            lines[1],
+            format!("May not have arrived, not sent again: {id}")
+        );
+        record.placement = Some(PlacementView::default());
+        assert!(map_agent(record.clone()).restart_lines.is_empty());
+        record.placement = None;
+        let mapped = map_agent(record);
+        assert!(mapped.restart_lines.is_empty());
+        let json = serde_json::to_value(&mapped).unwrap();
+        assert!(json.get("restartLines").is_none(), "{json}");
     }
 
     /// Issue #714: a quota-blocked session maps to its own `"blocked"` status,

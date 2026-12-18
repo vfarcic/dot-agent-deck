@@ -322,11 +322,11 @@ done"#;
         );
         let mut new = rt.block_on(client.attach(&working)).unwrap();
         let mut output = String::new();
-        rt.block_on(repository_output(
-            &mut new,
-            &mut output,
-            repository::RESTART_NOTICE,
-        ));
+        // PRD #2662 M9a: the adoption was greeted once the deck reports it.
+        assert!(
+            repository::reported_restart(&deck.socket, &working).is_some(),
+            "the deck reports the agent taken back"
+        );
         rt.block_on(new.write_input(b"after\ncounts\n")).unwrap();
         rt.block_on(repository_output(&mut new, &mut output, "COUNT:after:1"));
         assert!(output.contains("COUNT:before:1"), "{output}");

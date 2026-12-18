@@ -5413,3 +5413,17 @@ describe("TauriDeckBridge across a fleet (PRD #742 M4/M5)", () => {
     await bridge.dispose();
   });
 });
+
+/// Scenario: The daemon's restart lines for an agent taken back after DOT Deck restarted reach the agent as they came, at most two non-empty lines; anything that is not a list of strings, from a daemon that sends none or a malformed one, gives the agent none.
+describe("restartLinesFromDto", () => {
+  it("substrate/restart: keeps the daemon's restart lines and drops what is not one", async () => {
+    const { restartLinesFromDto } = await import("./bridge");
+    const lines = ["DOT Deck restarted: earlier output is gone; check your last input arrived.", "May not have arrived, not sent again: m-oj4hazfz-5d1c2e7a90b34f61"];
+    expect(restartLinesFromDto(lines)).toEqual({ restartLines: lines });
+    expect(restartLinesFromDto([...lines, "a third"])).toEqual({ restartLines: lines });
+    expect(restartLinesFromDto([" ", 7, lines[0]])).toEqual({ restartLines: [lines[0]] });
+    for (const absent of [undefined, null, "DOT Deck restarted", {}, []]) {
+      expect(restartLinesFromDto(absent)).toEqual({});
+    }
+  });
+});

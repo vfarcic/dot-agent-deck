@@ -24713,6 +24713,12 @@ fn render_card_grid(
                     .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
                     .and_then(crate::agent_pty::PlacementView::start_failed_line)
                     .as_deref(),
+                &session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .map(crate::agent_pty::PlacementView::restart_lines)
+                    .unwrap_or_default(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -31884,6 +31890,10 @@ fn render_session_card(
     // ([`crate::agent_pty::PlacementView::start_failed_line`]), the line the
     // desktop's tile shows. Only the live card grid sets it.
     start_failed: Option<&str>,
+    // PRD #2662 M9a: the agent was taken back after the deck restarted
+    // ([`crate::agent_pty::PlacementView::restart_lines`]), the lines the
+    // desktop's pane header shows. Only the live card grid sets them.
+    restarted: &[String],
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -32317,6 +32327,19 @@ fn render_session_card(
         ));
     }
 
+    // PRD #2662 M9a: the deck restarted and took the agent back, and the
+    // messages that may not have reached it. Drawn by the card, not in the
+    // agent's terminal, so nothing the agent draws hides them; they wrap, as
+    // they are longer than a card is wide.
+    let mut wrapped_restart: Vec<usize> = Vec::new();
+    for line in restarted {
+        wrapped_restart.push(attention.len());
+        attention.push((
+            line.clone(),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
     // PRD #2662 M9a: why the agent never started. Shown on a card that
     // reads "No agent" too, which a start that failed before the agent ran
     // always does.
@@ -32359,7 +32382,9 @@ fn render_session_card(
     // [`CARD_AGENT_NOTICE_ROWS`].
     // PRD #1790 PR C: the restore warning wraps too, sharing those rows with
     // the notice when the card has both.
-    let wraps = usize::from(wrapped_notice.is_some()) + usize::from(wrapped_warning.is_some());
+    let wraps = usize::from(wrapped_notice.is_some())
+        + usize::from(wrapped_warning.is_some())
+        + wrapped_restart.len();
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
@@ -32369,7 +32394,9 @@ fn render_session_card(
         / wraps.max(1))
     .clamp(1, CARD_AGENT_NOTICE_ROWS);
     let wrapped = |index: usize, (text, style): (String, Style)| -> Vec<Line<'static>> {
-        let wraps_here = wrapped_notice == Some(index) || wrapped_warning == Some(index);
+        let wraps_here = wrapped_notice == Some(index)
+            || wrapped_warning == Some(index)
+            || wrapped_restart.contains(&index);
         if !wraps_here || (shares_row && index == 0) || notice_rows == 1 {
             return vec![plain((text, style))];
         }
@@ -33651,6 +33678,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 None,
                 None,
                 None,
+                &[],
             );
         })
         .expect("TestBackend draw should succeed");
@@ -33729,6 +33757,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     None,
                     None,
+                    &[],
                 );
             }
         })
@@ -47574,6 +47603,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        &[],
                     );
                 })
                 .unwrap();
@@ -47691,6 +47721,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        &[],
                     );
                 })
                 .unwrap();
@@ -47850,6 +47881,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    &[],
                 );
             })
             .unwrap();
@@ -47988,6 +48020,7 @@ mod tests {
                         Some("Substrate · start failed"),
                         None,
                         Some("Did not start: the cluster has no room for the agent"),
+                        &[],
                     );
                 })
                 .unwrap();
@@ -48038,6 +48071,7 @@ mod tests {
                     Some(placement),
                     None,
                     None,
+                    &[],
                 );
             })
             .unwrap();
@@ -48490,6 +48524,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    &[],
                 );
             })
             .unwrap();

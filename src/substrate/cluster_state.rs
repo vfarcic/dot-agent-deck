@@ -140,7 +140,7 @@ pub struct SavedAgent {
     pub status: Option<SavedStatus>,
     /// The ids of the messages for this agent it has not confirmed (queued,
     /// or taken and not confirmed): they are not sent again after a restart,
-    /// and its pane names them (review of M9a part 2, finding 7).
+    /// and the clients name them (review of M9a part 2, finding 7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfirmed: Vec<String>,
 }
@@ -306,8 +306,8 @@ fn read_map(dir: &Path) -> Result<Map, String> {
             if map.format > FORMAT {
                 return Err(NEWER.into());
             }
-            // Re-audit of M9a part 2, R1: the ids are printed in the agent's
-            // pane; anything not shaped as an inbox message id is dropped.
+            // Re-audit of M9a part 2, R1: the clients show the ids; anything
+            // not shaped as an inbox message id is dropped.
             for agent in &mut map.agents {
                 agent
                     .unconfirmed
@@ -392,6 +392,10 @@ fn refuse_foreign_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Recheck 5 of M9a, F2: the most unconfirmed message ids the map keeps for
+/// one adopted agent, the most recent. The clients name at most three.
+pub const ADOPTED_IDS_CAP: usize = 16;
+
 /// The deck's saved state while its daemon runs.
 #[derive(Debug)]
 pub struct ClusterState {
@@ -408,8 +412,10 @@ pub struct ClusterState {
     kept: Mutex<BTreeMap<String, String>>,
     /// The unconfirmed message ids of each agent this process adopted (re-review
     /// of M9a part 2, finding 2): kept in the map, whatever this process's
-    /// inbox holds, as long as the agent runs. Its pane naming them is no
-    /// sign that a person read them, so a later restart names them again.
+    /// inbox holds, as long as this run of the agent lasts. The clients
+    /// naming them is no sign that a person read them, so a later restart
+    /// names them again. At most [`ADOPTED_IDS_CAP`] per agent, the most
+    /// recent; dropped when the agent is forgotten or a new run of it starts.
     adopted: Mutex<BTreeMap<String, Vec<String>>>,
     /// Held for the daemon's life.
     _lock: std::fs::File,
@@ -569,6 +575,8 @@ impl ClusterState {
     /// Forget the agent of `session_key`: it was closed and its actor
     /// deleted. An error keeps the entry.
     pub fn forget(&self, session_key: &str) -> std::io::Result<()> {
+        // Recheck 5 of M9a, P3: the agent is gone, and so are its messages.
+        self.drop_unconfirmed(session_key);
         let mut agents = self.lock_agents();
         let Some(agent) = agents.remove(session_key) else {
             return Ok(());
@@ -644,12 +652,21 @@ impl ClusterState {
     }
 
     /// The agent of `session_key` was adopted with `ids` unconfirmed: keep
-    /// them in the map as long as it runs.
+    /// them in the map as long as this run of it lasts, the last
+    /// [`ADOPTED_IDS_CAP`] of them (recheck 5 of M9a, F2).
     pub fn hold_unconfirmed(&self, session_key: &str, ids: &[String]) {
         if !ids.is_empty() {
+            let kept = &ids[ids.len().saturating_sub(ADOPTED_IDS_CAP)..];
             self.lock_adopted()
-                .insert(session_key.to_string(), ids.to_vec());
+                .insert(session_key.to_string(), kept.to_vec());
         }
+    }
+
+    /// A new run of `session_key`'s agent started, or the agent was
+    /// forgotten: the messages the adopted run had not confirmed are not
+    /// kept for it any more (recheck 5 of M9a, F2 and P3).
+    pub fn drop_unconfirmed(&self, session_key: &str) {
+        self.lock_adopted().remove(session_key);
     }
 
     /// The ids [`Self::hold_unconfirmed`] keeps for `session_key`'s agent.
@@ -946,6 +963,25 @@ mod tests {
         .unwrap();
         drop(first);
         assert_eq!(waiting.join().unwrap(), Err(NEWER.to_string()));
+    }
+
+    /// Scenario: An agent is adopted with twenty unconfirmed messages; the deck keeps the sixteen most recent for it. They are dropped once a new run of the agent starts, and an agent forgotten after its close keeps none.
+    #[spec("substrate/restart/047")]
+    #[test]
+    fn restart_047_adopted_ids_are_capped_and_dropped_with_their_run() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let state = ClusterState::open_as(dir.path(), || Ok("p".into())).unwrap();
+        let key = agent("1").session_key;
+        state.save(agent("1")).unwrap();
+        let ids: Vec<String> = (0..20).map(|n| format!("m-k3xzq2ab-{n:016x}")).collect();
+        state.hold_unconfirmed(&key, &ids);
+        assert_eq!(state.adopted_unconfirmed(&key), ids[20 - ADOPTED_IDS_CAP..]);
+        state.drop_unconfirmed(&key);
+        assert!(state.adopted_unconfirmed(&key).is_empty());
+        state.hold_unconfirmed(&key, &ids[..2]);
+        state.forget(&key).unwrap();
+        assert!(state.adopted_unconfirmed(&key).is_empty());
+        assert!(state.agents().is_empty());
     }
 
     /// Scenario: A cluster deck's state directory stops taking writes. Handing out an agent id fails and leaves the saved high-water mark where it was, and changing a saved agent fails and leaves its entry as it was; once the directory takes writes again, the same id is handed out, not one past it.

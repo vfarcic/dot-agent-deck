@@ -2056,15 +2056,18 @@ desktopScenario("substrate-start-failed", async (page) => {
   await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("no worker has room for the actor");
 });
 
-// PRD #2662 M9a — the agent taken back after the deck restarted: its pane says
-// so and names the message it had not confirmed.
+// PRD #2662 M9a — the agent taken back after the deck restarted: its pane
+// header says so and names the message it had not confirmed, while its
+// terminal shows only what the full-screen agent drew again.
 desktopScenario("substrate-restart-unconfirmed", async (page) => {
   await useDomTerminal(page);
   await repositoryInNewAgent(page, "restarted");
   await page.getByTestId("new-agent-start").click();
   await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
-  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Ask their senders to send them again");
+  await expect(page.locator("[data-testid^='restart-line-'][data-testid$='-0']").first()).toContainText("DOT Deck restarted: earlier output is gone");
+  await expect(page.locator("[data-testid^='restart-line-'][data-testid$='-1']").first()).toContainText("not sent again: m-oj4hazfz-5d1c2e7a90b34f61");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Ready for a task.");
 });
 
 // PRD #2662 M9a — the Substrate settings naming a sandbox the deck kept when

@@ -3896,14 +3896,12 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     }
 
     let control = launch(Arc::new(AtomicBool::new(false)));
-    let (notice_tx, notice) = std::sync::mpsc::channel();
-    control.on_notice(Arc::new(move |told: &[u8]| {
-        let _ = notice_tx.send(String::from_utf8_lossy(told).into_owned());
-    }));
     let mut pty = control.adopt(2, boot, plain_start("exec cat")).unwrap();
     let mut adopted = String::new();
-    let told = notice.recv_timeout(Duration::from_secs(20)).unwrap();
-    assert!(told.contains(super::RESTART_NOTICE), "{told}");
+    assert!(
+        restarted_within(&control, Duration::from_secs(20)).is_some(),
+        "the adoption is reported as taken back"
+    );
     pty.writer.write_all(b"typed-after-adoption\n").unwrap();
     read_until(
         &mut pty.reader,
@@ -3918,10 +3916,28 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     control.leave();
 }
 
-/// Scenario: A daemon starts an agent on a host and leaves it running with one message it had not confirmed. The next daemon process adopts it, but registering the adopted pane is held while the host could already greet the adoption. Nothing is told to the pane during the hold; once it is registered, the pane is handed the restart notice naming the message, apart from the agent's output.
+/// Whether `launch` reports its agent taken back after a restart within
+/// `limit` ([`RemoteLaunch::restarted`]).
+fn restarted_within(
+    launch: &RemoteLaunch,
+    limit: Duration,
+) -> Option<crate::agent_pty::RestartedView> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(restarted) = launch.restarted() {
+            return Some(restarted);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Scenario: A daemon starts an agent on a host and leaves it running with one message it had not confirmed. The next daemon process adopts it, but registering the adopted pane is held while the host could already greet the adoption. During the hold the launch reports nothing; once the pane is registered it reports the agent taken back, naming the message, and the agent's terminal output says nothing of it.
 #[spec("substrate/restart/040")]
 #[test]
-fn restart_040_the_adopted_pane_is_told_its_unconfirmed_messages_once_registered() {
+fn restart_040_an_adoption_is_reported_taken_back_once_registered() {
     let served = serve_host();
     let key = "40".repeat(32);
     let launch = || {
@@ -3947,36 +3963,28 @@ fn restart_040_the_adopted_pane_is_told_its_unconfirmed_messages_once_registered
     first.leave();
     drop(pty);
 
-    let next = launch().with_unconfirmed(vec!["m-unconfirmed-040".into()]);
-    let (told_tx, told) = std::sync::mpsc::channel();
-    next.on_notice(Arc::new(move |notice: &[u8]| {
-        let _ = told_tx.send(String::from_utf8_lossy(notice).into_owned());
-    }));
-    let told = Arc::new(std::sync::Mutex::new(told));
-    let held = Arc::clone(&told);
-    let told_while_held = Arc::new(AtomicBool::new(false));
-    let noted = Arc::clone(&told_while_held);
+    let next = Arc::new(launch().with_unconfirmed(vec!["m-unconfirmed-040".into()]));
+    let watched = Arc::clone(&next);
+    let reported_while_held = Arc::new(AtomicBool::new(false));
+    let noted = Arc::clone(&reported_while_held);
     // Long enough for the host to greet an adoption that does not wait.
     next.hold_registration(Box::new(move || {
-        let early = held
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(3))
-            .is_ok();
+        let early = restarted_within(&watched, Duration::from_secs(3)).is_some();
         noted.store(early, Ordering::SeqCst);
     }));
-    let pty = next.adopt(1, boot, plain_start("exec cat")).unwrap();
+    let mut pty = next.adopt(1, boot, plain_start("exec cat")).unwrap();
     assert!(
-        !told_while_held.load(Ordering::SeqCst),
-        "the pane was told before it was registered"
+        !reported_while_held.load(Ordering::SeqCst),
+        "the restart was reported before the pane was registered"
     );
-    let text = told
-        .lock()
-        .unwrap()
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the adopted pane is told its unconfirmed message");
-    assert!(text.contains(super::RESTART_NOTICE), "{text}");
-    assert!(text.contains("m-unconfirmed-040"), "{text}");
+    let restarted = restarted_within(&next, Duration::from_secs(20))
+        .expect("the adoption is reported taken back");
+    assert_eq!(restarted.unconfirmed, ["m-unconfirmed-040"]);
+    assert_eq!(next.view().restarted, Some(restarted));
+    pty.writer.write_all(b"typed-after-adoption\n").unwrap();
+    let mut output = String::new();
+    read_until(&mut pty.reader, &mut output, "typed-after-adoption");
+    assert!(!output.contains("DOT Deck restarted"), "{output}");
     drop(pty);
     next.leave();
 }
@@ -4590,20 +4598,38 @@ fn restart_022_a_pane_restart_after_adoption_starts_in_the_clone() {
     next.shutdown_all();
 }
 
-/// Scenario: An adopted agent had seven messages it had not confirmed when the deck restarted. Its pane line names the first five, says how many more there are, and that they are not sent again; with one message, it names that one alone.
+/// Scenario: An agent taken back after the deck restarted had seven messages it had not confirmed, one of them not shaped as a message id. The clients' lines say the deck restarted, then name the first three messages and count the rest, leaving the malformed one out; with one message they name it alone, and with none there is only the first line.
 #[spec("substrate/restart/026")]
 #[test]
-fn restart_026_the_unconfirmed_line_names_at_most_five_messages() {
-    let ids: Vec<String> = (1..=7).map(|n| format!("m-{n}")).collect();
-    let line = super::unconfirmed_notice(&ids);
-    assert!(
-        line.contains("m-1, m-2, m-3, m-4, m-5 and 2 more"),
-        "{line}"
+fn restart_026_the_restart_lines_name_at_most_three_messages() {
+    use crate::agent_pty::{PlacementView, RESTARTED_LINE, RestartedView};
+    let id = |n: u64| format!("m-k3xzq2ab-{n:016x}");
+    let lines = |unconfirmed: Vec<String>| {
+        PlacementView {
+            restarted: Some(RestartedView { unconfirmed }),
+            ..PlacementView::default()
+        }
+        .restart_lines()
+    };
+    let mut ids: Vec<String> = (1..=6).map(id).collect();
+    ids.insert(1, "m-1\x1b[2J".to_string());
+    let seven = lines(ids);
+    assert_eq!(seven[0], RESTARTED_LINE);
+    assert_eq!(
+        seven[1],
+        format!(
+            "May not have arrived, not sent again: {}, {}, {} (+3 more)",
+            id(1),
+            id(2),
+            id(3)
+        )
     );
-    assert!(!line.contains("m-6"), "{line}");
-    assert!(line.contains("not sent again"), "{line}");
-    let one = super::unconfirmed_notice(&ids[..1]);
-    assert!(one.contains(": m-1."), "{one}");
+    assert_eq!(
+        lines(vec![id(9)])[1],
+        format!("May not have arrived, not sent again: {}", id(9))
+    );
+    assert_eq!(lines(Vec::new()), [RESTARTED_LINE]);
+    assert!(PlacementView::default().restart_lines().is_empty());
 }
 
 /// A transport whose host cannot be made: Substrate refused its actor.
