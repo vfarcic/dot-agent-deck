@@ -10284,7 +10284,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in with no deck installed and `where_unavailable` set, so the proxy line through Scoop's shim gets cmd.exe's missing-path answer, `The system cannot find the path specified.` with exit 1 (`remote_test::tests::real_cmd_answers_a_missing_deck_as_the_stand_in_does` checks that answer against real cmd.exe on Windows).
 - **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row relearned as Windows, `remote test` runs the proxy line through `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`, exits non-zero, prints no `reaches it from a terminal` sentence, does not print `refused its own attach endpoint`, names `scoop\shims\dot-agent-deck.exe`, says to install the deck with Scoop (`scoop install` or `with Scoop`) and to run `dot-agent-deck remote add` again, and reaps the stand-in.
-- **Does not assert:** the message's wording past those phrases; cmd.exe's "is not recognized" answer (exit 9009) end to end, which the unit tests classify alike.
+- **Does not assert:** the message's wording past those phrases; cmd.exe's "is not recognized" answer (also exit 1 under `cmd /c`) end to end, which the unit tests classify alike.
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ##### remote/test/018 — The remote deck's own untrusted-endpoint exit still reads as a refused endpoint (PRD #164 re-check 2, control).

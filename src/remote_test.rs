@@ -1950,13 +1950,14 @@ mod tests {
     const CMD_PATH_MISSING: &str = "The system cannot find the path specified.\r\n";
     const CMD_NOT_RECOGNIZED: &str = "'\"C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe\"' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n";
 
-    /// PRD #164, re-check 2: cmd.exe's missing-path answer (exit 1) is a deck
-    /// that never started, as its "is not recognized" answer (exit 9009) is,
-    /// and not a deck that refused its own attach endpoint.
+    /// PRD #164, re-check 2: cmd.exe's missing-path answer is a deck that
+    /// never started, as its "is not recognized" answer is, and not a deck
+    /// that refused its own attach endpoint. `cmd.exe /c` exits 1 with each
+    /// (measured on Windows CI, below), as the proxy's own refusal does.
     #[test]
     fn a_deck_cmd_could_not_start_is_not_read_as_a_refused_endpoint() {
         let missing = classify_proxy_exit(Some(1), CMD_PATH_MISSING);
-        let not_recognized = classify_proxy_exit(Some(9009), CMD_NOT_RECOGNIZED);
+        let not_recognized = classify_proxy_exit(Some(1), CMD_NOT_RECOGNIZED);
         assert_ne!(
             missing,
             ProxyExit::Untrusted,
@@ -2000,7 +2001,9 @@ mod tests {
     /// no binary, run as an OpenSSH server runs a command (`cmd.exe /c
     /// <line>`), with `USERPROFILE` pointing at a folder with no Scoop and
     /// then at one whose `scoop\shims` holds no deck. This pins the answers
-    /// the lane-1 Windows-host stand-in gives, and that both classify alike.
+    /// the lane-1 Windows-host stand-in gives, exit 1 with each (run
+    /// 50396065261 measured 1, not 9009, for "is not recognized" too), and
+    /// that both classify alike.
     #[cfg(windows)]
     #[test]
     fn real_cmd_answers_a_missing_deck_as_the_stand_in_does() {
@@ -2038,7 +2041,7 @@ mod tests {
                 .contains("The system cannot find the path specified."),
             "{no_scoop:?}"
         );
-        assert_eq!(no_deck.0, Some(9009), "{no_deck:?}");
+        assert_eq!(no_deck.0, Some(1), "{no_deck:?}");
         assert!(
             no_deck
                 .1
