@@ -315,6 +315,14 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'test(=status_waiting_008_real_claude_task_notification_turn_keeps_waiting)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+# Issue #2888: `status/waiting/008`'s deck-message case is the same shape: a
+# real Haiku Claude, a 150-ping background command, and the turn a deck message
+# opens while it runs, then the settle after the exit. 6 x 60s, as for the
+# task-notification case above; the filter tracks the test function name.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_008_real_claude_deck_message_turn_keeps_waiting)'
+slow-timeout = { period = "60s", terminate-after = 6 }
+
 # Issue #2846: `status/waiting/030`'s live case waits for a scheduled wake-up (60
 # to about 120s after the call) inside a 170-ping background command, then for
 # that command to end and 45s more for the turn that reports it. 8 x 60s; the
@@ -333,6 +341,14 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 # window. The filter tracks the test function name.
 [[profile.default.overrides]]
 filter = 'test(=status_waiting_009_real_opencode_self_wake_turn_keeps_waiting)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# Issue #2888: `status/waiting/009`'s deck-message case is the self-wake case's
+# shape with a deck message in place of the short command: a 150-ping command,
+# the turn the message opens, then the settle. The same 8 x 60s and the same
+# daemon lifetime cap; the filter tracks the test function name.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_009_real_opencode_deck_message_turn_keeps_waiting)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #1631: `codex/hooks/001` drives one real interactive Codex turn, behind
