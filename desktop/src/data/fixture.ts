@@ -943,7 +943,10 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
 /**
  * PRD #2662 M3 — the `link-lost` scene's ended roles: every role, each
  * ended when its sandbox's host restarted, in the daemon's words, and
- * marked as the daemon marks them.
+ * marked as the daemon marks them. A restarted host ends the remote pane's
+ * command with code 1, so the daemon's reason and headline are the
+ * command-exited ones, and the host restart is in the last output: the
+ * record `substrate/pane/002` lists, and its TUI card shows the same.
  */
 function substrateTeamEndedRoles(): EndedRole[] {
   return SUBSTRATE_TEAM_ROLES.map((seat, index) => ({

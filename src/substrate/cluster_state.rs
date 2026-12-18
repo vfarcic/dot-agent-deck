@@ -782,10 +782,13 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
     let refused = |e: std::io::Error| format!("{}: {e}. It was not started.", path.display());
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
+    // 0o600 on Unix; on Windows the `WRITE_DAC` the owner-only DACL below is
+    // set through, with the read and write the lock needs.
+    crate::platform::fsperm::set_create_mode_owner_only_readable(&mut options);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options.open(path).map_err(refused)?;
     if !file.metadata().map_err(refused)?.is_file() {
@@ -886,13 +889,10 @@ mod tests {
             (FORMAT + 1).to_string(),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join(FORMAT_FILE), &format).unwrap();
-            #[cfg(unix)]
-            std::fs::set_permissions(
-                dir.path().join(FORMAT_FILE),
-                std::os::unix::fs::PermissionsExt::from_mode(0o600),
-            )
-            .unwrap();
+            // As a deck writes it: owner-only on Unix and, on Windows, with a
+            // protected owner-only DACL, which the state directory being made
+            // owner-only when it is opened leaves alone.
+            write_owner_only(dir.path(), &dir.path().join(FORMAT_FILE), format.as_bytes()).unwrap();
             assert_eq!(ClusterState::open(dir.path()).unwrap_err(), NEWER);
             assert!(!dir.path().join(LOCK_FILE).exists());
         }
