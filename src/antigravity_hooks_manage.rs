@@ -245,6 +245,7 @@ fn install_impl(
             crate::agent_hook_config::auto_install_kept_entry(
                 &[json!({ "hooks": handlers })],
                 binary_path,
+                HOOK_SHELL,
                 |cmd| command_is_deck_install(cmd, binary_path),
                 deck_command_executable,
                 |exe| crate::agent_hook_config::build_command(exe, HOOK_COMMAND_SUFFIX, HOOK_SHELL),
@@ -317,7 +318,7 @@ fn install_to_reporting(
     mode: InstallMode,
 ) -> io::Result<(bool, String)> {
     let path = hooks_path(config_dir);
-    crate::agent_hook_config::ensure_hook_path_is_shell_safe(binary_path)?;
+    crate::agent_hook_config::ensure_hook_path_is_safe_for(binary_path, HOOK_SHELL)?;
     crate::config_write_guard::ensure_config_write_allowed(&path)?;
     std::fs::create_dir_all(config_dir)?;
 

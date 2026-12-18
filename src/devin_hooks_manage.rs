@@ -375,6 +375,7 @@ fn install_impl(root: &mut Value, command: &str, binary_path: &str, mode: Instal
         crate::agent_hook_config::auto_install_kept_entry(
             rules,
             binary_path,
+            HOOK_SHELL,
             |cmd| command_is_deck_install(cmd, binary_path),
             deck_command_executable,
             |exe| crate::agent_hook_config::build_command(exe, HOOK_COMMAND_SUFFIX, HOOK_SHELL),
