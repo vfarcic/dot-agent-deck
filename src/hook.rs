@@ -9236,8 +9236,9 @@ mod question_tests {
     /// nothing with the connection still open, as a 0.46.0 daemon does, or one
     /// that closes the connection — and sends the event again as a plain one,
     /// without its question, within the hold-start bound instead of at the end
-    /// of its wait. A daemon that says it holds the question and later
-    /// releases it gets no plain event.
+    /// of its wait, so the card reads Needs Input at once. A daemon that says
+    /// it holds the question and later closes the connection gets no plain
+    /// event: the question is already on the card.
     #[cfg(unix)]
     #[spec("question/hold/021")]
     #[test]
@@ -9248,21 +9249,19 @@ mod question_tests {
         enum Daemon {
             Silent,
             Closes,
-            HoldsThenReleases,
+            HoldsThenCloses,
         }
         const START_WAIT: Duration = Duration::from_millis(500);
         const DEADLINE: Duration = Duration::from_secs(20);
         let payload = fixture("claude-permission-bash.json");
         let (event, q) = held_event(&payload);
-        let held = serde_json::to_string(&QuestionReply::held(&q.id)).unwrap();
-        let released =
-            serde_json::to_string(&QuestionReply::released(&q.id, ReleaseReason::Cleared)).unwrap();
+        let held = serde_json::json!({"question_id": q.id, "outcome": "held"}).to_string();
         let run = |daemon: Daemon| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("hook.sock");
             let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
             let (returned, hook_returned) = std::sync::mpsc::channel::<()>();
-            let (held, released) = (held.clone(), released.clone());
+            let held = held.clone();
             let server = std::thread::spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
                 let mut reader = std::io::BufReader::new(stream);
@@ -9270,11 +9269,14 @@ mod question_tests {
                 reader.read_line(&mut sent).unwrap();
                 let kept = match daemon {
                     Daemon::Silent => Some(reader),
-                    Daemon::Closes => None,
-                    Daemon::HoldsThenReleases => {
+                    Daemon::Closes => {
+                        drop(reader);
+                        None
+                    }
+                    Daemon::HoldsThenCloses => {
                         writeln!(reader.get_mut(), "{held}").unwrap();
-                        writeln!(reader.get_mut(), "{released}").unwrap();
-                        Some(reader)
+                        drop(reader);
+                        None
                     }
                 };
                 // The plain event, if any, is sent before the hook returns.
@@ -9294,7 +9296,7 @@ mod question_tests {
                 (serde_json::from_str::<Value>(&sent).unwrap(), plain)
             });
             let started = Instant::now();
-            let got = hold_question_within_at(&path, &event, Some(DEADLINE), START_WAIT);
+            let _ = hold_question_within_at(&path, &event, Some(DEADLINE), START_WAIT);
             let took = started.elapsed();
             returned.send(()).unwrap();
             let (sent, plain) = server.join().unwrap();
@@ -9303,12 +9305,11 @@ mod question_tests {
                 sent["confirm_hold"], true,
                 "{daemon:?}: the hook asks the daemon to say it holds the question"
             );
-            (got, plain, took)
+            (plain, took)
         };
 
         for daemon in [Daemon::Silent, Daemon::Closes] {
-            let (got, plain, took) = run(daemon);
-            assert_eq!(got, None, "{daemon:?}: no decision");
+            let (plain, took) = run(daemon);
             assert!(
                 took < START_WAIT + Duration::from_secs(5),
                 "{daemon:?}: the hook gave up on the hold after {took:?}, not within the \
@@ -9324,15 +9325,14 @@ mod question_tests {
             assert!(!carries_question_metadata(&plain), "{daemon:?}");
         }
 
-        let (got, plain, _) = run(Daemon::HoldsThenReleases);
-        assert_eq!(
-            got,
-            Some(QuestionReply::released(&q.id, ReleaseReason::Cleared)),
-            "the reply after the held line is the one the hook acts on"
-        );
+        let (plain, took) = run(Daemon::HoldsThenCloses);
         assert!(
             plain.is_none(),
             "a question the daemon held is already on the card: {plain:?}"
+        );
+        assert!(
+            took < DEADLINE,
+            "the hook returns when the daemon closes the hold, not at its deadline: {took:?}"
         );
     }
 

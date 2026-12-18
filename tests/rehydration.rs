@@ -2536,7 +2536,8 @@ async fn live_002_list_agents_attaches_live_snapshot_inner() {
 /// the identity the reply itself reports, never `codex`; the second must name
 /// no binary at all. Served again from the same registry with an EMPTY state, so
 /// no live session joins, the first record must name `codex` — the registry's
-/// own identity, which is then the one the reply reports.
+/// own identity, which is then the one the reply reports. Read raw off the
+/// wire, the Claude Code record carries no `prompt_keys` (PRD #2875).
 ///
 /// Issue #856: this is the daemon's half of the CLI column. The desktop used to
 /// resolve the binary from its own compiled-in `agent_registry`, which is a fact
@@ -2593,11 +2594,41 @@ async fn live_015_list_agents_reports_the_binary_the_daemon_resolved_inner() {
     }
 
     let (_dir, path, handle) = start_server_with_state(registry.clone(), state.clone()).await;
-    let client = DaemonClient::new(path);
+    let client = DaemonClient::new(path.clone());
     let records = client
         .list_agents()
         .await
         .expect("list_agents should succeed");
+
+    // PRD #2875: the record as it travels — read raw, so a field the typed
+    // client no longer knows still shows — names its binary and carries no
+    // prompt keys, which PRD #2875 removed with the reader they served.
+    let mut raw = UnixStream::connect(&path).await.expect("connect raw");
+    write_frame(&mut raw, KIND_REQ, br#"{"op":"list-agents"}"#)
+        .await
+        .expect("write raw list-agents");
+    let (kind, payload) = read_frame(&mut raw)
+        .await
+        .expect("read raw list-agents")
+        .expect("a list-agents reply");
+    assert_eq!(kind, KIND_RESP);
+    let wire: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    let wire_typed = wire["agent_records"]
+        .as_array()
+        .expect("agent_records on the wire")
+        .iter()
+        .find(|record| record["id"] == typed_id.as_str())
+        .expect("the typed agent on the wire")
+        .clone();
+    assert_eq!(
+        wire_typed["cli_name"], "claude",
+        "control: the raw record is the one the reply reports: {wire_typed}"
+    );
+    assert!(
+        wire_typed.get("prompt_keys").is_none(),
+        "the agent record must carry no prompt_keys on the wire: {wire_typed}"
+    );
+
     let typed = records
         .iter()
         .find(|r| r.id == typed_id)

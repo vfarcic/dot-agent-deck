@@ -157,12 +157,11 @@ fn antigravity_status_002_error_stop_shows_its_error_text() {
     replay.card("Error", "generating and executing", "Stop ERROR");
 }
 
-/// Scenario: An Antigravity stand-in writes permission OSC signals after tool hooks; the dashboard shows Needs Input and clears it on recovery, while measured command and creation menus accept their matching digits without Enter. Forged, missing and completed tool calls cannot grant permission, a changed screen refuses the answer without typing, and a multiline command allows only Deny through the deck.
+/// Scenario: An Antigravity stand-in writes permission OSC signals after tool hooks; the dashboard shows Needs Input and clears it on recovery, and the measured command and creation menus are decoded into the card's question and answered by typing their digit at the pane, with no Enter. Forged, missing and completed tool calls still show Needs Input while the deck types nothing on its own, a folder-trust prompt is not decoded as the command menu, and a multiline command's Deny typed at the pane clears the card.
 #[spec("antigravity/status/003")]
 #[test]
 fn antigravity_status_003_permission_question_decodes_and_clears() {
-    use dot_agent_deck::daemon_client::{AnswerReport, DaemonClient};
-    use dot_agent_deck::question::{AnswerChannel, AnswerRefusal, OptionRole};
+    use dot_agent_deck::question::OptionRole;
 
     let replay = Replay::launch("./agy");
     for recovery in ["working", "idle"] {
@@ -210,7 +209,6 @@ fn antigravity_status_003_permission_question_decodes_and_clears() {
             .pending_question
             .unwrap();
         assert_eq!(q.kind, dot_agent_deck::question::QuestionKind::Permission);
-        assert_eq!(q.channel, AnswerChannel::Keys);
         assert_eq!(q.questions.len(), 1);
         assert_eq!(q.questions[0].prompt, QUESTION);
         assert!(!q.questions[0].multi_select);
@@ -222,28 +220,11 @@ fn antigravity_status_003_permission_question_decodes_and_clears() {
                 expected["key"].as_str().unwrap().parse::<u32>().unwrap()
             );
             assert_eq!(option.label, expected["label"].as_str().unwrap());
-            assert!(
-                !option.keyboard_only,
-                "measured option must be answerable: {option:?}"
-            );
-            assert!(!option.maybe_hidden);
         }
         assert_eq!(options[0].role, OptionRole::AllowOnce);
         assert_eq!(options[1].role, OptionRole::AllowAlways);
         assert_eq!(options[2].role, OptionRole::AllowAlways);
         assert_eq!(options[3].role, OptionRole::Deny);
-        for option in &options[1..3] {
-            assert!(
-                option.scope.as_ref().is_some_and(|scope| !scope.is_empty()),
-                "always allow must name what is approved: {option:?}"
-            );
-            assert!(
-                option.scope.as_ref().unwrap().contains("rm -f probe.txt"),
-                "scope must include the measured command prefix: {option:?}"
-            );
-        }
-        assert!(options[1].scope.as_ref().unwrap().contains("conversation"));
-        assert!(options[2].scope.as_ref().unwrap().contains("settings.json"));
         replay.deck.send_bytes(b"1");
         for expected in menu["options"].as_array().unwrap() {
             replay
@@ -253,22 +234,7 @@ fn antigravity_status_003_permission_question_decodes_and_clears() {
         let before = std::fs::read(replay.deck.workdir().join("input.bytes"))
             .unwrap_or_default()
             .len();
-        let answers = vec![questions::selection(0, &[selected])];
-        if (2..=3).contains(&selected) {
-            assert_eq!(
-                questions::answer(&replay.deck, &id, &q, answers.clone()),
-                AnswerReport::Refused(AnswerRefusal::AlwaysNotConfirmed)
-            );
-            assert!(!replay.deck.workdir().join("permission-answer.txt").exists());
-        }
-        let client = DaemonClient::new(replay.deck.attach_socket_path().to_path_buf());
-        let result = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(client.answer_question_while(|| true, &id, &q.id, q.revision, answers, true))
-            .expect("answer the measured Antigravity permission");
-        assert_eq!(result, AnswerReport::Answered);
+        replay.deck.send_bytes(selected.to_string().as_bytes());
         replay
             .deck
             .wait_for_string(&format!("AGY-PERMISSION-ANSWER-{selected}"));
@@ -280,7 +246,7 @@ fn antigravity_status_003_permission_question_decodes_and_clears() {
         assert_eq!(
             &captured[before..],
             selected.to_string().as_bytes(),
-            "one measured digit, no Enter"
+            "one typed digit, no Enter"
         );
         replay.deck.send_bytes(b"\x04");
         replay.cleared_question("Idle", "the selected permission answer");
@@ -313,7 +279,6 @@ fn antigravity_status_003_permission_question_decodes_and_clears() {
             &id,
             dot_agent_deck::question::QuestionKind::Permission,
         );
-        assert_eq!(q.channel, AnswerChannel::Keys);
         let options = &q.questions[0].options;
         assert_eq!(
             options.len(),
@@ -324,48 +289,54 @@ fn antigravity_status_003_permission_question_decodes_and_clears() {
         assert_eq!(options[0].role, OptionRole::AllowOnce);
         assert_eq!(options[1].label, "No, deny creation");
         assert_eq!(options[1].role, OptionRole::Deny);
-        assert!(options.iter().all(|option| !option.keyboard_only));
         replay.deck.send_bytes(b"1");
         replay.deck.wait_for_string("1. Yes, allow creation");
         replay.deck.wait_for_string("2. No, deny creation");
         let before = std::fs::read(replay.deck.workdir().join("input.bytes"))
             .unwrap_or_default()
             .len();
-        assert_eq!(
-            questions::answer(
-                &replay.deck,
-                &id,
-                &q,
-                vec![questions::selection(0, &[selected])]
-            ),
-            AnswerReport::Answered
-        );
+        replay.deck.send_bytes(selected.to_string().as_bytes());
         replay
             .deck
             .wait_for_string(&format!("AGY-PERMISSION-ANSWER-{selected}"));
         let captured = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap();
         assert_eq!(&captured[before..], selected.to_string().as_bytes());
+        replay.deck.send_bytes(b"\x04");
+        replay.cleared_question("Idle", "the selected creation answer");
     }
 
     // The captured folder-trust dialog has different labels and navigation.
-    // Do not misrepresent it as an answerable Bash permission menu.
+    // Do not misrepresent it as the Bash permission menu.
     let replay = Replay::launch("./agy");
     replay.replay(json!([{"osc": "blocked", "kind": "permission", "msg": "Trust this folder?"}]));
     replay.card("Needs Input", "Trust this folder?", "folder trust");
     let id = questions::agent_id(&replay.deck);
+    let bash_labels: Vec<&str> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["label"].as_str().unwrap())
+        .collect();
     assert!(
         questions::snapshot(&replay.deck, &id)
             .unwrap()
             .pending_question
-            .is_none_or(|question| !question.has_answerable_option())
+            .is_none_or(|question| question.questions.iter().all(|asked| asked
+                .options
+                .iter()
+                .all(|option| !bash_labels.contains(&option.label.as_str())))),
+        "the folder-trust prompt must not read as the Bash permission menu:\n{}",
+        replay.diagnostic()
     );
 
     permission_security_regressions();
 }
 
+/// Permission prompts the deck cannot tie to a running command still show
+/// Needs Input, and the deck never types into the agent's menu on its own;
+/// a multiline command's menu is answered at the keyboard like any other.
 fn permission_security_regressions() {
-    use dot_agent_deck::daemon_client::AnswerReport;
-    use dot_agent_deck::question::{OptionRole, QuestionKind};
+    use dot_agent_deck::question::QuestionKind;
 
     for case in ["forged edit", "missing hook", "completed hook"] {
         let replay = Replay::launch("./agy");
@@ -385,95 +356,22 @@ fn permission_security_regressions() {
         } else {
             QUESTION
         };
+        let before = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default();
         replay.replay(json!([
             {"permission_menu": true},
             {"synthetic_permission_osc": prompt}
         ]));
         replay.card("Needs Input", prompt, case);
-        let id = questions::agent_id(&replay.deck);
-        let live = questions::snapshot(&replay.deck, &id).unwrap();
-        assert!(
-            live.pending_question
-                .as_ref()
-                .is_none_or(|q| !q.has_answerable_option()),
-            "{case} must not offer an answerable question: {live:?}\n{}",
-            replay.diagnostic()
-        );
-        let before = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default();
-        // Attempt the dangerous edit-menu digit (2) even when the OSC was
-        // rejected entirely, using a nonexistent question id in that case.
-        let (question_id, revision) = live
-            .pending_question
-            .as_ref()
-            .map(|q| (q.id.as_str(), q.revision))
-            .unwrap_or(("forged-question", None));
-        let client = dot_agent_deck::daemon_client::DaemonClient::new(
-            replay.deck.attach_socket_path().to_path_buf(),
-        );
-        let result = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(client.answer_question_while(
-                || true,
-                &id,
-                question_id,
-                revision,
-                vec![questions::selection(0, &[2])],
-                true,
-            ))
-            .expect("answer forged question");
-        assert!(
-            matches!(result, AnswerReport::Refused(_)),
-            "{case} must refuse a digit rather than type it"
-        );
         assert!(
             !common::wait_until(Duration::from_millis(500), || {
                 std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default()
                     != before
             }),
-            "{case} sent bytes into the real Bash menu: {}",
+            "{case}: the deck typed into the agent's menu on its own: {}",
             replay.diagnostic()
         );
         assert!(!replay.deck.workdir().join("permission-answer.txt").exists());
     }
-
-    let replay = Replay::launch("./agy");
-    replay.replay(json!([
-        command_hook("rm -f probe.txt"),
-        {"permission_menu": true},
-        {"osc": "blocked", "kind": "permission", "msg": QUESTION}
-    ]));
-    replay.card("Needs Input", QUESTION, "bound question before redraw");
-    let id = questions::agent_id(&replay.deck);
-    let q = questions::pending(&replay.deck, &id, QuestionKind::Permission);
-    assert!(
-        q.has_answerable_option(),
-        "control: matching tool and screen: {q:?}"
-    );
-    replay.deck.send_bytes(b"1");
-    replay.deck.wait_for_string("1. Yes, run command");
-    replay.replay(json!([{"redraw_composer": true}]));
-    replay
-        .deck
-        .wait_for_string("Auto mode: edits & safe commands");
-    let before = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default();
-    let result = questions::answer(&replay.deck, &id, &q, vec![questions::selection(0, &[1])]);
-    assert!(
-        matches!(result, AnswerReport::Refused(_)),
-        "screen mismatch must refuse: {result:?}"
-    );
-    assert!(
-        format!("{result:?}").contains("the agent's screen does not show this menu"),
-        "refusal must explain why nothing was sent: {result:?}"
-    );
-    assert!(
-        !common::wait_until(Duration::from_millis(500), || {
-            std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default() != before
-        }),
-        "screen mismatch typed an answer: {}",
-        replay.diagnostic()
-    );
 
     let replay = Replay::launch("./agy");
     let command = format!(
@@ -487,52 +385,12 @@ fn permission_security_regressions() {
     ]));
     replay.card("Needs Input", "Approve Bash:", "multiline command");
     let id = questions::agent_id(&replay.deck);
-    let q = questions::pending(&replay.deck, &id, QuestionKind::Permission);
-    let answerable: Vec<_> = q.questions[0]
-        .options
-        .iter()
-        .filter(|option| !option.keyboard_only)
-        .map(|option| option.role)
-        .collect();
-    assert_eq!(
-        answerable,
-        [OptionRole::Deny],
-        "multiline command offers only Deny as a deck answer: {q:?}"
-    );
-    let before = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default();
-    for option in q.questions[0]
-        .options
-        .iter()
-        .filter(|option| option.role != OptionRole::Deny)
-    {
-        assert_eq!(
-            questions::answer(
-                &replay.deck,
-                &id,
-                &q,
-                vec![questions::selection(0, &[option.index])]
-            ),
-            AnswerReport::Refused(dot_agent_deck::question::AnswerRefusal::KeyboardOnly),
-            "multiline command cannot grant permission through the deck"
-        );
-    }
-    assert!(
-        !common::wait_until(Duration::from_millis(500), || {
-            std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default() != before
-        }),
-        "multiline grant attempt typed into the command menu: {}",
-        replay.diagnostic()
-    );
+    questions::pending(&replay.deck, &id, QuestionKind::Permission);
     replay.deck.send_bytes(b"1");
     replay.deck.wait_for_string("Run this command?");
     replay.deck.wait_for_string("4. No, cancel");
-    let result = questions::answer(&replay.deck, &id, &q, vec![questions::selection(0, &[4])]);
-    assert_eq!(
-        result,
-        AnswerReport::Answered,
-        "Deny must pass the screen check for a multiline command:\n{}",
-        replay.diagnostic()
-    );
+    let before = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default();
+    replay.deck.send_bytes(b"4");
     replay.deck.wait_for_string("AGY-PERMISSION-ANSWER-4");
     let captured = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap();
     assert_eq!(&captured[before.len()..], b"4", "only digit 4, no Enter");
@@ -641,11 +499,10 @@ fn antigravity_status_006_other_agent_ignores_osc7501() {
     }
 }
 
-/// Scenario: A stand-in shows a command permission question, then sends ToolEnd and SessionEnd hooks with an unrecognized predecessor capability. The current question stays visible and answering Allow Once sends exactly digit 1, clears the prompt and returns the card to Idle.
+/// Scenario: A stand-in shows a command permission question, then sends ToolEnd and SessionEnd hooks with an unrecognized predecessor capability. The current question stays visible, and typing Allow Once's digit 1 at the pane clears the prompt and returns the card to Idle.
 #[spec("antigravity/status/007")]
 #[test]
 fn antigravity_status_007_rejected_end_hooks_keep_current_permission_answerable() {
-    use dot_agent_deck::daemon_client::AnswerReport;
     use dot_agent_deck::question::QuestionKind;
 
     let replay = Replay::launch("./agy");
@@ -656,7 +513,7 @@ fn antigravity_status_007_rejected_end_hooks_keep_current_permission_answerable(
     ]));
     replay.card("Needs Input", QUESTION, "current call");
     let id = questions::agent_id(&replay.deck);
-    let q = questions::pending(&replay.deck, &id, QuestionKind::Permission);
+    questions::pending(&replay.deck, &id, QuestionKind::Permission);
     for (event, fixture) in [
         ("PostToolUse", "post-tool-use-run-command.json"),
         ("SessionEnd", "session-start.json"),
@@ -680,12 +537,7 @@ fn antigravity_status_007_rejected_end_hooks_keep_current_permission_answerable(
     replay.deck.send_bytes(b"1");
     replay.deck.wait_for_string("1. Yes, run command");
     let before = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap_or_default();
-    assert_eq!(
-        questions::answer(&replay.deck, &id, &q, vec![questions::selection(0, &[1])]),
-        AnswerReport::Answered,
-        "rejected end hooks must leave the current call answerable:\n{}",
-        replay.diagnostic()
-    );
+    replay.deck.send_bytes(b"1");
     replay.deck.wait_for_string("AGY-PERMISSION-ANSWER-1");
     let captured = std::fs::read(replay.deck.workdir().join("input.bytes")).unwrap();
     assert_eq!(&captured[before.len()..], b"1");

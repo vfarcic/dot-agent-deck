@@ -2,8 +2,7 @@
 #![allow(dead_code)]
 
 use super::common::{self, TuiDeck};
-use dot_agent_deck::daemon_client::{AnswerReport, DaemonClient};
-use dot_agent_deck::question::{PendingQuestion, QuestionAnswer, QuestionKind};
+use dot_agent_deck::question::{PendingQuestion, QuestionKind};
 use dot_agent_deck::state::{SessionSnapshot, SessionStatus};
 use std::time::Duration;
 
@@ -69,34 +68,55 @@ pub fn pending(deck: &TuiDeck, id: &str, kind: QuestionKind) -> PendingQuestion 
     live.pending_question.expect("pending question")
 }
 
-pub fn selection(question_index: u32, option_indices: &[u32]) -> QuestionAnswer {
-    QuestionAnswer {
-        question_index,
-        option_indices: option_indices.to_vec(),
-        text: None,
-    }
+/// The number the agent's own menu draws beside `label` (`3. No`), read off
+/// the screen the way a person reads which key to press. Matches the first
+/// line drawing `<digits>. <label>`, or `<digits>. [ ] <label>` with a
+/// multi-select checkbox (`[ ]`, `[✔]`, `[x]`) between them, with nothing but a
+/// space or the end of the line after `label`; so `Yes` matches `1. Yes` and
+/// never `2. Yes, and don't ask again`, and `No` never matches `3. No, and tell…`.
+pub fn drawn_number(deck: &TuiDeck, label: &str) -> u32 {
+    assert!(
+        deck.wait_for_grid_predicate_within(TURN, |grid| number_beside(grid, label).is_some()),
+        "the agent's menu never drew a number beside {label:?}:\n{}",
+        deck.snapshot_grid()
+    );
+    number_beside(&deck.snapshot_grid(), label).expect("drawn just now")
 }
 
-pub fn answer(
-    deck: &TuiDeck,
-    id: &str,
-    q: &PendingQuestion,
-    answers: Vec<QuestionAnswer>,
-) -> AnswerReport {
-    let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            tokio::time::timeout(
-                Duration::from_secs(30),
-                client.answer_question_while(|| true, id, &q.id, q.revision, answers, false),
-            )
-            .await
+fn number_beside(grid: &str, label: &str) -> Option<u32> {
+    grid.lines().find_map(|line| {
+        line.match_indices(label).find_map(|(at, _)| {
+            let after = line[at + label.len()..].chars().next();
+            if after.is_some_and(|c| c.is_alphanumeric() || c == ',') {
+                return None;
+            }
+            let mut before = &line[..at];
+            // A multi-select option's checkbox: `[ ] `, `[✔] `, `[x] `.
+            if let Some(rest) = before.strip_suffix("] ")
+                && let Some(open) = rest.rfind('[')
+                && rest[open + 1..].chars().count() == 1
+            {
+                before = &rest[..open];
+            }
+            let before = before.strip_suffix(". ")?;
+            let digits: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            digits.parse().ok()
         })
-        .expect("answer-question timed out after 30s")
-        .expect("answer-question transport")
+    })
+}
+
+/// Answer at the keyboard: type the number the agent's menu draws beside
+/// `label` into the focused pane, as a person does.
+pub fn press_option(deck: &TuiDeck, label: &str) {
+    let number = drawn_number(deck, label);
+    deck.send_keys(number.to_string().as_bytes());
 }
 
 pub fn finished(deck: &TuiDeck, id: &str) {

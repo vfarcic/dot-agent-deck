@@ -581,21 +581,17 @@ export default {id:'deck-test-route',tui:async(api)=>{
             ),
         )
         .unwrap();
-        // One logical interrupt using this agent's discovered sequence (OpenCode
-        // currently requires two Esc presses). Never repeat the sequence until Idle.
-        let record = self.record();
-        let steps = record["prompt_keys"]["interrupt"]
-            .as_array()
-            .expect("agent interrupt sequence");
-        assert!(!steps.is_empty());
+        // One logical interrupt as a person presses it: OpenCode's first Esc
+        // only arms "esc again to interrupt", so Esc, a short pause, Esc
+        // (measured on OpenCode 1.18.34, PRD #1541). Never repeat the sequence
+        // until Idle.
+        let steps: [(&str, u64); 2] = [("\x1b", 300), ("\x1b", 0)];
         let mut input = self.input("");
         let mut sent = Vec::new();
-        for step in steps {
+        for (bytes, pause_after_ms) in steps {
             sent.push(chrono::Utc::now().to_rfc3339());
-            input.write(step["bytes"].as_str().unwrap());
-            std::thread::sleep(Duration::from_millis(
-                step["pause_after_ms"].as_u64().unwrap_or(0),
-            ));
+            input.write(bytes);
+            std::thread::sleep(Duration::from_millis(pause_after_ms));
         }
         std::fs::write(
             self.diagnostics.join("interrupt.json"),

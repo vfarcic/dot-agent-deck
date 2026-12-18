@@ -26,7 +26,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
-- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
+- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client RunNow fires the same fixture afterward. The removed `answer-question` and `subscribe-turn-replies` requests are refused even from the person's client socket, as a `malformed request` naming an unknown variant (PRD #2875).
 - **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements.
 - **Platform coverage:** mac+linux.
 
@@ -9918,7 +9918,7 @@ These entries cover PRD #162: on TUI reconnect the daemon's `ListAgents` must at
 ##### session/live/015 — `AgentRecord.cli_name` reports the binary THIS daemon's registry names for the identity the reply reports, and names none where it cannot (issue #856).
 - **Layer:** in-crate integration (in-process attach daemon over a Unix socket; fast tier; spawns two `sleep` PTYs only to populate the registry records, does not drive vt100).
 - **Agent:** none.
-- **Asserts:** with a registry agent whose spawn-time `agent_type` is `Codex` and a live `AppState` session on the same `agent_id` + `pane_id` reporting `ClaudeCode`, the `ListAgents` reply's `cli_name` is `claude` — the binary of the identity the reply itself carries, never the spawn-time one, so the CLI column and the agent-type column beside it can never name different agents. A second agent spawned with no `agent_type` at all reports no binary: absence is the daemon saying it cannot name one, which is what lets a client render nothing. Serving the SAME registry from an empty state so nothing joins, the first record reports `codex` — with no live session the registry's own identity is the one the reply reports, and the binary follows it there too.
+- **Asserts:** with a registry agent whose spawn-time `agent_type` is `Codex` and a live `AppState` session on the same `agent_id` + `pane_id` reporting `ClaudeCode`, the `ListAgents` reply's `cli_name` is `claude` — the binary of the identity the reply itself carries, never the spawn-time one, so the CLI column and the agent-type column beside it can never name different agents. A second agent spawned with no `agent_type` at all reports no binary: absence is the daemon saying it cannot name one, which is what lets a client render nothing. Serving the SAME registry from an empty state so nothing joins, the first record reports `codex` — with no live session the registry's own identity is the one the reply reports, and the binary follows it there too. The same reply read raw off the socket names `claude` for the first record and carries no `prompt_keys` field (PRD #2875).
 - **Does not assert:** the resolution itself over every `AgentType` variant, or that it overwrites rather than fills in (`attach_cli_names`' own unit tests in `src/agent_pty.rs`); the wire additivity of the field (`cli_name_is_additive_and_optional_in_both_directions` in `src/daemon_protocol.rs`); the wire-boundary scrub (`session/live/007`); the desktop projection and the empty CLI cell (the desktop crate's `dto.rs` tests, `bridge.test.ts` and `AgentOverview.test.tsx`).
 - **Platform coverage:** mac+linux.
 
@@ -11253,10 +11253,10 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Does not assert:** a real network failure or quota classification.
 - **Platform coverage:** mac+linux (unix-only file).
 
-##### antigravity/status/003 — OSC permission questions show the measured menu, accept its answer keys and clear on recovery.
+##### antigravity/status/003 — OSC permission questions show the measured menu, clear when its keys are typed at the pane, and clear on recovery.
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_antigravity_status.rs`).
 - **Agent:** `agy` stand-in replaying measured OSC 7501 bytes and the command permission menu measured on real `agy` 1.5.9.
-- **Asserts:** Needs Input includes the decoded question; working and idle clear it. Tool-bound command permissions offer the four measured labels and roles; each client answer writes its measured digit without Enter and visibly resumes the pane, while both always-allow options require confirmation and describe their scopes. Tool-bound file creation offers its measured two choices and sends digit 1 or 2; folder trust is not an answerable command menu. Forged edit OSC over a Bash menu, missing PreToolUse and completed PostToolUse offer no answerable question and answering types no bytes; a composer redraw refuses an otherwise valid answer with an explanation. A long multiline command renders the measured Command-menu wording: grants are refused without typing, while Deny passes the screen check, writes exactly digit 4 and clears the question.
+- **Asserts:** Needs Input includes the decoded question; working and idle clear it. Tool-bound command permissions offer the four measured labels and roles; each digit typed at the pane reaches the menu alone, with no Enter, resumes the pane and clears the card to Idle. Tool-bound file creation offers its measured two choices, and a typed 1 or 2 answers it and clears the card. Folder trust is not decoded as the Bash command menu. Forged edit OSC over a Bash menu, missing PreToolUse and completed PostToolUse still show Needs Input while the deck types nothing into the menu on its own. A long multiline command renders the measured Command-menu wording, and a typed 4 (Deny) reaches it alone and clears the question.
 - **Does not assert:** real model compliance or remembering a permission in a subsequent turn (`question/live/009` covers real Allow Once).
 - **Platform coverage:** mac+linux (unix-only file).
 
@@ -11281,10 +11281,10 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Does not assert:** a real Claude session or every other supported agent.
 - **Platform coverage:** mac+linux (unix-only file).
 
-##### antigravity/status/007 — Rejected end hooks leave the current command permission answerable.
+##### antigravity/status/007 — Rejected end hooks leave the current command permission on the card until it is answered at the keyboard.
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_antigravity_status.rs`).
 - **Agent:** captured-hook Antigravity stand-in with an unrecognized capability on predecessor-shaped end hooks.
-- **Asserts:** after a current PreToolUse and permission signal, rejected PostToolUse and SessionEnd leave Needs Input with the question visible; Allow Once still sends exactly digit 1 and visibly returns to Idle.
+- **Asserts:** after a current PreToolUse and permission signal, rejected PostToolUse and SessionEnd leave Needs Input with the question visible; typing Allow Once's digit 1 at the pane reaches the menu alone and the card visibly returns to Idle.
 - **Does not assert:** a genuinely displaced generation's issued capability (`state::tests::antigravity_call_survives_a_displaced_generations_events` covers generation retirement) or a real model.
 - **Platform coverage:** mac+linux (unix-only file).
 
@@ -11293,7 +11293,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 ##### antigravity/shell/001 — Antigravity started from a shell in a pane shows Needs Input and an interrupted turn once its hooks name it.
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_antigravity_shell.rs`).
 - **Agent:** `agy` stand-in typed at a plain `sh` pane's prompt, replaying captured hooks and measured OSC 7501 permission and idle signals.
-- **Asserts:** the pane's environment carries `AGY_CLI_OSC7501=on`; a permission signal before any hook shows no Needs Input; after `SessionStart` and `PreInvocation` the Antigravity card shows Thinking, then Needs Input with the decoded question for a hook-bound permission signal. That question has channel `Unsupported`, and all four options (grants and Deny) are keyboard-only; client attempts at Allow once and Deny each return `Refused(KeyboardOnly)`, send zero bytes to the stand-in's input log and leave Needs Input visible. An idle signal clears the question and shows Idle. Once a Claude-shaped hook takes over the same shell pane, the daemon session snapshot reports active tool `Bash` with detail `echo claude-control`; Antigravity permission, idle, done and error signals each preserve that active tool and Working with the Claude command and no foreign question on the card.
+- **Asserts:** the pane's environment carries `AGY_CLI_OSC7501=on`; a permission signal before any hook shows no Needs Input; after `SessionStart` and `PreInvocation` the Antigravity card shows Thinking, then Needs Input with the decoded question and its complete four-option menu for a hook-bound permission signal, while the deck types nothing into the stand-in's input log and Needs Input stays visible. An idle signal clears the question and shows Idle. Once a Claude-shaped hook takes over the same shell pane, the daemon session snapshot reports active tool `Bash` with detail `echo claude-control`; Antigravity permission, idle, done and error signals each preserve that active tool and Working with the Claude command and no foreign question on the card.
 - **Does not assert:** a real `agy` or start-up dialogs shown before the first prompt.
 - **Platform coverage:** mac+linux (unix-only file).
 
@@ -17450,18 +17450,18 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** the re-send itself, which writes to the production socket.
 - **Platform coverage:** mac+linux.
 
-##### question/hold/003 — On the real hook loop, a closed hold clears its question and an open one hears the answer.
-- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop on a Unix socket with an attested pane token).
+##### question/hold/003 — On the real hook loop, a held question stays while its connection is open and clears, keeping Needs Input, when it closes.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop on a Unix socket with an attested pane token; the producer's `question` line is written as raw JSON, as an installed hook sends it).
 - **Agent:** none (`/bin/sh` stand-in).
-- **Asserts:** a producer that holds a question and closes its connection without an answer clears the question and leaves Needs Input; a second producer's question answered through the daemon handler arrives on its connection as one `answered` line.
+- **Asserts:** a producer that holds a question puts it on the card with Needs Input; while its connection stays open the question stays and the daemon writes nothing on the connection for a second; when the connection closes with no answer the question clears and the status stays Needs Input (PRD #2875: the presence-only hold).
 - **Does not assert:** Claude Code's own `SIGTERM` (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/004 — A closed hold is told to every attached client without moving the status.
 - **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop on a Unix socket with an attested pane token, plus an `AppState` fed only the daemon's broadcast).
 - **Agent:** none (`/bin/sh` stand-in).
-- **Asserts:** when a producer holding a question closes its connection without an answer, the daemon broadcasts an event carrying `question_resolved_id` and its own release marker; a client applying the broadcast drops the question and keeps Needs Input, as the daemon does; the frame's `event_type` is `unknown`, which an older client reads as a no-op.
-- **Does not assert:** the desktop's projection of the snapshot (`question/desktop/001`).
+- **Asserts:** when a producer holding a question closes its connection without an answer, the daemon broadcasts an event carrying `question_resolved_id` and its own release marker; a client applying the broadcast drops the question and keeps Needs Input, as the daemon does; the frame's `event_type` is `unknown`, which an older client reads as a no-op. The producer's `question` line is written as raw JSON.
+- **Does not assert:** the desktop's projection of the snapshot (`question/desktop/001`), or two clients seeing the same sequence (`question/hold/026`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/005 — Always allow grants exactly what the confirmation names.
@@ -17579,7 +17579,7 @@ The desktop's question age and its notification. These tests live in the webview
 ##### question/hold/021 — A hold the daemon never takes is shown as a plain prompt at once.
 - **Layer:** L1/fast unit (`src/hook.rs`, `hold_question_within_at` against a stand-in socket).
 - **Agent:** none (a captured Claude Code `PermissionRequest`).
-- **Asserts:** the held message asks the daemon to confirm the hold; against a daemon that reads it and answers nothing with the connection open (what 0.46.0 does with an unknown `question`), or one that closes the connection, the hook gives up within the hold-start bound and sends the event again as a plain `PermissionRequest` without its question; a daemon that says `held` and later releases the question gets no plain event, and the release is the reply the hook acts on.
+- **Asserts:** the held message asks the daemon to confirm the hold; against a daemon that reads it and answers nothing with the connection open (what 0.46.0 does with an unknown `question`), or one that closes the connection, the hook gives up within the hold-start bound and sends the event again as a plain `PermissionRequest` without its question, so the card reads Needs Input at once; a daemon that says `held` and then closes the connection gets no plain event, and the hook returns well before its deadline.
 - **Does not assert:** the daemon writing the `held` line (`question/hold/022`), or a provenance refusal's fallback (`question/hold/002`).
 - **Platform coverage:** mac+linux.
 
@@ -17611,66 +17611,73 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** the parent-death exit of a holding producer, or Claude Code's own `timeout` (`hooks/install/018`).
 - **Platform coverage:** mac+linux.
 
-##### question/live/001 — A real Haiku permission is answered once and the command completes.
+##### question/hold/026 — One held question reaches every attached client, identically, before its producer is told it is held (PRD #2875).
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop on a Unix socket with an attested pane token, plus two `AppState`s each fed only its own subscription to the daemon's broadcast — stand-ins for the TUI and the desktop app; the producer's `question` line is written as raw JSON).
+- **Agent:** none (`/bin/sh` stand-in).
+- **Asserts:** a producer holds one question and asks to be told when it is held; when it reads the `held` line, both clients already have the question frame without waiting (`register_and_publish_held` publishes before it tells the producer) and both cards read Needs Input with that question; when the producer's connection closes, both clients fold the clear and read Needs Input without it; the two clients' sequences of (status, pending question) after each frame are identical.
+- **Does not assert:** the desktop's own projection or rendering (`question/desktop/*`), the TUI's rendering (`question/escalate/*`), or a real agent (`question/live/003`, `question/live/006`).
+- **Platform coverage:** mac+linux.
+
+##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Claude Code, pinned Haiku 4.5, imported developer credentials and pre-seeded project trust.
-- **Asserts:** Needs Input and a pending held Permission question; permission labels match the visible menu, and No's number matches the screen's, one higher where the screen leaves out "Yes, and switch to auto mode" (PR #1698: the payload does not say whether Claude draws it); no sentinel before approval; one client-library `AnswerQuestion` creates the unique sentinel and the agent finishes Idle.
-- **Does not assert:** desktop voice recognition or the always-allow confirmation.
+- **Asserts:** Needs Input and a pending Permission question whose Yes and No labels and roles match the visible menu, No's number read off the screen (Claude draws "Yes, and switch to auto mode" only where the account has auto mode); no sentinel before approval; typing the number Claude draws beside Yes creates the unique sentinel and the agent finishes Idle.
+- **Does not assert:** the always-allow option's scope.
 - **Platform coverage:** mac+linux.
 
-##### question/live/002 — One client answer fills a real Claude form, including multiple choices.
+##### question/live/002 — A real Claude form, including multiple choices, is shown whole and answered at the keyboard.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Haiku Claude Code.
-- **Asserts:** the whole two-question form, multi-select sizes, each question followed in the deck's form by the newest Claude Code's one appended option, an answerable free-text "Type something else", whatever release is installed; the screen showing the appended options the table says the release under test (`claude --version` on the harness's `PATH`, so a `DAD_AGENT_BIN` pin) draws and none of the others, so on 2.1.346 "Type something else" with neither "Type something." nor "Chat about this"; one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
-- **Does not assert:** free-text dictation or keyboard form navigation; that the deck's labels match the screen on a release before 2.1.339, which they do not, because the deck does not probe the version for a form (issue #2805).
+- **Asserts:** the whole two-question form, multi-select sizes, each question followed in the deck's form by the newest Claude Code's one appended option, a free-text "Type something else", whatever release is installed; the screen showing the appended options the table says the release under test (`claude --version` on the harness's `PATH`, so a `DAD_AGENT_BIN` pin) draws and none of the others, so on 2.1.346 "Type something else" with neither "Type something." nor "Chat about this"; the keyboard choosing Green, toggling Small and Large and submitting, the reported choices, and Idle with no pending question.
+- **Does not assert:** a free-text answer; that the deck's labels match the screen on a release before 2.1.339, which they do not, because the deck does not probe the version for a form (issue #2805).
 - **Platform coverage:** mac+linux.
 
-##### question/live/003 — Keyboard denial clears a held Claude question and rejects a late answer.
+##### question/live/003 — A keyboard denial clears a held Claude question at once without moving the card off Needs Input.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Haiku Claude Code.
-- **Asserts:** typing the number Claude draws beside No (3, or one less than the deck's when the screen leaves out the auto-mode option the deck lists) denies the visible permission, the snapshot clears, a late client answer is refused `NoPendingQuestion`, and the sentinel stays absent.
-- **Does not assert:** a keyboard allow or another client's simultaneous answer.
+- **Asserts:** typing the number Claude draws beside No, read off the screen, denies the visible permission; the question clears from the snapshot within 30 s (the closed hold is how the deck learns of a keyboard No, PRD #2875); Claude shows Interrupted and reports nothing further, so the status stays Needs Input, as `question/hold/003` pins for the daemon; the sentinel stays absent.
+- **Does not assert:** a keyboard allow (`question/live/001`) or the desktop app's view of the clear (`question/hold/026`).
 - **Platform coverage:** mac+linux.
 
-##### question/live/004 — Codex approval and a two-question Plan form use verified keys or fall back to the keyboard.
+##### question/live/004 — Codex approval and a two-question Plan form are shown on the card and answered at the keyboard.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Codex, cheap `common::codex_test_model()` (default gpt-5.1-codex-mini), read-only sandbox and on-request approvals.
-- **Asserts:** permission table labels and visible allow/deny choices; approval creates a unique sentinel; Plan mode exposes a whole two-question form with appended `None of the above`; on a covered agent version client answers succeed, and outside it the permission answer is refused as keyboard-only and the form as unsupported, after which real keyboard input completes both; Codex reports Green/Large.
+- **Asserts:** permission table labels and visible allow/deny choices; typing the number Codex draws beside "Yes, proceed" creates a unique sentinel; Plan mode exposes a whole two-question form with appended `None of the above`, answered by the numbers Codex draws beside Green and Large; Codex reports Green/Large.
 - **Does not assert:** always-allow persistence or free-text notes.
 - **Platform coverage:** mac+linux.
 
-##### question/live/005 — OpenCode replies through its plugin for permissions and whole forms.
+##### question/live/005 — OpenCode permissions and whole forms are shown on the card and answered at the keyboard.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive OpenCode, cheap `common::opencode_test_model()` (default Haiku); a subscription host can override `DOT_AGENT_DECK_OPENCODE_TEST_MODEL` with `openai/gpt-5.6-luna`, while compatible API credentials can use a mini model.
-- **Asserts:** permission options and held channel, a unique sentinel after approval, a two-question form with multiple sizes and appended free-text, one plugin reply and reported Green/Small/Large choices. Where OpenCode first asks for the sentinel's directory (`external_directory`, seen on 1.19.0), that prompt is allowed through the client too before the command's own.
-- **Does not assert:** plugin HTTP stale-reply errors or desktop voice.
+- **Asserts:** permission options on the card, a unique sentinel after Allow once is confirmed in OpenCode's own dialog, a two-question form with multiple sizes and appended free-text answered in that dialog, and reported Green/Small/Large choices. Where OpenCode first asks for the sentinel's directory (`external_directory`, seen on 1.19.0), that prompt is allowed at the keyboard too before the command's own.
+- **Does not assert:** plugin HTTP errors.
 - **Platform coverage:** mac+linux.
 
-##### question/live/006 — Pi answers another extension's selector without a model or credential.
+##### question/live/006 — Another Pi extension's selector shows on the card and clears when answered at the keyboard, without a model or credential.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_pi_questions.rs`), offline and credential-free.
 - **Agent:** real Pi TUI with the deck's production extension and a stand-in slash-command extension; no model call.
-- **Asserts:** the select dialog's real labels and pending question, a client answer resolves Blue to the asking extension, the dialog closes and Pi visibly reports the selected value.
+- **Asserts:** the select dialog's real labels and pending question; choosing Blue at the keyboard (Down, Down, Enter) resolves Blue to the asking extension, the dialog closes, Pi visibly reports the selected value, and the card's question clears.
 - **Does not assert:** a live model, confirm/input dialogs or Pi's undocumented API stability beyond this installed version.
 - **Platform coverage:** mac+linux; runtime skip when Pi is absent (failure with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`).
 
-##### question/live/007 — An unanswered Pi question shows its age, notifies once and is still answered (issue #2075).
+##### question/live/007 — An unanswered Pi question shows its age, notifies once and is still answered at the keyboard (issue #2075).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_pi_questions.rs`), offline and credential-free.
 - **Agent:** real Pi TUI with the deck's production extension and a stand-in slash-command extension; no model call.
-- **Asserts:** with `notifications.question_after_minutes = 1`, the card shows `QUESTION` and the question's age; no OSC 9 notification before a minute, exactly one naming the question after it, and still one five seconds later; the question, still held, is answered Blue through the client and Pi receives it.
+- **Asserts:** with `notifications.question_after_minutes = 1`, the card shows `QUESTION` and the question's age; no OSC 9 notification before a minute, exactly one naming the question after it, and still one five seconds later; back in the pane, the question, still open, is answered Blue at the keyboard, Pi receives it and the card's question clears.
 - **Does not assert:** the desktop app's notification (`desktop/src`'s own tests), a terminal showing OSC 9, or a wait past the old one-hour cap.
 - **Platform coverage:** mac+linux; runtime skip when Pi is absent (failure with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`).
 
-##### question/live/008 — A real Claude prompt left unanswered shows its age, notifies once and is still answered (issue #2075).
+##### question/live/008 — A real Claude prompt left unanswered shows its age, notifies once and is still answered at the keyboard (issue #2075).
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Claude Code, pinned Haiku 4.5, imported developer credentials and pre-seeded project trust.
-- **Asserts:** the `PermissionRequest` hook the deck installed carries `PERMISSION_REQUEST_HOOK_TIMEOUT_SECS`; with `notifications.question_after_minutes = 1` the card shows `QUESTION` and the prompt's age, exactly one OSC 9 notification arrives after a minute and no second one; the prompt, still held, is allowed through the client and the command creates its sentinel.
+- **Asserts:** the `PermissionRequest` hook the deck installed carries `PERMISSION_REQUEST_HOOK_TIMEOUT_SECS`; with `notifications.question_after_minutes = 1` the card shows `QUESTION` and the prompt's age, exactly one OSC 9 notification arrives after a minute and no second one; back in the pane, the prompt, still open, is allowed by typing the number beside Yes and the command creates its sentinel.
 - **Does not assert:** a wait past the old one-hour cap, which would take an hour.
 - **Platform coverage:** mac+linux.
 
-##### question/live/009 — A real Antigravity permission is answered once and the command completes.
+##### question/live/009 — A real Antigravity permission is answered once at the keyboard and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`).
 - **Agent:** Real interactive `agy` on the cheap default test model (`antigravity_test_model`) in an isolated HOME, using the shipped hook installer and retaining permission prompts.
-- **Asserts:** A directive to remove a unique scratch sentinel draws the real permission menu before removal; the daemon offers its measured Allow Once option on the keys channel, the client answers it, the sentinel is removed and the turn finishes Idle.
+- **Asserts:** A directive to remove a unique scratch sentinel draws the real permission menu and a pending Permission question whose first option is Allow Once before removal; typing `1` at the pane (Antigravity takes the digit with no Enter) removes the sentinel and the turn finishes Idle with no pending question.
 - **Does not assert:** Account or folder-trust setup menus, or remembered permission scopes.
 - **Platform coverage:** mac+linux.
 

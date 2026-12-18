@@ -22689,15 +22689,41 @@ mod question_hold_tests {
         }
     }
 
-    /// Scenario: On the real hook loop, a producer holds a question. When its
-    /// connection closes with no answer — Claude Code killing its hook on a
-    /// keyboard No — the daemon drops the question and leaves the card on Needs
-    /// Input for the next event to decide. A second producer holds the next
-    /// question, the deck answers it, and the answer arrives on that producer's
-    /// connection as one `answered` line.
+    /// The wire line a holding producer writes: a `question` message for
+    /// [`PANE`] that holds its connection open, built as JSON so it reads the
+    /// way an installed hook, plugin or extension sends it.
+    fn held_signal_line(token: &str, event: &AgentEvent, confirm_hold: bool) -> String {
+        let mut msg = serde_json::json!({
+            "message_type": "question",
+            "pane_id": PANE,
+            "token": token,
+            "event": event,
+            "hold": true,
+        });
+        if confirm_hold {
+            msg["confirm_hold"] = serde_json::Value::Bool(true);
+        }
+        format!("{msg}\n")
+    }
+
+    /// Whether the daemon wrote nothing on `stream` within `budget`.
+    async fn silent_for(stream: &mut UnixStream, budget: Duration) -> bool {
+        use tokio::io::AsyncReadExt;
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(budget, stream.read(&mut byte))
+            .await
+            .is_err()
+    }
+
+    /// Scenario: On the real hook loop, a producer holds a question, and the
+    /// card reads Needs Input with it. While the producer's connection stays
+    /// open the question stays and the daemon writes nothing on it; when the
+    /// connection closes — Claude Code killing its hook on a keyboard No — the
+    /// daemon drops the question at once and leaves the card on Needs Input
+    /// for the next event to decide.
     #[spec("question/hold/003")]
     #[tokio::test]
-    async fn question_hold_003_a_closed_hold_clears_and_an_open_one_hears_the_answer() {
+    async fn question_hold_003_a_closed_hold_clears_its_question_and_keeps_needs_input() {
         let registry = Arc::new(AgentPtyRegistry::new());
         let agent = registry
             .spawn_agent(SpawnOptions {
@@ -22732,40 +22758,39 @@ mod question_hold_tests {
                 .await
             }
         });
-        let hold = |id: &str| {
-            let msg =
-                crate::event::DaemonMessage::Question(Box::new(crate::event::QuestionSignal {
-                    pane_id: PANE.to_string(),
-                    token: Some(token.clone()),
-                    event: question_event(&agent, id),
-                    hold: true,
-                    ack: false,
-                    confirm_hold: false,
-                }));
-            let sock = sock.clone();
-            async move {
-                let mut stream = UnixStream::connect(&sock).await.expect("connect");
-                let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
-                stream.write_all(line.as_bytes()).await.unwrap();
-                stream.flush().await.unwrap();
-                stream
-            }
-        };
-        let pending = |id: &'static str| {
-            move |s: &crate::state::AppState| {
-                s.pending_question_id_on_pane(PANE).as_deref() == Some(id)
-            }
-        };
 
-        let first = hold("q-first").await;
-        wait_for(
-            &state,
-            "the first question to be pending",
-            pending("q-first"),
-        )
+        let mut producer = UnixStream::connect(&sock).await.expect("connect");
+        producer
+            .write_all(
+                held_signal_line(&token, &question_event(&agent, "q-first"), false).as_bytes(),
+            )
+            .await
+            .unwrap();
+        producer.flush().await.unwrap();
+        wait_for(&state, "the question to be pending", |s| {
+            s.pending_question_id_on_pane(PANE).as_deref() == Some("q-first")
+        })
         .await;
-        assert!(registry.question_holds().is_held(PANE, "q-first"));
-        drop(first);
+        assert_eq!(
+            state.read().await.sessions[SESSION].status,
+            crate::state::SessionStatus::WaitingForInput,
+            "a held question reads Needs Input"
+        );
+        assert!(
+            silent_for(&mut producer, Duration::from_secs(1)).await,
+            "the daemon writes nothing on a held connection while the dialog is up"
+        );
+        assert_eq!(
+            state
+                .read()
+                .await
+                .pending_question_id_on_pane(PANE)
+                .as_deref(),
+            Some("q-first"),
+            "an open hold keeps its question"
+        );
+
+        drop(producer);
         wait_for(&state, "the closed hold to clear its question", |s| {
             s.pending_question_id_on_pane(PANE).is_none()
         })
@@ -22775,48 +22800,176 @@ mod question_hold_tests {
             crate::state::SessionStatus::WaitingForInput,
             "a closed hold says nothing about where the agent went"
         );
-        assert!(!registry.question_holds().is_held(PANE, "q-first"));
 
-        let second = hold("q-second").await;
-        wait_for(
-            &state,
-            "the second question to be pending",
-            pending("q-second"),
-        )
-        .await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !registry.question_holds().is_held(PANE, "q-second") {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the hold never registered"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        handle.abort();
+        registry.shutdown_all();
+    }
+
+    /// Scenario: On the real hook loop, two attached clients — stand-ins for
+    /// the TUI and the desktop app — fold the daemon's event stream. A
+    /// producer holds one question and asks to be told when it is held; by
+    /// the time it reads `held`, both clients already have the question, and
+    /// both see the identical sequence: Needs Input with the question, then,
+    /// when the producer's connection closes, Needs Input without it.
+    #[spec("question/hold/026")]
+    #[tokio::test]
+    async fn question_hold_026_one_held_question_reaches_every_client_before_held() {
+        use crate::state::SessionStatus;
+
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let agent = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/sh"),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), PANE.to_string())],
+                ..SpawnOptions::default()
+            })
+            .expect("spawn shell agent");
+        let token = registry.hook_token_of(&agent).expect("a hook token");
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hook.sock");
+        let listener =
+            IpcListener::from_tokio_listener(UnixListener::bind(&sock).expect("bind hook socket"));
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        state.write().await.register_pane(PANE.to_string());
+        let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        // Both clients are attached before the question is asked.
+        let mut tui_events = event_tx.subscribe();
+        let mut desktop_events = event_tx.subscribe();
+        let handle = tokio::spawn({
+            let registry = registry.clone();
+            let state = state.clone();
+            let event_tx = event_tx.clone();
+            let wtr = crate::worktree::new_worktree_registry();
+            async move {
+                run_hook_loop(
+                    listener,
+                    state,
+                    event_tx,
+                    registry,
+                    Arc::new(Notify::new()),
+                    wtr,
+                )
+                .await
+            }
+        });
+
+        /// One attached client: an `AppState` fed only what the daemon fans
+        /// out, and what its card read after each frame.
+        struct Client {
+            mirror: crate::state::AppState,
+            seen: Vec<(Option<SessionStatus>, Option<String>)>,
         }
-        crate::daemon_protocol::answer_question(
-            &registry,
-            &state,
-            &event_tx,
-            &agent,
-            "q-second",
-            &[QuestionAnswer {
-                question_index: 0,
-                option_indices: vec![1],
-                text: None,
-            }],
-            false,
-        )
-        .await
-        .expect("the deck answers the held question");
-        let mut reader = tokio::io::BufReader::new(second);
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
+        impl Client {
+            fn new() -> Self {
+                let mut mirror = crate::state::AppState::default();
+                mirror.register_pane(PANE.to_string());
+                Self {
+                    mirror,
+                    seen: Vec::new(),
+                }
+            }
+            fn fold(&mut self, event: AgentEvent) {
+                self.mirror.apply_event(event);
+                self.seen.push((
+                    self.mirror.sessions.get(SESSION).map(|s| s.status.clone()),
+                    self.mirror.pending_question_id_on_pane(PANE),
+                ));
+            }
+            /// Fold every frame already published, without waiting.
+            fn fold_published(&mut self, events: &mut broadcast::Receiver<BroadcastMsg>) {
+                while let Ok(msg) = events.try_recv() {
+                    if let BroadcastMsg::Event(event) = msg {
+                        self.fold(event);
+                    }
+                }
+            }
+            /// Fold frames as they arrive until one clears `question`.
+            async fn fold_until_cleared(
+                &mut self,
+                events: &mut broadcast::Receiver<BroadcastMsg>,
+                question: &str,
+            ) {
+                loop {
+                    let msg = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                        .await
+                        .expect("the daemon fans the clear out")
+                        .expect("broadcast open");
+                    if let BroadcastMsg::Event(event) = msg {
+                        let clears = event.resolved_question_id() == Some(question);
+                        self.fold(event);
+                        if clears {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let mut tui = Client::new();
+        let mut desktop = Client::new();
+
+        let mut producer = UnixStream::connect(&sock).await.expect("connect");
+        producer
+            .write_all(held_signal_line(&token, &question_event(&agent, "q-both"), true).as_bytes())
             .await
-            .expect("the answer arrives")
             .unwrap();
-        let reply: QuestionReply = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
-        assert_eq!(reply.question_id, "q-second");
-        assert!(reply.answers_for("q-second").is_some());
+        producer.flush().await.unwrap();
+        let mut first = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            let n = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::io::AsyncReadExt::read(&mut producer, &mut byte),
+            )
+            .await
+            .expect("the daemon tells the producer the hold started")
+            .unwrap();
+            assert!(n > 0, "the daemon closed the hold instead of taking it");
+            if byte[0] == b'\n' {
+                break;
+            }
+            first.push(byte[0]);
+        }
+        let held: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        assert_eq!(held["outcome"], "held", "{held}");
+        assert_eq!(held["question_id"], "q-both", "{held}");
+
+        // Published before the producer was told: both clients already hold
+        // the question without waiting for another frame.
+        tui.fold_published(&mut tui_events);
+        desktop.fold_published(&mut desktop_events);
+        let asked = (
+            Some(SessionStatus::WaitingForInput),
+            Some("q-both".to_string()),
+        );
+        assert_eq!(
+            tui.seen.last(),
+            Some(&asked),
+            "the TUI's card must read Needs Input with the question before the producer reads `held`: {:?}",
+            tui.seen
+        );
+        assert_eq!(
+            desktop.seen.last(),
+            Some(&asked),
+            "the desktop's card must read Needs Input with the question before the producer reads `held`: {:?}",
+            desktop.seen
+        );
+
+        drop(producer);
+        tui.fold_until_cleared(&mut tui_events, "q-both").await;
+        desktop
+            .fold_until_cleared(&mut desktop_events, "q-both")
+            .await;
+        assert_eq!(
+            tui.seen.last(),
+            Some(&(Some(SessionStatus::WaitingForInput), None)),
+            "the clear keeps Needs Input: {:?}",
+            tui.seen
+        );
+        assert_eq!(
+            tui.seen, desktop.seen,
+            "both clients see the identical Needs Input and question sequence"
+        );
 
         handle.abort();
         registry.shutdown_all();
@@ -23144,17 +23297,13 @@ mod question_hold_tests {
             }
         });
 
-        let msg = crate::event::DaemonMessage::Question(Box::new(crate::event::QuestionSignal {
-            pane_id: PANE.to_string(),
-            token: Some(token.clone()),
-            event: question_event(&agent, "q-gone"),
-            hold: true,
-            ack: false,
-            confirm_hold: false,
-        }));
         let mut producer = UnixStream::connect(&sock).await.expect("connect");
-        let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
-        producer.write_all(line.as_bytes()).await.unwrap();
+        producer
+            .write_all(
+                held_signal_line(&token, &question_event(&agent, "q-gone"), false).as_bytes(),
+            )
+            .await
+            .unwrap();
         producer.flush().await.unwrap();
 
         // The attached client: an `AppState` fed only what the daemon fans out.
@@ -23176,14 +23325,6 @@ mod question_hold_tests {
             mirror.pending_question_id_on_pane(PANE).as_deref(),
             Some("q-gone")
         );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !registry.question_holds().is_held(PANE, "q-gone") {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the hold never registered"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
 
         drop(producer);
         let released = next_frame().await;

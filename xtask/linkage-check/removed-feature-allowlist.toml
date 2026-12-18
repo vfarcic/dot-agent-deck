@@ -294,10 +294,6 @@ path = "tests/common/lib.rs"
 reason = "removed in PR 2 (#2875)"
 
 [[allow]]
-path = "tests/e2e_agent_questions.rs"
-reason = "removed in PR 2 (#2875)"
-
-[[allow]]
 path = "tests/e2e_agent_scroll_live.rs"
 reason = "removed in PR 2 (#2875)"
 
