@@ -21,14 +21,16 @@ use std::path::Path;
 /// We do not wait for the child here — the spawned daemon stays up after this
 /// returns. Callers poll the attach socket to know when the daemon is ready.
 pub fn spawn_daemon_serve_detached_with_exe(state_dir: &Path, exe: &Path) -> std::io::Result<u32> {
-    spawn_daemon_serve_detached_without_env(state_dir, exe, &[])
+    spawn_daemon_serve_detached_without_env(state_dir, exe, &[], &[])
 }
 
-/// [`spawn_daemon_serve_detached_with_exe`], with each variable in `remove`
+/// [`spawn_daemon_serve_detached_with_exe`], with `args` after `daemon serve`
+/// and each variable in `remove`
 /// left out of the child's otherwise inherited environment (PRD #1487).
 pub fn spawn_daemon_serve_detached_without_env(
     state_dir: &Path,
     exe: &Path,
+    args: &[&str],
     remove: &[&str],
 ) -> std::io::Result<u32> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -61,6 +63,7 @@ pub fn spawn_daemon_serve_detached_without_env(
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon")
         .arg("serve")
+        .args(args)
         .stdin(stdin)
         .stdout(stdout)
         .stderr(stderr);

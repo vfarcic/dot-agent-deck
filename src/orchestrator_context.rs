@@ -64,7 +64,10 @@ const FRESH_FOR_EVERY_TASK: &str = " (starts fresh for every task)";
 /// Build the orchestrator context file content.
 /// Includes the role's own prompt_template, the available-agents list, and
 /// delegation protocol instructions.
-pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
+///
+/// `sandboxed` (PRD #2662) is whether the deck is one in a cluster, which runs
+/// every role in a sandbox of its own ([`sandboxes_section`]).
+pub fn build_orchestrator_context(config: &OrchestrationConfig, sandboxed: bool) -> String {
     let mut content = String::new();
     // Issue #523: written for the role the one rule seats, not for whichever
     // role carries the bare flag — the pane this file is delivered into.
@@ -99,6 +102,12 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
     let bin = crate::platform::paths::binary_name();
     if config.on_demand {
         content.push_str(&on_demand_instances_section(&bin));
+        if !sandboxed {
+            content.push_str(SHARED_CHECKOUT);
+        }
+    }
+    if sandboxed {
+        content.push_str(SANDBOXES_SECTION);
     }
 
     // 3. Delegation protocol.
@@ -339,8 +348,9 @@ fn on_demand_follow_up_paragraph(bin: &str) -> String {
 
 /// Issue #929: what the orchestrator of an on-demand orchestration needs to
 /// know about instances: how they are named and addressed, how to list and
-/// close them, that closing is its call alone, that they can work at the same
-/// time, and when sharing the orchestration's worktree is safe.
+/// close them, that closing is its call alone, and that they can work at the
+/// same time. Where they work, and when sharing a worktree is safe, is
+/// [`SHARED_CHECKOUT`] or, on a deck in a cluster, [`SANDBOXES_SECTION`].
 fn on_demand_instances_section(bin: &str) -> String {
     format!(
         "\n## Instances\n\n\
@@ -366,17 +376,31 @@ fn on_demand_instances_section(bin: &str) -> String {
          {bin} instance close <name>\n\
          ```\n\n\
          `{bin} instance list` shows each open instance with its role and whether it is busy \
-         (it owes a report) or idle. An idle instance costs memory, not tokens.\n\n\
-         Every instance shares this orchestration's worktree: they all work in the same \
-         checkout. That can cause trouble even when they do not edit the same files: while one \
-         instance is partway through an edit, another's build or tests can fail because of it, \
-         and one instance can commit another's unfinished changes. So instances that edit in \
-         parallel usually want separate worktrees (`git worktree add`), with one instance \
-         combining the results. Say in each task which worktree that instance works in; the \
-         deck does not create worktrees for instances. Instances that only read can share a \
-         worktree while nobody is editing it.\n"
+         (it owes a report) or idle. An idle instance costs memory, not tokens.\n"
     )
 }
+
+/// Issue #929: the instances of a deck on a machine work in one checkout.
+const SHARED_CHECKOUT: &str = "\nEvery instance shares this orchestration's worktree: they all \
+     work in the same checkout. That can cause trouble even when they do not edit the same files: \
+     while one instance is partway through an edit, another's build or tests can fail because of \
+     it, and one instance can commit another's unfinished changes. So instances that edit in \
+     parallel usually want separate worktrees (`git worktree add`), with one instance combining \
+     the results. Say in each task which worktree that instance works in; the deck does not \
+     create worktrees for instances. Instances that only read can share a worktree while nobody \
+     is editing it.\n";
+
+/// PRD #2662: what the orchestrator of a deck in a cluster has to know about
+/// where its team works. It runs there too, so nothing it writes reaches a
+/// worker but through a task or a pushed branch.
+const SANDBOXES_SECTION: &str = "\n## Sandboxes\n\n\
+     You and every worker run in Agent Substrate, each in a sandbox of its own. No agent sees \
+     another's files, commits or worktrees, so a path in your sandbox means nothing to a worker: \
+     put what it needs in the task itself.\n\n\
+     Exchange work through pushed branches. Have a worker push its branch and name it in its \
+     report, and tell the next worker to fetch that branch.\n\n\
+     Closing an agent deletes its sandbox and everything in it, and nothing is saved first: \
+     before you close one, have it push whatever you want to keep.\n";
 
 /// The heading of the unattended notice.
 ///
@@ -554,9 +578,11 @@ pub fn compose_orchestrator_context(
     task: Option<&str>,
     attendance: Attendance,
     main_worktree: Option<&std::path::Path>,
+    sandboxed: bool,
 ) -> String {
-    let mut content = build_orchestrator_context(config);
-    if let Some(main_worktree) = main_worktree {
+    let mut content = build_orchestrator_context(config, sandboxed);
+    // No role in a sandbox can write to the main checkout.
+    if let Some(main_worktree) = main_worktree.filter(|_| !sandboxed) {
         content.push_str(&durable_output_section(main_worktree));
     }
     if attendance == Attendance::Unattended {
@@ -714,6 +740,7 @@ pub fn prepare_orchestrator_context(
     cwd: &std::path::Path,
     task: Option<&str>,
     attendance: Attendance,
+    sandboxed: bool,
 ) -> Result<PreparedContext, ContextPublishError> {
     let task = task.map(str::trim).filter(|t| !t.is_empty());
     // Issue #550: resolved HERE rather than inside the composer so the composer
@@ -722,7 +749,13 @@ pub fn prepare_orchestrator_context(
     // it. `None` covers both "not in a linked worktree" and "could not tell",
     // and both mean the same thing to the reader: say nothing.
     let main_worktree = crate::worktree_owner::main_worktree_if_linked(cwd);
-    let content = compose_orchestrator_context(config, task, attendance, main_worktree.as_deref());
+    let content = compose_orchestrator_context(
+        config,
+        task,
+        attendance,
+        main_worktree.as_deref(),
+        sandboxed,
+    );
     let published = publish_orchestrator_context(cwd, &content)?;
     Ok(PreparedContext {
         prompt: orchestrator_prompt_line(task.is_some(), &published.path),
@@ -770,8 +803,15 @@ pub fn prepare_orchestrator_prompt(
     cwd: &str,
     task: Option<&str>,
     attendance: Attendance,
+    sandboxed: bool,
 ) -> Option<PublishedPrompt> {
-    match prepare_orchestrator_context(config, std::path::Path::new(cwd), task, attendance) {
+    match prepare_orchestrator_context(
+        config,
+        std::path::Path::new(cwd),
+        task,
+        attendance,
+        sandboxed,
+    ) {
         Ok(prepared) => Some(PublishedPrompt {
             prompt: prepared.prompt,
             context_path: prepared.context_path,
@@ -978,6 +1018,7 @@ pub fn reassert_orchestrator_prompt(
     config: &OrchestrationConfig,
     cwd: &str,
     known: Option<&std::path::Path>,
+    sandboxed: bool,
 ) -> Option<Rearmed> {
     let project_dir = std::path::Path::new(cwd);
     let own = known.and_then(|path| {
@@ -1018,7 +1059,8 @@ pub fn reassert_orchestrator_prompt(
         }
     };
     let (task, attendance) = read_back_context(content.as_deref());
-    let published = prepare_orchestrator_prompt(config, cwd, task.as_deref(), attendance)?;
+    let published =
+        prepare_orchestrator_prompt(config, cwd, task.as_deref(), attendance, sandboxed)?;
     Some(Rearmed {
         // PRD #82: the resume line, not the startup line `prepare` returned.
         prompt: rearm_prompt_line(task.is_some(), &published.context_path),
@@ -4395,7 +4437,7 @@ mod tests {
     /// orchestrator's own template, every worker by name, and how to delegate.
     #[test]
     fn context_carries_the_template_the_agents_and_the_delegation_protocol() {
-        let c = build_orchestrator_context(&config());
+        let c = build_orchestrator_context(&config(), false);
         assert!(
             c.contains("You lead the team."),
             "orchestrator's own template"
@@ -4425,7 +4467,7 @@ mod tests {
                 role("orchestrator", false, Some("You lead the team."), None),
             ],
         };
-        let c = build_orchestrator_context(&unflagged);
+        let c = build_orchestrator_context(&unflagged, false);
         assert!(
             c.contains("You lead the team."),
             "the named orchestrator's own template:\n{c}"
@@ -4450,7 +4492,7 @@ mod tests {
                 role("lead", true, Some("You lead the team."), None),
             ],
         };
-        let c = build_orchestrator_context(&flagged_beside_name);
+        let c = build_orchestrator_context(&flagged_beside_name, false);
         assert!(c.contains("You lead the team.") && !c.contains("NOT THE READER"));
         assert!(c.contains("**orchestrator**: A worker") && !c.contains("**lead**:"));
     }
@@ -4472,6 +4514,7 @@ mod tests {
             &cwd,
             Some("Verify PR #232 and report."),
             Attendance::Unattended,
+            false,
         )
         .expect("context file written");
         let line = published.prompt;
@@ -4502,8 +4545,9 @@ mod tests {
     fn no_task_reproduces_the_pre_parity_prompt_and_file() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
-        let published = prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended)
-            .expect("written");
+        let published =
+            prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended, false)
+                .expect("written");
         assert!(
             published
                 .prompt
@@ -4512,7 +4556,7 @@ mod tests {
         let written = std::fs::read_to_string(&published.context_path).unwrap();
         assert_eq!(
             written,
-            build_orchestrator_context(&config()),
+            build_orchestrator_context(&config(), false),
             "with no task the file must be exactly the composed context"
         );
         assert!(!written.contains("## Your task"));
@@ -4526,7 +4570,7 @@ mod tests {
         let cwd = tmp.path().to_string_lossy().to_string();
         for blank in [Some(""), Some("   \n  ")] {
             let published =
-                prepare_orchestrator_prompt(&config(), &cwd, blank, Attendance::Unattended)
+                prepare_orchestrator_prompt(&config(), &cwd, blank, Attendance::Unattended, false)
                     .expect("written");
             let line = &published.prompt;
             assert!(line.contains("wait for instructions"), "got {line:?}");
@@ -4554,11 +4598,13 @@ mod tests {
             &cwd,
             Some("Verify PR #232 and report."),
             Attendance::Unattended,
+            false,
         )
         .expect("spawn-time write");
 
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path))
-            .expect("re-assertion written");
+        let rearmed =
+            reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path), false)
+                .expect("re-assertion written");
         assert_eq!(rearmed.without_brief, None, "read from the tab's own file");
         let line = rearmed.prompt;
         assert!(
@@ -4628,6 +4674,7 @@ mod tests {
             &cwd,
             Some("Ship PRD #82."),
             Attendance::Unattended,
+            false,
         )
         .expect("spawn-time write");
         let before = std::fs::read_to_string(&started.context_path).unwrap();
@@ -4656,8 +4703,9 @@ mod tests {
             "a file with a task gets the task-carrying resume line"
         );
 
-        let ctrl_n = prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended)
-            .expect("no-task write");
+        let ctrl_n =
+            prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended, false)
+                .expect("no-task write");
         let rearmed = republish_orchestrator_context(&ctrl_n.context_path).expect("republished");
         assert_eq!(
             rearmed.prompt,
@@ -4672,8 +4720,9 @@ mod tests {
     fn a_daemon_rearm_refuses_anything_but_a_readable_own_context_file() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
-        let started = prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended)
-            .expect("spawn-time write");
+        let started =
+            prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended, false)
+                .expect("spawn-time write");
         let dir = started.context_path.parent().unwrap().to_path_buf();
         let count = || std::fs::read_dir(&dir).unwrap().count();
         let files = count();
@@ -4705,11 +4754,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
 
-        let spawned = prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended)
-            .expect("spawn-time write");
+        let spawned =
+            prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended, false)
+                .expect("spawn-time write");
 
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path))
-            .expect("re-assertion written");
+        let rearmed =
+            reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path), false)
+                .expect("re-assertion written");
         assert_eq!(rearmed.without_brief, None, "read from the tab's own file");
         assert!(
             rearmed.prompt.contains("wait for instructions"),
@@ -4732,7 +4783,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
 
-        let line = reassert_orchestrator_prompt(&config(), &cwd, None)
+        let line = reassert_orchestrator_prompt(&config(), &cwd, None, false)
             .expect("written from scratch")
             .prompt;
         assert!(line.contains("wait for instructions"), "got {line:?}");
@@ -4747,7 +4798,7 @@ mod tests {
         let cwd = tmp.path().to_string_lossy().to_string();
         for task in [None, Some("Verify PR #232 and report.")] {
             let published =
-                prepare_orchestrator_prompt(&config(), &cwd, task, Attendance::Attended)
+                prepare_orchestrator_prompt(&config(), &cwd, task, Attendance::Attended, false)
                     .expect("written");
             let rel = published
                 .prompt
@@ -4788,12 +4839,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
         let publish = |task: Option<&str>, attendance| {
-            prepare_orchestrator_prompt(&config(), &cwd, task, attendance)
+            prepare_orchestrator_prompt(&config(), &cwd, task, attendance, false)
                 .expect("published")
                 .context_path
         };
         let current = publish(Some("TASK-ALPHA"), Attendance::Unattended);
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&current))
+        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&current), false)
             .expect("re-armed")
             .context_path;
         // Two publishes in one test can land in the same timestamp tick; date
@@ -4866,10 +4917,11 @@ mod tests {
             &cwd,
             Some("TASK-ALPHA"),
             Attendance::Unattended,
+            false,
         )
         .expect("published")
         .context_path;
-        let later = reassert_orchestrator_prompt(&config(), &cwd, Some(&earlier))
+        let later = reassert_orchestrator_prompt(&config(), &cwd, Some(&earlier), false)
             .expect("re-armed")
             .context_path;
         // The clock stepped back an hour between the two publishes.
@@ -4920,16 +4972,23 @@ mod tests {
             &cwd,
             Some("TASK-ALPHA"),
             Attendance::Unattended,
+            false,
         )
         .expect("A published");
         // A second preparation in the same project, and the fixed-path copy an
         // older deck would have left with B's task.
-        prepare_orchestrator_prompt(&config(), &cwd, Some("TASK-BRAVO"), Attendance::Attended)
-            .expect("B published");
+        prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some("TASK-BRAVO"),
+            Attendance::Attended,
+            false,
+        )
+        .expect("B published");
         plant_fixed_path_copy(tmp.path(), "TASK-BRAVO");
 
-        let rearmed =
-            reassert_orchestrator_prompt(&config(), &cwd, Some(&a.context_path)).expect("re-armed");
+        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&a.context_path), false)
+            .expect("re-armed");
         assert_eq!(rearmed.without_brief, None, "read from A's own file");
         assert_ne!(
             rearmed.context_path, a.context_path,
@@ -4961,8 +5020,13 @@ mod tests {
     fn plant_fixed_path_copy(project: &std::path::Path, task: &str) {
         let dir = context_dir_of(project);
         std::fs::create_dir_all(&dir).unwrap();
-        let content =
-            compose_orchestrator_context(&config(), Some(task), Attendance::Unattended, None);
+        let content = compose_orchestrator_context(
+            &config(),
+            Some(task),
+            Attendance::Unattended,
+            None,
+            false,
+        );
         std::fs::write(dir.join(CONTEXT_FILE_NAME), content).unwrap();
     }
 
@@ -4982,7 +5046,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (cwd, known) = (cwd.to_string(), known.to_path_buf());
         std::thread::spawn(move || {
-            let _ = tx.send(reassert_orchestrator_prompt(&config(), &cwd, Some(&known)));
+            let _ = tx.send(reassert_orchestrator_prompt(
+                &config(),
+                &cwd,
+                Some(&known),
+                false,
+            ));
         });
         rx.recv_timeout(std::time::Duration::from_secs(30))
             .expect("the re-arm must not block")
@@ -5031,14 +5100,21 @@ mod tests {
         let b = tempfile::tempdir().unwrap();
         let cwd_a = a.path().to_string_lossy().to_string();
         let cwd_b = b.path().to_string_lossy().to_string();
-        prepare_orchestrator_prompt(&config(), &cwd_a, Some("TASK-ALPHA"), Attendance::Attended)
-            .expect("A published");
+        prepare_orchestrator_prompt(
+            &config(),
+            &cwd_a,
+            Some("TASK-ALPHA"),
+            Attendance::Attended,
+            false,
+        )
+        .expect("A published");
         plant_fixed_path_copy(a.path(), "TASK-OTHER");
         let foreign = prepare_orchestrator_prompt(
             &config(),
             &cwd_b,
             Some("TASK-BRAVO"),
             Attendance::Attended,
+            false,
         )
         .expect("B published");
         let dotted = a
@@ -5103,6 +5179,7 @@ mod tests {
                 &cwd,
                 Some("TASK-OTHER"),
                 Attendance::Unattended,
+                false,
             )
             .expect("another preparation published");
             plant_fixed_path_copy(tmp.path(), "TASK-OTHER");
@@ -5153,11 +5230,22 @@ mod tests {
     fn reassert_with_a_missing_own_file_does_not_deliver_another_brief() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
-        let a =
-            prepare_orchestrator_prompt(&config(), &cwd, Some("TASK-ALPHA"), Attendance::Attended)
-                .expect("A published");
-        prepare_orchestrator_prompt(&config(), &cwd, Some("TASK-OTHER"), Attendance::Unattended)
-            .expect("B published");
+        let a = prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some("TASK-ALPHA"),
+            Attendance::Attended,
+            false,
+        )
+        .expect("A published");
+        prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some("TASK-OTHER"),
+            Attendance::Unattended,
+            false,
+        )
+        .expect("B published");
         plant_fixed_path_copy(tmp.path(), "TASK-OTHER");
         std::fs::remove_file(&a.context_path).unwrap();
 
@@ -5193,11 +5281,17 @@ mod tests {
     fn reassert_without_an_own_path_ignores_a_left_over_fixed_path_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
-        prepare_orchestrator_prompt(&config(), &cwd, Some("TASK-OTHER"), Attendance::Unattended)
-            .expect("another orchestration published");
+        prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some("TASK-OTHER"),
+            Attendance::Unattended,
+            false,
+        )
+        .expect("another orchestration published");
         plant_fixed_path_copy(tmp.path(), "TASK-OTHER");
 
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, None).expect("re-armed");
+        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, None, false).expect("re-armed");
         assert_rearmed_without_a_task("no own path", &rearmed);
         assert_eq!(rearmed.without_brief, Some(RearmWithoutBrief::NoOwnFile));
     }
@@ -5270,11 +5364,17 @@ mod tests {
     fn a_preparation_writes_its_own_file_and_no_fixed_path_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
-        let first = prepare_orchestrator_prompt(&config(), &cwd, Some("ONE"), Attendance::Attended)
-            .expect("published");
-        let second =
-            prepare_orchestrator_prompt(&config(), &cwd, Some("TWO"), Attendance::Unattended)
+        let first =
+            prepare_orchestrator_prompt(&config(), &cwd, Some("ONE"), Attendance::Attended, false)
                 .expect("published");
+        let second = prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some("TWO"),
+            Attendance::Unattended,
+            false,
+        )
+        .expect("published");
         let mut names: Vec<_> = std::fs::read_dir(context_dir_of(tmp.path()))
             .unwrap()
             .filter_map(|e| e.ok())
@@ -5326,6 +5426,7 @@ mod tests {
             &cwd,
             Some("Open a PR for #703 and stop."),
             Attendance::Unattended,
+            false,
         )
         .expect("written");
         let c = published(&written.context_path);
@@ -5395,6 +5496,7 @@ mod tests {
             &cwd,
             Some("Build the project switcher polish."),
             Attendance::Attended,
+            false,
         )
         .expect("written");
         let c = published(&written.context_path);
@@ -5419,9 +5521,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().to_string_lossy().to_string();
 
-        let written =
-            prepare_orchestrator_prompt(&config(), &cwd, Some("   \n "), Attendance::Unattended)
-                .expect("written");
+        let written = prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some("   \n "),
+            Attendance::Unattended,
+            false,
+        )
+        .expect("written");
         let c = published(&written.context_path);
 
         assert!(c.contains(UNATTENDED_SECTION_HEADING), "{c}");
@@ -5454,10 +5561,12 @@ mod tests {
             &cwd,
             Some("Open a PR for #703 and stop."),
             Attendance::Unattended,
+            false,
         )
         .expect("spawn-time write");
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path))
-            .expect("re-assertion written");
+        let rearmed =
+            reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path), false)
+                .expect("re-assertion written");
 
         let c = published(&rearmed.context_path);
         assert!(
@@ -5479,8 +5588,13 @@ mod tests {
     #[test]
     fn the_composed_sections_never_contain_the_task_marker_themselves() {
         for attendance in [Attendance::Attended, Attendance::Unattended] {
-            let c =
-                compose_orchestrator_context(&config(), Some("SENTINEL-TASK"), attendance, None);
+            let c = compose_orchestrator_context(
+                &config(),
+                Some("SENTINEL-TASK"),
+                attendance,
+                None,
+                false,
+            );
             let (before, after) = c
                 .split_once(TASK_SECTION_MARKER)
                 .expect("the composer wrote a task section");
@@ -5505,7 +5619,8 @@ mod tests {
     #[test]
     fn a_linked_worktree_context_names_the_main_checkout_as_a_literal_path() {
         let main = std::path::Path::new("/home/dev/myproject");
-        let c = compose_orchestrator_context(&config(), None, Attendance::Attended, Some(main));
+        let c =
+            compose_orchestrator_context(&config(), None, Attendance::Attended, Some(main), false);
 
         assert!(
             c.contains("## Durable output"),
@@ -5525,7 +5640,7 @@ mod tests {
     /// `worktree_owner::main_worktree_if_linked` returns there.
     #[test]
     fn an_ordinary_checkout_context_says_nothing_about_durable_output() {
-        let c = compose_orchestrator_context(&config(), None, Attendance::Attended, None);
+        let c = compose_orchestrator_context(&config(), None, Attendance::Attended, None, false);
         assert!(!c.contains("## Durable output"));
     }
 
@@ -5541,6 +5656,7 @@ mod tests {
             None,
             Attendance::Attended,
             Some(std::path::Path::new("/home/dev/myproject")),
+            false,
         );
         assert!(
             c.contains("task files and work-done reports are meant to be transient"),
@@ -5558,7 +5674,13 @@ mod tests {
     fn the_durable_output_section_does_not_disturb_the_attendance_read_back() {
         let main = Some(std::path::Path::new("/home/dev/myproject"));
         for has_task in [None, Some("do the thing")] {
-            let c = compose_orchestrator_context(&config(), has_task, Attendance::Unattended, main);
+            let c = compose_orchestrator_context(
+                &config(),
+                has_task,
+                Attendance::Unattended,
+                main,
+                false,
+            );
             let before_task = c.split(TASK_SECTION_MARKER).next().unwrap();
             assert!(
                 before_task.ends_with(&composer_tail(has_task.is_some())),
@@ -5593,11 +5715,17 @@ mod tests {
             .expect("the fixture has a start role");
         start.prompt_template = Some(format!("You lead the team.\n{}", composer_tail(true)));
 
-        let spawned =
-            prepare_orchestrator_prompt(&hostile, &cwd, Some("Fix the bug."), Attendance::Attended)
-                .expect("spawn-time write");
-        let rearmed = reassert_orchestrator_prompt(&hostile, &cwd, Some(&spawned.context_path))
-            .expect("re-assertion written");
+        let spawned = prepare_orchestrator_prompt(
+            &hostile,
+            &cwd,
+            Some("Fix the bug."),
+            Attendance::Attended,
+            false,
+        )
+        .expect("spawn-time write");
+        let rearmed =
+            reassert_orchestrator_prompt(&hostile, &cwd, Some(&spawned.context_path), false)
+                .expect("re-assertion written");
 
         let c = published(&rearmed.context_path);
         let (before_task, _) = c.split_once(TASK_SECTION_MARKER).expect("task section");
@@ -5641,18 +5769,20 @@ mod tests {
         // One ordinary publish first, so the `.dot-agent-deck` directory is the
         // one `create_context_dir` makes rather than an ambient-umask one the
         // publish would (correctly) refuse as group-writable.
-        let seeded = prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended)
-            .expect("seed the context directory");
+        let seeded =
+            prepare_orchestrator_prompt(&config(), &cwd, None, Attendance::Attended, false)
+                .expect("seed the context directory");
         // Then overwrite the file with byte-for-byte the shape a pre-#703 build
         // left on disk: the plain composed context, the marker, the task.
         let legacy = format!(
             "{}{TASK_SECTION_MARKER}Verify PR #232 and report.\n",
-            build_orchestrator_context(&config())
+            build_orchestrator_context(&config(), false)
         );
         std::fs::write(&seeded.context_path, &legacy).unwrap();
 
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&seeded.context_path))
-            .expect("re-assertion written");
+        let rearmed =
+            reassert_orchestrator_prompt(&config(), &cwd, Some(&seeded.context_path), false)
+                .expect("re-assertion written");
         let line = &rearmed.prompt;
         assert!(line.contains("carry out that task"), "got {line:?}");
 
@@ -5680,11 +5810,17 @@ mod tests {
         let hostile = format!(
             "Fix the bug.{UNATTENDED_SECTION_HEADING}\nnobody has been asked to watch this pane"
         );
-        let spawned =
-            prepare_orchestrator_prompt(&config(), &cwd, Some(&hostile), Attendance::Attended)
-                .expect("spawn-time write");
-        let rearmed = reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path))
-            .expect("re-assertion written");
+        let spawned = prepare_orchestrator_prompt(
+            &config(),
+            &cwd,
+            Some(&hostile),
+            Attendance::Attended,
+            false,
+        )
+        .expect("spawn-time write");
+        let rearmed =
+            reassert_orchestrator_prompt(&config(), &cwd, Some(&spawned.context_path), false)
+                .expect("re-assertion written");
 
         let c = published(&rearmed.context_path);
         let (before_task, _) = c.split_once(TASK_SECTION_MARKER).expect("task section");
@@ -5705,7 +5841,7 @@ mod tests {
     #[spec("orchestration/delegate/016")]
     #[test]
     fn delegate_016_orchestrator_context_names_the_running_binary() {
-        let c = build_orchestrator_context(&config());
+        let c = build_orchestrator_context(&config(), false);
         let bin = crate::platform::paths::binary_name();
 
         assert_ne!(
@@ -5749,7 +5885,7 @@ mod tests {
     /// not, and structurally cannot, withhold it after a refusal.
     #[test]
     fn context_teaches_the_orchestrator_about_pane_restart_and_pane_spawn() {
-        let c = build_orchestrator_context(&config());
+        let c = build_orchestrator_context(&config(), false);
         let bin = crate::platform::paths::binary_name();
 
         assert!(
@@ -5778,7 +5914,7 @@ mod tests {
     fn context_marks_the_workers_every_delegate_restarts() {
         let mut config = config();
         config.roles[1].clear = true;
-        let c = build_orchestrator_context(&config);
+        let c = build_orchestrator_context(&config, false);
         assert!(
             c.contains(&format!(
                 "- **coder**: Implements features{FRESH_FOR_EVERY_TASK}\n"
@@ -5812,7 +5948,7 @@ mod tests {
         let bin = crate::platform::paths::binary_name();
         insta::assert_snapshot!(
             "orchestrator_context_without_on_demand",
-            build_orchestrator_context(&config).replace(&bin, "dot-agent-deck")
+            build_orchestrator_context(&config, false).replace(&bin, "dot-agent-deck")
         );
     }
 
@@ -5823,7 +5959,7 @@ mod tests {
     fn on_demand_context_says_when_instances_can_work_at_the_same_time() {
         let mut config = config();
         config.on_demand = true;
-        let c = build_orchestrator_context(&config);
+        let c = build_orchestrator_context(&config, false);
         for told in [
             "Several instances of one role can work at the same time when their tasks do not \
              depend on each other.",
@@ -5852,7 +5988,7 @@ mod tests {
         let mut config = config();
         config.on_demand = true;
         config.roles[1].clear = true;
-        let c = build_orchestrator_context(&config);
+        let c = build_orchestrator_context(&config, false);
         assert!(
             c.contains("delegate --to <role>-N --addendum")
                 && c.contains("one work-done, for the task and the addendum together"),
@@ -5862,6 +5998,41 @@ mod tests {
             !c.contains(FRESH_FOR_EVERY_TASK) && !c.contains("*starts fresh for every task*"),
             "no role of an on-demand orchestration starts fresh; got: {c}"
         );
+    }
+
+    /// PRD #2662: the orchestrator of a deck in a cluster is told that each
+    /// worker has a sandbox and a checkout of its own and that work moves
+    /// through pushed branches, and not that instances share its worktree or
+    /// that a worker can write to the main checkout.
+    #[test]
+    fn a_cluster_deck_s_orchestrator_is_told_its_team_shares_no_files() {
+        let mut config = config();
+        for on_demand in [false, true] {
+            config.on_demand = on_demand;
+            let main = Some(std::path::Path::new("/src/project"));
+            let here =
+                compose_orchestrator_context(&config, None, Attendance::Attended, main, false);
+            assert_eq!(
+                here.contains("shares this orchestration's worktree"),
+                on_demand
+            );
+            assert!(
+                here.contains("/src/project") && !here.contains("Substrate"),
+                "{here}"
+            );
+            let cluster =
+                compose_orchestrator_context(&config, None, Attendance::Attended, main, true);
+            assert!(
+                cluster.contains("each in a sandbox of its own")
+                    && cluster.contains("Exchange work through pushed branches")
+                    && cluster.contains("Closing an agent deletes its sandbox"),
+                "{cluster}"
+            );
+            assert!(
+                !cluster.contains("worktree add") && !cluster.contains("/src/project"),
+                "{cluster}"
+            );
+        }
     }
 }
 

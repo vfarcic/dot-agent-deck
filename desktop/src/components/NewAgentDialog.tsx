@@ -3,6 +3,7 @@ import { ArrowUp, Check, Folder, FolderGit2, Loader2, Plus, Server, Trash2, X } 
 import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
+import { EMPTY_REPOSITORY_START, NO_COMMAND, NO_REPOSITORY, REPOSITORY_APPROVAL, RepositoryStartFields, repositoryRequest, type DeckSizes } from "./RepositoryStartFields";
 import { isNotApproved, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -30,8 +31,8 @@ import {
   suggestOrchestrationName,
   type DeckChoice,
 } from "../lib/newAgent";
-import type { AuthoringKind, DaemonOrchestration, DeckDirectoryEntry, DeckDirectoryListing, DeckRuntimeState, NewAgentOption, NewAgentOptions, NewAgentOrchestrations } from "../types";
-import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft } from "../lib/newAgentDraft";
+import type { AuthoringKind, DaemonOrchestration, DeckAction, DeckDirectoryEntry, DeckDirectoryListing, DeckRuntimeState, NewAgentOption, NewAgentOptions, NewAgentOrchestrations } from "../types";
+import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft, type RepositoryStart } from "../lib/newAgentDraft";
 import { announceNewAgentStart } from "../lib/antigravityNotice";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
 
@@ -40,7 +41,7 @@ import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
  * although they are optional on `DeckRuntimeState`: the overview renders no
  * entry point into this dialog for a runtime without them.
  */
-export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust">;
+export type NewAgentRuntime = Pick<DeckRuntimeState, "fleet" | "runAction" | "clearError"> & Required<Pick<DeckRuntimeState, "listDirectories" | "newAgentOptions">> & Pick<DeckRuntimeState, "newAgentOrchestrations" | "projectTrustState" | "approveProjectTrust" | "substrate">;
 
 export interface NewAgentDialogProps {
   runtime: NewAgentRuntime;
@@ -254,6 +255,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [deckNotice, setDeckNotice] = useState<string>();
   /** The deck the flow is about — captured once per choice of it, in the deck field. */
   const [deck, setDeck] = useState<DeckChoice>();
+  /** PRD #2662 M9a — the chosen deck runs its agents in a cluster: it starts them from a repository, at a size of their own. */
+  const inCluster = deck?.clusterDeck === true;
   /**
    * Where focus goes next, once that control can take it: the one-shot
    * replacement for the wizard's per-step focus effects. `browser` waits for
@@ -288,6 +291,10 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [modeChoice, setModeChoice] = useState<ModeId>(NO_MODE.id);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
+  /** PRD #2662 M9a — what a start on a deck in a cluster asks for in place of a directory and a Mode. */
+  const [repository, setRepository] = useState<RepositoryStart>(EMPTY_REPOSITORY_START);
+  /** That deck's own CPU and memory, once it has answered. */
+  const [deckSizes, setDeckSizes] = useState<DeckSizes>({});
   const commandTouched = useRef(false);
   /** Drops an options reply for a directory the user has since left. */
   const optionsSeq = useRef(0);
@@ -351,6 +358,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const filterRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const commandRef = useRef<HTMLInputElement>(null);
+  const repositoryRef = useRef<HTMLInputElement>(null);
 
   /**
    * Everything that hangs off the chosen deck, dropped: the directory panel,
@@ -391,6 +399,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       setCommand("");
       commandTouched.current = false;
     }
+    setDeckSizes({});
+    if (!keepEdits) setRepository(EMPTY_REPOSITORY_START);
   }, []);
 
   /**
@@ -480,6 +490,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       nameTouched: nameTouched.current,
       command,
       commandTouched: commandTouched.current,
+      ...(Object.values(repository).some((value) => value !== "") ? { repository } : {}),
     };
     return draftWorthKeeping(kept) ? kept : undefined;
   };
@@ -659,15 +670,26 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const chooseDeck = (choice: DeckChoice | undefined, resume?: Resume) => {
     if (!choice || choice.reason !== undefined || phase !== "idle") return;
     setHighlight(choice.deckId);
-    setFocusRequest({ to: "browser" });
+    setFocusRequest({ to: choice.clusterDeck ? "form" : "browser" });
     if (deck?.deckId === choice.deckId) return;
     clearDeckDependents(true);
     setDeck(choice);
     setDeckNotice(undefined);
-    setListingState("loading");
     const deckId = choice.deckId;
     const seq = ++optionsSeq.current;
-    resumePending.current = resume;
+    if (choice.clusterDeck) {
+      // PRD #2662 M9a: no directory of this deck's is offered, so none is
+      // listed, and its own sizes stand beside the ones typed here. A deck
+      // that does not say them leaves the fields naming no number.
+      void runtime.substrate?.settings(deckId).then((reply) => {
+        if (seq !== optionsSeq.current || reply.state !== "answered") return;
+        const size = (key: string) => reply.answer.entries.find((entry) => entry.key === key)?.value;
+        setDeckSizes({ cpu: size("size.cpu"), memory: size("size.memory") });
+      }, () => undefined);
+    } else {
+      setListingState("loading");
+      resumePending.current = resume;
+    }
     void (async () => {
       let startAt: string | undefined;
       try {
@@ -687,6 +709,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         }
         setOptionsError(message);
       }
+      if (choice.clusterDeck) return;
       if (resume) void resumeDraft(deckId, resume, startAt);
       else void loadListing(deckId, startAt, undefined, startAt !== undefined ? "home" : "report");
     })();
@@ -777,6 +800,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         commandTouched.current = true;
         setCommand(saved.command);
       }
+      if (saved.repository) setRepository(saved.repository);
       const notes = draftHasEdits(saved) ? [DRAFT_RESTORED] : [];
       if (saved.deckId !== undefined) {
         const savedName = displayText(saved.deckName ?? "The daemon", DISPLAY_LIMITS.name);
@@ -951,7 +975,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   const agents: NewAgentOption[] = options?.kind === "deck" ? options.agents : options?.kind === "unsupported" ? options.desktopAgents : [];
-  const authoring = authoringModes(options);
+  const authoring = authoringModes(inCluster ? undefined : options);
   const orchestrationOffer = orchestrationModes(orchestrations);
   const orchestrationChips = orchestrationOffer.offered.map((orchestration) => ({
     id: orchestrationModeId(orchestration.name),
@@ -1127,35 +1151,57 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     }
   };
 
+  /**
+   * PRD #2662 M9a — start from the repository on the form, on a deck in a
+   * cluster. Only what the form itself needs is checked here: what the deck
+   * takes as a repository or a size is the deck's to say, beside the values.
+   */
+  const submitRepository = async () => {
+    if (!deck) return;
+    const missing = repository.url.trim() === "" ? NO_REPOSITORY : command.trim() === "" ? NO_COMMAND : undefined;
+    setFormError(missing);
+    setFormCleanup(undefined);
+    if (missing !== undefined) return;
+    await startAgent({ ...repositoryRequest(repository), command });
+  };
+
   const submit = async () => {
-    if (!deck || !target || phase !== "idle") return;
+    if (!deck || phase !== "idle") return;
+    if (inCluster) {
+      await submitRepository();
+      return;
+    }
+    if (!target) return;
     if (selectedOrchestration) {
       await submitOrchestration(selectedOrchestration);
       return;
     }
     setFormError(undefined);
     setFormCleanup(undefined);
+    // An authoring agent's blank Command resolves here, where the TUI resolves
+    // it, and the field keeps what the user typed.
+    const startCommand = authoringKind ? resolveAuthoringCommand(command, defaultCommand, agents) : command;
+    await startAgent({
+      cwd: target.path,
+      ...(startCommand.trim() ? { command: startCommand } : {}),
+      ...(authoringKind ? { authoringKind } : {}),
+    });
+  };
+
+  /** Send one agent's start to the chosen deck and wait for the deck to list it, or show why it did not start. */
+  const startAgent = async (start: Omit<Extract<DeckAction, { type: "start_agent" }>, "type" | "deckId" | "displayName">) => {
+    if (!deck) return;
     setPhase("starting");
     // Trimmed, as the TUI's `resolve_display_name` trims a plain agent's Name
     // before it becomes `StartAgent.display_name`; a blank one is not sent.
     const agentName = name.trim();
-    // An authoring agent's blank Command resolves here, where the TUI resolves
-    // it, and the field keeps what the user typed.
-    const startCommand = authoringKind ? resolveAuthoringCommand(command, defaultCommand, agents) : command;
     try {
-      const result = await runtime.runAction({
-        type: "start_agent",
-        deckId: deck.deckId,
-        cwd: target.path,
-        ...(startCommand.trim() ? { command: startCommand } : {}),
-        ...(agentName ? { displayName: agentName } : {}),
-        ...(authoringKind ? { authoringKind } : {}),
-      });
+      const result = await runtime.runAction({ type: "start_agent", deckId: deck.deckId, ...start, ...(agentName ? { displayName: agentName } : {}) });
       // PRD #211: a start the deck accepted counts towards the Antigravity
       // notice when it starts Antigravity — the crate decides that from the
       // command, as the TUI's New Agent submit does. Only this plain start
       // announces: an orchestration's roles, a restore and a dispatch do not.
-      if (result.ok !== false) announceNewAgentStart(startCommand.trim() ? startCommand : undefined);
+      if (result.ok !== false) announceNewAgentStart(start.command);
       if (result.agentId === undefined) {
         onNotAppeared({ deckName: deck.name, agentName });
         return;
@@ -1229,7 +1275,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     if (focusRequest.to === "deck") {
       deckListRef.current?.focus();
     } else if (focusRequest.to === "form") {
-      nameRef.current?.focus();
+      (repositoryRef.current ?? nameRef.current)?.focus();
     } else {
       if (listingState === "loading" || listingState === "idle") return;
       // With no listing there is nothing to choose, and another deck is the
@@ -1282,7 +1328,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   const busy = phase !== "idle";
   /** The form's fields wait for a directory: until one is chosen there is nothing to start in. */
-  const formDisabled = busy || !target;
+  const formDisabled = busy || !(inCluster || target);
 
 
   // -- keys --------------------------------------------------------------------
@@ -1538,54 +1584,62 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     </section>
   );
 
+  const directoryFields = (
+    <>
+        <div className="new-agent-field">
+          <span>Dir</span>
+          <strong data-testid="new-agent-dir" title={target ? displayText(target.displayPath, DISPLAY_LIMITS.message) : undefined}>{target ? displayText(target.displayPath, DISPLAY_LIMITS.path) : <span className="new-agent-unset">No directory chosen yet</span>}</strong>
+        </div>
+        <div className="new-agent-field">
+          <span id={`${titleId}-mode`}>Mode</span>
+          <div
+            ref={chipsRef}
+            className="new-agent-chips"
+            role="group"
+            aria-labelledby={`${titleId}-mode`}
+            data-testid="new-agent-modes"
+            onKeyDown={formDisabled ? undefined : onModeKeyDown}
+          >
+            {modes.map((candidate, index) => (
+              <Fragment key={candidate.id}>
+                {index === orchestrationEnd && ambiguousChipButtons}
+                <button
+                  type="button"
+                  className={`new-agent-chip${candidate.id === mode ? " is-active" : ""}`}
+                  aria-pressed={candidate.id === mode}
+                  data-mode={candidate.id}
+                  data-testid={`new-agent-mode-${candidate.id}`}
+                  disabled={formDisabled}
+                  onClick={() => selectMode(candidate.id)}
+                >
+                  {candidate.label}
+                </button>
+              </Fragment>
+            ))}
+            {orchestrationEnd >= modes.length && ambiguousChipButtons}
+          </div>
+        </div>
+        {ambiguousReasons.map((reason) => <p key={reason} className="new-agent-hint" data-testid="new-agent-orchestration-ambiguous">{reason}</p>)}
+        {orchestrationOffer.withheld && <p className="new-agent-hint" data-testid="new-agent-orchestrations-withheld">{displayText(orchestrationOffer.withheld, DISPLAY_LIMITS.message)}</p>}
+        {orchestrationsError && <p className="new-agent-error" data-testid="new-agent-orchestrations-error">{displayText(orchestrationsError, DISPLAY_LIMITS.message)}</p>}
+        {authoring.withheld && <p className="new-agent-hint" data-testid="new-agent-authoring-withheld">{authoring.withheld}</p>}
+    </>
+  );
+
   const form = (
     <form
       id={`${titleId}-form`}
-      className="new-agent-form new-agent-section"
+      className={`new-agent-form new-agent-section${inCluster ? " is-repository" : ""}`}
       data-testid="new-agent-form"
-      aria-disabled={!target || undefined}
+      aria-disabled={!(inCluster || target) || undefined}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
       }}
     >
-      <div className="new-agent-field">
-        <span>Dir</span>
-        <strong data-testid="new-agent-dir" title={target ? displayText(target.displayPath, DISPLAY_LIMITS.message) : undefined}>{target ? displayText(target.displayPath, DISPLAY_LIMITS.path) : <span className="new-agent-unset">No directory chosen yet</span>}</strong>
-      </div>
-      <div className="new-agent-field">
-        <span id={`${titleId}-mode`}>Mode</span>
-        <div
-          ref={chipsRef}
-          className="new-agent-chips"
-          role="group"
-          aria-labelledby={`${titleId}-mode`}
-          data-testid="new-agent-modes"
-          onKeyDown={formDisabled ? undefined : onModeKeyDown}
-        >
-          {modes.map((candidate, index) => (
-            <Fragment key={candidate.id}>
-              {index === orchestrationEnd && ambiguousChipButtons}
-              <button
-                type="button"
-                className={`new-agent-chip${candidate.id === mode ? " is-active" : ""}`}
-                aria-pressed={candidate.id === mode}
-                data-mode={candidate.id}
-                data-testid={`new-agent-mode-${candidate.id}`}
-                disabled={formDisabled}
-                onClick={() => selectMode(candidate.id)}
-              >
-                {candidate.label}
-              </button>
-            </Fragment>
-          ))}
-          {orchestrationEnd >= modes.length && ambiguousChipButtons}
-        </div>
-      </div>
-      {ambiguousReasons.map((reason) => <p key={reason} className="new-agent-hint" data-testid="new-agent-orchestration-ambiguous">{reason}</p>)}
-      {orchestrationOffer.withheld && <p className="new-agent-hint" data-testid="new-agent-orchestrations-withheld">{displayText(orchestrationOffer.withheld, DISPLAY_LIMITS.message)}</p>}
-      {orchestrationsError && <p className="new-agent-error" data-testid="new-agent-orchestrations-error">{displayText(orchestrationsError, DISPLAY_LIMITS.message)}</p>}
-      {authoring.withheld && <p className="new-agent-hint" data-testid="new-agent-authoring-withheld">{authoring.withheld}</p>}
+      {inCluster
+        ? <RepositoryStartFields value={repository} sizes={deckSizes} disabled={formDisabled} firstRef={repositoryRef} onChange={setRepository} onDone={() => nameRef.current?.focus()} />
+        : directoryFields}
       {optionsError && <p className="new-agent-error" data-testid="new-agent-options-error">{displayText(optionsError, DISPLAY_LIMITS.message)}</p>}
       <label className="new-agent-field">
         <span>Name</span>
@@ -1594,6 +1648,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           data-testid="new-agent-name"
           value={name}
           disabled={formDisabled}
+          placeholder={inCluster ? "the repository's name" : undefined}
           spellCheck={false}
           onChange={(event) => {
             nameTouched.current = true;
@@ -1618,7 +1673,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           data-testid="new-agent-command"
           value={command}
           disabled={formDisabled}
-          placeholder={authoringKind ? `Empty starts ${resolveAuthoringCommand("", defaultCommand, agents)}` : "Empty starts the daemon's default shell"}
+          placeholder={inCluster ? "claude" : authoringKind ? `Empty starts ${resolveAuthoringCommand("", defaultCommand, agents)}` : "Empty starts the daemon's default shell"}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
@@ -1628,6 +1683,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
+      {inCluster && <p className="new-agent-hint" data-testid="new-agent-approval">{REPOSITORY_APPROVAL}</p>}
       {formCleanup && formCleanup.length > 0 && <CleanupWarning stops={formCleanup} testId="new-agent-cleanup-warning" className="new-agent-error new-agent-cleanup" />}
       {formError && <p className="new-agent-error" role="alert" data-testid="new-agent-error">{displayText(formError, DISPLAY_LIMITS.message)}</p>}
       {formError && displayText(formError, DISPLAY_LIMITS.detail) !== displayText(formError, DISPLAY_LIMITS.message) && (
@@ -1692,7 +1748,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             </div>
           )}
           {deckField}
-          {directoryPanel}
+          {!inCluster && directoryPanel}
           {form}
         </div>
         <footer>
@@ -1702,7 +1758,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             <Trash2 size={14} /> Discard
           </button>
           <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken}>
-            {phase === "idle" ? <><Plus size={14} /> {selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
+            {phase === "idle" ? <><Plus size={14} /> {inCluster ? "Start" : selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>
         </footer>
       </section>

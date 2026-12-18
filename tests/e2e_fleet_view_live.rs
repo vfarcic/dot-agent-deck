@@ -139,14 +139,6 @@ fn components(messages: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// Every PromptButton in a stored view, as `(id, text)`.
-fn prompt_buttons(messages: &Value) -> Vec<(String, String)> {
-    components(messages)
-        .filter(|c| c["component"] == "PromptButton")
-        .filter_map(|c| Some((c["id"].as_str()?.to_owned(), c["text"].as_str()?.to_owned())))
-        .collect()
-}
-
 fn inbox_ids(deck: &TuiDeck, pane: &str) -> Vec<String> {
     inbox_view::messages(deck.attach_socket_path(), pane)
         .into_iter()
@@ -563,7 +555,7 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
         let has_button = entry
             .as_ref()
             .and_then(|e| e.view.as_ref())
-            .is_some_and(|v| v.revision >= 1 && !prompt_buttons(&v.messages).is_empty());
+            .is_some_and(|v| v.revision >= 1 && !typed::prompt_controls(&v.messages).is_empty());
         *stored.borrow_mut() = entry;
         has_button
     });
@@ -583,7 +575,7 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
         view.revision,
         started.elapsed(),
         if refusal_seen.get() { "" } else { "not " },
-        prompt_buttons(&view.messages)
+        typed::prompt_controls(&view.messages)
     );
     eprintln!("fleet-view/live: composed view: {}", view.messages);
     assert!(
@@ -693,7 +685,7 @@ fn press_live_fleet(launch: Launch) {
         .expect("the composed view has an Item");
 
     // Press the Delete button as the user, with its exact text.
-    let (button_id, text) = prompt_buttons(&view.messages)
+    let (button_id, text) = typed::prompt_controls(&view.messages)
         .into_iter()
         .find(|(_, text)| {
             text.contains(sentinel_name.as_str())
@@ -886,13 +878,8 @@ fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_pres
     );
     let (attributes, label) = page_element(section, "button", &button_id)
         .unwrap_or_else(|| panic!("section {section_id} must declare button {button_id}: {html}"));
-    let exact_prompt = regex::Regex::new(&format!(
-        r#"(?:^|\s)data-fleet-prompt\s*=\s*(?:"{text}"|'{text}')"#,
-        text = regex::escape(&text)
-    ))
-    .expect("exact fixture prompt pattern");
     assert!(
-        exact_prompt.is_match(attributes),
+        typed::html_prompt_texts(attributes).contains(&text),
         "button must declare the exact prompt {text:?}: {html}"
     );
     assert!(

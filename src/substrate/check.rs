@@ -1,0 +1,1196 @@
+//! PRD #2662: the connection check — `dot-agent-deck substrate test`, and the
+//! clients' **Test connection** — naming each piece of a cluster deck's
+//! Substrate connection, its state, and what to do about it.
+//!
+//! The pieces, in the order the check reports them ([`PieceId::ALL`]):
+//!
+//! 1. `settings`: the required settings are set and every stored value is
+//!    valid; each missing one is named.
+//! 2. `control_api`: Substrate's control API answered over verified TLS and
+//!    accepted the token.
+//! 3. `atespace`: the deck's atespace exists and the deck may create and
+//!    manage actors in it (the editor role), checked by asking to create an
+//!    actor template that Substrate refuses as invalid
+//!    ([`super::control::Control::can_edit`]).
+//! 4. `credentials`: which agents each named credential Secret serves, and
+//!    whether the credential provider's namespace policy lets the deck's
+//!    atespace use the Secrets' namespaces, read from the ConfigMap and never
+//!    from a Secret; a note when it cannot tell.
+//! 5. `router_identity`: the deck's pod has its router certificate.
+//! 6. `router`: the router accepted that identity.
+//! 7. `router_scope`: always reported, as information: that identity reaches
+//!    every actor in the cluster, not only this deck's.
+//! 8. `snapshots`: always a note: what a sleeping agent's snapshot holds.
+//!
+//! A piece whose input is missing, or whose earlier piece failed, is
+//! `skipped` and says why. The report is built from names, addresses, paths,
+//! the check's own sentences and the messages the cluster and Substrate
+//! answered; the tokens, keys and certificates the check holds are not put in
+//! it. The check changes no deck setting and starts no actor.
+//!
+//! The verdict functions ([`settings_piece`], [`control_failure`],
+//! [`atespace_piece`], [`router_piece`], [`scope_piece`]) are pure, so the
+//! wording and the states are tested without a cluster; [`run`] connects the
+//! pieces.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
+
+use serde::{Deserialize, Serialize};
+
+use super::cluster_deck::ClusterDeck;
+use super::control::{Control, ControlError, SYSTEM_NAMESPACE};
+use super::kube::{self, KubeClient, KubeError};
+use super::router::{self, RouterIdentity, RouterProbe};
+use super::settings::{Resolved, SubstrateSettings};
+
+/// How long reading the files the deck's pod mounts may take, waiting for a
+/// free [`FILE_WORKERS`] slot included. The
+/// reads run off the async runtime, so a file on a stalled mount holds a
+/// blocking thread, not the daemon's workers, and the check reports it and
+/// moves on.
+pub const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many credential-file reads may run at once, over every check on the
+/// daemon. A read that outlives [`FILE_TIMEOUT`] keeps its slot until it
+/// really ends, so reads stuck on a stalled mount cannot pile up in the
+/// runtime's shared blocking pool however often the check is retried: once
+/// the slots are all held, a check waits for one within its timeout and then
+/// reports that earlier reads are still stuck.
+pub const FILE_WORKERS: usize = 2;
+
+/// How long the whole check may take on the daemon. The clients wait
+/// [`super::TEST_TIMEOUT`], longer than this, so a check that runs to its
+/// end still reaches them; a piece still running when it runs out fails, and
+/// the pieces after it are skipped.
+pub const CHECK_BUDGET: Duration = Duration::from_secs(100);
+
+/// One piece of the connection.
+///
+/// Review R12-4: a piece this build does not know, added by a later daemon,
+/// reads as [`PieceId::Unknown`] rather than failing the whole report, so a
+/// new piece is additive on the wire. No build answers `unknown` itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceId {
+    Settings,
+    ControlApi,
+    Atespace,
+    RouterIdentity,
+    Router,
+    RouterScope,
+    /// PRD #2662 M5a: which agents each named credential Secret serves, and
+    /// whether the deck's atespace may use the Secrets' namespaces.
+    Credentials,
+    /// PRD #2662 M5a: a note on what a sleeping agent's snapshot holds.
+    Snapshots,
+    /// A piece a later daemon added.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PieceId {
+    /// Every piece, in report order.
+    pub const ALL: [PieceId; 8] = [
+        Self::Settings,
+        Self::ControlApi,
+        Self::Atespace,
+        Self::Credentials,
+        Self::RouterIdentity,
+        Self::Router,
+        Self::RouterScope,
+        Self::Snapshots,
+    ];
+
+    /// Its id as the JSON and the CLI write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::ControlApi => "control_api",
+            Self::Atespace => "atespace",
+            Self::RouterIdentity => "router_identity",
+            Self::Router => "router",
+            Self::RouterScope => "router_scope",
+            Self::Credentials => "credentials",
+            Self::Snapshots => "snapshots",
+            Self::Unknown => "unknown",
+        }
+    }
+    /// A short name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::ControlApi => "Control API",
+            Self::Atespace => "Atespace",
+            Self::RouterIdentity => "Router identity",
+            Self::Router => "Router",
+            Self::RouterScope => "Router identity's reach",
+            Self::Credentials => "Credentials",
+            Self::Snapshots => "Snapshots",
+            Self::Unknown => "Other",
+        }
+    }
+}
+
+/// A piece's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceState {
+    /// It works.
+    Pass,
+    /// It does not, and the remedy says what to do.
+    Fail,
+    /// Not checked: its input is missing or an earlier piece failed.
+    Skipped,
+    /// A statement, not a test: it neither passes nor fails.
+    Info,
+}
+
+/// One piece's result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckPiece {
+    pub id: PieceId,
+    pub state: PieceState,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remedy: Option<String>,
+    /// For `settings`: the required keys that are not set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+impl CheckPiece {
+    fn new(id: PieceId, state: PieceState, message: impl Into<String>) -> Self {
+        Self {
+            id,
+            state,
+            message: message.into(),
+            remedy: None,
+            missing: Vec::new(),
+        }
+    }
+
+    fn pass(id: PieceId, message: impl Into<String>) -> Self {
+        Self::new(id, PieceState::Pass, message)
+    }
+
+    fn fail(id: PieceId, message: impl Into<String>, remedy: impl Into<String>) -> Self {
+        Self {
+            remedy: Some(remedy.into()),
+            ..Self::new(id, PieceState::Fail, message)
+        }
+    }
+
+    /// Not checked because of `why`.
+    pub fn skipped(id: PieceId, why: impl Into<String>) -> Self {
+        Self::new(id, PieceState::Skipped, why)
+    }
+}
+
+/// The whole check's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstrateTestReport {
+    /// Whether every piece passed (an `info` piece counts as passing).
+    pub ok: bool,
+    /// The atespace the check used.
+    pub atespace: String,
+    pub pieces: Vec<CheckPiece>,
+}
+
+impl SubstrateTestReport {
+    /// The report for `pieces`, in [`PieceId::ALL`]'s order; a piece this
+    /// build does not know goes after the others.
+    pub fn from_pieces(atespace: String, mut pieces: Vec<CheckPiece>) -> Self {
+        pieces.sort_by_key(|p| {
+            PieceId::ALL
+                .iter()
+                .position(|id| *id == p.id)
+                .unwrap_or(PieceId::ALL.len())
+        });
+        let ok = pieces
+            .iter()
+            .all(|p| matches!(p.state, PieceState::Pass | PieceState::Info));
+        Self {
+            ok,
+            atespace,
+            pieces,
+        }
+    }
+
+    /// PRD #2662 M5c fix round 2 (A2): the report as a person is shown it,
+    /// with the control and bidi characters in its text escaped
+    /// ([`crate::untrusted_text::escape_control_and_bidi`]). Its sentences
+    /// can hold text from outside the deck (a token's subject, a certificate's
+    /// names, Substrate's reason for a refusal), which could otherwise drive
+    /// the terminal that shows them. The CLI's rendering goes through this, and the TUI's
+    /// report view and the desktop's report through [`Self::for_person`]; `--json` keeps the
+    /// report as the daemon sent it.
+    pub fn for_display(&self) -> Self {
+        use crate::untrusted_text::escape_control_and_bidi as escape;
+        Self {
+            ok: self.ok,
+            atespace: escape(&self.atespace),
+            pieces: self
+                .pieces
+                .iter()
+                .map(|piece| CheckPiece {
+                    id: piece.id,
+                    state: piece.state,
+                    message: escape(&piece.message),
+                    remedy: piece.remedy.as_deref().map(escape),
+                    missing: piece.missing.iter().map(|key| escape(key)).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// [`Self::for_display`] for the TUI and the desktop app, which only a
+    /// person reads: Substrate's words without their frame. The CLI keeps it,
+    /// as an agent can be given a command's output.
+    pub fn for_person(&self) -> Self {
+        use crate::untrusted_text::without_substrate_frame as plain;
+        let mut report = self.for_display();
+        for piece in &mut report.pieces {
+            piece.message = plain(&piece.message);
+            piece.remedy = piece.remedy.as_deref().map(plain);
+        }
+        report
+    }
+}
+
+const SET: &str = "dot-agent-deck substrate set";
+
+/// The `settings` piece.
+pub fn settings_piece(settings: &SubstrateSettings) -> CheckPiece {
+    let missing = settings.missing_required();
+    let problems = settings.problems();
+    if missing.is_empty() && problems.is_empty() {
+        return CheckPiece::pass(PieceId::Settings, "Every required setting is set.");
+    }
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        parts.push(format!("Not set: {}.", missing.join(", ")));
+    }
+    if !problems.is_empty() {
+        parts.push(format!("Not valid: {}.", problems.join("; ")));
+    }
+    let first = missing
+        .first()
+        .copied()
+        .or_else(|| problems.first().and_then(|p| p.split(':').next()))
+        .unwrap_or("image");
+    CheckPiece {
+        missing: missing.iter().map(|k| (*k).to_string()).collect(),
+        ..CheckPiece::fail(
+            PieceId::Settings,
+            parts.join(" "),
+            format!("Set each one with `{SET} <key> <value>`, e.g. `{SET} {first} <value>`."),
+        )
+    }
+}
+
+/// What to do about a file the pod should have mounted.
+const MOUNT_REMEDY: &str = "The deck's pod mounts this file: check the pod's volumes and its events (kubectl describe pod), then test again.";
+
+/// A control API failure, as the `control_api` piece reports it.
+pub fn control_failure(error: &ControlError, address: &str) -> CheckPiece {
+    let id = PieceId::ControlApi;
+    match error {
+        ControlError::Unreachable(m) => CheckPiece::fail(
+            id,
+            format!("The control API at {address} did not answer: {m}"),
+            "Check that Substrate's control API is running and that the deck's pod can reach it; the deck got this address when it was installed.",
+        ),
+        ControlError::Tls(m) => CheckPiece::fail(
+            id,
+            format!("TLS to the control API at {address} failed: {m}"),
+            "Check that the address the deck was installed with is Substrate's control API and not another service.",
+        ),
+        ControlError::Unauthenticated(m) => CheckPiece::fail(
+            id,
+            format!("The control API refused the token: {m}"),
+            MOUNT_REMEDY,
+        ),
+        ControlError::PermissionDenied(m) | ControlError::NotFound(m) | ControlError::Other(m) => {
+            CheckPiece::fail(
+                id,
+                format!(
+                    "The control API at {address} answered with an error, so the token is not confirmed: {m}"
+                ),
+                "Check that the address the deck was installed with is Substrate's control API; if it is, test again.",
+            )
+        }
+    }
+}
+
+/// The `control_api` piece's sentence when it passed, authenticating as
+/// `principal`.
+pub fn control_pass_message(address: &str, principal: &str) -> String {
+    format!(
+        "The control API at {address} answered over verified TLS, authenticating as {principal}."
+    )
+}
+
+/// The `control_api` piece from the control API's answer to the first call
+/// (reading the atespace), and the `atespace` piece when that answer leaves
+/// nothing to check there. Success, or an answer the control API gives only
+/// after it has authenticated the caller (no role on the atespace, or no
+/// such atespace), proves the token was accepted; any other error (an
+/// `Unimplemented` from another gRPC service, an `Internal`, a protocol
+/// error) proves nothing about the token, so the piece fails and the
+/// atespace is skipped.
+pub fn control_verdict(
+    answer: &Result<(), ControlError>,
+    address: &str,
+    principal: &str,
+) -> (CheckPiece, Option<CheckPiece>) {
+    match answer {
+        Ok(()) | Err(ControlError::PermissionDenied(_) | ControlError::NotFound(_)) => (
+            CheckPiece::pass(
+                PieceId::ControlApi,
+                control_pass_message(address, principal),
+            ),
+            None,
+        ),
+        Err(e) => (
+            control_failure(e, address),
+            Some(CheckPiece::skipped(
+                PieceId::Atespace,
+                match e {
+                    ControlError::Unreachable(_) | ControlError::Tls(_) => {
+                        "Not checked: the control API is not reachable."
+                    }
+                    _ => "Not checked: the control API did not confirm the token.",
+                },
+            )),
+        ),
+    }
+}
+
+/// What the control API said about the atespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AtespaceFinding {
+    /// It exists, holds `actors` actors (first page), and the caller is an
+    /// editor or not.
+    Found { actors: usize, editor: bool },
+    /// The call failed.
+    Failed(ControlError),
+}
+
+/// The `atespace` piece.
+pub fn atespace_piece(atespace: &str, principal: &str, finding: &AtespaceFinding) -> CheckPiece {
+    let id = PieceId::Atespace;
+    let ask_admin = format!(
+        "Ask the cluster's Substrate admin to create atespace {atespace} (`kubectl ate create atespace {atespace}`) and grant {principal} the editor role on it."
+    );
+    match finding {
+        AtespaceFinding::Found {
+            actors,
+            editor: true,
+        } => CheckPiece::pass(
+            id,
+            format!(
+                "Atespace {atespace} exists ({actors} actor{} now) and {principal} can create and manage actors in it (editor).",
+                if *actors == 1 { "" } else { "s" }
+            ),
+        ),
+        AtespaceFinding::Found { editor: false, .. } => CheckPiece::fail(
+            id,
+            format!(
+                "Atespace {atespace} exists, but {principal} cannot create actors in it: it lacks the editor role."
+            ),
+            format!(
+                "Ask the cluster's Substrate admin to grant {principal} the editor role on atespace {atespace}."
+            ),
+        ),
+        AtespaceFinding::Failed(ControlError::NotFound(_)) => CheckPiece::fail(
+            id,
+            format!("There is no atespace {atespace} in this cluster."),
+            ask_admin,
+        ),
+        AtespaceFinding::Failed(ControlError::PermissionDenied(_)) => CheckPiece::fail(
+            id,
+            format!(
+                "{principal} cannot see atespace {atespace}: it does not exist, or {principal} has no role on it."
+            ),
+            ask_admin,
+        ),
+        AtespaceFinding::Failed(other) => CheckPiece::fail(
+            id,
+            format!("Checking atespace {atespace} failed: {other}"),
+            "Test again.",
+        ),
+    }
+}
+
+/// The `router_identity` piece: whether the deck could read its router
+/// certificate.
+pub fn identity_piece(identity: &Result<RouterIdentity, String>) -> CheckPiece {
+    let id = PieceId::RouterIdentity;
+    match identity {
+        Ok(_) => CheckPiece::pass(id, "The deck has its router certificate."),
+        Err(why) => CheckPiece::fail(id, format!("{why}."), MOUNT_REMEDY),
+    }
+}
+
+/// The `router` piece; `spiffe_id` is the deck's own identity
+/// ([`RouterIdentity::spiffe_id`]).
+pub fn router_piece(address: &str, probe: &RouterProbe, spiffe_id: Option<&str>) -> CheckPiece {
+    let id = PieceId::Router;
+    match probe {
+        RouterProbe::Accepted { status, message } => CheckPiece::pass(
+            id,
+            format!(
+                "The router at {address} accepted the deck's identity: it answered {status} ({message}) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable."
+            ),
+        ),
+        RouterProbe::IdentityRefused(m) => CheckPiece::fail(
+            id,
+            format!("The router at {address} refused the deck's identity: {m}"),
+            format!(
+                "The Substrate install must allow the deck's identity{} (ate-setup's --ingress-allowed-spiffe-ids); check too that the address the deck was installed with is the router's CONNECT-TLS listener.",
+                named(spiffe_id)
+            ),
+        ),
+        RouterProbe::Unreachable(m) => CheckPiece::fail(
+            id,
+            format!("The router at {address} did not answer: {m}"),
+            "Check that Substrate's router is running and that the deck's pod can reach its CONNECT-TLS listener (port 8444); the deck got this address when it was installed.",
+        ),
+        RouterProbe::Tls(m) => CheckPiece::fail(
+            id,
+            format!("TLS to the router at {address} failed: {m}"),
+            "Check that the address the deck was installed with is the CONNECT-TLS listener of Substrate's router and not another service.",
+        ),
+        RouterProbe::Unexpected(m) => CheckPiece::fail(
+            id,
+            format!("The router at {address} did not confirm the deck's identity: {m}"),
+            "Check that the address the deck was installed with is the CONNECT-TLS listener of Substrate's router; if it is, test again: a 5xx is the router's own trouble.",
+        ),
+    }
+}
+
+/// ` (<spiffe id>)`, or nothing when the certificate carries none or was not
+/// read.
+fn named(spiffe_id: Option<&str>) -> String {
+    spiffe_id.map(|id| format!(" ({id})")).unwrap_or_default()
+}
+
+/// The `router_scope` piece: always information. `spiffe_id` is the deck's
+/// own identity ([`RouterIdentity::spiffe_id`]).
+pub fn scope_piece(atespace: &str, spiffe_id: Option<&str>) -> CheckPiece {
+    CheckPiece::new(
+        PieceId::RouterScope,
+        PieceState::Info,
+        format!(
+            "The router identity{} reaches every actor in the cluster, in every atespace, not only this deck's ({atespace}): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it.",
+            named(spiffe_id)
+        ),
+    )
+}
+
+/// The credential provider's namespace policy: the ConfigMap in
+/// `ate-system` that says which namespaces' Secrets each atespace may use.
+pub const NAMESPACE_POLICY: &str = "k8s-credential-provider-namespace-policy";
+
+/// The key of [`NAMESPACE_POLICY`] that holds the policy.
+pub const NAMESPACE_POLICY_KEY: &str = "namespace-policy.yaml";
+
+/// What the check learned of the namespaces the deck's atespace may use
+/// Secrets from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantFinding {
+    /// The policy was read: these namespaces (none when the atespace is not
+    /// listed, or there is no policy).
+    Allowed(Vec<String>),
+    /// The policy could not be read, for this reason.
+    Unreadable(String),
+    /// The check did not get as far as reading it, for this reason.
+    NotChecked(String),
+}
+
+/// The namespaces `atespace` may use Secrets from in the policy text
+/// `policy` ([`NAMESPACE_POLICY_KEY`]'s value): `policies`, each with an
+/// `atespace` and its `allowedNamespaces`.
+pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, String> {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let docs = YamlLoader::load_from_str(policy)
+        .map_err(|e| format!("its {NAMESPACE_POLICY_KEY} is not YAML: {e}"))?;
+    let mut allowed = Vec::new();
+    let Some(doc) = docs.first() else {
+        return Ok(allowed);
+    };
+    let policies = match &doc["policies"] {
+        Yaml::Array(policies) => policies.as_slice(),
+        Yaml::BadValue | Yaml::Null => &[],
+        _ => {
+            return Err(format!(
+                "its {NAMESPACE_POLICY_KEY} holds no list of policies"
+            ));
+        }
+    };
+    for entry in policies {
+        if entry["atespace"].as_str() != Some(atespace) {
+            continue;
+        }
+        if let Yaml::Array(namespaces) = &entry["allowedNamespaces"] {
+            for namespace in namespaces.iter().filter_map(Yaml::as_str) {
+                if !allowed.iter().any(|n| n == namespace) {
+                    allowed.push(namespace.to_string());
+                }
+            }
+        }
+    }
+    Ok(allowed)
+}
+
+/// Who a credential serves, as the check says it, with Claude Code signing
+/// in as `sign_in` (PRD #2662 MD1).
+fn serves(
+    credential: super::credentials::Credential,
+    sign_in: super::settings::ClaudeSignIn,
+) -> &'static str {
+    use super::credentials::Credential;
+    use super::settings::ClaudeSignIn;
+    match (credential, sign_in) {
+        (Credential::AnthropicKey, ClaudeSignIn::ApiKey) => "Claude Code and OpenCode",
+        (Credential::AnthropicKey, ClaudeSignIn::Subscription) => "OpenCode",
+        (Credential::ClaudeToken, _) => {
+            "Claude Code (subscription; whether Anthropic accepts the token is not checked)"
+        }
+        (Credential::OpenAiKey, _) => "Codex and OpenCode",
+        (Credential::GitBasic | Credential::GitToken, _) => "every agent's git and gh",
+    }
+}
+
+/// The `credentials` piece: each credential setting that names a Secret,
+/// where that Secret is and which agents it serves, and whether the deck's
+/// atespace may use Secrets in its namespace, as `grant` found. It fails when
+/// Claude Code is to sign in with a subscription and no token Secret is
+/// named (PRD #2662 MD1). No Secret is read: the line is built from the
+/// settings and the policy, so a token Anthropic refuses passes here.
+pub fn credentials_piece(
+    settings: &SubstrateSettings,
+    atespace: &str,
+    grant: &GrantFinding,
+) -> CheckPiece {
+    use super::credentials::Credential;
+    use super::settings::ClaudeSignIn;
+    let id = PieceId::Credentials;
+    let sign_in = super::settings::claude_sign_in(settings);
+    let valid = |setting: &str| {
+        settings
+            .get(setting)
+            .filter(|v| super::settings::validate_value(setting, v).is_ok())
+            .map(str::to_string)
+    };
+    let mut named: Vec<(&str, String, Credential)> = Vec::new();
+    // The token Secret when Claude Code signs in with an API key: named, but
+    // given to nobody.
+    let mut unused: Option<String> = None;
+    for credential in Credential::ALL {
+        let setting = credential.setting();
+        if named.iter().any(|(s, ..)| *s == setting) {
+            continue;
+        }
+        let Some(value) = valid(setting) else {
+            continue;
+        };
+        if credential == Credential::ClaudeToken && sign_in == ClaudeSignIn::ApiKey {
+            unused = Some(value);
+            continue;
+        }
+        named.push((setting, value, credential));
+    }
+    let no_token = sign_in == ClaudeSignIn::Subscription && valid("claude_token_secret").is_none();
+    // A token Secret named under api_key is set but serves nobody.
+    let none = if unused.is_some() { "in use" } else { "set" };
+    let unused_note = unused
+        .map(|secret| {
+            format!(" claude_token_secret ({secret}) is not used: claude_sign_in is api_key.")
+        })
+        .unwrap_or_default();
+    if no_token {
+        let serving: String = named
+            .iter()
+            .map(|(setting, secret, credential)| {
+                format!(
+                    "{setting} ({secret}) serves {}. ",
+                    serves(*credential, sign_in)
+                )
+            })
+            .collect();
+        return CheckPiece::fail(
+            id,
+            format!(
+                "{serving}Claude Code is set to sign in with a subscription, but claude_token_secret is not set, so Claude Code agents in Substrate start without a credential."
+            ),
+            format!(
+                "Set it with `{SET} claude_token_secret <namespace/secret/key>`, or set claude_sign_in to api_key (`{SET} claude_sign_in api_key`)."
+            ),
+        );
+    }
+    if named.is_empty() {
+        return CheckPiece::new(
+            id,
+            PieceState::Info,
+            format!(
+                "No credential Secret is {none}, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).{unused_note}"
+            ),
+        );
+    }
+    let lines: Vec<String> = named
+        .iter()
+        .map(|(setting, secret, credential)| {
+            format!(
+                "{setting} ({secret}) serves {}",
+                serves(*credential, sign_in)
+            )
+        })
+        .collect();
+    let mut namespaces: Vec<&str> = Vec::new();
+    for (_, secret, _) in &named {
+        let namespace = secret.split('/').next().unwrap_or_default();
+        if !namespaces.contains(&namespace) {
+            namespaces.push(namespace);
+        }
+    }
+    let serving = format!("{}.{unused_note}", lines.join("; "));
+    let wanted = namespaces.join(", ");
+    match grant {
+        GrantFinding::Allowed(allowed) => {
+            let missing: Vec<&str> = namespaces
+                .iter()
+                .copied()
+                .filter(|n| !allowed.iter().any(|a| a == n))
+                .collect();
+            if missing.is_empty() {
+                CheckPiece::pass(
+                    id,
+                    format!("{serving} Atespace {atespace} may use Secrets in {wanted}."),
+                )
+            } else {
+                let missing = missing.join(", ");
+                CheckPiece::fail(
+                    id,
+                    format!(
+                        "{serving} Atespace {atespace} may not use Secrets in {missing}, so the credentials kept there are not given to its agents."
+                    ),
+                    format!(
+                        "Ask the cluster's admin to list {missing} under atespace {atespace}'s allowedNamespaces in the {NAMESPACE_POLICY_KEY} of ConfigMap {}/{NAMESPACE_POLICY}, then restart deployment/k8s-credential-provider there.",
+                        SYSTEM_NAMESPACE
+                    ),
+                )
+            }
+        }
+        GrantFinding::Unreadable(why) | GrantFinding::NotChecked(why) => CheckPiece::new(
+            id,
+            PieceState::Info,
+            format!(
+                "{serving} The deck cannot tell whether atespace {atespace} may use Secrets in {wanted}: {why}."
+            ),
+        ),
+    }
+}
+
+/// The `snapshots` piece: always a note.
+pub fn snapshots_piece() -> CheckPiece {
+    CheckPiece::new(
+        PieceId::Snapshots,
+        PieceState::Info,
+        "A sleeping agent's snapshot holds its conversation, its files and its terminal, but no credential the deck gives through Secrets; whoever can read this cluster's snapshot storage can read it, and Substrate 1.0.1 does not encrypt it per agent. `dot-agent-deck docs substrate-credentials` says more.",
+    )
+}
+
+/// The `credentials` piece's grant: the namespaces the deck's atespace may
+/// use Secrets from, read from [`NAMESPACE_POLICY`] through `kube`. A policy
+/// that does not exist grants nothing.
+async fn read_grant(kube: &KubeClient, atespace: &str) -> GrantFinding {
+    let path = format!(
+        "/api/v1/namespaces/{}/configmaps/{NAMESPACE_POLICY}",
+        SYSTEM_NAMESPACE
+    );
+    match kube
+        .get(&path, "the credential provider's namespace policy")
+        .await
+    {
+        Ok(map) => {
+            let text = map["data"][NAMESPACE_POLICY_KEY].as_str().unwrap_or("");
+            match granted_namespaces(text, atespace) {
+                Ok(allowed) => GrantFinding::Allowed(allowed),
+                Err(why) => GrantFinding::Unreadable(format!(
+                    "{}/{NAMESPACE_POLICY} could not be read: {why}",
+                    SYSTEM_NAMESPACE
+                )),
+            }
+        }
+        Err(KubeError::NotFound(_)) => GrantFinding::Allowed(Vec::new()),
+        Err(e) => GrantFinding::Unreadable(format!(
+            "{}/{NAMESPACE_POLICY} could not be read: {e}",
+            SYSTEM_NAMESPACE
+        )),
+    }
+}
+
+/// What the connection pieces learned for the pieces beside them, kept when
+/// the check runs out of time.
+struct Learned {
+    grant: GrantFinding,
+    /// The deck's own identity, once its certificate was read.
+    spiffe_id: Option<String>,
+}
+
+/// Run the whole check for `settings` on `deck`.
+pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> SubstrateTestReport {
+    let resolved = super::settings::resolve(settings, deck.install());
+    let atespace = resolved.atespace.clone();
+    let mut pieces = vec![settings_piece(settings), snapshots_piece()];
+    let learned = std::sync::Mutex::new(Learned {
+        grant: GrantFinding::NotChecked("the check did not reach the cluster".into()),
+        spiffe_id: None,
+    });
+    run_within(CHECK_BUDGET, &resolved, deck, &learned, &mut pieces).await;
+    let learned = learned.into_inner().unwrap_or_else(|e| e.into_inner());
+    pieces.push(scope_piece(&atespace, learned.spiffe_id.as_deref()));
+    pieces.push(credentials_piece(settings, &atespace, &learned.grant));
+    SubstrateTestReport::from_pieces(atespace, pieces)
+}
+
+/// The connection pieces, within `budget`: past it, the piece that was
+/// running fails and the rest are skipped.
+async fn run_within(
+    budget: Duration,
+    r: &Resolved,
+    deck: &Arc<ClusterDeck>,
+    learned: &std::sync::Mutex<Learned>,
+    pieces: &mut Vec<CheckPiece>,
+) {
+    if tokio::time::timeout(budget, run_connection(r, deck, learned, pieces))
+        .await
+        .is_err()
+    {
+        out_of_time(budget, pieces);
+    }
+}
+
+/// `pieces` completed after the check ran out of `budget`.
+fn out_of_time(budget: Duration, pieces: &mut Vec<CheckPiece>) {
+    use PieceId::*;
+    let mut first = true;
+    for id in [ControlApi, Atespace, RouterIdentity, Router] {
+        if pieces.iter().any(|p| p.id == id) {
+            continue;
+        }
+        pieces.push(if first {
+            CheckPiece::fail(
+                id,
+                format!(
+                    "The check stopped here: it did not finish within {}s.",
+                    budget.as_secs()
+                ),
+                "Test again; if it keeps stopping here, check that what this piece reaches answers from the deck's pod.",
+            )
+        } else {
+            CheckPiece::skipped(id, "Not checked: the check ran out of time.")
+        });
+        first = false;
+    }
+}
+
+/// Why [`off_runtime`] has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stalled {
+    /// Every [`FILE_WORKERS`] slot stayed held by earlier reads.
+    Busy,
+    /// The work did not finish in time (it keeps its thread and its slot
+    /// until it does, but the check goes on), or panicked.
+    Unfinished,
+}
+
+impl Stalled {
+    /// Why reading `what` has no answer, for the report.
+    pub(super) fn reason(self, what: &str) -> String {
+        let secs = FILE_TIMEOUT.as_secs();
+        match self {
+            Self::Busy => format!(
+                "reading {what} could not start within {secs}s: earlier reads of credential files are still stuck (is a mount stalled?)"
+            ),
+            Self::Unfinished => format!("reading {what} did not finish within {secs}s"),
+        }
+    }
+}
+
+/// The slots every check's credential-file reads share.
+pub(super) fn file_workers() -> &'static Arc<Semaphore> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(Semaphore::new(FILE_WORKERS)))
+}
+
+/// `work` on a blocking thread, in one of the [`FILE_WORKERS`] slots,
+/// waited for (the slot included) at most [`FILE_TIMEOUT`].
+pub(super) async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Stalled> {
+    off_runtime_in(file_workers(), FILE_TIMEOUT, work).await
+}
+
+/// [`off_runtime`] with its slots and its limit given. The slot's permit is
+/// moved into the blocking closure, so it is held until the work really
+/// ends, not until the caller stops waiting.
+async fn off_runtime_in<T: Send + 'static>(
+    slots: &Arc<Semaphore>,
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Stalled> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let permit = match tokio::time::timeout_at(deadline, slots.clone().acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) | Err(_) => return Err(Stalled::Busy),
+    };
+    let job = tokio::task::spawn_blocking(move || {
+        let _slot = permit;
+        work()
+    });
+    match tokio::time::timeout_at(deadline, job).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(Stalled::Unfinished),
+    }
+}
+
+/// The connection pieces: the deck reads the CA, its control API token and
+/// its router identity from the files its pod mounts. The Kubernetes API is
+/// asked only for the credential provider's grant, so its not answering fails
+/// none of them.
+async fn run_connection(
+    r: &Resolved,
+    deck: &Arc<ClusterDeck>,
+    learned: &std::sync::Mutex<Learned>,
+    pieces: &mut Vec<CheckPiece>,
+) {
+    use PieceId::*;
+    let found = match deck.kubernetes().await {
+        Ok(kube) => read_grant(&kube, &r.atespace).await,
+        Err(why) => GrantFinding::Unreadable(format!(
+            "{}/{NAMESPACE_POLICY} could not be read: {why}",
+            SYSTEM_NAMESPACE
+        )),
+    };
+    learned.lock().unwrap_or_else(|e| e.into_inner()).grant = found;
+    let files = {
+        let deck = Arc::clone(deck);
+        off_runtime(move || {
+            (
+                deck.substrate_ca(),
+                deck.control_api_token(),
+                deck.router_identity(),
+            )
+        })
+        .await
+        .unwrap_or_else(|stalled| {
+            let why = stalled.reason("the deck's mounted files");
+            (Err(why.clone()), Err(why.clone()), Err(why))
+        })
+    };
+    let (ca, token, identity) = files;
+    let spiffe_id = identity.as_ref().ok().and_then(|id| id.spiffe_id());
+    learned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .spiffe_id
+        .clone_from(&spiffe_id);
+    match (&ca, &token) {
+        (Ok(ca), Ok(token)) => {
+            let principal = token_subject(token).unwrap_or_else(|| "the deck's token".into());
+            control_pieces(r, ca, token, &principal, pieces).await;
+        }
+        (Err(why), _) | (_, Err(why)) => {
+            pieces.push(CheckPiece::fail(
+                ControlApi,
+                format!("{why}."),
+                MOUNT_REMEDY,
+            ));
+            pieces.push(CheckPiece::skipped(
+                Atespace,
+                "Not checked: the control API is not reachable.",
+            ));
+        }
+    }
+    pieces.push(identity_piece(&identity));
+    pieces.push(match (&identity, &ca) {
+        (Err(_), _) => CheckPiece::skipped(Router, "Not checked: there is no router identity."),
+        (_, Err(_)) => CheckPiece::skipped(
+            Router,
+            "Not checked: the cluster's CA for Substrate could not be read.",
+        ),
+        (Ok(id), Ok(ca)) => match router::tls_config(ca, Some(id)) {
+            Ok(config) => router_piece(
+                &r.router,
+                &router::probe(
+                    &r.router,
+                    &router::router_server_name(),
+                    config,
+                    &r.atespace,
+                )
+                .await,
+                spiffe_id.as_deref(),
+            ),
+            Err(m) => router_piece(&r.router, &RouterProbe::Tls(m), None),
+        },
+    });
+}
+
+/// Who the service account token `token` says it is (its `sub`), for the
+/// report's sentences only: nothing is decided from it, and the token itself
+/// is not repeated. `None` for a token that says nothing readable.
+fn token_subject(token: &str) -> Option<String> {
+    let claims = token.split('.').nth(1)?;
+    let claims = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        claims.as_bytes(),
+    )
+    .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+    let subject = kube::clean(claims["sub"].as_str()?, 200);
+    (!subject.is_empty()).then_some(subject)
+}
+
+/// The control API's and the atespace's pieces, from what the control API
+/// answers to `token`.
+async fn control_pieces(
+    r: &Resolved,
+    ca: &[u8],
+    token: &str,
+    principal: &str,
+    pieces: &mut Vec<CheckPiece>,
+) {
+    use PieceId::*;
+    let address = &r.control_api;
+    let mut control = match Control::connect(address, ca, token).await {
+        Ok(c) => c,
+        Err(e) => {
+            pieces.push(control_failure(&e, address));
+            pieces.push(CheckPiece::skipped(
+                Atespace,
+                "Not checked: the control API is not reachable.",
+            ));
+            return;
+        }
+    };
+    let atespace = control.get_atespace(&r.atespace).await;
+    let (piece, skipped) = control_verdict(&atespace, address, principal);
+    pieces.push(piece);
+    if let Some(skipped) = skipped {
+        pieces.push(skipped);
+        return;
+    }
+    let finding = match atespace {
+        Err(e) => AtespaceFinding::Failed(e),
+        Ok(()) => match control.actor_names(&r.atespace).await {
+            Err(e) => AtespaceFinding::Failed(e),
+            Ok(actors) => match control.can_edit(&r.atespace).await {
+                Ok(editor) => AtespaceFinding::Found {
+                    actors: actors.len(),
+                    editor,
+                },
+                Err(e) => AtespaceFinding::Failed(e),
+            },
+        },
+    };
+    pieces.push(atespace_piece(&r.atespace, principal, &finding));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scenario: The check runs on a deck whose mounted router certificate carries its own pod's namespace and service account, with nothing answering at any address. The line on what the router identity reaches names that identity; with a certificate that carries no SPIFFE ID, it names none.
+    #[tokio::test]
+    async fn the_check_names_the_identity_in_the_decks_own_certificate() {
+        use super::super::cluster_deck::{ROUTER_IDENTITY_FILE, cluster_deck_files};
+        let dir = crate::test_temp::tempdir().unwrap();
+        cluster_deck_files::write(
+            dir.path(),
+            "control_api = \"127.0.0.1:1\"\nrouter = \"127.0.0.1:1\"\natespace = \"deck-1\"\n\
+             kubernetes_api = \"https://127.0.0.1:1\"\n",
+        );
+        let deck = Arc::new(ClusterDeck::load(dir.path()).unwrap());
+        let scope = async || {
+            run(&SubstrateSettings::default(), &deck)
+                .await
+                .pieces
+                .into_iter()
+                .find(|p| p.id == PieceId::RouterScope)
+                .unwrap()
+                .message
+        };
+        let named = format!(
+            "The router identity ({}) reaches",
+            cluster_deck_files::SPIFFE_ID
+        );
+        let message = scope().await;
+        assert!(message.starts_with(&named), "{message}");
+
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["deck.test".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let identity = RouterIdentity {
+            chain: vec![cert.der().to_vec()],
+            key_pkcs8: key.serialize_der(),
+        };
+        assert_eq!(identity.spiffe_id(), None);
+        std::fs::remove_file(dir.path().join(ROUTER_IDENTITY_FILE)).unwrap();
+        let message = scope().await;
+        assert!(
+            message.starts_with("The router identity reaches"),
+            "{message}"
+        );
+    }
+
+    /// Only an answer the control API gives after authenticating the caller
+    /// passes the `control_api` piece; an `Unimplemented` (another gRPC
+    /// service at the address) or any other error fails it and skips the
+    /// atespace, instead of blaming the atespace.
+    #[test]
+    fn only_an_answer_after_authentication_confirms_the_token() {
+        for answer in [
+            Ok(()),
+            Err(ControlError::PermissionDenied("no role".into())),
+            Err(ControlError::NotFound("no atespace".into())),
+        ] {
+            let (piece, skipped) = control_verdict(&answer, "h:1", "me");
+            assert_eq!(piece.state, PieceState::Pass, "{answer:?}");
+            assert!(skipped.is_none());
+        }
+        for (answer, why) in [
+            (
+                ControlError::Other("Unimplemented: unknown service".into()),
+                "did not confirm the token",
+            ),
+            (
+                ControlError::Other("Internal: boom".into()),
+                "did not confirm the token",
+            ),
+            (
+                ControlError::Unauthenticated("bad".into()),
+                "did not confirm the token",
+            ),
+            (ControlError::Unreachable("refused".into()), "not reachable"),
+        ] {
+            let (piece, skipped) = control_verdict(&Err(answer.clone()), "h:1", "me");
+            assert_eq!(piece.id, PieceId::ControlApi);
+            assert_eq!(piece.state, PieceState::Fail, "{answer:?}");
+            let skipped = skipped.expect("the atespace is skipped");
+            assert_eq!(skipped.id, PieceId::Atespace);
+            assert_eq!(skipped.state, PieceState::Skipped);
+            assert!(
+                skipped.message.contains(why),
+                "{answer:?}: {}",
+                skipped.message
+            );
+        }
+        let (unimplemented, _) = control_verdict(
+            &Err(ControlError::Other("Unimplemented: x".into())),
+            "h:1",
+            "me",
+        );
+        assert!(
+            unimplemented.message.contains("token is not confirmed"),
+            "{unimplemented:?}"
+        );
+    }
+
+    /// The check stops within its budget: the piece still running fails and
+    /// names the budget, and every later piece is skipped.
+    #[tokio::test]
+    async fn a_check_that_runs_out_of_its_budget_reports_where_it_stopped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck =
+            super::super::cluster_deck::fixture::with_control_api(dir.path(), &addr.to_string());
+        let resolved =
+            super::super::settings::resolve(&SubstrateSettings::default(), deck.install());
+        let mut pieces = Vec::new();
+        // The control API accepts and never answers, so its piece never
+        // finishes.
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            run_within(
+                Duration::from_secs(3),
+                &resolved,
+                &deck,
+                &std::sync::Mutex::new(Learned {
+                    grant: GrantFinding::NotChecked("not reached".into()),
+                    spiffe_id: None,
+                }),
+                &mut pieces,
+            ),
+        )
+        .await
+        .expect("the budget bounded the check");
+        let state = |id| pieces.iter().find(|p| p.id == id).map(|p| p.state);
+        let control = pieces.iter().find(|p| p.id == PieceId::ControlApi).unwrap();
+        assert_eq!(control.state, PieceState::Fail);
+        assert!(
+            control.message.contains("The check stopped here"),
+            "{control:?}"
+        );
+        for id in [PieceId::Atespace, PieceId::RouterIdentity, PieceId::Router] {
+            assert_eq!(state(id), Some(PieceState::Skipped), "{id:?}");
+        }
+    }
+
+    /// Reads that outlive their deadline keep their slot until they really
+    /// end: retried checks cannot start more blocked reads than there are
+    /// slots, they report that earlier reads are stuck, and a slot frees up
+    /// once its read ends.
+    #[tokio::test]
+    async fn timed_out_reads_cannot_pile_up_past_the_slots() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let slots = Arc::new(Semaphore::new(1));
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let stuck = Arc::new(std::sync::Mutex::new(stuck));
+        let limit = Duration::from_millis(100);
+        let mut answers = Vec::new();
+        for _ in 0..4 {
+            let started = started.clone();
+            let stuck = stuck.clone();
+            answers.push(
+                off_runtime_in(&slots, limit, move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let _ = stuck.lock().unwrap().recv();
+                })
+                .await,
+            );
+        }
+        assert_eq!(answers[0], Err(Stalled::Unfinished));
+        assert!(
+            answers[1..].iter().all(|a| *a == Err(Stalled::Busy)),
+            "{answers:?}"
+        );
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "a retry started another blocked read"
+        );
+        assert!(Stalled::Busy.reason("x").contains("still stuck"));
+
+        release.send(()).unwrap();
+        let answer = off_runtime_in(&slots, Duration::from_secs(5), || 7).await;
+        assert_eq!(answer, Ok(7));
+    }
+
+    #[test]
+    fn the_clients_wait_longer_than_the_check_runs() {
+        assert!(super::super::TEST_TIMEOUT > CHECK_BUDGET + FILE_TIMEOUT);
+    }
+}

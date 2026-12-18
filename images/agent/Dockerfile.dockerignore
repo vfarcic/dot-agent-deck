@@ -1,0 +1,13 @@
+# PRD #2662 M2: images/agent/Dockerfile's build context. The whole workspace is
+# needed (cargo reads every member's manifest), less what is large and built
+# or what must never reach an image.
+target/
+**/target/
+.git/
+desktop/node_modules/
+**/node_modules/
+site/build/
+.substrate-kind/
+.dot-agent-deck/
+.devbox/
+**/*.log

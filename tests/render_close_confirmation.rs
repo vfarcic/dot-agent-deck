@@ -89,6 +89,38 @@ fn close_confirm_001_ctrl_w_opens_with_cancel_selected() {
     ));
 }
 
+/// Scenario: Close an agent that runs in Substrate, then a tab of them. Each question says that the sandbox, or the sandboxes, and everything in them will be deleted, and offers Cancel and Close only, with no worktree to keep. The question about an agent on the deck's machine says nothing of a sandbox.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_the_close_question_says_the_sandbox_is_deleted() {
+    let action = Action::CloseSelected;
+    let here = close_confirmation_for_action(&action, true).expect("a close question");
+    for (scope, words) in [
+        (
+            CloseScope::Pane,
+            "The agent's sandbox and everything in it will be deleted.",
+        ),
+        (
+            CloseScope::Tab,
+            "The agents' sandboxes and everything in them will be deleted.",
+        ),
+    ] {
+        let local = CloseConfirmState {
+            scope,
+            ..here.clone()
+        };
+        let sandboxed = CloseConfirmState {
+            in_substrate: true,
+            ..local.clone()
+        };
+        let text = buffer_to_text(&render_close_confirm_to_buffer(&sandboxed, 80, 24));
+        assert!(text.contains(words), "{text}");
+        assert!(!text.contains("keep worktree"), "{text}");
+        let text = buffer_to_text(&render_close_confirm_to_buffer(&local, 80, 24));
+        assert!(!text.contains("sandbox"), "{text}");
+    }
+}
+
 /// Scenario: Arm the close confirmation for a close that would leave a dispatched worktree on disk, and render it in both probe outcomes — a confirmed-dirty tree and one whose status probe never answered. Each must name the path and say the work is kept before the Cancel/Close options, and a close that leaves nothing behind must render exactly as it did before the warning existed.
 #[spec("prompt/close-confirm/007")]
 #[test]

@@ -28,6 +28,7 @@ vi.mock("./components/TerminalViewport", () => ({
 
 import { DeckShell } from "./App";
 import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
+import { fixtureSubstrateApi } from "./lib/substrate";
 
 /**
  * A settings store with the shape the real bridges have: `getSettings` answers
@@ -350,6 +351,22 @@ describe("DeckShell", () => {
     await waitFor(() => expect(screen.queryByTestId("settings-panel")).not.toBeInTheDocument());
   });
 
+  /// Scenario: two decks are connected and the second one in the fleet is selected; opening Settings → Substrate reads that deck's settings, not the first deck's.
+  it("opens the Substrate section on the selected deck, not the fleet's first", async () => {
+    const other = createFixtureSnapshot("connected");
+    other.connection = { ...other.connection, deckId: "deck-00000000000000aa", clusterDeck: true };
+    const selected = createFixtureSnapshot("connected");
+    selected.connection = { ...selected.connection, clusterDeck: true };
+    const substrate = fixtureSubstrateApi();
+    const settings = vi.spyOn(substrate, "settings");
+    render(<DeckShell runtime={runtime({ snapshot: selected, fleet: [other, selected], substrate })} />);
+    fireEvent.click(screen.getByTestId("open-settings"));
+    await act(async () => { fireEvent.click(screen.getByTestId("settings-section-substrate")); });
+
+    expect(settings).toHaveBeenCalledWith(selected.connection.deckId);
+    expect(settings).not.toHaveBeenCalledWith("deck-00000000000000aa");
+  });
+
   it("renders the registry's active section, with the column its two sections earn", () => {
     render(<DeckShell runtime={runtime()} />);
     fireEvent.click(screen.getByTestId("open-settings"));
@@ -360,9 +377,9 @@ describe("DeckShell", () => {
     // still that the real registry reaches the real sheet. The column's own two
     // states stay pinned with stub sections in
     // `components/SettingsSheet.test.tsx`, so this does not become their only
-    // coverage. It holds five now: Appearance, Daemons, Zoom, Notifications
-    // and GitHub.
-    expect(SETTINGS_SECTIONS).toHaveLength(5);
+    // coverage. It holds six now: Appearance, Daemons, Zoom, Notifications,
+    // GitHub and Substrate (PRD #2662).
+    expect(SETTINGS_SECTIONS).toHaveLength(6);
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
 

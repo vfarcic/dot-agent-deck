@@ -71,6 +71,8 @@ pub(crate) struct HandshakeInfo {
     pub(crate) listing_options: bool,
     /// PRD #2557: whether the deck advertised `fleet-view`.
     pub(crate) fleet_view: bool,
+    /// PRD #2662: whether the deck advertised `cluster-deck`.
+    pub(crate) cluster_deck: bool,
     /// Whether the deck advertised the wire stop (issue #1049), which is the
     /// only way to stop a remote deck — see [`stop_daemon_reason`].
     pub(crate) wire_stop: bool,
@@ -1054,6 +1056,13 @@ const DESKTOP_PROJECT_CAPABILITIES: [&str; 4] = [
 /// project verbs are missing is not a broken deck.
 fn project_actions_reason(response: &AttachResponse) -> Option<String> {
     let capabilities = dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response);
+    // PRD #2662 M9a: a deck in a cluster withholds these on purpose; its
+    // agents start from a repository.
+    if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK)
+        && !capabilities.supports(dot_agent_deck::daemon_protocol::CAP_LIST_PROJECTS)
+    {
+        return Some(CLUSTER_PROJECTS_REASON.to_string());
+    }
     let all_advertised = DESKTOP_PROJECT_CAPABILITIES.into_iter().all(|capability| {
         if capability == dot_agent_deck::daemon_protocol::CAP_PREPARE_ORCHESTRATION {
             capabilities.supports_prepare_orchestration()
@@ -1073,6 +1082,9 @@ fn project_actions_reason(response: &AttachResponse) -> Option<String> {
     )
 }
 
+/// PRD #2662 M9a: what a deck in a cluster says in place of its projects.
+const CLUSTER_PROJECTS_REASON: &str = "This deck runs its agents in its cluster, where each starts from a repository with New agent, so it offers no projects or orchestrations from its folders. Agents already running on it stay visible and usable.";
+
 /// Why the desktop's New agent flow cannot start anything on this deck, or
 /// `None` when the deck advertises [`CAP_LIST_DIRECTORIES`] (PRD #1223).
 ///
@@ -1086,7 +1098,11 @@ fn project_actions_reason(response: &AttachResponse) -> Option<String> {
 /// [`CAP_LIST_DIRECTORIES`]: dot_agent_deck::daemon_protocol::CAP_LIST_DIRECTORIES
 fn new_agent_reason(response: &AttachResponse) -> Option<String> {
     let capabilities = dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response);
-    if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_LIST_DIRECTORIES) {
+    // PRD #2662 M9a: a deck in a cluster lists no folders, and New agent
+    // starts its agents from a repository instead.
+    if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_LIST_DIRECTORIES)
+        || capabilities.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK)
+    {
         return None;
     }
     // The capability string stays out of the sentence, as it does in
@@ -1371,6 +1387,9 @@ fn classify_handshake(
         fleet_view: response.ok
             && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
                 .supports(dot_agent_deck::daemon_protocol::CAP_FLEET_VIEW),
+        cluster_deck: response.ok
+            && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
+                .supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK),
         wire_stop: response.ok
             && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
                 .supports(dot_agent_deck::daemon_protocol::CAP_STOP_DAEMON),
@@ -1497,6 +1516,7 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         new_agent_reason: handshake.new_agent_reason,
         listing_options: handshake.listing_options,
         fleet_view: handshake.fleet_view,
+        cluster_deck: handshake.cluster_deck,
         // PRD #1487 D8: computed here, from the version the daemon reported,
         // so no client compares versions on its own.
         upgrade_offer: dot_agent_deck::daemon_upgrade::upgrade_offer(
@@ -1511,6 +1531,7 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         // A handshake lists nothing; `connected_snapshot` names the process
         // whose listing the snapshot carries.
         incarnation: dot_agent_deck::daemon_client::Incarnation::default(),
+        process: None,
     }
 }
 
@@ -1887,7 +1908,7 @@ pub(crate) async fn snapshot_with(
                 records,
                 view.schedule_revision(),
                 host,
-                view.incarnation().cloned(),
+                (view.incarnation().cloned(), view.process().cloned()),
                 view.ended_roles().to_vec(),
                 crate::dto::next_snapshot_seq(),
             );
@@ -1915,7 +1936,7 @@ pub(crate) async fn snapshot_with(
                     view.records(),
                     view.schedule_revision(),
                     host,
-                    view.incarnation().cloned(),
+                    (view.incarnation().cloned(), view.process().cloned()),
                     view.ended_roles().to_vec(),
                     seq,
                 );
@@ -1945,7 +1966,7 @@ pub(crate) async fn snapshot_with(
                 listing.records,
                 listing.schedule_revision,
                 host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
-                listing.incarnation,
+                (listing.incarnation, listing.process),
                 listing.ended_roles,
                 seq,
             );
@@ -2039,7 +2060,8 @@ fn held_host_metrics(view: &AgentView) -> Option<HostMetricsReportDto> {
 
 ///
 /// PRD #1666 part 2 (G-fix4): every row is stamped with `incarnation`, the
-/// daemon process whose reply `records` is, so an action the webview sends
+/// daemon process whose reply `records` is (PRD #2662 M9a: on a deck whose
+/// agent ids outlive its process, the deck's id, with the process beside it), so an action the webview sends
 /// back for one of them is bound to that process. `None` — a listing over an
 /// unbound, ungated handle, which the held client never is — stamps a daemon
 /// that named no process, and an action bound to that is refused outright
@@ -2049,11 +2071,17 @@ fn connected_snapshot(
     records: Vec<dot_agent_deck::daemon_client::AgentRecord>,
     schedule_revision: Option<u64>,
     host_metrics: Option<HostMetricsReportDto>,
-    incarnation: Option<dot_agent_deck::daemon_client::Incarnation>,
+    (incarnation, process): (
+        Option<dot_agent_deck::daemon_client::Incarnation>,
+        Option<dot_agent_deck::daemon_client::Incarnation>,
+    ),
     ended_roles: Vec<dot_agent_deck::ended_role::EndedRole>,
     snapshot_seq: u64,
 ) -> DesktopSnapshot {
     let incarnation = incarnation.unwrap_or_default();
+    // PRD #2662 M9a: stated only where it differs, a deck whose agent ids
+    // outlive its process; a machine deck's connection is unchanged.
+    let process = process.filter(|process| !process.is_unnamed() && *process != incarnation);
     DesktopSnapshot {
         snapshot_seq,
         ended_roles: ended_roles.into_iter().map(Into::into).collect(),
@@ -2061,6 +2089,7 @@ fn connected_snapshot(
             running_agent_count: Some(records.len()),
             // G-fix7c: the deck's process, stated even when it lists no agent.
             incarnation: incarnation.clone(),
+            process,
             ..connection
         },
         agents: records
@@ -3066,6 +3095,42 @@ mod tests {
         );
     }
 
+    /// PRD #2662 M9a: a deck in a cluster withholds its folder and project
+    /// verbs on purpose. Its New agent flow is still offered, since it starts
+    /// from a repository, and its projects say why they are not there rather
+    /// than calling the deck too old.
+    #[test]
+    fn a_cluster_deck_offers_new_agent_and_explains_its_missing_projects() {
+        let _guard = AllowanceGuard::acquire();
+        use dot_agent_deck::daemon_protocol::{
+            CAP_CLUSTER_DECK, CLUSTER_WITHHELD_CAPABILITIES, DAEMON_CAPABILITIES,
+        };
+        // What `for_deck` advertises for a deck in a cluster.
+        let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+        hello.capabilities = Some(
+            DAEMON_CAPABILITIES
+                .iter()
+                .filter(|c| !CLUSTER_WITHHELD_CAPABILITIES.contains(c))
+                .chain([&CAP_CLUSTER_DECK])
+                .map(|c| c.to_string())
+                .collect(),
+        );
+        let classified = classify_handshake(
+            &hello,
+            hello.build_version.as_deref().unwrap(),
+            BuildMismatchAllowance::Refuse,
+        );
+        assert_eq!(classified.new_agent_reason, None);
+        let reason = classified
+            .project_actions_reason
+            .expect("projects are withheld");
+        assert!(
+            reason.contains("cluster") && reason.contains("repository"),
+            "{reason}"
+        );
+        assert!(!reason.contains("too old"), "{reason}");
+    }
+
     /// PRD #1223 U1: a deck that does not advertise `list-directories` has no
     /// directory step in the New agent flow now that the typed path is gone,
     /// so its connection says why and the deck step disables it. A deck that
@@ -3162,6 +3227,26 @@ mod tests {
         };
         assert!(classify(&[CAP_FLEET_VIEW]));
         assert!(!classify(&[]));
+    }
+
+    /// PRD #2662: the connection says whether the deck is in a cluster, so
+    /// Settings has a Substrate section only for such a deck.
+    #[test]
+    fn the_connection_says_whether_the_deck_is_in_a_cluster() {
+        use dot_agent_deck::daemon_protocol::{CAP_CLUSTER_DECK, CAP_FLEET_VIEW};
+        let _guard = AllowanceGuard::acquire();
+        let classify = |capability: &str| {
+            let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+            hello.capabilities = Some(vec![capability.to_string()]);
+            classify_handshake(
+                &hello,
+                hello.build_version.as_deref().unwrap(),
+                BuildMismatchAllowance::Refuse,
+            )
+            .cluster_deck
+        };
+        assert!(classify(CAP_CLUSTER_DECK));
+        assert!(!classify(CAP_FLEET_VIEW));
     }
 
     /// A PARTIAL set is withheld too, and names only what is absent.
@@ -3916,6 +4001,7 @@ mod tests {
     #[cfg(unix)]
     fn listed_agent(id: &str, pane_id: &str) -> dot_agent_deck::daemon_client::AgentRecord {
         dot_agent_deck::daemon_client::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -4427,6 +4513,7 @@ mod tests {
                     new_agent_reason: None,
                     listing_options: false,
                     fleet_view: false,
+                    cluster_deck: false,
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
@@ -4622,6 +4709,7 @@ mod tests {
                     new_agent_reason: None,
                     listing_options: false,
                     fleet_view: false,
+                    cluster_deck: false,
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
@@ -5915,6 +6003,68 @@ mod tests {
         }
     }
 
+    /// Scenario: PRD #2662 M9a — a deck whose agent ids outlive its process
+    /// (a cluster deck) is snapshotted, then its daemon restarts. The
+    /// connection names the deck's id as the incarnation, as its agents are,
+    /// and the process that answered beside it, which is what that process's
+    /// card list is named by; after the restart the incarnation stays and the
+    /// process is the successor's. A machine deck's connection names its
+    /// process once, as the incarnation, with no `process` key.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cluster_decks_connection_names_the_process_beside_the_decks_ids() {
+        use crate::restart_binding_tests::RestartingDeck;
+        let machine = RestartingDeck::start("m9a-machine", "machine-a");
+        let links = DaemonLinks::default();
+        let snapshot = snapshot_of(&machine.endpoint(), &links).await;
+        assert_eq!(
+            snapshot.connection.incarnation.as_deref(),
+            Some("machine-a")
+        );
+        assert!(snapshot.connection.process.is_none());
+        assert!(
+            serde_json::to_value(&snapshot).unwrap()["connection"]
+                .get("process")
+                .is_none(),
+            "a machine deck's connection is as it was"
+        );
+
+        let cluster = RestartingDeck::start("m9a-cluster", "a");
+        cluster.name_agent_ids("deck-agent-ids");
+        let links = DaemonLinks::default();
+        let snapshot = snapshot_of(&cluster.endpoint(), &links).await;
+        assert_eq!(
+            snapshot.connection.incarnation.as_deref(),
+            Some("deck-agent-ids")
+        );
+        assert!(
+            snapshot
+                .agents
+                .iter()
+                .all(|agent| agent.incarnation.as_deref() == Some("deck-agent-ids"))
+        );
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap()["connection"]["process"],
+            serde_json::json!("a")
+        );
+
+        cluster.restart_as("b");
+        links.invalidate(&cluster.endpoint()).await;
+        let snapshot = snapshot_of(&cluster.endpoint(), &links).await;
+        assert_eq!(
+            snapshot.connection.incarnation.as_deref(),
+            Some("deck-agent-ids")
+        );
+        assert_eq!(
+            snapshot
+                .connection
+                .process
+                .as_ref()
+                .and_then(|p| p.as_deref()),
+            Some("b")
+        );
+    }
+
     /// Scenario: a real deck with no agents is snapshotted. Its connection
     /// still names the daemon process that answered, so a restarted deck that
     /// lists nobody is told apart from the process before it; a deck that is
@@ -6545,6 +6695,8 @@ mod tests {
     #[cfg(unix)]
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
+            repository: None,
+            size: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: Some(name.into()),

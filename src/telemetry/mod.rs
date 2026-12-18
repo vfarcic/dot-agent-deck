@@ -80,7 +80,7 @@ pub mod span;
 pub mod tracker;
 
 pub use config::{Protocol, TelemetryConfig};
-pub use exporter::{DispatchNaming, PreparedRun, Telemetry};
+pub use exporter::{AgentHost, DispatchNaming, PreparedRun, Telemetry};
 pub use tracker::{EndReason, OrchestrationInfo, RunStart, RunTracker};
 
 use std::sync::Arc;
@@ -256,8 +256,9 @@ pub fn prepare_spawn(
     agent_id: &str,
     opts: &mut crate::agent_pty::SpawnOptions<'_>,
     membership: Option<&crate::agent_pty::TabMembership>,
+    host: AgentHost,
 ) -> Option<PreparedRun> {
-    let run = prepare_run_for_spawn(telemetry, pane_id, agent_id, opts, membership);
+    let run = prepare_run_for_spawn(telemetry, pane_id, agent_id, opts, membership, host);
     if run.is_none() && !opts.env.iter().any(|(k, _)| k == shim::RUN_ID_ENV) {
         opts.env.push((shim::RUN_ID_ENV.to_string(), String::new()));
     }
@@ -320,6 +321,7 @@ fn prepare_run_for_spawn(
     agent_id: &str,
     opts: &mut crate::agent_pty::SpawnOptions<'_>,
     membership: Option<&crate::agent_pty::TabMembership>,
+    host: AgentHost,
 ) -> Option<PreparedRun> {
     let telemetry = telemetry?;
     let mut start = RunStart::for_spawn(
@@ -331,7 +333,12 @@ fn prepare_run_for_spawn(
     );
     // PRD #1889: the work this attempt serves, decided by the spawn path.
     start.work_id = opts.work_id.as_ref().map(ToString::to_string);
-    let run = telemetry.prepare_run(start, &opts.env, opts.cwd.map(std::path::PathBuf::from))?;
+    let run = telemetry.prepare_run_on(
+        start,
+        &opts.env,
+        opts.cwd.map(std::path::PathBuf::from),
+        host,
+    )?;
     opts.env.extend(run.env.iter().cloned());
     Some(run)
 }
@@ -969,6 +976,7 @@ mod tests {
             "a1",
             &mut opts,
             None,
+            AgentHost::Daemon,
         )
         .expect("a prepared run");
         let file = opts
@@ -1088,7 +1096,14 @@ mod tests {
                 env: crate::test_isolation::pin_unreachable_endpoints(Vec::new()),
                 ..Default::default()
             };
-            let run = prepare_spawn(registry.telemetry(), Some("p1"), "a1", &mut opts, None);
+            let run = prepare_spawn(
+                registry.telemetry(),
+                Some("p1"),
+                "a1",
+                &mut opts,
+                None,
+                AgentHost::Daemon,
+            );
             assert_eq!(run.is_some(), enabled);
             let last = |key: &str| {
                 opts.env
@@ -1168,8 +1183,15 @@ mod tests {
                     env: crate::test_isolation::pin_unreachable_endpoints(Vec::new()),
                     ..Default::default()
                 };
-                let run = prepare_spawn(registry.telemetry(), Some(pane), "a1", &mut opts, None)
-                    .unwrap_or_else(|| panic!("no run, shim {deck:?}"));
+                let run = prepare_spawn(
+                    registry.telemetry(),
+                    Some(pane),
+                    "a1",
+                    &mut opts,
+                    None,
+                    AgentHost::Daemon,
+                )
+                .unwrap_or_else(|| panic!("no run, shim {deck:?}"));
                 let id = run_id(&opts).unwrap();
                 assert!(launch::is_run_id(&id), "{id:?}, shim {deck:?}");
                 assert_ne!(id, INHERITED, "shim {deck:?}");
@@ -1189,7 +1211,17 @@ mod tests {
             assert_ne!(ids[0], ids[1], "each spawn its own run");
             // A spawn with no pane id gets no run, so no id either.
             let mut opts = crate::agent_pty::SpawnOptions::default();
-            assert!(prepare_spawn(registry.telemetry(), None, "a1", &mut opts, None).is_none());
+            assert!(
+                prepare_spawn(
+                    registry.telemetry(),
+                    None,
+                    "a1",
+                    &mut opts,
+                    None,
+                    AgentHost::Daemon
+                )
+                .is_none()
+            );
             assert_eq!(run_id(&opts).as_deref(), Some(""));
             telemetry
                 .shutdown(std::time::Duration::from_millis(100))
@@ -1209,7 +1241,17 @@ mod tests {
         );
         assert!(registry.telemetry().is_none());
         let mut opts = crate::agent_pty::SpawnOptions::default();
-        assert!(prepare_spawn(registry.telemetry(), Some("p1"), "a1", &mut opts, None).is_none());
+        assert!(
+            prepare_spawn(
+                registry.telemetry(),
+                Some("p1"),
+                "a1",
+                &mut opts,
+                None,
+                AgentHost::Daemon
+            )
+            .is_none()
+        );
         // PRD #1858: an inherited usage file is blanked the same way.
         let usage_file = (
             accounting::usage_file::USAGE_FILE_ENV.to_string(),
@@ -1243,7 +1285,17 @@ mod tests {
             env: own.to_vec(),
             ..Default::default()
         };
-        assert!(prepare_spawn(registry.telemetry(), Some("p1"), "a1", &mut opts, None).is_none());
+        assert!(
+            prepare_spawn(
+                registry.telemetry(),
+                Some("p1"),
+                "a1",
+                &mut opts,
+                None,
+                AgentHost::Daemon
+            )
+            .is_none()
+        );
         assert_eq!(ids(&opts.env), [own[0].clone(), usage_file]);
         telemetry
             .shutdown(std::time::Duration::from_millis(100))

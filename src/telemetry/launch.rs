@@ -40,7 +40,7 @@
 //! user's configuration homes, opt-outs and exporter selectors are the ones
 //! the agent will see. Any doubt adds nothing.
 //!
-//! With telemetry off none of this runs: [`super::Telemetry::prepare_run`]
+//! With telemetry off none of this runs: [`super::Telemetry::prepare_run_on`]
 //! returns before calling [`extra_env`], and no shim is on any agent's `PATH`.
 
 use std::ffi::OsString;

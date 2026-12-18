@@ -47,6 +47,8 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onClose }: {
   const last = useRef<{ name: string; status: string }>({ name: view.agentId, status: "stopped" });
   if (card) last.current = { name: displayIdentity(card.entry.name, DISPLAY_LIMITS.name, card.entry.pane_id), status: card.entry.status };
   const { name, status } = last.current;
+  /* PRD #2662 M3: once the deck no longer lists the agent, its ended role says where it ran. */
+  const placement = card ? cards?.endedFor(card)?.placement : undefined;
   const controls = cards?.controls;
   /* The panel's members with every card action refused (audit M1): the moves and the references still work. */
   const readOnlyControls = useMemo(() => (controls ? { ...controls, runCardAction: () => `${name} has ended, so nothing was sent.` } : undefined), [controls, name]);
@@ -71,6 +73,8 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onClose }: {
             <div>
               <div className="agent-title-line">
                 <h2 title={name}>{name}</h2>
+                {/* PRD #2662 — the Substrate mark the live pane's header and the card show, in the same words. */}
+                {placement && <span className="placement-badge" data-testid={`placement-badge-${view.agentId}`} title={`Ran in ${placement}`}>{placement}</span>}
                 <span className={`status-label ${cardStatusClass(status)} is-held`} data-testid="ended-pane-status">{`last seen: ${cardStatusLabel(status)}`}</span>
               </div>
             </div>
@@ -107,6 +111,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onClose }: {
                 results={card ? cards.resultsFor(card) : {}}
                 tree={card !== undefined && cards.treeFor(view.deckId)}
                 ended={card ? cards.endedFor(card) : undefined}
+                placement={placement}
                 notice={card ? cards.notice : undefined}
                 section={view.cardSection}
                 controls={readOnlyControls ?? cards.controls}

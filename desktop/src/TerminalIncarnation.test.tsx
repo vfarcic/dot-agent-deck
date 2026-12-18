@@ -207,6 +207,71 @@ describe("terminal state keyed by the daemon process", () => {
   });
 
   /**
+   * Scenario: PRD #2662 M9a (re-review of part 2, finding 3) — a cluster deck
+   * lists its Planner and the pane shows its output. The deck stops answering
+   * while its daemon is replaced, then the successor lists the Planner under
+   * the incarnation the backend names for every process of the deck (its
+   * agent ids), and the reattach replays the screen with the restart notice.
+   * The pane keeps its xterm and backlog, shows the notice and the answer
+   * after it, and no "agent is gone" line. The control is a deck whose agent
+   * ids are bound to the process, so the successor lists the Planner under a
+   * new incarnation: the old backlog is dropped and the pane gets a new xterm.
+   * The Rust half, which names that incarnation from the successor's Hello,
+   * is `a_pane_on_a_deck_whose_agent_ids_outlive_its_process_reopens_on_the_successor`.
+   */
+  it("keeps a pane across a restart of a deck whose agent ids outlive its process", async () => {
+    for (const successor of ["deck-agent-ids", "process-b"]) {
+      writes.length = 0;
+      terminalInstances.length = 0;
+      let feedTerminal: ((event: TerminalChunk) => void) | undefined;
+      let pushFleet: ((fleet: unknown) => void) | undefined;
+      bridge.subscribe.mockImplementation(async (onFleet, onTerminal) => {
+        pushFleet = onFleet;
+        feedTerminal = onTerminal;
+        return () => {};
+      });
+      const { result, unmount } = renderHook(() => useDeckRuntime());
+      await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+      const base = createFixtureSnapshot("connected");
+      const listing = (incarnation: string) => ({
+        ...base,
+        connection: { ...base.connection, status: "connected", incarnation },
+        agents: [{ ...base.agents[0], id: "planner", incarnation }],
+      });
+      act(() => pushFleet?.([listing("deck-agent-ids")]));
+      const chunk = (incarnation: string, text: string, operation: "replace" | "append", generation: number) => ({ agentId: "planner", deckId: FIXTURE_DAEMON_ID, incarnation, data: new TextEncoder().encode(text), stream: "output" as const, operation, generation });
+      act(() => feedTerminal?.(chunk("deck-agent-ids", "output-before-the-restart\r\n", "replace", 1)));
+      const pane = (incarnation: string) => <TerminalViewport agentId="planner" deckId={FIXTURE_DAEMON_ID} incarnation={incarnation} label="Planner" transcript="" terminalFeed={result.current.terminalFeed} onInput={() => {}} onResize={() => {}} />;
+      const view = render(pane("deck-agent-ids"));
+
+      // The deck stops answering while its daemon is replaced, then the
+      // successor lists the Planner and the reattach replays the screen.
+      act(() => pushFleet?.([{ ...base, connection: { ...base.connection, status: "disconnected", incarnation: undefined }, agents: [] }]));
+      act(() => pushFleet?.([listing(successor)]));
+      const shownAs = result.current.fleet[0].agents.find((agent) => agent.id === "planner")?.incarnation;
+      expect(shownAs).toBe(successor);
+      view.rerender(pane(shownAs!));
+      act(() => feedTerminal?.(chunk(successor, "output-before-the-restart\r\n[dot-agent-deck] DOT Deck restarted.\r\nanswer-after-the-restart\r\n", "replace", 2)));
+
+      const backlog = new TextDecoder().decode(result.current.terminalFeed?.get(FIXTURE_DAEMON_ID, "planner", "deck-agent-ids")?.data);
+      const latest = terminalInstances[terminalInstances.length - 1].writes.join("");
+      expect(latest).toContain("DOT Deck restarted.");
+      expect(latest).toContain("answer-after-the-restart");
+      expect(writes.join("")).not.toContain(GONE);
+      if (successor === "deck-agent-ids") {
+        expect(terminalInstances, "the pane keeps its xterm").toHaveLength(1);
+        expect(backlog).toContain("answer-after-the-restart");
+        expect(getTerminal(FIXTURE_DAEMON_ID, "planner", "deck-agent-ids")).toBe(terminalInstances[0]);
+      } else {
+        expect(terminalInstances, "control: a new process's Planner gets an xterm of its own").toHaveLength(2);
+        expect(backlog, "control: the old process's backlog is dropped").toBe("");
+      }
+      view.unmount();
+      unmount();
+    }
+  });
+
+  /**
    * Scenario: the daemon applies a grid to the old process's Planner. The
    * successor under the same deck and id has no grid of its own yet and does
    * not inherit that one; the old process's entry (control) holds it.

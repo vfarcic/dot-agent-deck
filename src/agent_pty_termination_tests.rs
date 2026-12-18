@@ -369,6 +369,7 @@ fn publish_successor(
             Admission::Respawn {
                 ticket,
                 replacement: None,
+                host: &None,
             },
         )
         .expect("publish the successor")

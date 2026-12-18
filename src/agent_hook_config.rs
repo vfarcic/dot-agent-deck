@@ -295,12 +295,26 @@ pub(crate) fn stage_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<
     // nothing behind. The temp sits in `dest`'s own directory, so judging
     // `dest` judges it too.
     crate::config_write_guard::ensure_config_write_allowed(dest)?;
+    stage(dir, dest, bytes, None)
+}
+
+/// PRD #2662 M9a: [`write_atomic`] for a file the deck keeps for itself in a
+/// directory of its own, such as a cluster deck's actor map: published
+/// owner-only whatever mode the file it replaces had, and not judged by test
+/// containment, which guards agent configs.
+pub(crate) fn write_atomic_owner_only(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage(dir, dest, bytes, Some(0o600))?.publish()
+}
+
+/// [`stage_atomic`] without its containment check: the temp file published
+/// with `mode`, or the destination's own when `None`.
+fn stage(dir: &Path, dest: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<Staged> {
     let name = dest
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config");
 
-    let (mut file, tmp) = create_temp(dir, name)?;
+    let (mut file, tmp) = create_temp(dir, name, mode.is_some())?;
     // Removes the temp file on every early return AND on unwind; disarmed only
     // once the rename has consumed it.
     let cleanup = TempFileGuard::new(tmp.clone());
@@ -316,10 +330,20 @@ pub(crate) fn stage_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<
             // Set explicitly rather than leaning on `create_temp_excl`'s
             // `mode(0o600)`, which an unusual umask can narrow further; `fchmod`
             // is filtered by no umask.
-            let landed = std::fs::metadata(dest)
-                .map(|meta| meta.permissions().mode() & 0o777)
-                .unwrap_or(0o600);
+            let landed = mode.unwrap_or_else(|| {
+                std::fs::metadata(dest)
+                    .map(|meta| meta.permissions().mode() & 0o777)
+                    .unwrap_or(0o600)
+            });
             file.set_permissions(std::fs::Permissions::from_mode(landed))?;
+        }
+        // Windows has no create mode: the owner-only DACL goes on through the
+        // handle, before the first byte, which `create_temp` opened with the
+        // `WRITE_DAC` this needs. Protected, so the owner-only directory's own
+        // DACL being applied again leaves it as it is.
+        #[cfg(windows)]
+        if mode.is_some() {
+            crate::platform::fsperm::set_file_owner_only(&file)?;
         }
         file.write_all(bytes)?;
         file.sync_all()
@@ -799,6 +823,7 @@ pub(crate) fn backup_malformed(dest: &Path, bytes: &[u8]) -> Backup {
     let Ok((mut file, tmp)) = create_temp(
         dir,
         &backup.file_name().unwrap_or_default().to_string_lossy(),
+        false,
     ) else {
         return Backup::Failed;
     };
@@ -883,8 +908,11 @@ const TEMP_NAME_ATTEMPTS: usize = 16;
 
 /// Exclusively create a fresh temp file in `dir` for a publish of `name`,
 /// redrawing the name on collision. Returns the open file and its path.
-fn create_temp(dir: &Path, name: &str) -> io::Result<(std::fs::File, PathBuf)> {
-    create_temp_at(std::iter::repeat_with(|| temp_path(dir, name)).take(TEMP_NAME_ATTEMPTS))
+fn create_temp(dir: &Path, name: &str, owner_only: bool) -> io::Result<(std::fs::File, PathBuf)> {
+    create_temp_at(
+        std::iter::repeat_with(|| temp_path(dir, name)).take(TEMP_NAME_ATTEMPTS),
+        owner_only,
+    )
 }
 
 /// Take the first of `candidates` that does not already exist, exclusively.
@@ -899,10 +927,11 @@ fn create_temp(dir: &Path, name: &str) -> io::Result<(std::fs::File, PathBuf)> {
 /// — the next candidate is a different name.
 fn create_temp_at(
     candidates: impl Iterator<Item = PathBuf>,
+    owner_only: bool,
 ) -> io::Result<(std::fs::File, PathBuf)> {
     let mut last = None;
     for tmp in candidates {
-        match create_temp_excl(&tmp) {
+        match create_temp_excl(&tmp, owner_only) {
             Ok(file) => return Ok((file, tmp)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
@@ -917,19 +946,26 @@ fn create_temp_at(
 }
 
 /// Open `tmp` with `O_CREAT|O_EXCL` (owner-only on Unix), failing rather than
-/// opening anything that is already there.
+/// opening anything that is already there. With `owner_only`, the Windows
+/// handle also carries `WRITE_DAC`, so the caller can make the file
+/// owner-only through it.
 ///
 /// This is the whole security property of #731 in one call: `create_new` maps to
 /// `O_EXCL` on Unix and `CREATE_NEW` on Windows, and POSIX requires `O_EXCL` to
 /// fail with `EEXIST` when the path names a symbolic link — so a pre-planted
 /// symlink can never be followed, whether or not its target exists.
-fn create_temp_excl(tmp: &Path) -> io::Result<std::fs::File> {
+fn create_temp_excl(tmp: &Path, owner_only: bool) -> io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
+        let _ = owner_only;
+    }
+    #[cfg(windows)]
+    if owner_only {
+        crate::platform::fsperm::set_create_mode_owner_only(&mut opts);
     }
     opts.open(tmp)
 }
@@ -4679,7 +4715,7 @@ mod tests {
             free.clone(),
         ];
 
-        let (file, landed) = create_temp_at(candidates.into_iter()).expect("create temp");
+        let (file, landed) = create_temp_at(candidates.into_iter(), false).expect("create temp");
         drop(file);
 
         assert_eq!(
@@ -4723,7 +4759,7 @@ mod tests {
             })
             .collect();
 
-        let err = create_temp_at(taken.clone().into_iter()).expect_err("must refuse");
+        let err = create_temp_at(taken.clone().into_iter(), false).expect_err("must refuse");
 
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         for path in &taken {

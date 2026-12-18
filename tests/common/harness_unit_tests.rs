@@ -6583,12 +6583,22 @@ fn all_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// not leave the process reading the fixture, and a later test in the same
 /// process still sees the keys it started with.
 fn import_from_fabricated_host<T>(host_home: &Path, import: impl FnOnce() -> T) -> T {
-    let names = ["HOME", ANTHROPIC_API_KEY_ENV, "OPENAI_API_KEY"];
+    let names = [
+        "HOME",
+        ANTHROPIC_API_KEY_ENV,
+        "OPENAI_API_KEY",
+        CLAUDE_OAUTH_TOKEN_ENV,
+        CLAUDE_OAUTH_TOKEN_FILE_ENV,
+    ];
     let saved: Vec<_> = names.iter().map(std::env::var_os).collect();
     // SAFETY: see "Environment writes" in this file's header.
     unsafe {
         std::env::remove_var(ANTHROPIC_API_KEY_ENV);
         std::env::remove_var("OPENAI_API_KEY");
+        // PRD #2662: and the long-lived Claude token, which would otherwise
+        // authorise an import the fabricated host gives no login for.
+        std::env::remove_var(CLAUDE_OAUTH_TOKEN_ENV);
+        std::env::remove_var(CLAUDE_OAUTH_TOKEN_FILE_ENV);
         std::env::set_var("HOME", host_home);
     }
     let result = import();
@@ -7254,4 +7264,270 @@ fn deck_links_started_together_share_one_copy() {
         .filter(|n| n != "lock")
         .collect();
     assert_eq!(copies.len(), 1, "one copy for sixteen callers: {copies:?}");
+}
+
+// -----------------------------------------------------------------------
+// PRD #2662 — the long-lived Claude subscription token as a lane-2 path
+// -----------------------------------------------------------------------
+
+/// A token-shaped value no real login holds.
+const FABRICATED_CLAUDE_LONG_LIVED_TOKEN: &str =
+    "sk-ant-oat01-fabricated-long-lived-token-for-the-harness-unit-tests-only";
+
+/// Run `body` with `HOME` at `home` and the token's variable and file override
+/// set as given (`None` removes one), restoring all three afterwards.
+fn with_token_env<T>(
+    home: &Path,
+    variable: Option<&str>,
+    file: Option<&Path>,
+    body: impl FnOnce() -> T,
+) -> T {
+    let names = ["HOME", CLAUDE_OAUTH_TOKEN_ENV, CLAUDE_OAUTH_TOKEN_FILE_ENV];
+    let saved: Vec<_> = names.iter().map(std::env::var_os).collect();
+    // SAFETY: see "Environment writes" in this file's header.
+    unsafe {
+        std::env::set_var("HOME", home);
+        match variable {
+            Some(value) => std::env::set_var(CLAUDE_OAUTH_TOKEN_ENV, value),
+            None => std::env::remove_var(CLAUDE_OAUTH_TOKEN_ENV),
+        }
+        match file {
+            Some(path) => std::env::set_var(CLAUDE_OAUTH_TOKEN_FILE_ENV, path),
+            None => std::env::remove_var(CLAUDE_OAUTH_TOKEN_FILE_ENV),
+        }
+    }
+    let result = body();
+    for (name, value) in names.iter().zip(&saved) {
+        // SAFETY: as above.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+    result
+}
+
+/// Scenario: Point the token-file override at a file holding a fabricated
+/// token, with the token's variable unset, before anything in the process has
+/// installed the redaction seam, then install it. The seam registers nothing
+/// from the file, so output keeps the fabricated text, while the file is still
+/// there for an explicit Claude import to read; after
+/// `dummy_credentials_only` no token is found at all (MD1 fix round 2, audit
+/// L2-1).
+#[cfg(unix)]
+#[test]
+fn the_redaction_seam_never_reads_the_claude_token_file() {
+    // Not `harness_tempdir`: allocating any harness temp dir installs the
+    // seam, which is what this test needs to install itself, after the
+    // environment is set. So the one bare constructor, opted out of rule 8.
+    let dir = tempfile::tempdir().expect("a scratch dir"); // linkage-check:allow-bare-tempdir
+    let file = dir.path().join("token");
+    std::fs::write(&file, FABRICATED_CLAUDE_LONG_LIVED_TOKEN).unwrap();
+    with_token_env(dir.path(), None, Some(&file), || {
+        assert_eq!(
+            claude_oauth_token().as_deref(),
+            Some(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+            "the explicit getter still reads the file"
+        );
+        assert_eq!(claude_oauth_token_from_env(), None);
+        install_credential_redaction();
+        assert_eq!(
+            redact_credentials_for_output(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+            FABRICATED_CLAUDE_LONG_LIVED_TOKEN,
+            "the seam read the token file"
+        );
+        dummy_credentials_only();
+        assert_eq!(claude_oauth_token(), None, "a dummy-only test finds none");
+    });
+}
+
+/// Scenario: Ask for the long-lived Claude token in a fabricated HOME. With
+/// nothing set it is absent; the default file under HOME is read and trimmed;
+/// a file the override names wins over the default; a symlink there is not
+/// followed; a blank variable falls through to the file; and a set variable
+/// wins over every file.
+#[cfg(unix)]
+#[test]
+fn the_long_lived_claude_token_comes_from_the_variable_then_the_file() {
+    let home = harness_tempdir().expect("fabricated HOME");
+    let token = |variable: Option<&str>, file: Option<&Path>| {
+        with_token_env(home.path(), variable, file, claude_oauth_token)
+    };
+    assert_eq!(token(None, None), None, "nothing set: no token");
+
+    let default = home.path().join(DEFAULT_CLAUDE_OAUTH_TOKEN_FILE);
+    std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+    std::fs::write(&default, "from-default-file\n").unwrap();
+    assert_eq!(token(None, None).as_deref(), Some("from-default-file"));
+
+    let named = home.path().join("elsewhere");
+    std::fs::write(&named, "  from-named-file \n").unwrap();
+    assert_eq!(
+        token(None, Some(&named)).as_deref(),
+        Some("from-named-file")
+    );
+
+    let link = home.path().join("link");
+    std::os::unix::fs::symlink(&named, &link).unwrap();
+    assert_eq!(token(None, Some(&link)), None, "a symlink is not followed");
+
+    assert_eq!(
+        token(Some(" \t"), None).as_deref(),
+        Some("from-default-file"),
+        "a blank variable falls through to the file"
+    );
+    assert_eq!(
+        token(Some("from-variable"), Some(&named)).as_deref(),
+        Some("from-variable")
+    );
+}
+
+/// Scenario: Run the real `import_claude_credentials` from a fabricated host
+/// with no Claude login and no API key, while a long-lived token is in
+/// `CLAUDE_CODE_OAUTH_TOKEN`. The test HOME gets an access-only login holding
+/// that token and no refresh token, and the token is returned for redaction.
+#[test]
+fn a_token_authorised_import_writes_the_token_as_an_access_only_login() {
+    let host = harness_tempdir().expect("fabricated host home");
+    let test_home = harness_tempdir().expect("isolated test HOME");
+    let redactions = import_from_fabricated_host(host.path(), || {
+        with_token_env(
+            host.path(),
+            Some(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+            None,
+            || import_claude_credentials(test_home.path()),
+        )
+    })
+    .expect("the token authorises the import");
+    let written: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(test_home.path().join(".claude").join(".credentials.json")).unwrap(),
+    )
+    .unwrap();
+    let login = &written["claudeAiOauth"];
+    assert_eq!(login["accessToken"], FABRICATED_CLAUDE_LONG_LIVED_TOKEN);
+    assert!(login.get("refreshToken").is_none(), "{login}");
+    assert!(
+        login["expiresAt"].as_u64().is_some_and(|ms| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            u128::from(ms) > now
+        }),
+        "the copy reads as current: {login}"
+    );
+    assert!(
+        redactions
+            .iter()
+            .any(|value| value == FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+        "the token is registered for redaction"
+    );
+}
+
+/// Scenario: The long-lived Claude token is among the credentials a synthetic
+/// deck suppresses, and is not on the list of variables every deck inherits:
+/// a deck gets it only from its own Claude import.
+#[test]
+fn the_long_lived_claude_token_reaches_a_deck_only_by_the_import() {
+    assert!(AGENT_CREDENTIAL_ENV.contains(&CLAUDE_OAUTH_TOKEN_ENV));
+    assert!(!INHERIT_PASS.contains(&CLAUDE_OAUTH_TOKEN_ENV));
+}
+
+/// A second token-shaped value no real login holds, which replaces the first
+/// in the token file after the import.
+const FABRICATED_ROTATED_CLAUDE_TOKEN: &str =
+    "sk-ant-oat01-fabricated-rotated-token-for-the-harness-unit-tests-only";
+
+/// Scenario: From a fabricated host with no Claude login, import Claude
+/// credentials for a deck while the token file holds one fabricated token,
+/// then replace the file's token with another before the deck would launch.
+/// The deck is handed the first token, the one the import wrote and
+/// registered for redaction, and not the one the file holds now (review R9-4,
+/// audit AQ9-1).
+#[test]
+fn a_deck_gets_the_token_its_import_registered_after_the_file_rotates() {
+    let host = harness_tempdir().expect("fabricated host home");
+    let test_home = harness_tempdir().expect("isolated test HOME");
+    let file = host.path().join("token");
+    std::fs::write(&file, FABRICATED_CLAUDE_LONG_LIVED_TOKEN).unwrap();
+    // The deck's environment is read while the rotated token is still the
+    // one the host offers, so it is told apart from that token rather than
+    // from whatever the real host holds (review R10-3).
+    let (imported, now, env) = import_from_fabricated_host(host.path(), || {
+        with_token_env(host.path(), None, Some(&file), || {
+            let imported =
+                DeckCredentials::import(&[CredentialImport::ClaudeCode], test_home.path())
+                    .expect("the token authorises the import");
+            std::fs::write(&file, FABRICATED_ROTATED_CLAUDE_TOKEN).unwrap();
+            let env = owned_env(&imported);
+            (imported, claude_oauth_token(), env)
+        })
+    });
+    assert_eq!(
+        now.as_deref(),
+        Some(FABRICATED_ROTATED_CLAUDE_TOKEN),
+        "the file rotated"
+    );
+    assert_eq!(
+        env,
+        Some((
+            CLAUDE_OAUTH_TOKEN_ENV,
+            FABRICATED_CLAUDE_LONG_LIVED_TOKEN.to_string()
+        )),
+        "the deck gets the token the import registered, not the rotated one"
+    );
+    assert!(
+        imported
+            .redactions
+            .iter()
+            .any(|value| value == FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+        "what the deck is handed is registered for redaction"
+    );
+}
+
+/// Scenario: In one test process, import Claude credentials for a first deck
+/// on a fabricated long-lived token, then import nothing for a second deck
+/// with no Claude agent. The first deck is handed the token and the second
+/// is not (review R9-4).
+#[test]
+fn a_deck_without_a_claude_import_gets_no_token_after_one_with_it() {
+    let host = harness_tempdir().expect("fabricated host home");
+    let claude_home = harness_tempdir().expect("the Claude deck's HOME");
+    let other_home = harness_tempdir().expect("the other deck's HOME");
+    // Both environments are read while the host still offers the token, so
+    // the second deck's `None` is not the host simply having none (review
+    // R10-3).
+    let (claude, other) = import_from_fabricated_host(host.path(), || {
+        with_token_env(
+            host.path(),
+            Some(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+            None,
+            || {
+                let claude =
+                    DeckCredentials::import(&[CredentialImport::ClaudeCode], claude_home.path())
+                        .expect("the token authorises the import");
+                let other =
+                    DeckCredentials::import(&[], other_home.path()).expect("nothing to import");
+                (owned_env(&claude), owned_env(&other))
+            },
+        )
+    });
+    assert_eq!(
+        claude,
+        Some((
+            CLAUDE_OAUTH_TOKEN_ENV,
+            FABRICATED_CLAUDE_LONG_LIVED_TOKEN.to_string()
+        ))
+    );
+    assert_eq!(other, None, "a deck with no Claude import");
+}
+
+/// What `imported` adds to a deck's environment, owned, so it can be read
+/// while [`with_token_env`] still holds the fabricated host's variables.
+fn owned_env(imported: &DeckCredentials) -> Option<(&'static str, String)> {
+    imported
+        .env()
+        .map(|(name, value)| (name, value.to_string()))
 }

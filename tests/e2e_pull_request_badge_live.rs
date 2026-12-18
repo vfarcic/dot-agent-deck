@@ -107,6 +107,8 @@ fn pr_005_real_haiku_work_and_pull_request_badge() {
     let response = common::attach_request_on(
         deck.attach_socket_path(),
         &AttachRequest::StartAgent {
+            repository: None,
+            size: None,
             command: Some("claude --ax-screen-reader --model claude-haiku-4-5-20251001 --allowedTools Bash Read".into()),
             cwd: Some(repo.to_string_lossy().into_owned()),
             rows: 36,

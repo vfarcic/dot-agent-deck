@@ -1,0 +1,94 @@
+import { useId, useRef, type RefObject } from "react";
+import type { RepositoryStart } from "../lib/newAgentDraft";
+
+
+export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", cpu: "", memory: "" };
+
+/** The deck's own CPU and memory, as far as it has said. */
+export interface DeckSizes {
+  cpu?: string;
+  memory?: string;
+}
+
+/** What pressing Start approves, as both clients say it (`APPROVAL` in `src/ui_repository_form.rs`). */
+export const REPOSITORY_APPROVAL = "The agent loads the repository's own settings, hooks included. Start approves that for this one start.";
+/** Start was pressed with no repository, or no command: `NO_REPOSITORY` and `NO_COMMAND` in the TUI's form. */
+export const NO_REPOSITORY = "Give the repository to clone, such as https://github.com/acme/widgets.";
+export const NO_COMMAND = "Give the command that starts the agent, such as claude.";
+
+type RepositoryField = keyof RepositoryStart;
+
+const FIELDS: readonly { id: RepositoryField; testId: string; label: string; placeholder?: string }[] = [
+  { id: "url", testId: "new-agent-repository", label: "Repository", placeholder: "https://github.com/acme/widgets" },
+  { id: "branch", testId: "new-agent-branch", label: "Branch", placeholder: "the repository's default branch" },
+  { id: "subdirectory", testId: "new-agent-subdirectory", label: "Subdirectory", placeholder: "the top of the repository" },
+  { id: "cpu", testId: "new-agent-cpu", label: "CPU" },
+  { id: "memory", testId: "new-agent-memory", label: "Memory" },
+];
+
+/** Where a size comes from: typed here, or the deck's. */
+function sizeSource(typed: string, deckSize: string | undefined): string {
+  if (typed.trim()) return "set here";
+  return deckSize === undefined ? "the deck's default" : `${deckSize}, the deck's default`;
+}
+
+/** What a start of `start` sends: the typed values, trimmed, with the empty ones left out. */
+export function repositoryRequest(start: RepositoryStart): { repository: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } } {
+  const given = <K extends RepositoryField>(...keys: K[]) => Object.fromEntries(keys.flatMap((key) => (start[key].trim() ? [[key, start[key].trim()]] : []))) as Partial<Record<K, string>>;
+  const size = given("cpu", "memory");
+  return {
+    repository: { url: start.url.trim(), ...given("branch", "subdirectory") },
+    ...(Object.keys(size).length > 0 ? { size } : {}),
+  };
+}
+
+/**
+ * PRD #2662 M9a — the fields of New agent on a deck in a cluster, in place of
+ * the directory browser and the Mode row. The TUI's form
+ * (`src/ui_repository_form.rs`) asks the same things in the same words.
+ */
+export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChange, onDone }: {
+  value: RepositoryStart;
+  sizes: DeckSizes;
+  disabled: boolean;
+  /** The Repository field, for the dialog to focus. */
+  firstRef: RefObject<HTMLInputElement | null>;
+  onChange: (next: RepositoryStart) => void;
+  /** Enter on the last field: the TUI's Enter moves on, and starts only from Command. */
+  onDone: () => void;
+}) {
+  const formId = useId();
+  const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  return FIELDS.map(({ id, testId, label, placeholder }, index) => {
+    const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id]) : undefined;
+    return (
+      <div key={id} className={`new-agent-field${source === undefined ? "" : " is-size"}`}>
+        <label htmlFor={`${formId}-${id}`}>{label}</label>
+        <input
+          id={`${formId}-${id}`}
+          ref={(node) => {
+            inputs.current[index] = node;
+            if (index === 0) firstRef.current = node;
+          }}
+          data-testid={testId}
+          value={value[id]}
+          disabled={disabled}
+          placeholder={placeholder}
+          aria-describedby={source === undefined ? undefined : `${formId}-${id}-source`}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          onChange={(event) => onChange({ ...value, [id]: event.target.value })}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            const next = inputs.current[index + 1];
+            if (next) next.focus();
+            else onDone();
+          }}
+        />
+        {source !== undefined && <small id={`${formId}-${id}-source`} className="new-agent-hint" data-testid={`${testId}-source`}>{source}</small>}
+      </div>
+    );
+  });
+}

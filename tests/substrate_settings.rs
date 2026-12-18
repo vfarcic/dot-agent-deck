@@ -1,0 +1,285 @@
+//! PRD #2662: the deck's Substrate settings model (`substrate.toml`), through
+//! its pure API: editing the file's text, the defaults a client is shown, and
+//! the values the daemon refuses.
+
+use dot_agent_deck::substrate::cluster_deck::Install;
+use dot_agent_deck::substrate::settings::{
+    self, SettingSource, SubstrateSettingEdit, SubstrateSettings, parse, parse_bytes,
+    parse_cpu_millicores, resolve, validate_value, view,
+};
+use spec::spec;
+use std::path::Path;
+
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
+dot_agent_deck_test_harness::link!();
+
+fn install() -> Install {
+    Install {
+        control_api: "api.ate-system.svc:443".into(),
+        router: "atenet-router.ate-system.svc:8444".into(),
+        atespace: "deck-1".into(),
+        kubernetes_api: "https://kubernetes.default.svc".into(),
+    }
+}
+
+fn edit(text: &str, key: &str, value: &str) -> Result<String, String> {
+    let dir = test_temp::tempdir().unwrap();
+    let file = dir.path().join("substrate.toml");
+    std::fs::write(&file, text).unwrap();
+    settings::edit_at_checked(
+        &file,
+        &SubstrateSettingEdit {
+            key: key.into(),
+            value: value.into(),
+        },
+        |_, _| Ok(()),
+    )?;
+    Ok(std::fs::read_to_string(&file).unwrap())
+}
+
+/// Scenario: set every key of an empty settings file one after another, read
+/// the file back, then clear one key and a `[size]` key; the text keeps a
+/// comment and a key this build does not know, and the parsed settings hold exactly what was set.
+#[spec("substrate/settings/001")]
+#[test]
+fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
+    let mut text = String::from("# mine\nfuture_key = \"kept\"\n");
+    for (key, value) in [
+        (
+            "image",
+            "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+        ),
+        ("anthropic_key_secret", "dad-secrets/anthropic/api-key"),
+        // PRD #2662 MD1: Claude Code's sign-in, stored as said in lower case.
+        ("claude_sign_in", "Subscription"),
+        ("claude_token_secret", "dad-secrets/claude/token"),
+        ("size.cpu", "500m"),
+        ("size.memory", "8Gi"),
+        // PRD #2662 M4: a top-level key set after the `[size]` table.
+        ("sleep_after", "10m"),
+        // PRD #2662 M5a: the other credentials and the network.
+        ("openai_key_secret", "dad-secrets/openai/api-key"),
+        ("git_token_secret", "dad-secrets/git"),
+        ("git_hosts", "github.com,gitlab.example.com"),
+        ("network.allow", "pypi.org,*.example.com"),
+        ("network.defaults", "off"),
+    ] {
+        text = edit(&text, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+    }
+    let parsed = parse(&text).expect("parses");
+    assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
+    assert_eq!(parsed.sleep_after.as_deref(), Some("10m"));
+    assert_eq!(parsed.get("claude_sign_in"), Some("subscription"));
+    assert_eq!(
+        parsed.get("claude_token_secret"),
+        Some("dad-secrets/claude/token")
+    );
+    assert!(
+        text.contains("# mine") && text.contains("future_key = \"kept\""),
+        "{text}"
+    );
+    assert!(text.contains("[size]"), "{text}");
+    for key in settings::KEYS {
+        assert!(parsed.get(key).is_some(), "{key} round-trips");
+    }
+
+    let text = edit(&text, "git_hosts", "").unwrap();
+    let text = edit(&text, "size.cpu", " ").unwrap();
+    let parsed = parse(&text).unwrap();
+    assert_eq!(parsed.git_hosts, None);
+    assert_eq!(parsed.size.cpu, None);
+    assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
+
+    // Clearing the last [size] key drops the empty table.
+    let text = edit(&text, "size.memory", "").unwrap();
+    assert!(!text.contains("[size]"), "{text}");
+}
+
+/// Scenario: show the settings of a deck with an empty file: where Substrate
+/// is and the deck's atespace are as the installation fixed them, the size has
+/// the deck's defaults, and the required image is reported missing. What an
+/// agent gets is read from the same two places.
+#[spec("substrate/settings/002")]
+#[test]
+fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
+    let empty = SubstrateSettings::default();
+    let shown = view(
+        &empty,
+        Path::new("/cfg/substrate.toml"),
+        &install(),
+        Vec::new(),
+    );
+    assert_eq!(shown.file, "/cfg/substrate.toml");
+    let sign_in = shown.entry("claude_sign_in").unwrap();
+    assert_eq!(
+        (sign_in.value.as_deref(), sign_in.source),
+        (Some("api_key"), SettingSource::Default),
+        "Claude Code signs in with the API key until a person chooses a subscription"
+    );
+    assert_eq!(
+        shown.entry("claude_token_secret").unwrap().source,
+        SettingSource::Unset
+    );
+    for (key, value) in [
+        ("control_api", "api.ate-system.svc:443"),
+        ("router", "atenet-router.ate-system.svc:8444"),
+        ("atespace", "deck-1"),
+    ] {
+        let entry = shown.entry(key).unwrap();
+        assert_eq!(
+            (entry.value.as_deref(), entry.source, entry.required),
+            (Some(value), SettingSource::Installed, false),
+            "{key}"
+        );
+    }
+    assert_eq!(shown.entry("size.cpu").unwrap().value.as_deref(), Some("2"));
+    assert_eq!(
+        shown.entry("size.memory").unwrap().value.as_deref(),
+        Some("4Gi")
+    );
+    let image = shown.entry("image").unwrap();
+    assert!(
+        image.required && image.source == SettingSource::Unset,
+        "{image:?}"
+    );
+    assert_eq!(empty.missing_required(), vec!["image"]);
+
+    let mut set = SubstrateSettings::default();
+    set.apply("size.cpu", "1.5").unwrap();
+    let r = resolve(&set, &install());
+    assert_eq!(r.atespace, "deck-1");
+    assert_eq!(r.cpu_millicores, 1500);
+    assert_eq!(r.memory_bytes, 4 << 30);
+}
+
+/// Scenario: try to set each key to values the daemon must refuse (an image
+/// not pinned by digest, a zero or overflowing CPU, a size with no unit it
+/// knows, a key with no such setting, the installation's own among them) and
+/// see each refused with a reason and nothing changed; the accepted forms,
+/// an image pinned by digest among them, parse to Substrate's units, and a
+/// settings file that is not valid is named as the thing to fix.
+#[spec("substrate/settings/003")]
+#[test]
+fn settings_003_validation_refuses_with_a_reason() {
+    for (key, value, why) in [
+        ("image", "my image", "spaces"),
+        (
+            "image",
+            "registry.example.com/agent:1",
+            "not pinned by digest",
+        ),
+        ("image", "registry.example.com/agent:1", "crane digest"),
+        (
+            "image",
+            "registry.example.com/agent",
+            "docker buildx imagetools inspect",
+        ),
+        (
+            "image",
+            "registry.example.com/agent@sha256:abc",
+            "64 lowercase hex",
+        ),
+        (
+            "image",
+            "registry.example.com/agent@sha256:6A1D6C1E0F4B2C7D8E9F00112233445566778899AABBCCDDEEFF001122334455",
+            "64 lowercase hex",
+        ),
+        (
+            "image",
+            "registry.example.com/agent@md5:abc",
+            "not a sha256 digest",
+        ),
+        (
+            "image",
+            "@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+            "not an image reference",
+        ),
+        ("size.cpu", "0", "more than zero"),
+        ("size.cpu", "two", "CPU"),
+        ("size.cpu", "1e300", "more CPU than"),
+        ("size.cpu", "-1", "more than zero"),
+        ("size.memory", "4GB", "size"),
+        ("size.memory", "0Gi", "usable"),
+        ("colour", "blue", "unknown Substrate setting"),
+        ("control_api", "api:443", "unknown Substrate setting"),
+        ("claude_sign_in", "oauth", "takes api_key or subscription"),
+        // MD1 fix round 3: a token the token check takes is refused as a
+        // key; a short made-up one is not a reference either.
+        (
+            "claude_token_secret",
+            "sk-ant-oat01-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up",
+            "never the key itself",
+        ),
+        (
+            "claude_token_secret",
+            "sk-ant-oat01-made-up",
+            "namespace/secret/key",
+        ),
+        (
+            "claude_token_secret",
+            "claude/token",
+            "namespace/secret/key",
+        ),
+    ] {
+        let mut s = SubstrateSettings::default();
+        let refused = s
+            .apply(key, value)
+            .expect_err(&format!("{key}={value:?} is refused"));
+        assert!(refused.contains(why), "{key}={value:?}: {refused}");
+        assert_eq!(s, SubstrateSettings::default(), "nothing changed for {key}");
+        assert!(edit("", key, value).is_err());
+    }
+    assert_eq!(parse_cpu_millicores("2"), Ok(2000));
+    assert_eq!(parse_cpu_millicores("250m"), Ok(250));
+    assert_eq!(parse_bytes("512Mi"), Ok(512 << 20));
+    assert_eq!(parse_bytes("1G"), Ok(1_000_000_000));
+    assert_eq!(parse_bytes("1024"), Ok(1024));
+
+    // A hand-edited bad value is reported, not trusted.
+    let hand = parse("image = \"agent:1\"\n[size]\ncpu = \"lots\"\n").unwrap();
+    let problems = hand.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].starts_with("image:") && problems[1].starts_with("size.cpu:"));
+    let r = resolve(&hand, &install());
+    assert_eq!((r.image, r.cpu_millicores), (None, 2000));
+    // A file that is not TOML is refused by an edit rather than replaced.
+    assert!(edit("this is = = not toml", "image", "x").is_err());
+    // An image pinned by digest is accepted, with or without a tag.
+    for ok in [
+        "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+        "localhost:5001/agent:e2e@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
+    ] {
+        assert!(validate_value("image", ok).is_ok(), "{ok}");
+    }
+
+    // Through the file: a value refused is the value's reason; a file that
+    // cannot be edited is named, to be fixed by hand.
+    let dir = test_temp::tempdir().unwrap();
+    let path = dir.path().join("substrate.toml");
+    let refused = settings::edit_at_checked(
+        &path,
+        &SubstrateSettingEdit {
+            key: "size.memory".into(),
+            value: "lots".into(),
+        },
+        |_, _| Ok(()),
+    )
+    .unwrap_err();
+    // MD1 fix round 3: the reason, never the value.
+    assert!(refused.starts_with("it is not a size"), "{refused}");
+    assert!(!refused.contains("lots"), "{refused}");
+    std::fs::write(&path, "size = \"not a table\"\n").unwrap();
+    let broken = settings::edit_at_checked(
+        &path,
+        &SubstrateSettingEdit {
+            key: "image".into(),
+            value: "img@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
+                .into(),
+        },
+        |_, _| Ok(()),
+    )
+    .unwrap_err();
+    assert!(broken.contains("fix it by hand first"), "{broken}");
+}

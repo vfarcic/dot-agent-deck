@@ -559,6 +559,25 @@ impl Daemon {
         }
     }
 
+    /// PRD #2662: the daemon of a deck of this kind. Called before anything
+    /// holds the registry, which this replaces.
+    /// PRD #2662 M9a: a cluster deck's actor map, whose agents this daemon
+    /// adopts before it serves clients. After [`Self::with_deck_kind`].
+    pub fn with_cluster_state(
+        self,
+        state: Option<Arc<crate::substrate::cluster_state::ClusterState>>,
+    ) -> Self {
+        if let Some(state) = state {
+            self.pty_registry.set_cluster_state(state);
+        }
+        self
+    }
+
+    pub fn with_deck_kind(mut self, kind: crate::substrate::cluster_deck::DeckKind) -> Self {
+        self.pty_registry = Arc::new(AgentPtyRegistry::for_deck(kind));
+        self
+    }
+
     /// PRD #93 M1.2 fluent override of the idle-shutdown window. Pass
     /// `None` to disable; pass `Some(dur)` to override the env-derived
     /// default. Useful for tests that want a short window without setting
@@ -1080,6 +1099,27 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             })
         });
 
+    // PRD #2662 M9a: a cluster deck's agents that the daemon process before
+    // this one left running are registered again before any client can
+    // connect, so the first answer lists them.
+    #[cfg(unix)]
+    if pty_registry.cluster_state().is_some() {
+        let registry = Arc::clone(&pty_registry);
+        match tokio::task::spawn_blocking(move || registry.adopt_saved_agents()).await {
+            // Each adopted agent's last status, before the hook socket serves
+            // the reports its host kept, which come after it.
+            Ok(statuses) => {
+                for status in statuses {
+                    ingest_event(&state, &event_tx, &pty_registry, status).await;
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "the agents a previous daemon left running could not be adopted");
+            }
+        }
+        pty_registry.spawn_unconfirmed_keeper(event_tx.subscribe());
+    }
+
     // Optionally start the M1.2 streaming attach server with the shared
     // client counter. We hold its JoinHandle and abort it on exit so it
     // doesn't outlive the daemon.
@@ -1276,6 +1316,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         })
     };
 
+    // PRD #2662 M4: puts an idle, unviewed agent in Substrate to sleep. Does
+    // nothing for an agent whose host cannot sleep (every local agent).
+    #[cfg(unix)]
+    let sleep_monitor_handle = tokio::spawn(crate::substrate::sleep_monitor::run(
+        pty_registry.clone(),
+        state.clone(),
+    ));
+
     // Issue #714: unconditional for the same reason — a Codex turn that its
     // provider's usage limit ended says so only in its rollout, which no hook
     // reports. Idle unless a Codex turn is armed.
@@ -1420,6 +1468,8 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         h.abort();
     }
     shell_activity_handle.abort();
+    #[cfg(unix)]
+    sleep_monitor_handle.abort();
     codex_rollout_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
@@ -1448,6 +1498,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // between now and the end of the successor work must still claim its stop
     // before the plan is decided, and a second one must still force-exit. It is
     // aborted once that work is done, below.
+    let deck_in_cluster = pty_registry.deck_kind().is_cluster();
     drop(pty_registry);
 
     // PRD #1487: an accepted `restart-daemon` in `Installed` mode left its
@@ -1490,10 +1541,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             let control = restart_control.clone();
             let spawning = target.clone();
             let successor_state_dir = daemon_state_dir.clone();
+            let in_cluster = deck_in_cluster;
             let outcome = tokio::task::spawn_blocking(move || {
                 let check = control.recheck_successor(&spawning)?;
-                let spawned =
-                    crate::daemon_attach::spawn_restart_successor(&successor_state_dir, &spawning);
+                let spawned = crate::daemon_attach::spawn_restart_successor(
+                    &successor_state_dir,
+                    &spawning,
+                    in_cluster,
+                );
                 Ok::<_, String>((check, spawned))
             })
             .await
@@ -2810,7 +2865,34 @@ where
             })
         })
         .and_then(|generation| state.orchestrator_rearm_due(&event, generation));
+    // PRD #2662 M9a (re-review of M9a part 2, finding 1): what the actor map
+    // keeps of the card is the card as this apply leaves it, so a report the
+    // card does not follow (a subagent's tool, the Idle that ends a failed
+    // OpenCode run) is not saved as if it did. Read under this lock, saved
+    // after it, for the agent the pane ran then and in the order of the
+    // reports (final review of M9a, finding 3).
+    #[cfg(unix)]
+    let card_report = registry
+        .cluster_state()
+        .and(event.pane_id.clone())
+        .map(|pane| (pane, event.agent_type.clone(), event.timestamp));
     state.apply_hook_event_watching_waiting(event, registry, attested_agent);
+    #[cfg(unix)]
+    let card_status = card_report.and_then(|(pane, agent_type, timestamp)| {
+        let status = state.pane_status_of(&pane)?;
+        let session = state.pane_hook_session_id(&pane)?;
+        let agent = registry.pane_current_agent_id(&pane)?;
+        crate::substrate::cluster_state::SavedStatus::of_card(
+            &session,
+            &agent_type,
+            &status,
+            timestamp,
+        )
+        .map(|saved| {
+            let revision = crate::substrate::cluster_state::next_status_revision();
+            (agent, revision, saved)
+        })
+    });
     // The session is the attempt's once the apply made it the pane's current
     // hook session: a report the state refused, or one about a conversation
     // the pane has moved past, records nothing. The tracker writes it only
@@ -2886,6 +2968,10 @@ where
         );
     }
     drop(state);
+    #[cfg(unix)]
+    if let Some((agent, revision, status)) = card_status {
+        registry.save_card_status(&agent, revision, &status);
+    }
     if let Some((pane_id, agent_id, epoch)) = reported_block {
         notify_orchestrator_of_quota_block(registry, &pane_id, &agent_id, epoch);
     }
@@ -3929,7 +4015,44 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent, line
         );
         return;
     }
+    // PRD #2662 (audit S1): an agent in a Substrate actor writes its rollout
+    // there, not on this machine, so a path or a turn it names is never
+    // tailed here. The relay strips both already; this holds whatever a
+    // relayed event carries.
+    if registry.live_owner_runs_remotely(pane_id) {
+        debug!(
+            pane_id = %escape_id_for_log(pane_id),
+            "codex rollout: ignored an arm from an agent that runs in an agent host"
+        );
+        return;
+    }
     registry.codex_rollout_arms().push(command);
+}
+
+/// PRD #2662 (audit S1): drop the Codex rollout path and turn from an event
+/// naming a pane whose live agent runs in an agent host (a Substrate actor).
+/// They name a file and a turn in the actor, and this daemon would otherwise
+/// read them as its own: the rollout tailer ([`queue_codex_rollout_arm`],
+/// which refuses such a pane as well) and the run's usage reader.
+fn strip_remote_pane_rollout_metadata(event: &mut AgentEvent, registry: &AgentPtyRegistry) {
+    use crate::codex_rollout_tail::{
+        CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
+    };
+    let keys = [
+        CODEX_TRANSCRIPT_PATH_METADATA_KEY,
+        CODEX_TURN_ID_METADATA_KEY,
+    ];
+    if !keys.iter().any(|k| event.metadata.contains_key(*k)) {
+        return;
+    }
+    let Some(pane_id) = event.pane_id.as_deref() else {
+        return;
+    };
+    if registry.live_owner_runs_remotely(pane_id) {
+        for key in keys {
+            event.metadata.remove(key);
+        }
+    }
 }
 
 /// Issues #714 and #1359: the daemon half of Codex failed-turn detection
@@ -5105,6 +5228,18 @@ fn install_delivery_notice_sink(
                 registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
             })
         }));
+    // PRD #2662 M4: a batch handed to an agent's waiter reaches it only once
+    // its host is awake, so a batch on its way wakes a sleeping agent.
+    let wake_registry = Arc::downgrade(registry);
+    registry
+        .inbox()
+        .set_delivery_waker(std::sync::Arc::new(move |pane_id, agent_id| {
+            if let Some(registry) = wake_registry.upgrade()
+                && registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
+            {
+                registry.wake_agent_for_delivery(pane_id, agent_id);
+            }
+        }));
     let weak_registry = Arc::downgrade(registry);
     // Issue #2246: a notice saying how a pane ended is published from that
     // pane's reader thread, which is no runtime thread, so the task is spawned
@@ -6223,7 +6358,9 @@ async fn accept_hook_connection(
 ///
 /// **60 seconds is over an order of magnitude above anything legitimate.**
 /// Every producer this project ships is single-shot: `hook::send_to_socket`
-/// connects, writes one line, flushes and drops the stream, and the
+/// connects, writes one line, flushes and drops the stream (inside an agent
+/// host it half-closes and waits for the close instead, which a carried
+/// connection gets once this loop reads its EOF), and the
 /// reply-bearing verbs (`get-seed`, `delegate`, `list-targets`) write,
 /// half-close, read one reply under their own 5s client-side bound, and close.
 /// None of them holds a connection idle for even a second.
@@ -6645,6 +6782,50 @@ enum Evidence {
 /// [`Evidence::Required`] falls back to [`Evidence::BestEffort`] on a
 /// platform without [`crate::platform::proc::ANCESTRY_LOOKUP`], where no
 /// caller could prove anything.
+/// PRD #2662 M3 (decision 6): [`admit_inbox_component`] for a connection
+/// relayed from an agent host, which said who opened it (`remote`): the
+/// host's reading of that process and its ancestry stands in for this
+/// machine's process table, whose pids mean nothing for it, and the agent's
+/// own process is the one the host runs. The host admits only the agent's
+/// uid on its socket, so the peer runs as the agent's user. The rules are
+/// [`admit_component`]'s, unchanged. Without `remote`, the local admission.
+fn admit_inbox_component_from(
+    peer: Option<AcceptedPeer>,
+    remote: Option<&crate::agent_link::mail::RemotePeer>,
+    claimed: Option<u32>,
+    root: Option<u32>,
+    used_as: ComponentUse,
+    evidence: Evidence,
+) -> Result<Option<u32>, ComponentRefusal> {
+    let Some(remote) = remote else {
+        return admit_inbox_component(peer, claimed, root, used_as, evidence);
+    };
+    #[cfg(feature = "e2e")]
+    if std::env::var(ENV_TEST_UNBOUND_COMPONENTS)
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+    {
+        return Ok(claimed);
+    }
+    let Some(pid) = remote.pid() else {
+        return Err(ComponentRefusal::Unidentified);
+    };
+    let parent_of = |p: u32| remote.parent_of(p);
+    admit_component(
+        Some(AcceptedPeer {
+            pid,
+            started: None,
+            same_user: Some(true),
+        }),
+        claimed,
+        remote.root,
+        used_as,
+        evidence,
+        |a, b| crate::platform::proc::descends_from_with(a, b, parent_of),
+        parent_of,
+        |p: u32| remote.executable_of(p),
+    )
+}
+
 fn admit_inbox_component(
     peer: Option<AcceptedPeer>,
     claimed: Option<u32>,
@@ -6741,6 +6922,21 @@ fn admit_inbox_component_with(
     evidence: Evidence,
     lookups: &ProcessLookups,
 ) -> Result<Option<u32>, ComponentRefusal> {
+    // PRD #2662 M2: a connection this daemon made itself, with no host's word
+    // on who opened it, is a hook relayed from an agent host
+    // (`agent_link::remote_pty`). Its agent's processes live in another
+    // machine's process table, so a receiver it names is a pid that means
+    // nothing here, and is not taken: without this, the walks below would
+    // admit any ancestor of the daemon as that receiver. Review B2: only on
+    // this local path, where `peer.pid` is a pid of this machine; a host's
+    // word ([`admit_inbox_component_from`]) names pids of its own namespace,
+    // one of which may share this daemon's number.
+    if used_as == ComponentUse::Receiver
+        && claimed.is_some()
+        && peer.is_some_and(|peer| peer.pid == std::process::id())
+    {
+        return Err(ComponentRefusal::Unidentified);
+    }
     let admitted = admit_component(
         peer,
         claimed,
@@ -6870,12 +7066,14 @@ fn still_the_accepted_peer(
 fn mail_taker_admitted(
     registry: &AgentPtyRegistry,
     peer: Option<AcceptedPeer>,
+    remote: Option<&crate::agent_link::mail::RemotePeer>,
     agent_id: &str,
     verb: &str,
     pane_id: &str,
 ) -> Result<(), ComponentRefusal> {
-    let admitted = admit_inbox_component(
+    let admitted = admit_inbox_component_from(
         peer,
+        remote,
         None,
         registry.child_pid(agent_id),
         ComponentUse::Cli,
@@ -7731,6 +7929,15 @@ async fn run_hook_loop_with_limits(
                         crate::platform::peercred::peer_pid(&stream).ok(),
                         crate::platform::peercred::peer_is_same_user(&stream),
                     );
+                    // PRD #2662 M3: a connection this daemon's own process
+                    // made is one relayed from an agent host
+                    // (`agent_link::remote_pty::conns`), whose first line may
+                    // say who opened it there. Taken from no other peer and
+                    // on no other line: an agent's own lines reach this
+                    // socket only after it, through the relay's filter.
+                    let relayed = peer_pid.is_some_and(|peer| peer.pid == std::process::id());
+                    let mut remote_peer: Option<crate::agent_link::mail::RemotePeer> = None;
+                    let mut first_line = true;
                     // PRD #1666 part 3 (Q35-14b): the connection's descriptor,
                     // for an editor helper's `SO_PEERPIDFD` and for what is
                     // pending on it at its read deadline. Used only by
@@ -7874,6 +8081,14 @@ async fn run_hook_loop_with_limits(
                         // writes its line after it sent the newer report, and
                         // an accept-time witness would let that signal be
                         // applied over it.
+                        if std::mem::take(&mut first_line)
+                            && relayed
+                            && let Some(remote) =
+                                crate::agent_link::mail::RemotePeer::from_line(&line)
+                        {
+                            remote_peer = Some(remote);
+                            continue;
+                        }
                         let line_read_at = std::time::Instant::now();
                         // Issue #1664: a raw event waits for the events of its
                         // session or pane accepted ahead of it, and holds its
@@ -8255,8 +8470,9 @@ async fn run_hook_loop_with_limits(
                                         }
                                         continue;
                                     }
-                                    let admitted = admit_inbox_component(
+                                    let admitted = admit_inbox_component_from(
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         req.pid,
                                         pty_registry.child_pid(&agent_id),
                                         ComponentUse::Receiver,
@@ -8311,8 +8527,13 @@ async fn run_hook_loop_with_limits(
                                     // idle timeout: a waiter is idle by design, and
                                     // the waiter pool bounds it instead.
                                     drop(permit.take());
-                                    let background_origin =
-                                        waiter_background_origin(&req, instance, &PLATFORM_LOOKUPS);
+                                    // A remote receiver's pids are its host's:
+                                    // this machine's table says nothing of them.
+                                    let background_origin = if remote_peer.is_some() {
+                                        None
+                                    } else {
+                                        waiter_background_origin(&req, instance, &PLATFORM_LOOKUPS)
+                                    };
                                     if let Some(origin) = background_origin {
                                         info!(
                                             pane_id = %escape_id_for_log(&req.pane_id),
@@ -8363,8 +8584,9 @@ async fn run_hook_loop_with_limits(
                                     // positive evidence as arming a waiter: an
                                     // unproven one could pin a dead process and
                                     // lock the real integration out.
-                                    let admitted = admit_inbox_component(
+                                    let admitted = admit_inbox_component_from(
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         req.pid,
                                         pty_registry.child_pid(&agent_id),
                                         ComponentUse::Receiver,
@@ -8519,6 +8741,7 @@ async fn run_hook_loop_with_limits(
                                         if let Err(refusal) = mail_taker_admitted(
                                             &pty_registry,
                                             peer_pid,
+                                            remote_peer.as_ref(),
                                             &agent_id,
                                             "inbox_fetch",
                                             &req.pane_id,
@@ -8572,6 +8795,7 @@ async fn run_hook_loop_with_limits(
                                     let reply = match mail_taker_admitted(
                                         &pty_registry,
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         &agent_id,
                                         "inbox_fetch",
                                         &req.pane_id,
@@ -8613,6 +8837,7 @@ async fn run_hook_loop_with_limits(
                                     let admitted = mail_taker_admitted(
                                         &pty_registry,
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         &agent_id,
                                         "inbox_committed",
                                         &req.pane_id,
@@ -8684,8 +8909,9 @@ async fn run_hook_loop_with_limits(
                                     // other agents or move a job between them,
                                     // as part 3 (R-1) widened it: only a member
                                     // of the pane may use its token.
-                                    if let Err(refusal) = admit_inbox_component(
+                                    if let Err(refusal) = admit_inbox_component_from(
                                         peer_pid,
+                                        remote_peer.as_ref(),
                                         None,
                                         pty_registry.child_pid(&agent_id),
                                         ComponentUse::Cli,
@@ -9629,6 +9855,7 @@ async fn run_hook_loop_with_limits(
                                         Some(agent_id) => match mail_taker_admitted(
                                             &pty_registry,
                                             peer_pid,
+                                            remote_peer.as_ref(),
                                             agent_id,
                                             "ack",
                                             &signal.pane_id,
@@ -9667,6 +9894,7 @@ async fn run_hook_loop_with_limits(
                                         mail_taker_admitted(
                                             &pty_registry,
                                             peer_pid,
+                                            remote_peer.as_ref(),
                                             agent,
                                             "get_seed",
                                             &req.pane_id,
@@ -10015,6 +10243,10 @@ async fn run_hook_loop_with_limits(
                                 );
                                 continue;
                             }
+                            // PRD #2662 (audit S1): a rollout path or turn an
+                            // agent in a Substrate actor names is the actor's,
+                            // so neither the tailer nor run usage reads it here.
+                            strip_remote_pane_rollout_metadata(&mut event, &pty_registry);
                             // An outside agent's rollout is not this daemon's to
                             // tail; the arm is for panes it spawned.
                             if !unproven {
@@ -11043,6 +11275,71 @@ mod quota_admission_tests {
     }
 }
 
+#[cfg(all(test, unix))]
+mod remote_admission_tests {
+    use super::*;
+    use spec::spec;
+
+    /// `substrate/mail/004`: a receiver inside an agent host whose pid, in
+    /// the host's own pid namespace, equals this daemon's is admitted (review
+    /// B2): the "a connection the daemon made itself" refusal is the local
+    /// path's, where a pid means a process on this machine.
+    ///
+    /// Scenario: An agent host reports that the process opening a mail-receiver hook connection has the same number as the daemon's own pid, as a process in the actor's pid namespace can, below the agent's root process. The daemon admits it as the agent's receiver; the same connection arriving locally with no host's word, from the daemon's own pid, is still refused.
+    #[spec("substrate/mail/004")]
+    #[test]
+    fn mail_004_a_remote_receiver_sharing_the_daemons_pid_is_admitted() {
+        use crate::agent_link::frame::PeerProc;
+        use crate::agent_link::mail::RemotePeer;
+        let daemon = std::process::id();
+        let (root, hook_shell) = (daemon.wrapping_add(7), daemon.wrapping_add(9));
+        assert!(root > 1 && hook_shell > 1 && root != daemon && hook_shell != daemon);
+        let remote = RemotePeer {
+            root: Some(root),
+            chain: vec![
+                PeerProc {
+                    pid: daemon,
+                    ppid: hook_shell,
+                    exe: Some("/usr/local/bin/dot-agent-deck".into()),
+                    start_ticks: None,
+                },
+                PeerProc {
+                    pid: hook_shell,
+                    ppid: root,
+                    exe: Some("/bin/sh".into()),
+                    start_ticks: None,
+                },
+                PeerProc {
+                    pid: root,
+                    ppid: 1,
+                    exe: Some("/usr/local/bin/claude".into()),
+                    start_ticks: None,
+                },
+            ],
+        };
+        let admitted = admit_inbox_component_from(
+            None,
+            Some(&remote),
+            Some(daemon),
+            Some(root),
+            ComponentUse::Receiver,
+            Evidence::Required,
+        );
+        assert!(
+            matches!(admitted, Ok(Some(_))),
+            "a receiver in the actor is not this daemon's own process: {admitted:?}"
+        );
+        let local = admit_inbox_component(
+            AcceptedPeer::accept(Some(daemon), Some(true)),
+            Some(daemon),
+            None,
+            ComponentUse::Receiver,
+            Evidence::BestEffort,
+        );
+        assert_eq!(local, Err(ComponentRefusal::Unidentified));
+    }
+}
+
 // PRD #42 M2/review: these tests bind a real Unix socket, chmod it via
 // `PermissionsExt`, and spawn `/bin/sh` agents — none of which exist on
 // Windows. Gate the whole block to Unix so the Windows `cargo nextest run`
@@ -11128,9 +11425,7 @@ mod hook_ingestion_tests {
         registry.shutdown_all();
     }
 
-    /// Issue #714: the Codex rollout tailer is armed only for an event whose
-    /// pane and agent name the pane's live owner, and only by a genuine Codex
-    /// hook — not by the wrapper's output classifier.
+    /// Scenario: A local Codex pane receives hooks from its live owner, a different owner and a wrapper classifier; only the live owner's hooks arm and disarm its rollout reader. A Substrate pane's live owner sends the same metadata naming a real temporary rollout file, but no rollout command is queued on the daemon.
     #[test]
     fn codex_rollout_arm_needs_the_live_owner() {
         use crate::codex_rollout_tail::{
@@ -11187,6 +11482,60 @@ mod hook_ingestion_tests {
             "{queued:?}"
         );
         registry.shutdown_all();
+
+        // A remote pane waiting for its host is still live. The transport
+        // never opens a connection: placement alone decides this boundary.
+        #[derive(Debug)]
+        struct NoHost;
+        impl crate::agent_link::transport::LinkTransport for NoHost {
+            fn dial(
+                &self,
+            ) -> crate::agent_link::transport::BoxFuture<
+                '_,
+                std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+            > {
+                Box::pin(std::future::pending())
+            }
+
+            fn describe(&self) -> String {
+                "test host with no connection".into()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = dir.path().join("rollout-remote-owner.jsonl");
+        std::fs::write(&rollout, "{\"type\":\"session_meta\"}\n").unwrap();
+        let launch = crate::agent_link::remote_pty::RemoteLaunch::new(
+            Arc::new(NoHost),
+            false,
+            None,
+            Box::new(|| {}),
+        );
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.run_next_agent_on(launch);
+        let remote_owner = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    "codex-arm".to_string(),
+                )]),
+                agent_type: Some(AgentType::Codex),
+                ..SpawnOptions::default()
+            })
+            .expect("reserve the remote pane without connecting to a host");
+        assert!(registry.is_live_owner("codex-arm", &remote_owner));
+        let mut remote_prompt = prompt(&remote_owner);
+        remote_prompt.metadata.insert(
+            CODEX_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
+            rollout.to_string_lossy().into_owned(),
+        );
+        queue_codex_rollout_arm(&registry, &remote_prompt, "");
+        let queued = registry.codex_rollout_arms().drain();
+        registry.shutdown_all();
+        assert!(
+            queued.is_empty(),
+            "a Substrate status armed the daemon-local rollout reader: {queued:?}"
+        );
     }
 
     /// Scenario (PRD #1497 re-audit R3): a Codex turn `t1` is armed, and its
@@ -15530,6 +15879,50 @@ mod hook_ingestion_tests {
             started: None,
             same_user,
         })
+    }
+
+    /// PRD #2662 M2: a hook relayed from an agent host reaches the hook
+    /// socket from the daemon's own process. It is a member on the pane's
+    /// capability, as any process of the deck's user holding it is, but a
+    /// receiver it names (a pid in the host's process table) is refused, even
+    /// one the daemon descends from; another same-user process naming the same
+    /// receiver is still walked as before.
+    #[test]
+    fn a_relayed_hook_cannot_name_a_receiver() {
+        let me = std::process::id();
+        // Review B2: the check lives on the local admission path, where the
+        // peer's pid is one of this machine's.
+        let lookups = ProcessLookups {
+            descends: |_, _| Some(true),
+            parent_of: |_| None,
+            executable_of: |_| None,
+            started: |_| Some(7),
+            arguments_of: |_| None,
+            stdio_is_sockets: |_| false,
+        };
+        let admit = |peer_pid: u32, used_as| {
+            admit_inbox_component_with(
+                Some(AcceptedPeer {
+                    pid: peer_pid,
+                    started: Some(7),
+                    same_user: Some(true),
+                }),
+                Some(4242),
+                None,
+                used_as,
+                Evidence::Required,
+                &lookups,
+            )
+        };
+        assert_eq!(
+            admit(me, ComponentUse::Receiver),
+            Err(ComponentRefusal::Unidentified)
+        );
+        assert_eq!(admit(me, ComponentUse::Cli), Ok(Some(4242)));
+        assert_eq!(
+            admit(me.wrapping_add(1), ComponentUse::Receiver),
+            Ok(Some(4242))
+        );
     }
 
     /// PRD #1666 hardening M2, where the deck cannot read the caller's user

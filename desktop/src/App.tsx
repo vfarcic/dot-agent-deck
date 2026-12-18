@@ -26,6 +26,8 @@ import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
 import { SelfUpgradeBanner, SelfUpgradeRailButton, noticeOf } from "./components/SelfUpgradeNotice";
 import { tauriSelfUpgradeApi } from "./lib/selfUpgrade";
+import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
+import { substrateDeckChoices } from "./lib/substrate";
 import { fixtureSelfUpgradeApi } from "./data/fixture";
 import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
@@ -1151,7 +1153,7 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
   const cardTab = offersCard
     ? {
       needsYou: card?.entry.needs_you === true,
-      panel: <AgentCardPanel card={card} name={agent.displayName} results={card ? cards.resultsFor(card) : {}} tree={withCards && cards.treeFor(view.deckId)} ended={card ? cards.endedFor(card) : undefined} notice={withCards ? cards.notice : undefined} section={view.cardSection} controls={cards.controls} cardActions={withCards && (cards.cardActionsFor?.(view.deckId) ?? false)} />,
+      panel: <AgentCardPanel card={card} name={agent.displayName} results={card ? cards.resultsFor(card) : {}} tree={withCards && cards.treeFor(view.deckId)} ended={card ? cards.endedFor(card) : undefined} placement={agent.placement} notice={withCards ? cards.notice : undefined} section={view.cardSection} controls={cards.controls} cardActions={withCards && (cards.cardActionsFor?.(view.deckId) ?? false)} />,
     }
     : undefined;
   return (
@@ -1409,14 +1411,37 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       return apply ? apply(() => runtimeRename(deck, name)) : runtimeRename(deck, name);
     };
   }, [runtimeRename, apply]);
+  // PRD #2662: the decks the Substrate panel offers — the ones in a cluster
+  // that the app shows, the selected deck first, which the panel opens on. With
+  // none, Settings has no Substrate section.
+  const substrateSelected = runtime.snapshot.connection.deckId;
+  const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deck.connection.clusterDeck === true}\u0000${deckName(deck.connection)}`).join("\u0001");
+  const substrateDecks = useMemo(
+    () =>
+      substrateDeckChoices(
+        substrateDeckKey
+          .split("\u0001")
+          .map((row) => row.split("\u0000"))
+          .map(([id, inCluster, label]) => ({ id: id || undefined, clusterDeck: inCluster === "true", label })),
+        substrateSelected,
+      ),
+    [substrateDeckKey, substrateSelected],
+  );
+  const clusterDeckShown = substrateDecks.length > 0;
+  const settingsSections = useMemo(
+    () => (clusterDeckShown ? SETTINGS_SECTIONS : SETTINGS_SECTIONS.filter((section) => section.id !== "substrate")),
+    [clusterDeckShown],
+  );
   const settingsBridge = useMemo(
     () => ({
       testEndpoint: runtime.testEndpoint,
+      substrate: runtime.substrate,
+      substrateDecks,
       renameDeck,
       defaultDeckName,
       checkDeckName,
     }),
-    [runtime.testEndpoint, renameDeck, defaultDeckName, checkDeckName],
+    [runtime.testEndpoint, runtime.substrate, substrateDecks, renameDeck, defaultDeckName, checkDeckName],
   );
   return (
     <SettingsBridgeProvider value={settingsBridge}>
@@ -1430,6 +1455,7 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
         problem={settings.problem}
         loaded={settings.loaded}
         mode={runtime.mode}
+        sections={settingsSections}
       />
       {/* Issue #2663 — Add a deck, which starts the agent that installs the
           deck on another machine; Settings → Daemons keeps the form. */}

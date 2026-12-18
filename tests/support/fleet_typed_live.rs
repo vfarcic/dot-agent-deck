@@ -5,6 +5,51 @@ use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::fleet_view_store::{FleetDelivery, FleetViewSnapshot, UPDATED_VIEW_LINE};
 use dot_agent_deck::typed_delivery::{Route, TypedPressRequest, TypedPressResult};
+use serde_json::Value;
+
+/// Quoted prompt attributes, including either quote style an agent can use.
+pub fn html_prompt_texts(html: &str) -> Vec<String> {
+    let attribute = regex::Regex::new(r#"(?:^|\s)data-fleet-prompt\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+        .expect("HTML prompt attribute pattern");
+    attribute
+        .captures_iter(html)
+        .filter_map(|capture| capture.get(1).or_else(|| capture.get(2)))
+        .map(|text| text.as_str().to_owned())
+        .collect()
+}
+
+/// Structured buttons and HTML prompts, as `(source_component_id, exact_text)`.
+/// The desktop names the HtmlPage component when pressing a control inside it.
+pub fn prompt_controls(messages: &Value) -> Vec<(String, String)> {
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["updateComponents"]["components"].as_array())
+        .flatten()
+        .flat_map(|component| {
+            let Some(id) = component["id"].as_str() else {
+                return Vec::new();
+            };
+            let texts = match component["component"].as_str() {
+                Some("PromptButton") => component["text"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                Some("HtmlPage") => component["html"]
+                    .as_str()
+                    .map(html_prompt_texts)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            texts
+                .into_iter()
+                .map(|text| (id.to_owned(), text))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 /// Read what the user sees immediately before choosing a control. A dispatcher
 /// can resend its view while its pane settles, so the first composed snapshot

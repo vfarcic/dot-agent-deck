@@ -542,7 +542,7 @@ fn letters_005_each_default_letter_command_has_its_ctrl_form() {
 
 /// Every [`UiMode`]. [`every_ui_mode_is_listed`] stops a new mode from being
 /// left out of it silently.
-const EVERY_UI_MODE: [UiMode; 23] = [
+const EVERY_UI_MODE: [UiMode; 26] = [
     UiMode::Normal,
     UiMode::Filter,
     UiMode::Help,
@@ -565,6 +565,9 @@ const EVERY_UI_MODE: [UiMode; 23] = [
     UiMode::TrustPrompt,
     UiMode::InterruptedWork,
     UiMode::AntigravityNotice,
+    UiMode::SubstrateConnection,
+    UiMode::BlockedHosts,
+    UiMode::RepositoryForm,
     UiMode::AgentPermissionPrompt,
 ];
 
@@ -595,6 +598,9 @@ fn every_ui_mode_is_listed(mode: UiMode) {
         | UiMode::TrustPrompt
         | UiMode::InterruptedWork
         | UiMode::AntigravityNotice
+        | UiMode::SubstrateConnection
+        | UiMode::BlockedHosts
+        | UiMode::RepositoryForm
         | UiMode::AgentPermissionPrompt => {}
     }
 }

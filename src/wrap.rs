@@ -7,7 +7,7 @@
 //! interactive for the user, and simultaneously **tees** the child's
 //! stdout/stderr through a pattern-detection layer that maps recognised output
 //! to [`AgentEvent`]s. Those events ride the **existing** raw-`AgentEvent` hook
-//! socket ([`crate::hook::send_to_socket`]) — the same path the `agent-event`
+//! socket ([`crate::hook::send_to_socket_unwaited`]) — the same path the `agent-event`
 //! CLI verb and native hooks use — so there is **no new wire** and no protocol
 //! change (rule 12): the wrapper is just another `AgentEvent` producer.
 //!
@@ -310,7 +310,7 @@ impl Emitter {
             }
             (None, Some(json)) => {
                 drop(det);
-                let _ = crate::hook::send_to_socket(&json);
+                let _ = crate::hook::send_to_socket_unwaited(&json);
             }
             (_, None) => drop(det),
         }
@@ -357,7 +357,7 @@ impl Emitter {
     /// **Sent off the supervisory loop** (issue #243 audit F3). Every other
     /// `Emitter` call site is a tee thread; this one is the wrapper's 50 ms main
     /// loop, the loop that forwards the user's `Ctrl+C`/SIGTERM to the child
-    /// group, and [`crate::hook::send_to_socket`] is a blocking connect + write
+    /// group, and [`crate::hook::send_to_socket_unwaited`] is a blocking connect + write
     /// with no timeout. A wedged, SIGSTOPped or backlogged daemon would stall
     /// signal forwarding. The per-fact latches bound this to at most TWO threads
     /// per wrapped session — one for the settle guess, one for the raw-mode
@@ -391,7 +391,7 @@ impl Emitter {
     fn emit_with_metadata(&self, event_type: EventType, metadata: HashMap<String, String>) {
         let event = self.build_event(event_type, metadata);
         if let Ok(json) = crate::event::agent_event_line(&event, self.token.as_deref()) {
-            let _ = crate::hook::send_to_socket(&json);
+            let _ = crate::hook::send_to_socket_unwaited(&json);
         }
     }
 

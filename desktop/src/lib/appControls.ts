@@ -1,4 +1,4 @@
-import type { CardTabSection, DeckView, SavedTaskTarget } from "../types";
+import type { BlockedHostTarget, CardTabSection, DeckView, SavedTaskTarget } from "../types";
 import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { DeckMove } from "./deckOrder";
@@ -278,6 +278,20 @@ export type AppControls = {
   setCardActionFlag: (flag: "confirm" | "always", on: boolean) => string | undefined;
   /** Set the form's Placement: Show on the card (`card`, keeping a file's `compact`) or Only in the Card tab (`detail`). Writes nothing. */
   setCardActionPlacement: (placement: "card" | "detail") => string | undefined;
+  /**
+   * PRD #2662 M5a — open the blocked hosts list of agent `target` (the
+   * tile's or row's Blocked line). Served by the overview.
+   */
+  openBlockedHosts: (target: BlockedHostTarget) => void;
+  /**
+   * PRD #2662 M5a — allow `target.host` for that agent alone: `undefined`
+   * once allowed, or why not.
+   */
+  allowBlockedHost: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — allow `target.host` for every agent on the agent's deck (`network.allow`). */
+  allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — close the blocked hosts list. */
+  closeBlockedHosts: () => void;
 };
 
 /** PRD #2374 — one card, named the way the dashboard's agents are: deck, agent id and the daemon process that listed it. */

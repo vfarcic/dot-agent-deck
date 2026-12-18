@@ -99,6 +99,9 @@ pub enum Action {
     /// PRD #1258 M3: open the overlay showing the attached deck's host — disk
     /// per watched role, load per core, memory and the sample's age.
     HostMetrics,
+    /// PRD #2662 M5a: open the list of hosts the selected Substrate agent's
+    /// network refused, with its allows.
+    BlockedHosts,
     /// PRD #1666 §6.4: open the picker of the selected card's deck messages
     /// that wait on the user's Retry or Cancel.
     InboxAttention,
@@ -118,6 +121,9 @@ pub enum Action {
     /// PRD #1790 decision D4: send the selected card's agent the saved task
     /// the deck held when it started the agent over after a restart.
     SendSavedTask,
+    /// PRD #2662: open the Substrate connection form — the attached deck's
+    /// Substrate settings and the connection check.
+    SubstrateConnection,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -464,6 +470,25 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "send_saved_task",
         default: "T",
         description: "Send saved task",
+    },
+    // PRD #2662: the Substrate connection form. `,` is free in command mode.
+    // Last in canonical order, for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::SubstrateConnection,
+        section: Section::Dashboard,
+        name: "substrate_connection",
+        default: ",",
+        description: "Substrate connection",
+    },
+    // PRD #2662 M5a: the selected Substrate agent's blocked hosts. `b` is
+    // free in command mode. Last in canonical order, for the reason
+    // `host_metrics` is.
+    ActionSpec {
+        action: Action::BlockedHosts,
+        section: Section::Dashboard,
+        name: "blocked_hosts",
+        default: "b",
+        description: "Blocked hosts",
     },
 ];
 

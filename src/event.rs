@@ -3459,6 +3459,16 @@ impl RestartRoleResponse {
     pub fn is_restart_role_reply(&self) -> bool {
         self.kind.as_deref() == Some(RESTART_ROLE_RESPONSE_KIND)
     }
+
+    /// What `pane restart` prints when the restart of `role` failed. The
+    /// reader is an agent, so what the error quotes from outside the deck
+    /// keeps its frame.
+    pub fn failure_line(&self, role: &str) -> String {
+        format!(
+            "Error: restart of role {role} failed: {}",
+            self.error.as_deref().unwrap_or("unknown error")
+        )
+    }
 }
 
 /// Signal sent by the orchestrator via `dot-agent-deck pane spawn <role>`
@@ -3681,6 +3691,16 @@ pub enum BroadcastMsg {
     /// tag as [`Self::Unknown`] and the stream survives.
     #[serde(rename = "restore_warning")]
     RestoreWarning(crate::launch_mark::RestoreWarningNotice),
+    /// PRD #2662 M2: an agent running in Substrate changed link state
+    /// (starting, connected, reconnecting, link lost). Sent once when the
+    /// agent is published and on each change, so a client can badge the
+    /// pane without listing again; the same value rides the agent's record
+    /// ([`crate::agent_pty::AgentRecord::placement`]).
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it reads
+    /// the tag as [`Self::Unknown`] and the stream survives.
+    #[serde(rename = "placement")]
+    Placement(crate::agent_pty::PlacementNotice),
     /// PR #2660 fix24: an agent's display name was set through the daemon
     /// ([`crate::daemon_protocol::AttachRequest::SetAgentLabel`]), by any
     /// client: the desktop app's Rename, or a TUI's. Sent only on a

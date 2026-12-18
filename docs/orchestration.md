@@ -235,9 +235,11 @@ The role's `command` starts the agent through a launcher. Add an [`agent`](orche
 
 ### A role card says "Exited"
 
-The role's command ended on its own: a launcher that fails in that directory, a binary missing from the daemon's `PATH`, or an agent that exits while loading. The desktop row and the TUI card say **Exited**, why (such as `its command exited (code 1)`) and the pane's **Last output**. The desktop app hides exited rows until you press **Show all**; a group whose roles have all exited has no **Close** button, so close it from the TUI ([Closing Agents](closing-agents.md)).
+The role has ended. The desktop row and the TUI card say **Exited**, why, and the pane's **Last output**. Usually the role's command ended on its own: a launcher that fails in that directory, a binary missing from the daemon's `PATH`, or an agent that exits while loading, and the reason reads like `its command exited (code 1)`. The desktop app hides exited rows until you press **Show all**; a group whose roles have all exited has no **Close** button, so close it from the TUI ([Closing Agents](closing-agents.md)).
 
-Run the role's `command` yourself in the orchestration's directory to see the error and fix it, then have the orchestrator run `dot-agent-deck pane restart <role>`, or start the orchestration again.
+When the command ended on its own, run the role's `command` yourself in the orchestration's directory to see the error and fix it, then have the orchestrator run `dot-agent-deck pane restart <role>`, or start the orchestration again.
+
+A role that runs in Agent Substrate can also end because the deck lost its agent. Its card then carries the `Substrate · link lost` mark and says `its Substrate link was lost`, and its **Last output** says what happened. [What an agent's badge says](substrate.md#what-an-agents-badge-says) explains the mark and what to do next.
 
 ### A delegated worker never came up
 

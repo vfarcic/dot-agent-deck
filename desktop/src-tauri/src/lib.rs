@@ -46,6 +46,7 @@ mod selection_saves;
 mod self_upgrade;
 mod settings;
 mod star_prompt;
+mod substrate;
 mod terminal;
 mod trust_review;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
@@ -71,6 +72,7 @@ use dot_agent_deck::daemon_client::{
 };
 use dot_agent_deck::daemon_stop::{StopError, StopOutcome, WireStopOutcome, run_daemon_stop};
 use dot_agent_deck::event::{AgentType, BroadcastMsg, PreparedOrchestration, ProjectRole};
+use dot_agent_deck::substrate::{repository::RepositorySource, settings::SizeSettings};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
@@ -833,6 +835,8 @@ fn configured_role_start_options(
     cols: u16,
 ) -> StartAgentOptions {
     StartAgentOptions {
+        repository: None,
+        size: None,
         command: None,
         cwd: Some(cwd.to_string()),
         display_name: Some(role.name.clone()),
@@ -2123,6 +2127,92 @@ async fn fleet_control_answer(
 /// it (`FLEET_CONTROL_UNANSWERED` in `desktop/src/lib/bridge.ts`, whose test
 /// reads this line).
 const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
+
+/// PRD #2662: deck `deck_id`'s Substrate settings, read from its own daemon.
+/// `unsupported` (with the sentence to show) when the deck is not one in a
+/// cluster.
+#[tauri::command]
+async fn substrate_settings(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::settings(&daemon.client).await
+}
+
+/// PRD #2662: set Substrate setting `key` of deck `deck_id` to `value` (empty
+/// clears it) in that deck's daemon, answering the settings afterwards. A
+/// refusal is the daemon's reason, and nothing was written. The webview names
+/// no file: the daemon writes only its own `substrate.toml`.
+#[tauri::command]
+async fn substrate_set(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    key: String,
+    value: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::set(&daemon.client, &key, &value).await
+}
+
+/// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of
+/// deck `deck_id` (bound to the daemon process `incarnation` that listed
+/// it), or of every agent on that deck when `agent_id` is absent. The host
+/// leaves the agents' blocked lists.
+#[tauri::command]
+async fn substrate_allow(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    host: String,
+    agent_id: Option<String>,
+    incarnation: Option<Incarnation>,
+) -> Result<crate::substrate::SubstrateReply<bool>, String> {
+    ensure_main_webview(&webview)?;
+    dot_agent_deck::substrate::egress::validate_pattern(&host).map_err(safe_message)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match agent_id {
+        Some(agent_id) => {
+            validate_agent_id(&agent_id)?;
+            // Bound to the daemon process that listed the agent, as a stop
+            // is: a successor that numbered another agent with this id is
+            // sent nothing.
+            let client = daemon.client.bound_to(incarnation.unwrap_or_default());
+            crate::substrate::allow(&client, &host, Some(&agent_id)).await
+        }
+        None => crate::substrate::allow(&daemon.client, &host, None).await,
+    }
+}
+
+/// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
+#[tauri::command]
+async fn substrate_test(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<crate::substrate::SubstrateReply<crate::substrate::SubstrateReportDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::test(&daemon.client).await
+}
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
@@ -3740,6 +3830,19 @@ async fn desktop_terminal_resize(
     terminal::resize(&state, &session_id, cols, rows).await
 }
 
+/// PRD #2662 M4: whether this session's terminal is on screen (shown) or
+/// kept attached off screen (warm).
+#[tauri::command]
+async fn desktop_terminal_set_shown(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    session_id: String,
+    shown: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    terminal::set_shown(&state, &session_id, shown).await
+}
+
 #[tauri::command]
 async fn desktop_terminal_detach(
     webview: Webview,
@@ -4358,6 +4461,8 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::NoDaemonRunning) => Ok("No daemon was running.".into()),
         Ok(StopOutcome::Stopped { pid }) => Ok(format!("Daemon stopped gracefully (pid {pid}).")),
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
+        // Returned only to an agent in a Substrate actor, never to this app.
+        Ok(StopOutcome::Requested) => Ok("The daemon accepted the stop.".into()),
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }
@@ -4652,6 +4757,10 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
+    /// PRD #2662 M9a: what a deck in a cluster starts the agent from, and the
+    /// agent's own size. The client library refuses both for another deck.
+    repository: Option<RepositorySource>,
+    size: Option<SizeSettings>,
 }
 
 /// What an authoring start aimed at a deck without the `authoring-kind`
@@ -4748,7 +4857,12 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
+        repository,
+        size,
     } = request;
+    // As the TUI's form does: an agent given no name takes its repository's.
+    let display_name =
+        display_name.or_else(|| repository.as_ref().and_then(RepositorySource::name));
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
         cwd.as_deref(),
@@ -4791,6 +4905,8 @@ async fn start_agent_action(
         cols,
         env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
         agent_type,
+        repository,
+        size,
         ..Default::default()
     };
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
@@ -5810,6 +5926,8 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
+            repository,
+            size,
         } => {
             let started = start_agent_action(
                 &state,
@@ -5821,6 +5939,8 @@ async fn desktop_run_action(
                     rows,
                     cols,
                     authoring_kind,
+                    repository,
+                    size,
                 },
             )
             .await?;
@@ -6255,6 +6375,10 @@ pub fn run() {
             cancel_typed_press,
             typed_press_status,
             interrupted_work_list,
+            substrate_settings,
+            substrate_set,
+            substrate_allow,
+            substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,
@@ -6269,6 +6393,7 @@ pub fn run() {
             desktop_terminal_attach,
             desktop_terminal_write,
             desktop_terminal_resize,
+            desktop_terminal_set_shown,
             desktop_terminal_detach,
             desktop_features,
             desktop_get_settings,
@@ -8704,6 +8829,8 @@ command = "configured-planner"
 
         let client = DaemonClient::new(socket);
         let options = || StartAgentOptions {
+            repository: None,
+            size: None,
             command: None,
             cwd: Some("/canonical/project".into()),
             display_name: Some("builder".into()),

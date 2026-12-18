@@ -1,0 +1,126 @@
+# Credentials and Network for Agents in Substrate
+
+DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate its model and git credentials without the agent ever holding them, and limits which sites it can reach. Name the Kubernetes Secrets once with `dot-agent-deck substrate set`, in **Settings → Substrate** in the desktop app or with `,` in the TUI; when an agent is blocked from a site it needs, allow it from the agent's card or with `dot-agent-deck substrate allow`. Connecting a deck to Substrate is covered in [Run Agents in Agent Substrate](substrate.md).
+
+## Which credential each agent gets
+
+| Setting | Names | Sent to | Used by |
+| --- | --- | --- | --- |
+| `anthropic_key_secret` | `namespace/secret/key`, a Secret holding an Anthropic API key | `api.anthropic.com` | Claude Code, unless `claude_sign_in` is `subscription`, and OpenCode with Anthropic models |
+| `claude_token_secret` | `namespace/secret/key`, a Secret holding a token from `claude setup-token` | `api.anthropic.com` | Claude Code, when `claude_sign_in` is `subscription` |
+| `openai_key_secret` | `namespace/secret/key`, a Secret holding an OpenAI API key | `api.openai.com` | Codex, and OpenCode with OpenAI models |
+| `git_token_secret` | `namespace/secret`, a Secret with two keys: `basic` and `token` | `basic` to each host in `git_hosts`, for `git` over HTTPS; `token` to `api.github.com`, for `gh` | every agent |
+| `git_hosts` | the git hosts, comma-separated (`github.com` when unset) | | every agent's `git` |
+
+The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies the next time an agent starts, a restart in its pane included. A pane restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
+
+Nothing else from the deck's machine is sent along: an agent in Substrate does not get your environment variables. To give it one that is not a secret, such as a log level, write it into the **Command** you start it with, as in `RUST_LOG=debug claude`.
+
+The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
+
+Pi, Devin and Antigravity get the git token (`git` and `gh`) and no model key yet, so give them their model credential another way for now.
+
+The settings name Secrets; none holds a key, so every client shows them as plain values. Each is optional and none has a default, apart from `git_hosts`.
+
+## Put a key in the cluster
+
+1. Create the Secret in a namespace of your choice, piping the key so it stays off the command line and out of your shell history:
+
+   ```bash
+   printf '%s' "$ANTHROPIC_API_KEY" | kubectl -n agent-secrets create secret generic anthropic --from-file=api-key=/dev/stdin
+   printf '%s' "$OPENAI_API_KEY" | kubectl -n agent-secrets create secret generic openai --from-file=api-key=/dev/stdin
+   ```
+
+   For git, `basic` is the Base64 of `<user>:<token>` (for GitHub, any user name works with a personal access token, e.g. `x-access-token`), and `token` is the token itself:
+
+   ```bash
+   kubectl -n agent-secrets create secret generic github \
+     --from-file=basic=<(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n') \
+     --from-file=token=<(printf '%s' "$GITHUB_TOKEN")
+   ```
+
+2. Let Substrate's credential provider read Secrets in that namespace for the deck's atespace (the `atespace` setting; `substrate show` prints it). In the `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, list it under `namespace-policy.yaml`, then restart the provider:
+
+   ```yaml
+   policies:
+   - atespace: <the deck's atespace>
+     allowedNamespaces:
+     - agent-secrets
+   ```
+
+   ```bash
+   kubectl -n ate-system rollout restart deployment/k8s-credential-provider
+   ```
+
+3. Name the Secrets on the deck:
+
+   ```bash
+   dot-agent-deck substrate set anthropic_key_secret agent-secrets/anthropic/api-key
+   dot-agent-deck substrate set openai_key_secret agent-secrets/openai/api-key
+   dot-agent-deck substrate set git_token_secret agent-secrets/github
+   dot-agent-deck substrate set git_hosts github.com,gitlab.example.com
+   ```
+
+   In the desktop app, set the same keys in **Settings → Substrate**; in the TUI, press `,` and edit them in **Substrate connection**.
+
+A key or token of a known kind (`sk-ant-`, `ghp_`) is refused as a setting's value.
+
+## Subscriptions and cloud identities
+
+- **A Claude subscription: Claude Code only.** Run `claude setup-token` on your machine and put the token in a Secret ([Put a key in the cluster](#put-a-key-in-the-cluster)). Then run `dot-agent-deck substrate set claude_sign_in subscription` and `dot-agent-deck substrate set claude_token_secret <namespace/secret/key>`. With no token Secret named, Claude Code starts without a credential and the connection check fails. A token sent this way has not been tested with Anthropic: if Claude Code shows `Please run /login`, it was refused, so check the Secret or go back to `api_key`.
+- **Codex and OpenCode logins: not offered.** They use API keys ([Which credential each agent gets](#which-credential-each-agent-gets)).
+- **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity. Claude Code can also reach Bedrock with a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`; the deck does not set that up, and that route has not been tested with the deck.
+
+## What an agent can reach
+
+An agent in Substrate reaches these hosts, and is blocked from every other:
+
+- the hosts its credentials go to (above);
+- the git hosts in `git_hosts`;
+- common package registries: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `ghcr.io` and `deb.debian.org`;
+- the hosts in the deck's `network.allow` setting;
+- the hosts allowed for that agent from its card.
+
+`dot-agent-deck substrate show` prints the deck's part of the list as `every agent may reach: …`.
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `network.allow` | — | Hosts every agent on this deck may reach, comma-separated: `docs.example.com,*.example.org`. A `*.` covers one level of subdomain. No scheme, port or path. |
+| `network.defaults` | on | `off` drops the package registries from the list. |
+
+Changing either setting reaches the agents already running as well as new ones, so a site you take out is withdrawn from them too. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved.
+
+An agent's list holds at most 256 entries. An entry is one host, or one wildcard such as `*.example.org`, which covers many hosts but counts once. An agent whose list would be longer does not start, and the deck says how long the list is.
+
+## When an agent is blocked
+
+When an agent looks up a site it may not reach, its card says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
+
+Allow a site in either client or from the CLI:
+
+- **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list.
+- **Desktop app:** the agent's row on the dashboard shows the same line, in the Table and Cards views; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
+- **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --deck` for the deck.
+
+**Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included.
+
+When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list and the CLI say why, such as the agent's list being full or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
+
+A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
+
+While a saved setting that decides what agents reach or sign in with (`network.*`, `git_hosts`, `claude_sign_in` or one of the Secret settings) is not valid, for example after `settings.toml` was edited by hand, the deck refuses to allow a site, to change its network or to restart an agent, and names the setting. Running agents keep what they can reach. Correct it with `dot-agent-deck substrate set`.
+
+Sites allowed for an agent stay allowed when the agent is restarted in its pane. When a site allowed on the deck no longer fits in its list, it restarts without it and its card says `Network not updated`.
+
+## What a sleeping agent's snapshot holds, and who can read it
+
+When an agent in Substrate goes to sleep, Substrate saves its whole sandbox, memory included, as a snapshot, and restores it on wake. A snapshot holds the agent's conversation, the files it wrote and its terminal. It holds no model or git credential set up on this page, because the agent only ever has the placeholders. A subscription or login placed inside the sandbox would be in it; the deck does not place one.
+
+Snapshots are kept in the object storage Substrate is installed with, under the deck's atespace, and a copy sits on the worker node until Substrate removes it. These can read a snapshot:
+
+- whoever can read that storage bucket;
+- root on the worker node;
+- Substrate's control plane;
+- anyone with the editor role on the deck's atespace, who can start a new sandbox from a sleeping agent's snapshot, memory included.
+
+Substrate 1.0.1 does not encrypt snapshots per sandbox. The deck cannot narrow who reads them: that is the cluster operator's to decide, through who gets the bucket, the worker nodes and the atespace's editor role. To keep an agent from ever being snapshotted, set `sleep_after` to `off` ([Sleeping agents](substrate.md#sleeping-agents)).

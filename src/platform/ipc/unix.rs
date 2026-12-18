@@ -203,6 +203,15 @@ impl IpcStream {
         Ok(Self(stream))
     }
 
+    /// PRD #2662 M3: an attach connection the daemon made itself, one end of
+    /// a socket pair whose other end carries an agent link's logical
+    /// connection ([`crate::agent_link::remote_pty`]). No peer check: both
+    /// ends are this process's. Must run inside the daemon's runtime.
+    pub fn from_std(stream: std::os::unix::net::UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self(UnixStream::from_std(stream)?))
+    }
+
     /// Split into owned read/write halves via
     /// [`UnixStream::into_split`](tokio::net::UnixStream::into_split), which
     /// yields `tokio::net::unix`'s native [`OwnedReadHalf`] /

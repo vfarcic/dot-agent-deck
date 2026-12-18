@@ -33,10 +33,10 @@ expression: text
         │  y / n              Approve / deny permission       Panes auto-saved continuously.                  │         
         │  s / Ctrl+s         Schedules manager               Restored automatically on launch.               │         
         │  m / Ctrl+m         Host of this deck                                                               │         
-        │  i                  Deck messages: Retry or Cancel                                                  │         
+        │  i                  Deck messages: Retry or Cancel  Deck settings (command mode)                    │         
         │  o                  Open pull request                                                               │         
-        │  u / Ctrl+u         Upgrade (update badge)                                                          │         
-        │  U                  Upgrade all daemons                                                             │         
+        │  u / Ctrl+u         Upgrade (update badge)          ,               Substrate connection            │         
+        │  U                  Upgrade all daemons             b               Blocked hosts                   │         
         │  a / c              Restart notice: list / dismiss                                                  │         
         │  I / X              Interrupted work: list / hide                                                   │         
         │  PageUp / PageDown  Scroll focused pane                                                             │         

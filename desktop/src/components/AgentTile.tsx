@@ -438,6 +438,8 @@ export function AgentTile({
                     </span>
                   )}
               {agent.isStartRole && <span className="coordinator-badge" title="Orchestration start role">ORCHESTRATOR</span>}
+              {/* PRD #2662 M2 — where the agent runs, in the TUI's words: the card and the pane's top border there. */}
+              {agent.placement && <span className="placement-badge" data-testid={`placement-badge-${agent.id}`} title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
               {/* Issue #2075 — the TUI card's badge, in the same words. */}
               {question && <span className="question-badge" data-testid={`question-badge-${agent.id}`} title="A question is waiting for an answer">{questionBadgeText(question, now)}</span>}
               {/*
@@ -517,6 +519,23 @@ export function AgentTile({
             {restoreWarningRow && !held && (
               <p className="agent-delivery-notice" data-testid={`restore-warning-${agent.id}`}>{restoreWarningRow}</p>
             )}
+            {/* PRD #2662 M5a: hosts the agent's network refused, the TUI
+                card's line. Display here; the dashboard row's line opens the
+                list with the allows. */}
+            {agent.blockedLine && (
+              <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
+            )}
+            {/* PRD #2662 M9a: the agent never started, in the TUI card's
+                words. Display only; the tile's close is how it ends. */}
+            {agent.startFailedLine && (
+              <p className="agent-delivery-notice" role="status" data-testid={`start-failed-line-${agent.id}`}>{agent.startFailedLine}</p>
+            )}
+            {/* PRD #2662 M9a: the deck restarted and took the agent back, in
+                the TUI card's words; drawn here, outside the terminal, so
+                nothing the agent draws hides them. Display only. */}
+            {agent.restartLines?.map((line, index) => (
+              <p key={index} className="agent-delivery-notice" role="status" data-testid={`restart-line-${agent.id}-${index}`}>{line}</p>
+            ))}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}
             {backgroundText && (

@@ -1567,8 +1567,16 @@ fn project_entry(
     let empty_answers = HashMap::new();
     let answered = slot.map_or(&empty_answers, |s| &s.answered);
 
-    // Status: stopped wins over everything.
-    let status = if facts.stopped {
+    // Status: a start that failed for good reads `error`, as its listing and
+    // the TUI's card do (PRD #2662 M9a, rule 22): it never ran, and it stays
+    // until a person closes it. Otherwise stopped wins over everything.
+    let start_failed = record
+        .placement
+        .as_ref()
+        .is_some_and(|p| p.link == crate::agent_pty::LinkView::StartFailed);
+    let status = if start_failed {
+        "error".to_string()
+    } else if facts.stopped {
         "stopped".to_string()
     } else {
         live.map_or("unknown", |l| session_status_name(&l.status))
@@ -1854,8 +1862,20 @@ fn project_entry(
         }
         (!parts.is_empty()).then(|| format!("Still pending: {}.", parts.join("; ")))
     };
-    actions.push(deck_action("close", "Close", "close", "x", pending.clone()));
-    if facts.has_worktree {
+    // PRD #2662: an agent in Substrate works in its sandbox, which a close
+    // deletes, so it says so and offers no worktree to keep.
+    let in_substrate = record.placement.is_some();
+    let closing = if in_substrate {
+        let deletes = crate::agent_pty::closing_deletes(false);
+        Some(match &pending {
+            Some(pending) => format!("{deletes} {pending}"),
+            None => deletes.to_string(),
+        })
+    } else {
+        pending.clone()
+    };
+    actions.push(deck_action("close", "Close", "close", "x", closing));
+    if facts.has_worktree && !in_substrate {
         actions.push(deck_action(
             "close-keep-worktree",
             "Close, keep worktree",
@@ -5556,6 +5576,34 @@ mod tests {
         assert_eq!(other.group.kind, "standalone");
     }
 
+    /// PRD #2662 M9a (rule 22): the card of an agent whose start failed for
+    /// good reads `error`, as its listing and the TUI's card do, though the
+    /// agent counts as exited; any other exited agent still reads `stopped`.
+    #[test]
+    fn a_start_that_failed_reads_error_not_stopped() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let catalog = resolve(None);
+        let mut failed = facts("1", "p1");
+        failed.stopped = true;
+        failed.record.placement = Some(PlacementView {
+            link: LinkView::StartFailed,
+            start_error: Some("the cluster has no room for the agent".into()),
+            ..PlacementView::default()
+        });
+        let mut ended = facts("2", "p2");
+        ended.stopped = true;
+        let entries = project_all(&[failed, ended], &HashMap::new(), &catalog, &[], "i");
+        let status = |agent: &str| {
+            entries
+                .iter()
+                .find(|e| e.agent_id == agent)
+                .map(|e| e.status.clone())
+                .unwrap()
+        };
+        assert_eq!(status("1"), "error");
+        assert_eq!(status("2"), "stopped");
+    }
+
     #[test]
     fn a_stopped_agent_disables_prompt_actions() {
         let catalog = resolve(None);
@@ -5576,6 +5624,30 @@ mod tests {
             }
         }
         assert!(e.action("close-keep-worktree").is_some());
+    }
+
+    /// Scenario: Two agents are dispatched into worktrees, one of them in Substrate. The local one's card offers to close it and keep its worktree; the other's offers Close only, which says that its sandbox and everything in it will be deleted.
+    #[spec::spec("substrate/work/003")]
+    #[test]
+    fn work_003_a_card_in_substrate_says_what_its_close_deletes() {
+        let catalog = resolve(None);
+        let mut local = facts("1", "p1");
+        local.has_worktree = true;
+        let mut sandboxed = facts("2", "p2");
+        sandboxed.has_worktree = true;
+        sandboxed.record.placement = Some(crate::agent_pty::PlacementView::default());
+        let entries = project_all(&[local, sandboxed], &HashMap::new(), &catalog, &[], "i");
+        assert!(entries[0].action("close-keep-worktree").is_some());
+        assert_eq!(entries[0].action("close").unwrap().confirm_detail, None);
+        assert!(entries[1].action("close-keep-worktree").is_none());
+        assert_eq!(
+            entries[1]
+                .action("close")
+                .unwrap()
+                .confirm_detail
+                .as_deref(),
+            Some("The agent's sandbox and everything in it will be deleted.")
+        );
     }
 
     /// Issue #2717: a card needs the user only while its agent waits on them

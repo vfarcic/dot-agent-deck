@@ -137,7 +137,17 @@ impl Scenario {
 /// Scenarios whose TUI capture runs on Linux only. `collector-upgrade` shows
 /// the dialog offering the release resource collector, which is published for
 /// Linux alone, so the TUI offers nothing to capture on another host.
-pub const LINUX_ONLY_TUI: &[&str] = &["collector-upgrade"];
+pub const LINUX_ONLY_TUI: &[&str] = &[
+    "collector-upgrade",
+    // PRD #2662 M9a: staged with the agent-host processes and the daemon
+    // replacement the Linux-only Substrate restart tests use.
+    "substrate-start-failed",
+    "substrate-restart-unconfirmed",
+    "substrate-kept-sandbox",
+    // The capture restarts each role's direct host, whose command line it
+    // reads from `/proc`.
+    "substrate-team-link-lost",
+];
 
 /// Every scenario, in `--list` order.
 pub const SCENARIOS: &[Scenario] = &[
@@ -369,6 +379,211 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "settings-daemons",
         description: "Desktop Daemons settings with one remote configured.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-entry",
+        description: "Where the Substrate connection settings open: the TUI help naming `,`, and the desktop Settings with its Substrate section.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-settings",
+        description: "The Substrate settings of a deck in a cluster: what its installation fixed, and the image still unset.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-edit",
+        description: "Editing the image setting in the Substrate connection settings.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-saving",
+        description: "The Substrate connection settings just after Save, before the daemon has answered: the edit can no longer be cancelled.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-unconfirmed",
+        description: "The Substrate connection settings after a save whose answer was lost: the edit closed, the image not confirmed and perhaps saved, and the settings read back from the daemon.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-not-sent",
+        description: "The Substrate connection settings after a save that could not be sent: the image not saved, and the edit still open with the typed value.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-unconfirmed-unreadable",
+        description: "The Substrate connection settings after a save whose answer was lost and a reading of the settings that failed: both messages shown.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-pass",
+        description: "The Substrate connection check passing every piece, the router included, against a fixture cluster.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-router-fail",
+        description: "The Substrate connection check reaching the router and failing it on an unexpected answer, with its remedy.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-new-agent",
+        description: "New agent on a deck in a cluster: the repository to start from, the agent's size with where each number comes from, and what Start approves.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-pane",
+        description: "An agent in Substrate at work, its card and pane wearing the Substrate badge.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-reconnecting",
+        description: "The same agent while the deck reconnects to its sandbox: the badge reads Substrate · reconnecting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team",
+        description: "A cluster deck's team, its three roles in Substrate: the orchestrator and the reviewer marked Substrate, and the coder, whose pane is open, Substrate · reconnecting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-cards",
+        description: "The same team on the desktop's Cards view, each role's card wearing its badge.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-card",
+        description: "The same team's coder opened on its Card tab in the desktop app, the badge reading Substrate · reconnecting.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-starting",
+        description: "The same team just started, before the deck has reached its roles' sandboxes: all read Substrate · starting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-link-lost",
+        description: "The same team after each role's sandbox host restarted, taking its agent with it: every role ended, each Exited card or row marked Substrate · link lost and saying its host restarted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-asleep",
+        description: "The same team with its reviewer idle and nobody viewing it: the deck put it to sleep, and its card reads Substrate · asleep beside the coder at work in Substrate.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-close",
+        description: "Closing an agent in Substrate: the question says that its sandbox and everything in it will be deleted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked",
+        description: "The substrate-team coder after its network refused two sites: its card or row reads Blocked: docs.rs (+1 more) and Substrate · blocked.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-help",
+        description: "The TUI help naming b for the Blocked hosts list.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "substrate-blocked-cards",
+        description: "The same coder on the desktop's Cards view, the Blocked line at the foot of its card.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-pane",
+        description: "The same coder's pane in the desktop app, whose tile carries the Blocked line.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-list",
+        description: "The coder's Blocked hosts list with its second site chosen, how often and when each was blocked, and both allows.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-pending",
+        description: "Allow for this agent just pressed in that list: the site is being allowed, and both allows wait for the answer.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-agent",
+        description: "The list after Allow for this agent: docs.rs is allowed for this agent and no longer listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-deck",
+        description: "The list after Allow on this deck: docs.example.com is allowed on this deck and no longer listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-refused",
+        description: "The list after an allow the agent has no room for: why docs.rs was not allowed, the site still listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-still-updating",
+        description: "The list after an allow the cluster has not finished writing: docs.rs is still being allowed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-deck-missed",
+        description: "The reviewer's list after Allow on this deck while the cluster refused the coder's update: the site was added and the coder was not updated.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-not-updated",
+        description: "The dashboard after that allow: the coder's card or row reads Network not updated.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-not-updated-cards",
+        description: "The same coder on the desktop's Cards view, Network not updated at the foot of its card.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-note",
+        description: "The coder's Blocked hosts list opened from Network not updated: why, and when the deck tries again.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-credentials-edit",
+        description: "Editing anthropic_key_secret in the Substrate connection settings.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-credentials",
+        description: "The Substrate connection settings with the credential Secrets, git_hosts and network.allow saved.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-credentials",
+        description: "The Substrate connection check with its Credentials line passing and its Snapshots note.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-credentials-fail",
+        description: "The Substrate connection check failing its Credentials line, with what to ask the cluster's admin.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-failed",
+        description: "An agent in Substrate whose start failed for good: its pane and card read `Substrate · start failed`, with `Did not start:` and the cluster's reason.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-restart-unconfirmed",
+        description: "An agent in Substrate after the deck restarted: its TUI card and desktop pane header say DOT Deck restarted and name the messages sent before it that the agent had not confirmed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-kept-sandbox",
+        description: "The Substrate connection settings naming a sandbox the deck kept when its agent ended, and why, with what to do: close the agent.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-not-deleted",
+        description: "The Substrate connection settings naming a closed agent whose sandbox could not be deleted, and that DOT Deck tries again each time it starts.",
         clients: &[Client::Desktop],
     },
     Scenario {

@@ -23,11 +23,12 @@
  * having two rows, so a later PRD removing one does not silently delete the
  * coverage.
  */
-import { Bell, GitPullRequest, Palette, Server, ZoomIn } from "lucide-react";
+import { Bell, Boxes, GitPullRequest, Palette, Server, ZoomIn } from "lucide-react";
 import { AppearancePanel } from "../components/AppearancePanel";
 import { EndpointsPanel } from "../components/EndpointsPanel";
 import { GitHubPanel } from "../components/GitHubPanel";
 import { NotificationsPanel } from "../components/NotificationsPanel";
+import { SubstratePanel } from "../components/SubstratePanel";
 import { ZoomPanel } from "../components/ZoomPanel";
 import type { SettingsSection } from "./settingsContract";
 
@@ -42,4 +43,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "notifications", label: "Notifications", icon: Bell, component: NotificationsPanel },
   // PRD #1401: Sign out of GitHub, for the in-app pull request browser.
   { id: "github", label: "GitHub", icon: GitPullRequest, component: GitHubPanel },
+  // PRD #2662: a deck's Substrate connection, read and written through its daemon.
+  { id: "substrate", label: "Substrate", icon: Boxes, component: SubstratePanel },
 ];

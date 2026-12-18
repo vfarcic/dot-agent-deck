@@ -785,6 +785,11 @@ async fn spawn_with_unit(
 ) -> Result<SpawnHandle, SpawnError> {
     // Issue #2835: the caller the unit will name as its dispatcher.
     let dispatcher = unit.as_ref().map(|(origin, _)| origin.dispatcher.clone());
+    // Held until the unit is recorded or this returns: its agents are listed
+    // before that, and a close that names the unit meanwhile waits for it.
+    let unit_start = unit
+        .as_ref()
+        .map(|(origin, _)| registry.begin_unit_start(&origin.name, &origin.dispatcher));
     // PRD #1666 part 3, round 5 (plan D7): a dispatch is the `Some(unit)`
     // argument; every other caller started its orchestration directly.
     let unit_origin = if unit.is_some() {
@@ -990,6 +995,7 @@ async fn spawn_with_unit(
                 publication,
                 req.work_id.as_ref(),
             );
+            drop(unit_start);
             drop(publish_guard);
             // PRD #1889: the unit's `opened`, with the guard released and
             // before its task is delivered.
@@ -1092,6 +1098,7 @@ async fn spawn_with_unit(
                         Path::new(&req.working_dir),
                         Some(req.prompt.as_str()),
                         attendance,
+                        registry.deck_kind().is_cluster(),
                     )
                     .map_err(|e| {
                         // `error!`, not `warn!`: the old `warn!` inside
@@ -1520,6 +1527,7 @@ async fn spawn_with_unit(
                 publication,
                 req.work_id.as_ref(),
             );
+            drop(unit_start);
             drop(publish_guard);
             // PRD #1889: as for a single unit, above.
             if let Some(work) = &req.work_id {
@@ -1821,6 +1829,8 @@ fn spawn_one(
         env.push(("SHELL".to_string(), shell));
     }
     let opts = SpawnOptions {
+        repository: None,
+        size: None,
         command,
         cwd: Some(cwd),
         display_name: Some(display_name.unwrap_or(task_name)),
@@ -4160,6 +4170,40 @@ mod tests {
         assert_eq!(records, 0, "no agent is left running without its task");
     }
 
+    /// Scenario: a schedule fires on a deck installed in a cluster that names no agent image, so nothing can be placed in Substrate. The fire fails and the failure is announced with the setting that is missing; no agent starts on the deck's own machine instead.
+    #[cfg(unix)]
+    #[spec::spec("substrate/placement/003")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn placement_003_a_schedules_run_substrate_cannot_place_fails_and_runs_nothing_here() {
+        let dir = crate::test_temp::tempdir().expect("tempdir for the fire's cwd");
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let notifier = RecordingNotifier::default();
+        let request = SpawnRequest {
+            work_id: None,
+            task_name: "nightly".to_string(),
+            working_dir: dir.path().to_string_lossy().into_owned(),
+            command: Some("cat".to_string()),
+            prompt: "unused".to_string(),
+            resolved_target: Some(SpawnTarget::SingleAgent {
+                command: Some("cat".to_string()),
+                inherited: None,
+            }),
+            compose_orchestrator_context: None,
+            seed_reason: None,
+        };
+        let outcome = spawn(request, &registry, &notifier, None, true, None).await;
+        let seen = notifier.0.lock().expect("notifier mutex").clone();
+        assert!(outcome.is_err(), "the fire fails");
+        assert!(
+            format!("{seen:?}").contains("set image")
+                && seen
+                    .iter()
+                    .any(|e| matches!(e, NotifyEvent::SpawnFailed { .. })),
+            "the failure is announced with its reason: {seen:?}"
+        );
+        assert!(registry.agent_records().is_empty(), "nothing runs here");
+    }
+
     /// Scenario: a scheduled single-agent fire lands while a daemon restart
     /// holds its admission freeze. The spawn comes back as "the daemon is
     /// restarting" — not as a failed spawn: no `SpawnFailed` is announced and
@@ -4913,6 +4957,7 @@ mod tests {
         tab_membership: Option<TabMembership>,
     ) -> crate::agent_pty::AgentRecord {
         crate::agent_pty::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

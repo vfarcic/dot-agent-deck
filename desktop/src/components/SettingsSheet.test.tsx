@@ -97,9 +97,10 @@ describe("SettingsSheet section column", () => {
     // Daemons row took it to three, again with no change to the sheet — the count
     // is pinned so adding a section is a deliberate edit here rather than a
     // silent one. PRD #1401's GitHub row (Sign out of GitHub) and issue
-    // #2075's Notifications row each added one, and PRD #2875 removed one,
-    // which leaves five; this line is that deliberate edit.
-    expect(SETTINGS_SECTIONS).toHaveLength(5);
+    // #2075's Notifications row each added one, PRD #2875 removed one, and
+    // PRD #2662's Substrate row added one, which leaves six; this line is
+    // that deliberate edit.
+    expect(SETTINGS_SECTIONS).toHaveLength(6);
     renderSheet();
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();

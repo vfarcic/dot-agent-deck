@@ -784,7 +784,7 @@ fn probe_072_a_native_install_binds_through_its_path_symlink() {
     assert!(h.observer.bound_agent().is_none());
 }
 
-/// Scenario: Have `A` start a helper copy that holds itself where a helper is partway through its `execve(2)`, running the helper copy with no argv published yet, wait for it to report reaching that hold, then publish a liability so the child scan runs. The scan makes no record of it in that state; once the helper publishes its Claude-shaped argv the scan records it `Owned`, and its `Armed` invocation on IPC consumes the liability rather than being kept `NotConsumed(Unattributed)`.
+/// Scenario: Have `A` start a helper copy that holds itself where a helper is partway through its `execve(2)`, running the helper copy with no argv published yet, wait for it to report reaching that hold, then publish a liability so the child scan runs. The scan makes no record of it in that state; once the helper publishes its Claude-shaped argv in its inherited temporary directory the scan records it `Owned`, and its `Armed` invocation on IPC consumes the liability rather than being kept `NotConsumed(Unattributed)`.
 #[spec("inbox/probe/072")]
 #[test]
 fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {
@@ -800,7 +800,11 @@ fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     // SAFETY: `getuid(2)` has no failure mode.
     let uid = unsafe { libc::getuid() };
-    let export = format!("/tmp/claude-{uid}/claude-prompt-mid-exec.md");
+    let export = std::env::temp_dir()
+        .join(format!("claude-{uid}/claude-prompt-mid-exec.md"))
+        .into_os_string()
+        .into_string()
+        .expect("the test's temporary path is UTF-8");
     let this = std::env::current_exe().unwrap();
     // `A` starts the helper at once. Nothing is published until the helper
     // reports, through `<hold>/ready`, that it holds itself with no argv: a
