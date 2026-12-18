@@ -797,8 +797,12 @@ enum DaemonCmd {
     /// stdout carries only the daemon's bytes; messages go to stderr. It never
     /// starts a daemon: with none running it exits non-zero naming the
     /// endpoint (status 3, or 1 when something untrusted is there). It exits 0
-    /// when the daemon closes the connection. End of stdin closes only the
-    /// direction toward the daemon, so a pending reply still arrives.
+    /// when the daemon closes the connection. On Linux and macOS, end of
+    /// stdin closes only the direction toward the daemon, so a pending reply
+    /// still arrives. On Windows the daemon's named pipe cannot close one
+    /// direction: end of stdin before anything was sent ends the run, and
+    /// after a request it keeps relaying until the daemon closes the
+    /// connection, which a session that asked for follow-on traffic may not.
     ProxyStdio,
     /// Print a read-only snapshot of the daemon's managed agents: pane id,
     /// label, cwd, orchestration role, live status, and active tool. Fork
