@@ -119,7 +119,7 @@ fn start_008_a_clone_that_fails_ends_as_a_failed_start_in_the_tui() {
     assert!(!deck.snapshot_grid().contains("NEVER-STARTED"));
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI while the cluster has no room for it. Once its card reads `Substrate · start failed` with `Did not start:` and its pane reads disconnected, the card names the agent's type and reads Error, the stats bar counts one error, and nothing on the screen calls it Thinking, Working, Compacting or Running, because an agent that never started is not at work.
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI while the cluster has no room for it. Once its card reads `Substrate · start failed` with `Did not start:` and its pane reads disconnected, the card names the agent's type, Pi, and reads Error, the stats bar counts one error, and nothing on the screen calls it Thinking, Working, Compacting or Running, because an agent that never started is not at work.
 #[spec("substrate/start/009")]
 #[test]
 fn start_009_a_failed_start_reads_error_not_working_in_the_tui() {
@@ -146,6 +146,10 @@ fn start_009_a_failed_start_reads_error_not_working_in_the_tui() {
         .find(|line| line.contains("widgets") && line.contains('●'))
         .unwrap_or_else(|| panic!("the card's title line:\n{grid}"));
     assert!(title.contains("● Error"), "the card reads Error:\n{grid}");
+    assert!(
+        title.contains("Pi · widgets"),
+        "the card names the agent's type, Pi:\n{grid}"
+    );
     assert!(
         !title.contains("No agent"),
         "the card names the agent's type and reads no `No agent`:\n{grid}"

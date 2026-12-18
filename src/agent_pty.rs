@@ -45796,7 +45796,7 @@ mod deck_network_tests {
         tokio::task::block_in_place(|| next.shutdown_all());
     }
 
-    /// Scenario: the deck's daemon is replaced while an agent in Substrate holds two deck messages it had not confirmed, and the next daemon takes the agent back still naming them. A person then restarts the agent's pane and the new run starts; the messages were sent to the run before it, so the deck no longer holds them, and when the deck next counts the pane's unconfirmed messages, as any inbox change makes it, the actor map does not name them again. (Recheck 5 of M9a, F2.)
+    /// Scenario: An actor map is seeded as a daemon leaves it, naming an agent in Substrate as started with two deck messages it had not confirmed, and the next registry adopts that entry and holds them, over a transport that never reaches an agent host. Its pane is then restarted, which registers and queues a new run on the same session; the deck no longer holds the messages for the adopted run, and when it next counts the pane's unconfirmed messages, as any inbox change makes it, the actor map does not name them again. (Recheck 5 of M9a, F2.)
     #[spec("substrate/restart/052")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restart_052_a_keeper_pass_after_a_pane_restart_does_not_bring_back_the_adopted_run_s_messages()
@@ -45823,8 +45823,9 @@ mod deck_network_tests {
         first.set_cluster_state(Arc::clone(&state));
         let recorder = Arc::new(Recorder::new(&[], &[], None));
         let id = spawn_remote(&first, pane, None, saved_launch(&recorder));
-        // The host was reached, and the agent had not confirmed two deck
-        // messages, as the actor map holds them when a daemon leaves it.
+        // Seeded as the actor map is left when a daemon goes: the agent
+        // marked started on a host (none is reached here; the transport
+        // never answers), with two deck messages it had not confirmed.
         state
             .update(&key, |kept| {
                 kept.started = true;

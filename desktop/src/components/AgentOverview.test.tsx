@@ -3473,7 +3473,7 @@ describe("an agent whose start failed for good (PRD #2662 M9a)", () => {
     return { ...template, ...mapped, daemonId: template.daemonId };
   }
 
-  /// Scenario: A connected cluster deck lists an agent whose start failed for good, which never sent a hook. The Dashboard's row for it reads Error with the error mark, as the TUI's card does, and not Running or Working (nor Thinking or Compacting); the deck counts it as failed, not running.
+  /// Scenario: A connected cluster deck lists an agent whose start failed for good, which never sent a hook. The Dashboard's row for it reads Error with the error mark, as the TUI's card does, and not Running or Working (nor Thinking or Compacting); the agent's projected status is failed, not running.
   it("substrate/start/009: the Dashboard row of a failed start reads error, not working", () => {
     window.history.replaceState({}, "", "/?fixture=1");
     const base = createFixtureSnapshot("crowded");
