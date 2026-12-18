@@ -147,7 +147,7 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 // cmd.exe:
 // - `uname -s -m`, and any other line that is not a deck command, fails the
 //   way cmd.exe fails for a command it does not know.
-// - The Windows probe `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition:` is
+// - The Windows probe `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition` is
 //   answered as cmd.exe expands it: `%…%` replaced, `$PSEdition` left alone.
 // - `where dot-agent-deck.exe` prints INSTALLED, or fails as `where` does when
 //   there is none.
@@ -177,7 +177,7 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 //   otherwise.
 //
 // PowerShell expands `$PSEdition` in a bare argument and leaves `%…%` alone,
-// so the probe answers `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop:`; anything else
+// so the probe answers `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop`; anything else
 // is a term PowerShell does not know.
 //
 // The stand-in is the deck command's child (and `exec` keeps its pid), so that
@@ -230,7 +230,7 @@ command = args[-1] if args else ''
 
 if POWERSHELL:
     if '$PSEdition' in command:
-        finish('%OS%:%PROCESSOR_ARCHITECTURE%:Desktop:\r\n')
+        finish('%OS%:%PROCESSOR_ARCHITECTURE%:Desktop\r\n')
     word = first_word(command)
     finish(stderr=word + " : The term '" + word + "' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.\r\n", code=1)
 
@@ -251,7 +251,7 @@ if 'daemon proxy-stdio' in command:
         run_deck(['daemon', 'proxy-stdio'], {}, REMOTE_SOCKET + '.default-pipe')
     run_deck(['daemon', 'proxy-stdio'], {})
 if '%OS%' in command:
-    finish('Windows_NT:AMD64:$PSEdition:\r\n')
+    finish('Windows_NT:AMD64:$PSEdition\r\n')
 if command == 'where dot-agent-deck.exe':
     if INSTALLED is None:
         finish(stderr='INFO: Could not find files for the given pattern(s).\r\n', code=1)
