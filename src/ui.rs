@@ -30896,7 +30896,13 @@ fn render_new_pane_form(
                 },
             ),
         ]));
-        if authoring_agent_field {
+        // The hint gives way on a terminal too short for it, so the
+        // `[Submit]`/`[Cancel]` row and the footer below it keep their rows:
+        // after the hint come the warning block (if any), a spacer, the button
+        // row and the footer.
+        let rows_after_hint = warning_rows as usize + 3;
+        let inner_rows = popup_area.height.saturating_sub(2) as usize;
+        if authoring_agent_field && lines.len() + 1 + rows_after_hint <= inner_rows {
             lines.push(Line::styled(
                 format!("  {SCHEDULE_AGENT_HINT}"),
                 unfocused_label.add_modifier(Modifier::ITALIC),

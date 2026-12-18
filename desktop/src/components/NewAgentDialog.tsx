@@ -223,6 +223,7 @@ function messageOf(cause: unknown): string {
  */
 export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS }: NewAgentDialogProps) {
   const titleId = useId();
+  const commandHintId = useId();
   const choices = useMemo(() => deckChoices(runtime.fleet), [runtime.fleet]);
   /**
    * What the deck field LISTS: only the decks that can take a spawn (PR #1451
@@ -1618,6 +1619,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         <input
           ref={commandRef}
           data-testid="new-agent-command"
+          aria-describedby={commandCopy.hint ? commandHintId : undefined}
           value={command}
           disabled={formDisabled}
           placeholder={authoringKind ? `Empty starts ${resolveAuthoringCommand("", defaultCommand, agents)}` : "Empty starts the daemon's default shell"}
@@ -1630,7 +1632,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
-      {!selectedOrchestration && commandCopy.hint && <p className="new-agent-hint" data-testid="new-agent-command-hint">{commandCopy.hint}</p>}
+      {!selectedOrchestration && commandCopy.hint && <p id={commandHintId} className="new-agent-hint" data-testid="new-agent-command-hint">{commandCopy.hint}</p>}
       {formCleanup && formCleanup.length > 0 && <CleanupWarning stops={formCleanup} testId="new-agent-cleanup-warning" className="new-agent-error new-agent-cleanup" />}
       {formError && <p className="new-agent-error" role="alert" data-testid="new-agent-error">{displayText(formError, DISPLAY_LIMITS.message)}</p>}
       {formError && displayText(formError, DISPLAY_LIMITS.detail) !== displayText(formError, DISPLAY_LIMITS.message) && (

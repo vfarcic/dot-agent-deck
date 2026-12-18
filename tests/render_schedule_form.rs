@@ -45,7 +45,8 @@ fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
 /// (`No mode` chip absent) and NO Name field (`Name:` absent) — and that its
 /// title reflects the action: ` New Schedule ` for Add, ` Edit Schedule ` for
 /// Edit. The agent field reads `Authoring agent:` with a hint that it is not the
-/// schedule's own command, never a bare `Command:` (issue #2900).
+/// schedule's own command, never a bare `Command:` (issue #2900). On a
+/// terminal 9 to 14 rows tall the hint gives way so `[Submit]`/`[Cancel]` stay.
 #[spec("scheduler/form/001")]
 #[test]
 fn form_001_schedule_locked_form_shows_only_dir_and_command() {
@@ -113,4 +114,17 @@ fn form_001_schedule_locked_form_shows_only_dir_and_command() {
         !edit.contains("No mode") && !edit.contains("Name:"),
         "the Edit schedule form must also hide the Mode cycler and Name field, got:\n{edit}"
     );
+
+    // PR #2902 review: on a short terminal the hint gives way, so the
+    // `[Submit]`/`[Cancel]` row the form showed before the hint existed stays
+    // on screen (and clickable) at every height down to 9 rows.
+    for height in 9..=14 {
+        for edit in [false, true] {
+            let short = buffer_text(&render_new_pane_form_schedule_to_buffer(edit, 80, height));
+            assert!(
+                short.contains("[Submit]") && short.contains("[Cancel]"),
+                "a {height}-row terminal must still show the schedule form's buttons, got:\n{short}"
+            );
+        }
+    }
 }

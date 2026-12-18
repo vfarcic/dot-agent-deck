@@ -1450,8 +1450,9 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
   /**
    * Scenario (issue #2900): choose schedule on Mode. The free-text field is
    * labelled Authoring agent, with a hint that it is not the schedule's
-   * command, the same words the TUI's schedule forms show; back on No mode,
-   * and on dispatcher, it reads Command again with no hint.
+   * command, the same words the TUI's schedule forms show, which a screen
+   * reader announces as the field's description; back on No mode, and on
+   * dispatcher, it reads Command again with no hint.
    */
   it("labels the schedule mode's field as the authoring agent", async () => {
     renderDialog(fakeRuntime({ newAgentOptions: optionsOf() }));
@@ -1464,10 +1465,12 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     expect(label()).toHaveTextContent(/^Authoring agent$/);
     expect(screen.getByTestId("new-agent-command-hint")).toHaveTextContent("Not the schedule's command: this agent sets that.");
     expect(screen.getByLabelText("Authoring agent")).toBe(screen.getByTestId("new-agent-command"));
+    expect(screen.getByTestId("new-agent-command")).toHaveAccessibleDescription("Not the schedule's command: this agent sets that.");
 
     fireEvent.click(screen.getByTestId("new-agent-mode-dispatcher"));
     expect(label()).toHaveTextContent(/^Command$/);
     expect(screen.queryByTestId("new-agent-command-hint")).toBeNull();
+    expect(screen.getByTestId("new-agent-command")).not.toHaveAttribute("aria-describedby");
     fireEvent.click(screen.getByTestId("new-agent-mode-none"));
     expect(label()).toHaveTextContent(/^Command$/);
   });
