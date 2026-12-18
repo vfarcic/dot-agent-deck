@@ -62,6 +62,8 @@ Two orchestrations with the same name show disabled chips asking you to rename o
 - with **No mode**, it starts the daemon's default shell;
 - with **schedule**, **dispatcher** or **add a deck**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
 
+With **schedule**, the field is labelled **Authoring agent**: it is the agent that writes the schedule with you, not the command the schedule runs, which you tell that agent. The TUI's schedule forms use the same label.
+
 ## Closing and discarding
 
 Closing the dialog (`Escape`, `q`, the close button, or a click outside) keeps a draft that the next **New agent** brings back until you quit the app. **Discard** forgets it, as a successful start does.

@@ -931,6 +931,14 @@ desktopScenario("new-agent", async (page) => {
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
 });
 
+desktopScenario("new-agent-schedule", async (page) => {
+  await projectInNewAgent(page);
+  await page.getByTestId("new-agent-mode-schedule").click();
+  await expect(page.getByTestId("new-agent-command-label")).toHaveText("Authoring agent");
+  await expect(page.getByTestId("new-agent-command-hint")).toHaveText("Not the schedule's command: this agent sets that.");
+  await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
+});
+
 desktopScenario("orchestration", async (page) => {
   await projectInNewAgent(page);
   await page.getByTestId("new-agent-mode-orch:demo-loop").click();

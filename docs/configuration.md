@@ -32,7 +32,7 @@ dot-agent-deck config set default_command "claude"
 dot-agent-deck config get default_command     # prints: claude
 ```
 
-- **New Agent form** (**New agent** in the desktop app, `Ctrl+n` in the TUI): **Command** is pre-filled with `default_command`, else the deck's last command, else blank. A blank command starts a shell; in the schedule and dispatcher modes (and the TUI's Schedules manager) it becomes `default_command`, or `claude`.
+- **New Agent form** (**New agent** in the desktop app, `Ctrl+n` in the TUI): **Command** is pre-filled with `default_command`, else the deck's last command, else blank. A blank command starts a shell; in the schedule and dispatcher modes (and the TUI's Schedules manager) it becomes `default_command`, or `claude`. In schedule mode the field is labelled **Authoring agent**, and the TUI's **Edit Schedule** form, when `default_command` is not set, offers the agent the schedule runs (`opencode` for an OpenCode schedule) instead of `claude`.
 - **Dispatch:** a single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent had no command or only a shell.
 
 The **last command** is the most recent one started from a New Agent form on that deck, from either client; each deck remembers its own, across restarts.

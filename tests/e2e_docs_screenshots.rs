@@ -318,7 +318,8 @@ fn capture_unless(
         return false;
     };
     let shown_dir = match scenario {
-        "new-agent" => Some("Dir: /home/dev/demo-project"),
+        "new-agent" | "new-agent-schedule" => Some("Dir: /home/dev/demo-project"),
+        "schedule-edit" => Some("Dir: /home/dev/storefront"),
         "on-demand-entry" => Some("Dir: /home/dev/storefront"),
         _ => None,
     };
@@ -1166,6 +1167,30 @@ fn docs_screenshot_new_agent() {
     });
 }
 
+/// Scenario: Choose the sandbox project's directory through Ctrl+N and click
+/// the built-in `schedule` chip under Mode. The form's free-text field reads
+/// `Authoring agent:`, with the hint that it is not the schedule's command.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_new_agent_schedule() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR)
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    let (col, row) = deck.wait_for_in_grid("[schedule]");
+    deck.click(col, row);
+    capture(&deck, "new-agent-schedule", |grid| {
+        grid.contains("schedule mode")
+            && grid.contains(DOCS_PROJECT_DIR)
+            && grid.contains("Authoring agent:")
+            && grid.contains("Not the schedule's command: this agent sets that.")
+    });
+}
+
 /// What the `add-deck-agent` scene's pane runs: a stand-in that fetches the
 /// briefing the deck delivered, once, and prints the start of the message
 /// (from its header, without the session preamble before it), as many whole
@@ -1650,6 +1675,42 @@ fn docs_screenshot_schedules() {
             && grid.contains("NEXT FIRE")
             && grid.contains("nightly-triage")
             && grid.contains("disabled")
+    });
+}
+
+/// Scenario: Open the Schedules manager over a deck with no `default_command`
+/// and one schedule that runs OpenCode, press `e` and confirm its directory.
+/// The Edit Schedule form's Authoring agent field offers `opencode`, the
+/// schedule's own agent, rather than `claude`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_schedule_edit() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("schedules scratch directory");
+    let storefront = scratch.path().join("storefront");
+    std::fs::create_dir(&storefront).expect("create the schedule's directory");
+    let schedules = scratch.path().join("schedules.toml");
+    std::fs::write(
+        &schedules,
+        format!(
+            "[[scheduled_tasks]]\nname = \"nightly-triage\"\ncron = \"0 9 * * *\"\nworking_dir = {dir}\ncommand = 'opencode run \"Summarize checkout changes.\"'\nprompt = \"Summarize checkout changes.\"\nenabled = true\n",
+            dir = toml::Value::String(storefront.to_string_lossy().into_owned()),
+        ),
+    )
+    .expect("write docs schedule");
+    let deck = launch_with(|builder| {
+        builder.with_env("DOT_AGENT_DECK_SCHEDULES", schedules.to_string_lossy())
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"S");
+    deck.wait_for_string("nightly-triage");
+    deck.send_keys(b"e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    capture(&deck, "schedule-edit", |grid| {
+        grid.contains("Edit Schedule")
+            && grid.contains("Authoring agent: opencode")
+            && grid.contains("Not the schedule's command: this agent sets that.")
     });
 }
 

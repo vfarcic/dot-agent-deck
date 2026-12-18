@@ -321,7 +321,7 @@ fn antigravity_notice_010_restored_antigravity_does_not_count() {
     assert_eq!(read_state(&path)["start_count"], 100);
 }
 
-/// Scenario: Configure agy as the default command, select Schedule in New Agent and clear its prefilled Command field. Submitting resolves the empty field to the captured Antigravity executable, increments the start counter and shows its first experimental notice.
+/// Scenario: Configure agy as the default command, select Schedule in New Agent and clear its prefilled Authoring agent field. Submitting resolves the empty field to the captured Antigravity executable, increments the start counter and shows its first experimental notice.
 #[spec("antigravity/notice/011")]
 #[test]
 fn antigravity_notice_011_empty_authoring_command_counts_the_resolved_default() {
@@ -342,9 +342,10 @@ fn antigravity_notice_011_empty_authoring_command_counts_the_resolved_default() 
     deck.wait_for_string("schedule mode");
     deck.send_keys(b"\t\t");
     deck.send_keys(&[0x7f; 32]);
-    deck.wait_until_grid("authoring Command field is empty", |grid| {
+    // Issue #2900: in schedule mode the field is labelled `Authoring agent:`.
+    deck.wait_until_grid("authoring agent field is empty", |grid| {
         grid.lines().any(|line| {
-            line.split_once("Command:")
+            line.split_once("Authoring agent:")
                 .and_then(|(_, value)| value.split_once('│'))
                 .is_some_and(|(value, _)| value.trim().is_empty())
         })
