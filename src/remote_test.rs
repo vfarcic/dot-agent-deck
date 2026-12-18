@@ -531,6 +531,9 @@ struct Probe {
     discovered: Option<crate::remote_tunnel::RemoteSocketPath>,
     /// The deck was reached, or tried, as a Windows host.
     windows_host: bool,
+    /// The deck was reached, or tried, through `daemon proxy-stdio` over
+    /// ssh's own stdio rather than a forwarded socket.
+    proxied: bool,
     /// A platform tag this run's probe of the host learned, when the row
     /// recorded none (a Windows host only) or one whose shell the host does
     /// not run ([`relearn`]).
@@ -648,7 +651,16 @@ fn report(
     let state = probe.state.unwrap_or(EndpointTestState::TransportFailed);
 
     let _ = writeln!(out, "remote test {name}: {state:?}");
-    let _ = writeln!(out, "{}", message_for(state, deck, None, Speaker::Cli));
+    // `message_for`'s TransportFailed sentence names the tunnel the desktop
+    // and a Unix↔Unix test open; a proxied run opens none.
+    let message = if probe.proxied && state == EndpointTestState::TransportFailed {
+        format!(
+            "The deck's daemon on {deck} could not be reached through `dot-agent-deck daemon proxy-stdio` over ssh."
+        )
+    } else {
+        message_for(state, deck, None, Speaker::Cli)
+    };
+    let _ = writeln!(out, "{message}");
     if let Some(remedy) = &probe.remedy {
         let _ = writeln!(out, "Run: {remedy}");
     }
@@ -988,8 +1000,8 @@ pub enum ProxyExit {
     /// Exit 2 with clap's `unrecognized subcommand`: the host's deck predates
     /// `daemon proxy-stdio`.
     TooOld,
-    /// The host's shell found no `dot-agent-deck` to run (`cmd.exe`'s "is not
-    /// recognized", a POSIX shell's 127).
+    /// The host's shell could not start the deck: `cmd.exe`'s "is not
+    /// recognized" or its missing-path answer, a POSIX shell's 127.
     NoDeck,
     /// Exit 4: the host's deck connected and the relay failed.
     RelayFailed,
@@ -1001,7 +1013,16 @@ pub enum ProxyExit {
 
 /// Classify a `daemon proxy-stdio` exit status and its stderr.
 pub fn classify_proxy_exit(code: Option<i32>, stderr: &str) -> ProxyExit {
+    // `cmd.exe /c` exits 1 with each of its two answers for a program it
+    // could not start, as the proxy does for an endpoint it does not trust,
+    // so the text tells them apart: a path whose folder is missing prints the
+    // missing-path line alone, which the proxy's own messages, each prefixed
+    // `daemon proxy-stdio:`, never are.
+    let cmd_path_missing = stderr
+        .lines()
+        .any(|line| line.trim() == "The system cannot find the path specified.");
     if stderr.contains("is not recognized as an internal or external command")
+        || cmd_path_missing
         || matches!(code, Some(127 | 9009))
     {
         return ProxyExit::NoDeck;
@@ -1292,6 +1313,7 @@ fn proxy_probe_with(
 ) -> Probe {
     let mut probe = Probe {
         windows_host: host == crate::remote::HostPlatform::Windows,
+        proxied: true,
         ..Probe::default()
     };
     let ssh = match ssh {
@@ -1430,6 +1452,26 @@ fn proxy_probe_with(
         stderr
     };
     probe.detail = match (note, said.is_empty()) {
+        // PRD #164 re-check 2: cmd.exe could not start the deck, so name the
+        // binary it was given and how to get one there.
+        _ if exit == ProxyExit::NoDeck && host == crate::remote::HostPlatform::Windows => {
+            let tried = found
+                .windows_binary
+                .as_ref()
+                .map_or(crate::remote::WINDOWS_DEFAULT_BINARY, |binary| {
+                    binary.as_str()
+                });
+            let said = if said.is_empty() {
+                String::new()
+            } else {
+                format!(" ({said})")
+            };
+            Some(format!(
+                "the remote host could not start the deck at {tried}{said}. Install the deck on \
+                 the host with Scoop, or run `dot-agent-deck remote add` again so it records \
+                 where the deck is."
+            ))
+        }
         (Some(note), true) => Some(note.to_string()),
         (Some(note), false) => Some(format!("{note}: {said}")),
         (None, false) => Some(said),
