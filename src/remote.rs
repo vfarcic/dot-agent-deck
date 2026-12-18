@@ -2511,12 +2511,17 @@ pub(crate) fn detect_platform(uname_stdout: &str) -> Option<&'static str> {
 /// line that each shell answers differently (PRD #164).
 ///
 /// * `cmd.exe` expands `%…%` and leaves `$PSEdition` alone:
-///   `Windows_NT:AMD64:$PSEdition:`.
+///   `Windows_NT:AMD64:$PSEdition`.
 /// * PowerShell expands a `$name` inside a bare argument and leaves `%…%`
-///   alone: `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop:` (or `Core`).
-/// * A POSIX shell expands neither `%…%` nor an unset `$PSEdition`:
-///   `%OS%:%PROCESSOR_ARCHITECTURE%::`.
-pub const WINDOWS_PLATFORM_PROBE: &str = "echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition:";
+///   alone: `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop` (or `Core`).
+/// * A POSIX shell leaves `%…%` alone and expands an unset `$PSEdition` to
+///   nothing: `%OS%:%PROCESSOR_ARCHITECTURE%:`.
+///
+/// `$PSEdition` ends the line: PowerShell reads `$name:` as the start of a
+/// scoped variable (`$env:OS`), so a colon after it is a parser error, which
+/// the runner's real `powershell.exe` reported for an earlier probe that had
+/// one (PRD #164 review R3).
+pub const WINDOWS_PLATFORM_PROBE: &str = "echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition";
 
 /// What [`WINDOWS_PLATFORM_PROBE`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
