@@ -15,7 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use spec::spec;
-use windows_host::{RemoteDeck, SCOOP_SHIM, WindowsHost, remote_command};
+use windows_host::{DEFAULT_WINDOWS_BINARY, RemoteDeck, SCOOP_SHIM, WindowsHost, remote_command};
 
 /// How long [`Fixture::assert_ssh_reaped`] waits for every stand-in to be gone.
 const REAP_WAIT: Duration = Duration::from_secs(5);
@@ -831,4 +831,116 @@ fn remote_test_014_a_stale_unix_tag_with_a_socket_on_a_windows_host_is_relearned
     );
     assert_row_kept(&before_row, &row, &["platform", "socket"], &registry);
     fixture.assert_ssh_reaped();
+}
+
+/// Where `remote/test/015`'s host has the deck: installed straight to a
+/// folder on its `Path`, not by Scoop, so Scoop's shim is not there.
+const DIRECT_INSTALL: &str = r"C:\Tools\dot-agent-deck\dot-agent-deck.exe";
+
+/// The remote commands the stand-in was sent, leaving out `ssh -G`, which
+/// reaches no host.
+fn sent_commands(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .ssh_commands()
+        .iter()
+        .filter(|argv| !argv.iter().any(|arg| arg == "-G"))
+        .map(|argv| remote_command(argv).to_string())
+        .collect()
+}
+
+/// Scenario: Register a deck recorded as a cmd.exe Windows host with no `windows_binary`, and separately one registered before Windows support (no `platform`), on a host whose deck is installed straight to a folder on its `Path` (not Scoop) but whose Path has no `where.exe`, with a running sandbox daemon that a by-name `dot-agent-deck` would reach. remote test runs `daemon proxy-stdio` with Scoop's default binary, the one `connect` runs for such a row, which is not there: it exits non-zero, says nothing about `connect` reaching the deck, and records no binary.
+#[spec("remote/test/015")]
+#[test]
+fn remote_test_015_a_windows_row_whose_deck_lookup_fails_is_probed_with_connects_default() {
+    let default_line = format!("\"\"{DEFAULT_WINDOWS_BINARY}\" daemon proxy-stdio\"");
+    for (case, registry) in [
+        ("a row tagged Windows", WINDOWS_ROW),
+        ("a row relearned as Windows", LEGACY_ROW_WITH_COMMENT),
+    ] {
+        let daemon = common::spawn_daemon_serve(None, "0");
+        let fixture = Fixture::windows_host_with(
+            registry,
+            &WindowsHost {
+                installed: Some(DIRECT_INSTALL),
+                where_unavailable: true,
+                ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+            },
+        );
+        let output = fixture.run("sandbox");
+        let text = output_text(&output);
+        let sent = sent_commands(&fixture);
+        assert!(
+            sent.iter().any(|line| line == "where dot-agent-deck.exe"),
+            "{case}: the deck was not looked up: {sent:#?}\n{text}"
+        );
+        let proxies: Vec<&String> = sent
+            .iter()
+            .filter(|line| line.contains("daemon proxy-stdio"))
+            .collect();
+        assert_eq!(
+            proxies,
+            [&default_line],
+            "{case}: with no deck found, the proxy must run the binary `connect` runs for this row\n{text}"
+        );
+        assert_ne!(output.status.code(), Some(0), "{case}\n{text}");
+        assert!(
+            !text.contains("reaches it from a terminal"),
+            "{case}: a test that never reached the deck `connect` runs promised `connect`\n{text}"
+        );
+        let row = sandbox_row(&fixture);
+        assert!(
+            row.get("windows_binary").is_none(),
+            "{case}: a binary was recorded though none was found: {row:?}"
+        );
+        fixture.assert_ssh_reaped();
+    }
+}
+
+/// Where `remote/test/016`'s host has the deck: on a network share, a path
+/// the deck will not put on a cmd.exe line, which `remote add` refuses.
+const SHARE_INSTALL: &str = r"\\fileserver\tools\dot-agent-deck.exe";
+
+/// Scenario: Register a deck recorded as a cmd.exe Windows host with no `windows_binary`, and separately one registered before Windows support, on a host whose `where dot-agent-deck.exe` answers a network-share path, with a running sandbox daemon a by-name `dot-agent-deck` would reach. remote test refuses with the message `remote add` gives for that path, runs no `daemon proxy-stdio`, exits non-zero, says nothing about `connect` reaching the deck, and records no binary.
+#[spec("remote/test/016")]
+#[test]
+fn remote_test_016_a_windows_rows_unusable_deck_path_is_refused_as_remote_add_refuses_it() {
+    for (case, registry) in [
+        ("a row tagged Windows", WINDOWS_ROW),
+        ("a row relearned as Windows", LEGACY_ROW_WITH_COMMENT),
+    ] {
+        let daemon = common::spawn_daemon_serve(None, "0");
+        let fixture = Fixture::windows_host_with(
+            registry,
+            &WindowsHost {
+                installed: Some(SHARE_INSTALL),
+                ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+            },
+        );
+        let output = fixture.run("sandbox");
+        let text = output_text(&output);
+        assert!(
+            text.contains("The remote's dot-agent-deck.exe cannot be used:")
+                && text.contains("is not an absolute Windows path to a `.exe`"),
+            "{case}: the unusable path was not refused as `remote add` refuses it\n{text}"
+        );
+        let sent = sent_commands(&fixture);
+        assert!(
+            !sent.iter().any(|line| line.contains("daemon proxy-stdio")),
+            "{case}: the proxy ran after the deck's path was refused: {sent:#?}\n{text}"
+        );
+        assert_ne!(output.status.code(), Some(0), "{case}\n{text}");
+        assert!(
+            !text.contains("reaches it from a terminal"),
+            "{case}\n{text}"
+        );
+        let row = sandbox_row(&fixture);
+        assert!(
+            row.get("windows_binary").is_none(),
+            "{case}: a refused path was recorded: {row:?}"
+        );
+        if registry == WINDOWS_ROW {
+            assert_eq!(fixture.registry(), registry, "{case}");
+        }
+        fixture.assert_ssh_reaped();
+    }
 }

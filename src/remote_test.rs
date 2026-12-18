@@ -1929,14 +1929,88 @@ mod tests {
                 "daemon proxy-stdio"
             )
         );
-        let by_name = proxy_stdio_command(HostPlatform::Windows, &entry("box", Some(pipe)));
-        assert!(
-            by_name.contains(&format!("set \"DOT_AGENT_DECK_ATTACH_SOCKET={pipe}\" && "))
-                && by_name
-                    .trim_end_matches('"')
-                    .ends_with("daemon proxy-stdio"),
-            "{by_name}"
+        // A row that records no binary runs the one `connect` runs for it,
+        // Scoop's default, not `dot-agent-deck` by name (re-check C1).
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Windows, &entry("box", Some(pipe))),
+            crate::remote::cmd_line(
+                &[("DOT_AGENT_DECK_ATTACH_SOCKET", pipe)],
+                crate::remote::WINDOWS_DEFAULT_BINARY,
+                "daemon proxy-stdio"
+            )
         );
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Windows, &entry("box", None)),
+            crate::remote::cmd_line(
+                &[],
+                crate::remote::WINDOWS_DEFAULT_BINARY,
+                "daemon proxy-stdio"
+            )
+        );
+    }
+
+    /// PRD #164 re-check C2: a probe that reached the deck still fails the
+    /// test when the deck list could not take the platform or the binary the
+    /// run learned and `connect` needs: the row was removed, re-routed, or
+    /// the deck list could not be read back for the write. Each is exit 1,
+    /// with no sentence saying `connect` reaches the deck.
+    #[test]
+    fn a_platform_or_binary_the_test_could_not_record_fails_it() {
+        let binary = crate::remote::WindowsBinaryPath::try_from(
+            r"C:\Tools\dot-agent-deck\dot-agent-deck.exe".to_string(),
+        )
+        .unwrap();
+        let untagged = entry("box", None);
+        let mut tagged = entry("box", None);
+        tagged.platform = Some("windows-amd64".to_string());
+        let learned_platform = || Probe {
+            state: Some(EndpointTestState::Reachable),
+            windows_host: true,
+            learned_platform: Some("windows-amd64"),
+            ..Probe::default()
+        };
+        let learned_binary = || Probe {
+            state: Some(EndpointTestState::Reachable),
+            windows_host: true,
+            learned_binary: Some(binary.clone()),
+            ..Probe::default()
+        };
+        let rerouted = |row: &RemoteEntry| RemoteEntry {
+            host: "dev@elsewhere".to_string(),
+            ..row.clone()
+        };
+        for (what, started, probe) in [
+            (
+                "the platform",
+                &untagged,
+                &learned_platform as &dyn Fn() -> Probe,
+            ),
+            ("the binary", &tagged, &learned_binary),
+        ] {
+            let gone = registry_with(vec![entry("other", None)]);
+            let moved = registry_with(vec![rerouted(started)]);
+            let unreadable = crate::test_temp::tempdir().unwrap();
+            let directory = unreadable.path().join("remotes.toml");
+            std::fs::create_dir(&directory).unwrap();
+            for (how, path) in [
+                ("the row was removed", gone.1.as_path()),
+                ("the row was re-routed", moved.1.as_path()),
+                ("the deck list could not be read", directory.as_path()),
+            ] {
+                let mut out = Vec::new();
+                let outcome = report("box", started, "dev@box", path, probe(), &mut out);
+                let text = String::from_utf8(out).unwrap();
+                assert_eq!(
+                    outcome.exit_code(),
+                    1,
+                    "{what} was not recorded ({how}), yet the test passed:\n{text}"
+                );
+                assert!(
+                    !text.contains("reaches it from a terminal"),
+                    "{what} was not recorded ({how}), yet `connect` was promised:\n{text}"
+                );
+            }
+        }
     }
 
     /// A shell standing in for the ssh child, and the arguments that make it
@@ -2164,6 +2238,240 @@ mod tests {
             "{from_row:?}"
         );
         assert!(!log.exists(), "ssh ran for a row naming a jump host");
+    }
+
+    /// A batch file standing in for a Windows client's `ssh` that appends
+    /// each call's whole argument line to `calls.log` and exits 0 printing
+    /// nothing, except that an `ssh -G` whose arguments contain
+    /// `jump_when` reports `proxyjump bastion`, as a user's
+    /// `Match command` or `Match sessiontype exec` block resolves only for
+    /// that remote command. Returns the program and the log's path.
+    #[cfg(windows)]
+    fn command_matching_ssh(
+        dir: &std::path::Path,
+        jump_when: Option<&str>,
+    ) -> (crate::remote_tunnel::SshProgram, std::path::PathBuf) {
+        let log = dir.join("calls.log");
+        let path = dir.join("ssh.cmd");
+        let jump = jump_when
+            .map(|text| {
+                format!("@if not \"!ARGS:{text}=!\"==\"!ARGS!\" (echo proxyjump bastion)\r\n")
+            })
+            .unwrap_or_default();
+        std::fs::write(
+            &path,
+            format!(
+                "@setlocal EnableDelayedExpansion\r\n\
+                 @set \"ARGS=%*\"\r\n\
+                 @>>\"{log}\" echo(!ARGS!\r\n\
+                 @if not \"%~1\"==\"-G\" exit /b 0\r\n\
+                 {jump}@exit /b 0\r\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        (crate::remote_tunnel::SshProgram::at(path).unwrap(), log)
+    }
+
+    /// PRD #164 SEC-1 residual: a Windows client's jump-route check resolves
+    /// each exec it guards with that exec's own options, destination and
+    /// remote command, so a user's config that adds a jump only for a remote
+    /// command (`Match command`, `Match sessiontype exec`) is seen. With no
+    /// jump anywhere, each exec (the `where dot-agent-deck.exe` lookup, then
+    /// `daemon proxy-stdio`) comes right after an `ssh -G` whose arguments
+    /// are the exec's own plus `-G`. A jump that resolves only for the
+    /// lookup's command, or only for the proxy's, is refused as
+    /// TransportFailed naming the jump host before that exec runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_jump_check_resolves_each_exec_with_its_remote_command() {
+        use crate::remote::HostPlatform;
+        let is_check = |line: &str| line.split(' ').any(|word| word == "-G");
+        let without_g = |line: &str| {
+            line.split(' ')
+                .filter(|word| *word != "-G")
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let execs = |log: &std::path::Path| -> Vec<String> {
+            std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| !is_check(line))
+                .map(str::to_string)
+                .collect()
+        };
+        let no_binary = entry("prod", None);
+        let destination = crate::deck_list::ssh_destination(&no_binary).unwrap();
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (ssh, log) = command_matching_ssh(dir.path(), None);
+        proxy_probe_with(
+            "prod",
+            &no_binary,
+            &destination,
+            HostPlatform::Windows,
+            Ok(ssh),
+            HELLO_TIMEOUT,
+        );
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let ran = execs(&log);
+        assert_eq!(
+            ran.len(),
+            2,
+            "expected the lookup and the proxy: {calls:#?}"
+        );
+        assert!(ran[0].contains("where dot-agent-deck.exe"), "{calls:#?}");
+        assert!(ran[1].contains("daemon proxy-stdio"), "{calls:#?}");
+        for exec in &ran {
+            let at = calls.iter().position(|call| call == exec).unwrap();
+            let check = at.checked_sub(1).map(|before| calls[before].as_str());
+            assert_eq!(
+                check.filter(|check| is_check(check)).map(without_g),
+                Some(exec.clone()),
+                "the exec {exec:?} was not checked with its own arguments and remote command: {calls:#?}"
+            );
+        }
+
+        for (guarded, row) in [
+            ("where dot-agent-deck.exe", no_binary.clone()),
+            ("proxy-stdio", {
+                let mut recorded = no_binary.clone();
+                recorded.windows_binary = Some(
+                    crate::remote::WindowsBinaryPath::try_from(
+                        r"C:\Users\deck\scoop\shims\dot-agent-deck.exe".to_string(),
+                    )
+                    .unwrap(),
+                );
+                recorded
+            }),
+        ] {
+            let dir = crate::test_temp::tempdir().unwrap();
+            let (ssh, log) = command_matching_ssh(dir.path(), Some(guarded));
+            let probe = proxy_probe_with(
+                "prod",
+                &row,
+                &destination,
+                HostPlatform::Windows,
+                Ok(ssh),
+                HELLO_TIMEOUT,
+            );
+            let calls = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                probe
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains("jump host bastion")),
+                "a jump only `{guarded}` resolves to was not refused: {probe:?}\n{calls}"
+            );
+            assert_eq!(
+                probe.state,
+                Some(EndpointTestState::TransportFailed),
+                "{probe:?}"
+            );
+            assert!(
+                !execs(&log).iter().any(|exec| exec.contains(guarded)),
+                "`{guarded}` ran through the jump the check refused: {calls}"
+            );
+        }
+    }
+
+    /// PRD #164 SEC-1 residual, against this machine's real OpenSSH: a user
+    /// config (given to every call by a `-F` wrapper) whose
+    /// `Match sessiontype exec` block adds `ProxyJump bastion.invalid` routes
+    /// only command-bearing sessions through it, which a commandless
+    /// `ssh -G` does not see. `remote test`'s probe of a Windows row must be
+    /// refused naming that jump host. An OpenSSH too old for
+    /// `Match sessiontype` cannot read the config at all; the check must
+    /// then refuse because it could not check, and the test says which
+    /// branch ran.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_jump_check_sees_a_jump_real_openssh_adds_only_for_commands() {
+        use crate::remote::HostPlatform;
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let real = std::path::Path::new(&system_root).join(r"System32\OpenSSH\ssh.exe");
+        assert!(real.is_file(), "no OpenSSH client at {}", real.display());
+        let dir = crate::test_temp::tempdir().unwrap();
+        let config = dir.path().join("ssh_config");
+        std::fs::write(
+            &config,
+            "Match sessiontype exec\r\n    ProxyJump bastion.invalid\r\n",
+        )
+        .unwrap();
+        let wrapper = dir.path().join("ssh.cmd");
+        std::fs::write(
+            &wrapper,
+            format!("@\"{}\" -F \"{}\" %*\r\n", real.display(), config.display()),
+        )
+        .unwrap();
+
+        let version = std::process::Command::new(&real)
+            .arg("-V")
+            .output()
+            .unwrap();
+        let resolved = std::process::Command::new(&real)
+            .args(["-F"])
+            .arg(&config)
+            .args(["-G", "deck.invalid", "where dot-agent-deck.exe"])
+            .output()
+            .unwrap();
+        let resolved_out = String::from_utf8_lossy(&resolved.stdout).to_lowercase();
+        let resolved_err = String::from_utf8_lossy(&resolved.stderr);
+        let supported = resolved.status.success();
+        eprintln!(
+            "{} — Match sessiontype {}",
+            String::from_utf8_lossy(&version.stderr).trim(),
+            if supported {
+                "supported"
+            } else {
+                "unsupported"
+            }
+        );
+        if supported {
+            assert!(
+                resolved_out.contains("proxyjump bastion.invalid"),
+                "the config did not add the jump for a command: {resolved_out}"
+            );
+        } else {
+            assert!(
+                resolved_err.to_lowercase().contains("sessiontype"),
+                "`ssh -G` failed for another reason: {resolved_err}"
+            );
+        }
+
+        let mut row = entry("prod", None);
+        row.host = "dev@deck.invalid".to_string();
+        let destination = crate::deck_list::ssh_destination(&row).unwrap();
+        let probe = proxy_probe_with(
+            "prod",
+            &row,
+            &destination,
+            HostPlatform::Windows,
+            Ok(crate::remote_tunnel::SshProgram::at(wrapper).unwrap()),
+            HELLO_TIMEOUT,
+        );
+        let refusal = if supported {
+            "jump host bastion.invalid"
+        } else {
+            "could not check"
+        };
+        assert!(
+            probe
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains(refusal)),
+            "the probe was not refused with `{refusal}`: {probe:?}"
+        );
+        assert_eq!(
+            probe.state,
+            Some(EndpointTestState::TransportFailed),
+            "{probe:?}"
+        );
     }
 
     /// PRD #164 item 5 (gap 2): the `daemon proxy-stdio` probe, the only one

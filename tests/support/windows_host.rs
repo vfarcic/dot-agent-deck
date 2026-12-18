@@ -59,6 +59,9 @@ pub(crate) struct WindowsHost<'a> {
     /// then refuses every connection made through it, as the host refuses a
     /// forward to a Unix socket path. Without it `-L` fails at once.
     pub(crate) forward_then_reject: bool,
+    /// The host's Path has no `where.exe`, so `where dot-agent-deck.exe`
+    /// fails as an unknown command even with a deck installed.
+    pub(crate) where_unavailable: bool,
 }
 
 impl WindowsHost<'_> {
@@ -71,6 +74,7 @@ impl WindowsHost<'_> {
             remote_socket,
             attach_pipe: None,
             forward_then_reject: false,
+            where_unavailable: false,
         }
     }
 
@@ -80,7 +84,8 @@ impl WindowsHost<'_> {
         let definitions = format!(
             "PID_LOG = {}\nCOMMAND_LOG = {}\nREMOTE_SOCKET = {}\nREMOTE_HOOK_SOCKET = {}\n\
              DECK_BIN = {}\nOLD_DECK = {}\nPOWERSHELL = {}\nINSTALLED = {}\nUSERPROFILE = {}\n\
-             DECK_VERSION = {}\nATTACH_PIPE = {}\nFORWARD_THEN_REJECT = {}\n",
+             DECK_VERSION = {}\nATTACH_PIPE = {}\nFORWARD_THEN_REJECT = {}\n\
+             WHERE_UNAVAILABLE = {}\n",
             json(pid_log),
             json(command_log),
             json(self.remote_socket),
@@ -97,6 +102,7 @@ impl WindowsHost<'_> {
                 .map(json)
                 .unwrap_or_else(|| "None".to_string()),
             python_bool(self.forward_then_reject),
+            python_bool(self.where_unavailable),
         );
         let program = WINDOWS_HOST_STANDIN.replacen(
             "import json, os, re, sys\n",
@@ -150,12 +156,15 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 // - The Windows probe `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition` is
 //   answered as cmd.exe expands it: `%…%` replaced, `$PSEdition` left alone.
 // - `where dot-agent-deck.exe` prints INSTALLED, or fails as `where` does when
-//   there is none.
-// - `… daemon proxy-stdio` execs this build's binary with the host's endpoint
+//   there is none. With WHERE_UNAVAILABLE the host's Path has no where.exe,
+//   so it fails as an unknown command whatever is installed.
+// - `daemon proxy-stdio` execs this build's binary with the host's endpoint
 //   pointed at REMOTE_SOCKET, so the relay runs for real; a Unix proxy-stdio
 //   stands in for the Windows one. With OLD_DECK, the deck is a release
-//   without the subcommand and answers as clap does. Matched anywhere in the
-//   line, so 3a's bare `dot-agent-deck daemon proxy-stdio` reaches it too.
+//   without the subcommand and answers as clap does, however it is named. A
+//   bare `dot-agent-deck daemon proxy-stdio` runs the deck by name, which
+//   cmd.exe finds on the Path whenever one is installed; a quoted line is
+//   parsed as below, so it runs only when its binary is INSTALLED.
 // - Any other line is parsed as `cmd /c` parses it: a line that starts with a
 //   quote and holds more than two loses its first and its last quote, and
 //   what is left must be `set "VAR=value" && ` prefixes and then a quoted
@@ -163,8 +172,8 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 //   `%USERPROFILE%` is expanded, or the path is not found. `--version` and
 //   `hooks install` are answered without running anything; no arguments at
 //   all is `connect`'s TUI, which needs the terminal the stand-in does not
-//   have, so it exits 0 at once; `daemon hello` and `daemon probe …` run
-//   this build's binary against the sandbox; anything else exits 3 rather
+//   have, so it exits 0 at once; `daemon hello`, `daemon probe …` and
+//   `daemon proxy-stdio` run this build's binary against the sandbox; anything else exits 3 rather
 //   than run a command that could touch this machine (a service install).
 // - `-L` (a forwarded Unix socket) fails, as nothing on a Windows host listens
 //   at a Unix socket path. With FORWARD_THEN_REJECT it binds the local end
@@ -244,15 +253,25 @@ def run_deck(argv, sets, attach=REMOTE_SOCKET):
     env['DOT_AGENT_DECK_SOCKET'] = REMOTE_HOOK_SOCKET
     os.execve(DECK_BIN, [DECK_BIN] + argv, env)
 
+def proxy(sets):
+    if ATTACH_PIPE is not None and sets.get('DOT_AGENT_DECK_ATTACH_SOCKET') != ATTACH_PIPE:
+        run_deck(['daemon', 'proxy-stdio'], {}, REMOTE_SOCKET + '.default-pipe')
+    run_deck(['daemon', 'proxy-stdio'], {})
+
 if 'daemon proxy-stdio' in command:
     if OLD_DECK:
         finish(stderr="error: unrecognized subcommand 'proxy-stdio'\n\nUsage: dot-agent-deck.exe daemon <COMMAND>\n\nFor more information, try '--help'.\n", code=2)
-    if ATTACH_PIPE is not None and ('set "DOT_AGENT_DECK_ATTACH_SOCKET=' + ATTACH_PIPE + '" && ') not in command:
-        run_deck(['daemon', 'proxy-stdio'], {}, REMOTE_SOCKET + '.default-pipe')
-    run_deck(['daemon', 'proxy-stdio'], {})
+    if not command.startswith('"'):
+        # By name: cmd.exe finds the deck on the host's Path, where any
+        # installed deck is.
+        if INSTALLED is None:
+            not_recognized(command)
+        proxy({})
 if '%OS%' in command:
     finish('Windows_NT:AMD64:$PSEdition\r\n')
 if command == 'where dot-agent-deck.exe':
+    if WHERE_UNAVAILABLE:
+        not_recognized(command)
     if INSTALLED is None:
         finish(stderr='INFO: Could not find files for the given pattern(s).\r\n', code=1)
     finish(INSTALLED + '\r\n')
@@ -276,6 +295,8 @@ if argv == ['hooks', 'install']:
     finish('Installed dot-agent-deck hooks for Claude Code.\r\n')
 if argv == []:
     finish()
+if argv == ['daemon', 'proxy-stdio']:
+    proxy(sets)
 if argv == ['daemon', 'hello'] or argv[:2] == ['daemon', 'probe']:
     run_deck(argv, sets)
 finish(stderr='windows-host stand-in: no behaviour for ' + json.dumps(argv) + '\r\n', code=3)

@@ -10266,6 +10266,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** how long the failed tunnel attempt takes; a real Windows sshd's channel refusal.
 - **Platform coverage:** mac+linux (needs Python 3).
 
+##### remote/test/015 — A Windows row whose deck lookup fails is probed with the binary `connect` runs (PRD #164 re-check C1).
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in with the deck at `C:\Tools\dot-agent-deck\dot-agent-deck.exe` (on the host's Path, not Scoop) and `where_unavailable` set, so `where dot-agent-deck.exe` fails as an unknown command. A by-name `dot-agent-deck daemon proxy-stdio` would reach the sandbox daemon; a quoted line runs only its own binary, and Scoop's shim is not there.
+- **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row with no `platform` that is relearned as Windows, `remote test` sends `where dot-agent-deck.exe`, then runs exactly one proxy line, `""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio"`, exits non-zero, prints no `reaches it from a terminal` sentence, records no `windows_binary`, and reaps the stand-in.
+- **Does not assert:** whether the relearned row's `platform` is recorded; a timed-out or truncated `where` (the same fallback by decision); a host where Scoop's shim is there.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/016 — A Windows row whose deck lookup names an unusable path is refused as `remote add` refuses it (PRD #164 re-check C1).
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in whose `where dot-agent-deck.exe` answers `\\fileserver\tools\dot-agent-deck.exe`, with a by-name proxy that would reach the sandbox daemon.
+- **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row relearned as Windows, `remote test` prints `The remote's dot-agent-deck.exe cannot be used:` with the path refusal (`is not an absolute Windows path to a `.exe``), runs no `daemon proxy-stdio`, exits non-zero, prints no `reaches it from a terminal` sentence, records no `windows_binary` (the tagged row's deck list is unchanged), and reaps the stand-in.
+- **Does not assert:** the refusal's wording past those two phrases; other refused path shapes.
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/proxy-stdio
 
 ##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.
