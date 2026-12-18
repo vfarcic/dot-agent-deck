@@ -35,8 +35,10 @@
 //! path component and `**` across them), a non-empty `reason`, and optionally
 //! `contains`, which narrows the entry to the lines (or the file name) holding
 //! that text, so an entry for one sentence of a file does not let new voice
-//! code into the rest of it. An entry that covers no hit is a failure too, so
-//! the list only shrinks.
+//! code into the rest of it. A hit several entries cover is credited to the
+//! most specific of them only, and an entry credited with no hit is a failure
+//! too, so the list only shrinks and a broad entry cannot stay alive on hits
+//! narrower entries already allow.
 //!
 //! ## What it does not see
 //!
@@ -58,8 +60,9 @@ pub const NAME: &str = "voice-stays-removed";
 pub const SUMMARY: &str = "No tracked file names voice control again, in its content or its file \
      name, matched as a word (`invoice` is not a hit; `VOICE_ACTIONS`, `voiceState` and \
      `text-to-speech` are), unless an entry in \
-     `xtask/linkage-check/removed-feature-allowlist.toml` covers it with a reason; an entry that \
-     covers nothing fails too, so the list only shrinks (PRD #2875). Content of a file with a NUL \
+     `xtask/linkage-check/removed-feature-allowlist.toml` covers it with a reason; an entry \
+     credited with no hit (each hit goes to its most specific entry) fails too, so the list only \
+     shrinks (PRD #2875). Content of a file with a NUL \
      byte, and untracked files, are not read. See `removed_feature_guard`.";
 
 /// Where the allowlist lives, repo-relative.
@@ -107,6 +110,19 @@ impl Entry {
                 .contains
                 .as_deref()
                 .is_none_or(|needle| hit.text.contains(needle))
+    }
+
+    /// How narrowly this entry names what it allows, for crediting a hit that
+    /// several entries cover: an entry with `contains` before one without, then
+    /// the longer literal path prefix (the text before the first `*` or `?`),
+    /// then the longer `contains`. Ties go to the entry listed first.
+    fn specificity(&self) -> (bool, usize, usize) {
+        let literal = self.path.find(['*', '?']).unwrap_or(self.path.len());
+        (
+            self.contains.is_some(),
+            literal,
+            self.contains.as_deref().map_or(0, str::len),
+        )
     }
 
     fn describe(&self) -> String {
@@ -313,19 +329,22 @@ fn excerpt(text: &str) -> String {
 }
 
 /// The findings for `hits` against `entries`: every hit no entry covers, then
-/// every entry that covers no hit.
+/// every entry credited with no hit. A hit several entries cover is credited
+/// to the most specific of them only ([`Entry::specificity`]).
 pub fn check(hits: &[Hit], entries: &[Entry]) -> Vec<String> {
     let mut used = vec![false; entries.len()];
     let mut out = Vec::new();
     for hit in hits {
-        let mut covered = false;
-        for (i, entry) in entries.iter().enumerate() {
-            if entry.covers(hit) {
-                used[i] = true;
-                covered = true;
-            }
-        }
-        if covered {
+        // Only the most specific covering entry is credited with the hit, so a
+        // broad entry that only overlaps narrower ones covers nothing of its
+        // own and is reported stale.
+        let best = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.covers(hit))
+            .max_by(|(ia, a), (ib, b)| a.specificity().cmp(&b.specificity()).then(ib.cmp(ia)));
+        if let Some((i, _)) = best {
+            used[i] = true;
             continue;
         }
         let place = if hit.line == 0 {
@@ -553,6 +572,51 @@ reason = "removed in PR 2 (#2875)"
             out.iter().any(|f| f.starts_with("tests/sub/e2e_x.rs:1:")),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_broad_entry_over_a_narrower_one_is_stale_when_only_the_narrow_hits_remain() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "src/**"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/state.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/state.rs"
+contains = "in a different voice"
+reason = "grammatical voice"
+"#,
+        );
+        // Only the permanent sentence is left: the whole-file entry and the
+        // blanket glob both cover it, but the `contains` entry is credited.
+        let hits = hits_in_file("src/state.rs", Some("/// written in a different voice\n"));
+        let out = check(&hits, &entries);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            out.iter()
+                .any(|f| f.contains("entry 1 (path = \"src/**\")")),
+            "{out:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|f| f.contains("entry 2 (path = \"src/state.rs\")")),
+            "{out:?}"
+        );
+
+        // A hit only the whole-file entry and the glob cover goes to the file
+        // entry, whose literal path is longer; the glob stays stale.
+        let hits = hits_in_file(
+            "src/state.rs",
+            Some("/// written in a different voice\nlet voice_panel = 1;\n"),
+        );
+        let out = check(&hits, &entries);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("entry 1 (path = \"src/**\")"), "{out:?}");
     }
 
     #[test]

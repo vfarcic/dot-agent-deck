@@ -1,7 +1,9 @@
 # What may still name voice control after PRD #2875 removed it. Linkage-check
 # rule 21 (`src/removed_feature_guard.rs`) reads every tracked file and fails on
-# a voice word that no entry here covers, and on an entry that covers nothing,
-# so this list only shrinks.
+# a voice word that no entry here covers, and on an entry credited with no hit,
+# so this list only shrinks. A hit several entries cover is credited to the most
+# specific one only: an entry with `contains` before one without, then the
+# longer literal path before the first `*` or `?`, then the longer `contains`.
 #
 # Each `[[allow]]` entry has:
 #   path     — repo-relative; `*` matches within one path component, `**` across them
@@ -10,8 +12,9 @@
 #              hold this text, so one allowed sentence does not let new voice
 #              code into the rest of the file. Prefer it for anything but history.
 #
-# Entries whose reason is "removed in PR 2 (#2875)" are temporary: the daemon
-# side of the removal deletes what they cover, and then they go stale and fail.
+# Entries whose reason is "removed in PR 2 (#2875)" are temporary and name one
+# file each: once the daemon side of the removal leaves a file without a hit
+# that only its entry covers, that entry goes stale and fails until deleted.
 
 # ---- History and the removal's own notes (permanent) ------------------------
 
@@ -25,13 +28,23 @@ reason = "the removal's release note, which tells users voice control is gone an
 
 [[allow]]
 path = "docs/desktop/settings.md"
-contains = "voice control"
-reason = "migration note: the section telling users who had voice control what the app leaves behind"
+contains = "## Settings and keys left by voice control"
+reason = "migration note: the heading of the section telling users who had voice control what the app leaves behind"
+
+[[allow]]
+path = "docs/desktop/settings.md"
+contains = "The desktop app no longer has voice control. If you used it in an earlier version"
+reason = "migration note: the opening sentence of that section, which names the leftover table and keys"
 
 [[allow]]
 path = "docs/desktop/settings.md"
 contains = "voice-intent"
-reason = "migration note: the keychain account names users must type to delete the leftover API keys"
+reason = "migration note: the keychain account names that identify the leftover API keys in the macOS step"
+
+[[allow]]
+path = "docs/published.toml"
+contains = "how to delete the API keys voice control left in the keychain"
+reason = "the settings page's description, so an agent looking for how to remove the leftover keys finds that page"
 
 [[allow]]
 path = "docs/desktop/index.md"
@@ -193,11 +206,127 @@ reason = "Claude Code's own tip, captured in a recorded screen"
 # ---- The daemon side, removed in PR 2 (temporary) -----------------------------
 
 [[allow]]
-path = "src/**"
+path = "src/agent_cards.rs"
 reason = "removed in PR 2 (#2875)"
 
 [[allow]]
-path = "tests/**"
+path = "src/agent_pty_discard_tests.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/agent_pty_input_epoch_tests.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/agent_pty_planner_tests.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/agent_pty.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/agent_registry.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/composer_probe/epoch.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/composer_probe/recovery.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/daemon_protocol.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/inbox_display.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/ingress_ledger.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/interrupted_work.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/opencode_manage.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/question.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/state.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/telemetry/mod.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "src/ui.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/CATALOG.md"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/common/lib.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_agent_questions.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_agent_scroll_live.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_antigravity_inbox.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_hook_delivery.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_input_fence.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_prompt_keys_live.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/e2e_telemetry_intervention_kinds.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/fixtures/released-answer-client/client.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/fixtures/released-answer-client/lease.rs"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/fixtures/released-answer-client/provenance.json"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/fixtures/released-answer-client/README.md"
+reason = "removed in PR 2 (#2875)"
+
+[[allow]]
+path = "tests/input_epoch.rs"
 reason = "removed in PR 2 (#2875)"
 
 [[allow]]

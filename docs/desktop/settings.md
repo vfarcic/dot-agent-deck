@@ -41,7 +41,7 @@ Remote daemons are in `remotes.toml`, shared with the CLI ([Daemons](daemons.md)
 The desktop app no longer has voice control. If you used it in an earlier version, the app removes the old `[voice]` table from the settings file the next time it saves a setting. It does not delete the API keys voice control stored in your operating system's keychain, under the service `dot-agent-deck-desktop` with the accounts `voice-intent` (the Commands key) and `voice-transcription` (the Speech key). To delete them:
 
 - **macOS:** open **Keychain Access**, search for `dot-agent-deck-desktop`, and delete the items it finds (their accounts are `voice-intent` and `voice-transcription`).
-- **Linux:** run `secret-tool clear service dot-agent-deck-desktop account voice-intent` and `secret-tool clear service dot-agent-deck-desktop account voice-transcription` (`secret-tool` comes with libsecret; a keyring manager such as Seahorse works too).
+- **Linux:** run `secret-tool clear service dot-agent-deck-desktop`. It removes both keys at once; the desktop app stored nothing else under that service. `secret-tool` comes with libsecret, and a keyring manager such as Seahorse works too.
 - **Windows:** open **Credential Manager**, choose **Windows Credentials**, and remove the generic credentials whose names contain `dot-agent-deck-desktop`.
 
 A key you never stored is simply not there.

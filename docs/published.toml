@@ -190,7 +190,7 @@ description = "Watch, start, stop and upgrade local and remote (ssh) DOT Deck da
 [[page]]
 slug = "desktop/settings"
 title = "Settings"
-description = "The desktop app's settings and desktop.toml: appearance, zoom, the settings file's keys, and the app's keyboard shortcuts."
+description = "The desktop app's settings and desktop.toml: appearance, zoom, the settings file's keys, the app's keyboard shortcuts, and how to delete the API keys voice control left in the keychain."
 
 [[page]]
 slug = "troubleshooting"
