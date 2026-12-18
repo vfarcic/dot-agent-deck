@@ -1562,6 +1562,13 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      its last allow came to. */
   const [blockedOpen, setBlockedOpen] = useState<BlockedHostTarget>();
   const [blockedStatus, setBlockedStatus] = useState<{ text: string; failed: boolean; pending?: boolean }>();
+  /* Auditor-4 LOW F1: an allow's answer belongs to the list it was pressed
+     in. Whose list is showing now (its deck, agent and daemon process), and
+     the number of the latest allow pressed, so an answer that arrives after
+     its list was closed, after another agent's list was opened, or after a
+     newer allow was pressed is dropped instead of shown in the wrong list. */
+  const blockedShowing = useRef<string | undefined>(undefined);
+  const allowRound = useRef(0);
   /* Review R11-3: an agent is found by the deck its row names (`daemonId`, the
      key the row and the card pass) and, where the target names one, by its
      daemon process, so a restarted deck's agent under the same id is not it. */
@@ -1569,30 +1576,36 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     .flatMap((deck) => deck.agents)
     .find((one) => one.daemonId === target.deckId && one.id === target.agentId && sameProcess(one.incarnation, target.incarnation)), [runtime.fleet]);
   const openBlockedHosts = useCallback((target: BlockedHostTarget) => {
+    blockedShowing.current = blockedListKey(target);
     setBlockedStatus(undefined);
     setBlockedOpen(target);
   }, []);
   const allowHost = useCallback((target: BlockedHostTarget & { host: string }, deck: boolean): string | undefined | Promise<string | undefined> => {
     const allow = runtime.allowSubstrateHost;
     if (!allow) return "This deck cannot allow hosts.";
+    const round = ++allowRound.current;
+    const list = blockedListKey(target);
+    /* Whether this allow's list is still the one showing, with no newer allow pressed in it. */
+    const current = () => allowRound.current === round && blockedShowing.current === list;
     setBlockedStatus({ text: `Allowing ${target.host}…`, failed: false, pending: true });
     /* The answer is the whole sentence: `reportRefused` puts it in the list
-       again after Allow for this agent. */
+       again after Allow for this agent, so a dropped answer reports nothing. */
     const refusedWith = (why: string) => {
+      if (!current()) return undefined;
       const text = refusedWords(target.host, why);
       setBlockedStatus({ text, failed: true });
       return text;
     };
     return allow(target, deck).then((refused) => {
       if (refused !== undefined) return refusedWith(refused);
-      setBlockedStatus({ text: deck ? `${target.host} is allowed on this deck.` : `${target.host} is allowed for this agent.`, failed: false });
+      if (current()) setBlockedStatus({ text: deck ? `${target.host} is allowed on this deck.` : `${target.host} is allowed for this agent.`, failed: false });
       return undefined;
     }, (error: unknown) => refusedWith(error instanceof Error ? error.message : String(error)));
   }, [runtime.allowSubstrateHost]);
   const blockedControls = useMemo(() => ({
     allowBlockedHost: (target: BlockedHostTarget & { host: string }) => allowHost(target, false),
     allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => allowHost(target, true),
-    closeBlockedHosts: () => { setBlockedOpen(undefined); setBlockedStatus(undefined); },
+    closeBlockedHosts: () => { blockedShowing.current = undefined; setBlockedOpen(undefined); setBlockedStatus(undefined); },
     reportRefused: (refused: string) => setBlockedStatus({ text: refused, failed: true }),
   }), [allowHost]);
   const blockedRowContext = useMemo(() => ({ openBlockedHosts }), [openBlockedHosts]);
@@ -2695,6 +2708,11 @@ export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incar
 /** Review R11-3 — whether an agent of process `agent` is the one a target bound to process `target` names; either side unknown matches. */
 function sameProcess(agent: string | undefined, target: string | undefined): boolean {
   return target === undefined || agent === undefined || agent === target;
+}
+
+/** Auditor-4 LOW F1 — which agent's blocked hosts list `target` is: its deck, agent and daemon process. */
+function blockedListKey(target: Pick<BlockedHostTarget, "deckId" | "agentId" | "incarnation">): string {
+  return JSON.stringify([target.deckId, target.agentId, target.incarnation ?? null]);
 }
 
 /**

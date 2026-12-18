@@ -146,6 +146,61 @@ describe("substrate/net/005: an allow is for the host and the agent the person s
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   afterEach(() => { act(() => setDashboardFilter(clearDashboardFilter())); });
 
+  /** Two agents with a blocked host each: the coder (pypi.org) and the reviewer (docs.example.com). */
+  const twoAgents = () => {
+    const deck = deckOf([PYPI]);
+    deck.agents = [...deck.agents, { ...deck.agents[0], id: "2", displayName: "reviewer", blockedHosts: [DOCS], blockedLine: blockedLineOf([DOCS]) }];
+    return deck;
+  };
+  /** An allow whose answers the test gives, one per press, in the order pressed. */
+  const answeredByHand = () => {
+    const answers: ((refused: string | undefined) => void)[] = [];
+    const allow = vi.fn<Allow>(() => new Promise((resolve) => { answers.push(resolve); }));
+    return { allow, answer: (press: number, refused: string | undefined) => act(async () => { answers[press]!(refused); await new Promise((resolve) => setTimeout(resolve, 0)); }) };
+  };
+  const openList = (row: number) => act(async () => { fireEvent.click(screen.getAllByTestId("overview-blocked-line")[row]!); });
+
+  /** Scenario: Allow for this agent is pressed in the coder's Blocked hosts list, the list is closed while the deck has not answered, and the reviewer's list is opened (auditor-4 LOW F1). When the coder's answer arrives, the reviewer's list says nothing about it: no "pypi.org is allowed for this agent" under the reviewer's name. */
+  it("does not show a late answer for another agent's list", async () => {
+    const { allow, answer } = answeredByHand();
+    render(overview(twoAgents(), allow));
+    await waitFor(() => expect(screen.getAllByTestId("overview-blocked-line")).toHaveLength(2));
+    await openList(0);
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); });
+    expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("Allowing pypi.org…");
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-close")); });
+    await openList(1);
+    expect(screen.getByRole("heading", { name: /reviewer/ })).toBeInTheDocument();
+
+    await answer(0, undefined);
+    expect(screen.queryByTestId("blocked-hosts-status")).toBeNull();
+    expect(screen.getByTestId("blocked-hosts-dialog")).not.toHaveTextContent("pypi.org");
+    expect(allow).toHaveBeenCalledTimes(1);
+    expect(allow).toHaveBeenCalledWith({ ...AGENT, host: "pypi.org" }, false);
+  });
+
+  /** Scenario: the coder's allow is still waiting when the reviewer's list is opened and its own Allow for this agent pressed (auditor-4 LOW F1). The coder's late refusal neither replaces the reviewer's "Allowing docs.example.com…" nor shows under the reviewer's name; the reviewer's own answer then shows as usual. */
+  it("keeps a newer list's own pending allow and answer over a late one", async () => {
+    const { allow, answer } = answeredByHand();
+    render(overview(twoAgents(), allow));
+    await waitFor(() => expect(screen.getAllByTestId("overview-blocked-line")).toHaveLength(2));
+    await openList(0);
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); });
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-close")); });
+    await openList(1);
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); });
+    expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("Allowing docs.example.com…");
+
+    await answer(0, "the agent's list is full");
+    expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("Allowing docs.example.com…");
+    expect(screen.getByTestId("blocked-hosts-dialog")).not.toHaveTextContent("pypi.org");
+    expect(screen.getByTestId("blocked-hosts-allow-agent")).toBeDisabled();
+
+    await answer(1, undefined);
+    expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("docs.example.com is allowed for this agent.");
+    expect(allow).toHaveBeenNthCalledWith(2, { deckId: "deck-a", agentId: "2", incarnation: "process-a", host: "docs.example.com" }, false);
+  });
+
   /** Scenario: the Blocked hosts list is open on pypi.org when the agent looks up evil.example.com, which the deck lists first (Qodo 4896924963). pypi.org stays picked and both buttons allow it. When pypi.org leaves the list, nothing is picked and both buttons are off until a host is picked again, rather than allowing the host that took its row. */
   it("keeps the picked host when the list is re-sorted, and picks none when it leaves", async () => {
     const allow = vi.fn<Allow>(async () => undefined);
