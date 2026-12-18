@@ -436,3 +436,54 @@ fn remote_connect_005_a_windows_row_connects_with_a_cmd_line() {
     host.assert_never_sent(&["~/.local/bin", "env DOT_AGENT_DECK"], &text);
     host.assert_ssh_reaped();
 }
+
+/// A deck registered before PRD #164 (no `platform`), on what is really a
+/// Windows host.
+const UNTAGGED_ROW: &str = "[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"deck@fixture.invalid\"\nport = 22\nversion = \"1.2.3\"\nadded_at = \"2026-12-05T00:00:00Z\"\n";
+
+/// Where `remote/connect/006`'s host has the deck: installed straight to a
+/// folder on its `Path`, not by Scoop.
+const DIRECT_INSTALL: &str = r"C:\Tools\dot-agent-deck\dot-agent-deck.exe";
+
+/// Scenario: Register a deck the way a build before Windows support did (no `platform`) on a cmd.exe Windows host whose deck is installed straight to a folder on its `Path`, not by Scoop, with a running sandbox daemon. `remote test sandbox` learns the host is Windows, asks it `where dot-agent-deck.exe`, and records that binary in the row as `windows_binary` beside the platform. `connect sandbox` then checks that same binary's version and hands the session to it, and exits 0.
+#[spec("remote/connect/006")]
+#[test]
+fn remote_connect_006_a_learned_windows_row_connects_to_the_deck_remote_test_found() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let host = Host::new(
+        Some(UNTAGGED_ROW),
+        &WindowsHost {
+            installed: Some(DIRECT_INSTALL),
+            ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+        },
+    );
+    let tested = host.deck(&["remote", "test", "sandbox"]);
+    let text = output_text(&tested);
+    assert_eq!(tested.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("Recorded that sandbox is a Windows host."),
+        "{text}"
+    );
+    host.assert_sent("where dot-agent-deck.exe", &text);
+    let row = host.only_row(&text);
+    assert_eq!(row["platform"].as_str(), Some("windows-amd64"), "{row:?}");
+    assert_eq!(
+        row.get("windows_binary").and_then(|binary| binary.as_str()),
+        Some(DIRECT_INSTALL),
+        "remote test did not record the deck it found on the host: {row:?}\n{text}"
+    );
+
+    let connected = host.deck(&["connect", "sandbox"]);
+    let text = output_text(&connected);
+    assert_eq!(connected.status.code(), Some(0), "{text}");
+    let version = host.assert_sent(&deck_line(DIRECT_INSTALL, "--version"), &text);
+    let session = host.assert_sent(
+        &cmd_line(&format!(
+            "set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{DIRECT_INSTALL}\""
+        )),
+        &text,
+    );
+    assert!(version < session, "{:#?}\n{text}", host.commands());
+    host.assert_never_sent(&["scoop"], &text);
+    host.assert_ssh_reaped();
+}

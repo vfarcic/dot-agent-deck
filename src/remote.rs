@@ -4288,6 +4288,88 @@ mod tests {
         assert_eq!(detect_windows_platform("garbage"), WindowsProbe::Other);
     }
 
+    /// PRD #164 review R3: the probe the deck sends is run by the real shells
+    /// a Windows OpenSSH server runs a command in, not by a stand-in that
+    /// answers what the probe was meant to produce. Each PowerShell on the
+    /// machine (Windows PowerShell, and `pwsh` when it is on `PATH`), given
+    /// the probe as sshd gives it (`-c <command>`), must answer something
+    /// [`detect_windows_platform`] reads as PowerShell, and `cmd.exe /c` must
+    /// answer a Windows platform.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_platform_probe_runs_in_the_real_windows_shells() {
+        use std::os::windows::process::CommandExt as _;
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut powershells = vec![
+            std::path::Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        ];
+        if let Some(pwsh) = std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("pwsh.exe"))
+                .find(|candidate| candidate.is_file())
+        }) {
+            powershells.push(pwsh);
+        }
+        for shell in &powershells {
+            let output = std::process::Command::new(shell)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-c",
+                    WINDOWS_PLATFORM_PROBE,
+                ])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap_or_else(|e| panic!("run {}: {e}", shell.display()));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                detect_windows_platform(&stdout),
+                WindowsProbe::PowerShell,
+                "{} answered the probe {WINDOWS_PLATFORM_PROBE:?} with {}: stdout {stdout:?}, \
+                 stderr {:?}",
+                shell.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let comspec = std::env::var_os("ComSpec")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(&system).join(r"System32\cmd.exe"));
+        let output = std::process::Command::new(&comspec)
+            .raw_arg(format!("/c {WINDOWS_PLATFORM_PROBE}"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run cmd.exe");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            matches!(
+                detect_windows_platform(&stdout),
+                WindowsProbe::Cmd("windows-amd64" | "windows-arm64")
+            ),
+            "cmd.exe answered the probe with {stdout:?}"
+        );
+    }
+
+    /// PRD #164 review R3, the POSIX half, run by a real `/bin/sh`: a Unix
+    /// host's shell answers the probe with something that is neither Windows
+    /// shell.
+    #[cfg(unix)]
+    #[test]
+    fn the_windows_platform_probe_reads_as_neither_shell_in_a_real_posix_shell() {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", WINDOWS_PLATFORM_PROBE])
+            .env_remove("PSEdition")
+            .output()
+            .expect("run /bin/sh");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            detect_windows_platform(&stdout),
+            WindowsProbe::Other,
+            "{stdout:?}"
+        );
+    }
+
     #[test]
     fn a_windows_uname_is_not_read_as_unix() {
         assert!(uname_names_windows("MINGW64_NT-10.0-19045 x86_64\n"));

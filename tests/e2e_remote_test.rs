@@ -219,6 +219,11 @@ impl Fixture {
     /// this build's `daemon proxy-stdio` (or, with [`RemoteDeck::Old`], is a
     /// release without that subcommand). `registry` is the deck list's text.
     fn windows_host(registry: &str, remote_socket: &Path, deck: RemoteDeck) -> Self {
+        Self::windows_host_with(registry, &WindowsHost::cmd(remote_socket, deck))
+    }
+
+    /// [`Fixture::windows_host`] with the stand-in host given in full.
+    fn windows_host_with(registry: &str, host: &WindowsHost) -> Self {
         let root = common::harness_tempdir().expect("windows-host fixture");
         let remotes = root.path().join(".config/dot-agent-deck/remotes.toml");
         fs::create_dir_all(remotes.parent().unwrap()).unwrap();
@@ -226,7 +231,7 @@ impl Fixture {
         let ssh = root.path().join("ssh-windows-host");
         let pid_log = root.path().join("ssh-pids");
         let command_log = root.path().join("ssh-commands");
-        WindowsHost::cmd(remote_socket, deck).write(&ssh, &pid_log, &command_log);
+        host.write(&ssh, &pid_log, &command_log);
         Self {
             root,
             remotes,
@@ -694,5 +699,134 @@ fn remote_test_011_a_stale_unix_tag_on_a_windows_host_is_relearned() {
         row.get("socket").is_none(),
         "a socket was recorded for a deck reached over proxy-stdio:\n{registry}"
     );
+    fixture.assert_ssh_reaped();
+}
+
+/// The nondefault named pipe a Windows deck's daemon attaches on in
+/// `remote/test/012`, as its row records it.
+const CUSTOM_ATTACH_PIPE: &str = r"\\.\pipe\dad-custom-attach";
+
+/// Scenario: Register a deck recorded as a cmd.exe Windows host whose daemon attaches on a nondefault named pipe, which the row records in `socket`, with a running sandbox daemon answering only on that pipe. remote test runs `daemon proxy-stdio` with `DOT_AGENT_DECK_ATTACH_SOCKET` set to the pipe in cmd.exe form, reports Reachable, exits 0, and leaves the row as it was.
+#[spec("remote/test/012")]
+#[test]
+fn remote_test_012_a_windows_rows_attach_pipe_reaches_the_proxy() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let registry = format!("{WINDOWS_ROW}socket = '{CUSTOM_ATTACH_PIPE}'\n");
+    let fixture = Fixture::windows_host_with(
+        &registry,
+        &WindowsHost {
+            attach_pipe: Some(CUSTOM_ATTACH_PIPE),
+            ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+        },
+    );
+    let before = fixture.registry();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+
+    let commands = fixture.assert_proxy_stdio_transport(&text);
+    let proxy = commands
+        .iter()
+        .map(|argv| remote_command(argv))
+        .find(|command| command.contains("daemon proxy-stdio"))
+        .unwrap();
+    assert!(
+        proxy.contains(&format!(
+            "set \"DOT_AGENT_DECK_ATTACH_SOCKET={CUSTOM_ATTACH_PIPE}\" && "
+        )),
+        "the proxy was not pointed at the row's pipe: {proxy:?}\n{text}"
+    );
+    assert_eq!(
+        fixture.registry(),
+        before,
+        "remote test changed the deck list"
+    );
+    fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Register a deck recorded as a Windows host whose `socket` holds a value cmd.exe would not pass on as written (a `"` that ends the quoted value, a `%` it expands). remote test refuses the row, naming its socket, exits non-zero, and runs no ssh at all.
+#[spec("remote/test/013")]
+#[test]
+fn remote_test_013_a_windows_rows_unsafe_attach_pipe_is_refused_before_ssh() {
+    for pipe in [
+        r#"\\.\pipe\dad" & calc & "x"#,
+        r"\\.\pipe\%USERNAME%-attach",
+    ] {
+        let registry = format!("{WINDOWS_ROW}socket = '{pipe}'\n");
+        let fixture =
+            Fixture::windows_host(&registry, Path::new("/nonexistent"), RemoteDeck::Current);
+        let output = fixture.run("sandbox");
+        let text = output_text(&output);
+        assert_ne!(output.status.code(), Some(0), "{pipe}\n{text}");
+        assert!(text.contains("its socket is"), "{pipe}\n{text}");
+        assert_eq!(
+            fixture.ssh_commands(),
+            Vec::<Vec<String>>::new(),
+            "ssh ran for a row refused as unusable: {pipe}\n{text}"
+        );
+        assert_eq!(fixture.registry(), registry, "{pipe}");
+    }
+}
+
+/// A deck recorded as a Linux host with the socket a Unix daemon attached on
+/// there: the row an older writer leaves when it moves a tested Unix deck's
+/// row to a host that is Windows.
+const STALE_UNIX_ROW_WITH_SOCKET: &str = "# Decks this machine reaches.\n[[remotes]]\nname = \"sandbox\"\ntype = \"ssh\"\nhost = \"fixture.invalid\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-12-05T00:00:00Z\"\nplatform = \"linux-amd64\"\nsocket = \"/home/deck/.local/state/dot-agent-deck/attach.sock\"\nnote_from_a_newer_build = \"kept\"\n";
+
+/// Scenario: Register a deck recorded as a Linux host with the socket its Unix daemon used (`platform = "linux-amd64"`, a recorded `socket`, a comment above the row) whose host is really a cmd.exe Windows host with a running sandbox daemon. The ssh tunnel to the old socket comes up, but the host refuses every connection through it; the platform probe then finds Windows, and remote test retries over `daemon proxy-stdio` without the stale socket: it reports Reachable, exits 0, rewrites the row's platform to `windows-amd64` and drops its Unix socket, keeping the other keys and the comment.
+#[spec("remote/test/014")]
+#[test]
+fn remote_test_014_a_stale_unix_tag_with_a_socket_on_a_windows_host_is_relearned() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture = Fixture::windows_host_with(
+        STALE_UNIX_ROW_WITH_SOCKET,
+        &WindowsHost {
+            forward_then_reject: true,
+            ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+        },
+    );
+    let before_row = sandbox_row(&fixture);
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert!(
+        text.contains("Recorded that sandbox is a Windows host."),
+        "the platform was not relearned after the forwarded socket refused the Hello\n{text}"
+    );
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+
+    let commands = fixture.ssh_commands();
+    let position = |what: &str| {
+        commands
+            .iter()
+            .position(|argv| remote_command(argv).contains(what))
+    };
+    let windows_probe = position("%OS%")
+        .unwrap_or_else(|| panic!("the Windows platform probe never ran: {commands:?}\n{text}"));
+    let proxy = position("daemon proxy-stdio")
+        .unwrap_or_else(|| panic!("proxy-stdio never ran: {commands:?}\n{text}"));
+    assert!(
+        windows_probe < proxy,
+        "proxy-stdio ran before the probe that found Windows: {commands:?}"
+    );
+    assert!(
+        !remote_command(&commands[proxy]).contains("attach.sock"),
+        "the Windows proxy was pointed at the stale Unix socket: {:?}",
+        commands[proxy]
+    );
+
+    let registry = fixture.registry();
+    let row = sandbox_row(&fixture);
+    assert_eq!(
+        row["platform"].as_str(),
+        Some("windows-amd64"),
+        "the probed platform did not replace the stale one:\n{registry}"
+    );
+    assert!(
+        row.get("socket").is_none(),
+        "the old Unix host's socket was kept:\n{registry}"
+    );
+    assert_row_kept(&before_row, &row, &["platform", "socket"], &registry);
     fixture.assert_ssh_reaped();
 }

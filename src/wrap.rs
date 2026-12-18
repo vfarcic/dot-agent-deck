@@ -4289,6 +4289,71 @@ mod tests {
         }
     }
 
+    /// PRD #164 review R2: a Windows pane hands a compound Codex command to
+    /// `cmd.exe /C` (`wrap_launch_command_for_host`), and runs Codex as
+    /// `codex.exe` or npm's `codex.cmd`. Each of those can start Codex in a
+    /// home or folder the wrapper did not install and trust its hooks for, so
+    /// the classifier must say so: a `set CODEX_HOME=…` (any case, quoted or
+    /// not), a `cd`/`cd /d`/`chdir`/`pushd`, or Codex's own `--cd`/`-C`. The
+    /// program names are plain words here, so this holds on every host;
+    /// `command_may_move_codex_reads_windows_paths` adds full Windows paths.
+    #[test]
+    fn command_may_move_codex_reads_cmd_exe_and_windows_codex_names() {
+        let argv = |words: &[&str]| -> (String, Vec<String>) {
+            let (program, args) = words.split_first().expect("a program");
+            (
+                program.to_string(),
+                args.iter().map(|arg| arg.to_string()).collect(),
+            )
+        };
+        for moves in [
+            &["cmd.exe", "/C", r"set CODEX_HOME=D:\other&& codex"][..],
+            &["cmd", "/c", r"cd /d D:\other&& codex"],
+            &["CMD.EXE", "/C", r"set codex_home=D:\other&& codex"],
+            &["cmd.exe", "/C", r#"set "CODEX_HOME=D:\other" && codex"#],
+            &["cmd.exe", "/C", r"cd D:\other && codex --model mini"],
+            &["cmd.exe", "/C", r"chdir /d D:\other & codex"],
+            &["cmd.exe", "/C", r"pushd D:\other && codex"],
+            &["cmd.exe", "/C", r"codex.exe --cd D:\other"],
+            &["codex.exe", "--cd", r"D:\other"],
+            &["codex.exe", r"--cd=D:\other"],
+            &["codex.cmd", "-C", r"D:\other"],
+            &["CODEX.EXE", "--cd", r"D:\other"],
+        ] {
+            let (program, args) = argv(moves);
+            assert!(command_may_move_codex(&program, &args), "{moves:?}");
+        }
+        for stays in [
+            &["codex.exe"][..],
+            &["codex.cmd", "--model", "mini"],
+            &["cmd.exe", "/C", "codex"],
+            &["cmd.exe", "/C", "set FOO=1&& codex --model mini"],
+        ] {
+            let (program, args) = argv(stays);
+            assert!(!command_may_move_codex(&program, &args), "{stays:?}");
+        }
+    }
+
+    /// PRD #164 review R2 with the program as a Windows pane runs it: the
+    /// full path `%ComSpec%` names, and Codex by its installed path.
+    #[cfg(windows)]
+    #[test]
+    fn command_may_move_codex_reads_windows_paths() {
+        let to_args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(command_may_move_codex(
+            r"C:\Windows\system32\cmd.exe",
+            &to_args(&["/C", r"set CODEX_HOME=D:\other&& codex"])
+        ));
+        assert!(command_may_move_codex(
+            r"C:\Users\dev\AppData\Roaming\npm\codex.cmd",
+            &to_args(&["--cd", r"D:\other"])
+        ));
+        assert!(!command_may_move_codex(
+            r"C:\Windows\system32\cmd.exe",
+            &to_args(&["/C", "codex --model mini"])
+        ));
+    }
+
     /// Issue #1685: the classification behind the two launch shapes.
     #[test]
     fn runs_as_plain_argv_rejects_what_only_a_shell_can_run() {

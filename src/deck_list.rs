@@ -3058,4 +3058,54 @@ added_at = "2026-01-01T00:00:00+00:00"
             .starts_with("its jump_host is ")
         );
     }
+
+    /// PRD #164 review R1: on a Windows client the identity a row stores is a
+    /// native absolute path, `C:\…` or `C:/…`, which `remote add --key`
+    /// records and Windows' ssh reads. `remote test` reads the row through
+    /// `ssh_destination`, so it must take that path and hand it to ssh as
+    /// `-i <path>` unchanged, and still refuse what it refuses elsewhere: a
+    /// relative or drive-relative path, a leading dash, a control character,
+    /// and the `"` that would end the argument.
+    #[cfg(windows)]
+    #[test]
+    fn ssh_destination_takes_a_windows_clients_absolute_identity_path() {
+        for key in [
+            r"C:\Users\dev\.ssh\id_ed25519",
+            "C:/Users/dev/.ssh/id_ed25519",
+        ] {
+            let destination = ssh_destination(&RemoteEntry {
+                key: Some(key.to_string()),
+                ..entry("vm", "deck@vm.example")
+            })
+            .unwrap_or_else(|reason| panic!("{key}: the row was refused: {reason}"));
+            assert_eq!(
+                destination.key().map(|key| key.as_str()),
+                Some(key),
+                "{key}"
+            );
+            let args = crate::remote_tunnel::destination_args(&destination);
+            let at = args.iter().position(|arg| arg == "-i");
+            assert_eq!(
+                at.and_then(|at| args.get(at + 1)).map(String::as_str),
+                Some(key),
+                "{args:?}"
+            );
+        }
+        for key in [
+            "id_ed25519",
+            r".\id_ed25519",
+            r"C:id_ed25519",
+            "-oProxyCommand=calc",
+            "C:\\Users\\dev\\id\u{7}",
+            r#"C:\Users\dev\id" -oProxyCommand=calc "x"#,
+        ] {
+            let refused = ssh_destination(&RemoteEntry {
+                key: Some(key.to_string()),
+                ..entry("vm", "deck@vm.example")
+            })
+            .map(|destination| destination.describe())
+            .expect_err(key);
+            assert!(refused.starts_with("its key is "), "{key}: {refused}");
+        }
+    }
 }

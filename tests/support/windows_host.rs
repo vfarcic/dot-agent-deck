@@ -50,6 +50,15 @@ pub(crate) struct WindowsHost<'a> {
     pub(crate) installed: Option<&'a str>,
     /// The sandbox daemon's attach socket, which the host's deck serves.
     pub(crate) remote_socket: &'a Path,
+    /// A named pipe the host's daemon attaches on instead of the default
+    /// one: `daemon proxy-stdio` reaches the sandbox daemon only when the
+    /// line sets `DOT_AGENT_DECK_ATTACH_SOCKET` to it, and otherwise relays
+    /// to an endpoint nothing serves, as the default pipe would be.
+    pub(crate) attach_pipe: Option<&'a str>,
+    /// `ssh -L` binds the local end, as a Windows sshd's client does, and
+    /// then refuses every connection made through it, as the host refuses a
+    /// forward to a Unix socket path. Without it `-L` fails at once.
+    pub(crate) forward_then_reject: bool,
 }
 
 impl WindowsHost<'_> {
@@ -60,6 +69,8 @@ impl WindowsHost<'_> {
             deck,
             installed: Some(SCOOP_SHIM),
             remote_socket,
+            attach_pipe: None,
+            forward_then_reject: false,
         }
     }
 
@@ -69,7 +80,7 @@ impl WindowsHost<'_> {
         let definitions = format!(
             "PID_LOG = {}\nCOMMAND_LOG = {}\nREMOTE_SOCKET = {}\nREMOTE_HOOK_SOCKET = {}\n\
              DECK_BIN = {}\nOLD_DECK = {}\nPOWERSHELL = {}\nINSTALLED = {}\nUSERPROFILE = {}\n\
-             DECK_VERSION = {}\n",
+             DECK_VERSION = {}\nATTACH_PIPE = {}\nFORWARD_THEN_REJECT = {}\n",
             json(pid_log),
             json(command_log),
             json(self.remote_socket),
@@ -82,6 +93,10 @@ impl WindowsHost<'_> {
                 .unwrap_or_else(|| "None".to_string()),
             json(USERPROFILE),
             json(HOST_DECK_VERSION),
+            self.attach_pipe
+                .map(json)
+                .unwrap_or_else(|| "None".to_string()),
+            python_bool(self.forward_then_reject),
         );
         let program = WINDOWS_HOST_STANDIN.replacen(
             "import json, os, re, sys\n",
@@ -152,8 +167,14 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 //   this build's binary against the sandbox; anything else exits 3 rather
 //   than run a command that could touch this machine (a service install).
 // - `-L` (a forwarded Unix socket) fails, as nothing on a Windows host listens
-//   at a Unix socket path. `-G` prints a configuration, as ssh resolves it
-//   locally without reaching the host.
+//   at a Unix socket path. With FORWARD_THEN_REJECT it binds the local end
+//   instead and closes each connection made through it, as ssh does when the
+//   host refuses the channel, until its parent exits. `-G` prints a
+//   configuration, as ssh resolves it locally without reaching the host.
+// - With ATTACH_PIPE, the host's daemon attaches on that pipe: `daemon
+//   proxy-stdio` relays to the sandbox only on a line that sets
+//   `DOT_AGENT_DECK_ATTACH_SOCKET` to it, and to an endpoint nothing serves
+//   otherwise.
 //
 // PowerShell expands `$PSEdition` in a bare argument and leaves `%…%` alone,
 // so the probe answers `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop:`; anything else
@@ -185,6 +206,24 @@ if '-G' in args:
     finish('host fixture.invalid\nhostname fixture.invalid\nuser deck\nport 22\nexitonforwardfailure no\nforwardagent no\n')
 
 if '-L' in args:
+    if FORWARD_THEN_REJECT:
+        import socket, time
+        local = args[args.index('-L') + 1].split(':', 1)[0]
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(local)
+        listener.listen()
+        listener.settimeout(0.2)
+        parent = os.getppid()
+        started = time.monotonic()
+        while os.getppid() == parent and time.monotonic() - started < 120:
+            try:
+                client, _ = listener.accept()
+            except socket.timeout:
+                continue
+            sys.stderr.write('channel 2: open failed: connect failed: open failed\r\n')
+            sys.stderr.flush()
+            client.close()
+        sys.exit(255)
     finish(stderr='Could not request local forwarding.\r\n', code=255)
 
 command = args[-1] if args else ''
@@ -198,16 +237,18 @@ if POWERSHELL:
 def not_recognized(line):
     finish(stderr="'" + first_word(line) + "' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n", code=1)
 
-def run_deck(argv, sets):
+def run_deck(argv, sets, attach=REMOTE_SOCKET):
     env = dict(os.environ)
     env.update(sets)
-    env['DOT_AGENT_DECK_ATTACH_SOCKET'] = REMOTE_SOCKET
+    env['DOT_AGENT_DECK_ATTACH_SOCKET'] = attach
     env['DOT_AGENT_DECK_SOCKET'] = REMOTE_HOOK_SOCKET
     os.execve(DECK_BIN, [DECK_BIN] + argv, env)
 
 if 'daemon proxy-stdio' in command:
     if OLD_DECK:
         finish(stderr="error: unrecognized subcommand 'proxy-stdio'\n\nUsage: dot-agent-deck.exe daemon <COMMAND>\n\nFor more information, try '--help'.\n", code=2)
+    if ATTACH_PIPE is not None and ('set "DOT_AGENT_DECK_ATTACH_SOCKET=' + ATTACH_PIPE + '" && ') not in command:
+        run_deck(['daemon', 'proxy-stdio'], {}, REMOTE_SOCKET + '.default-pipe')
     run_deck(['daemon', 'proxy-stdio'], {})
 if '%OS%' in command:
     finish('Windows_NT:AMD64:$PSEdition:\r\n')

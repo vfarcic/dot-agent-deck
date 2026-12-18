@@ -1700,6 +1700,36 @@ mod tests {
         );
     }
 
+    /// PRD #164 review R4: a Windows row whose daemon attaches on a named pipe
+    /// other than the default records it in `socket`, and the proxy it runs
+    /// must reach that daemon: `DOT_AGENT_DECK_ATTACH_SOCKET` set to the pipe,
+    /// in `cmd.exe` form, as the Unix arm passes a recorded socket.
+    #[test]
+    fn a_windows_rows_attach_pipe_reaches_its_proxy_stdio_command() {
+        use crate::remote::HostPlatform;
+        let pipe = r"\\.\pipe\dot-agent-deck-attach-custom";
+        let mut registered = entry("box", Some(pipe));
+        let binary = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+        registered.windows_binary =
+            Some(crate::remote::WindowsBinaryPath::try_from(binary.to_string()).unwrap());
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Windows, &registered),
+            crate::remote::cmd_line(
+                &[("DOT_AGENT_DECK_ATTACH_SOCKET", pipe)],
+                binary,
+                "daemon proxy-stdio"
+            )
+        );
+        let by_name = proxy_stdio_command(HostPlatform::Windows, &entry("box", Some(pipe)));
+        assert!(
+            by_name.contains(&format!("set \"DOT_AGENT_DECK_ATTACH_SOCKET={pipe}\" && "))
+                && by_name
+                    .trim_end_matches('"')
+                    .ends_with("daemon proxy-stdio"),
+            "{by_name}"
+        );
+    }
+
     /// A shell standing in for the ssh child, and the arguments that make it
     /// run `script`: `/bin/sh -c` on Unix, `cmd.exe /c` on Windows.
     fn shell(script: &str) -> (std::path::PathBuf, Vec<String>) {
