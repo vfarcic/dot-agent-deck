@@ -152,3 +152,149 @@ pub fn host_dirs(state_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         })
         .unwrap_or_default()
 }
+
+/// A client viewing agent `id` at its own size, as the desktop attaches a
+/// terminal: a sized, shown viewer that takes part in the size policy. What it
+/// is sent is rendered on a terminal screen of its size, as the desktop's
+/// terminal renders it. Holds the connection, and with it the viewer, until
+/// dropped.
+#[allow(dead_code)]
+pub struct Viewer {
+    stream: std::os::unix::net::UnixStream,
+    socket: std::path::PathBuf,
+    id: String,
+    token: Option<String>,
+    screen: vt100::Parser,
+}
+
+#[allow(dead_code)]
+impl Viewer {
+    /// Attach to agent `id` at `socket` as client `client`, `rows` × `cols`.
+    pub fn attach(
+        socket: &std::path::Path,
+        id: &str,
+        client: &str,
+        (rows, cols): (u16, u16),
+    ) -> Self {
+        use dot_agent_deck::daemon_protocol::AttachRequest;
+        let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+        write_frame(
+            &mut stream,
+            &AttachRequest::AttachStream {
+                id: id.to_string(),
+                rows: Some(rows),
+                cols: Some(cols),
+                geometry_updates: true,
+                client_id: Some(client.to_string()),
+                shown: Some(true),
+            },
+        );
+        let response = loop {
+            match next_frame(&mut stream, std::time::Duration::from_secs(10)) {
+                Ok(Some((kind, payload))) if kind == dot_agent_deck::daemon_protocol::KIND_RESP => {
+                    break serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("no attach response"),
+                Err(e) => panic!("the attach ended: {e}"),
+            }
+        };
+        assert_eq!(response["ok"], true, "attach: {response}");
+        Self {
+            stream,
+            socket: socket.to_path_buf(),
+            id: id.to_string(),
+            token: response["viewer"].as_str().map(str::to_string),
+            screen: dot_agent_deck::vt_grid::parser(rows, cols, 0),
+        }
+    }
+
+    /// Whether this viewer's screen, what it was sent rendered at its size,
+    /// shows every one of `needles` within `timeout`.
+    pub fn shows(&mut self, needles: &[&str], timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let text = self.text();
+            if needles.iter().all(|needle| text.contains(needle)) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            match next_frame(&mut self.stream, left) {
+                Ok(Some((kind, payload)))
+                    if kind == dot_agent_deck::daemon_protocol::KIND_STREAM_OUT =>
+                {
+                    self.screen.process(&payload);
+                }
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// What this viewer's screen shows now.
+    pub fn text(&self) -> String {
+        self.screen.screen().contents()
+    }
+
+    /// Resize this viewer to `rows` × `cols`, as a client whose terminal
+    /// changed size asks.
+    pub fn resize(&mut self, (rows, cols): (u16, u16)) -> serde_json::Value {
+        dot_agent_deck::vt_grid::set_size(self.screen.screen_mut(), rows, cols);
+        use dot_agent_deck::daemon_protocol::AttachRequest;
+        let mut stream = std::os::unix::net::UnixStream::connect(&self.socket).expect("connect");
+        let request = serde_json::json!({
+            "op": "resize", "id": self.id, "rows": rows, "cols": cols,
+            "viewer": self.token,
+        });
+        let request: AttachRequest = serde_json::from_value(request).expect("a resize request");
+        write_frame(&mut stream, &request);
+        let (_, payload) = next_frame(&mut stream, std::time::Duration::from_secs(10))
+            .expect("a resize response")
+            .expect("a resize response in time");
+        serde_json::from_slice(&payload).unwrap()
+    }
+}
+
+fn write_frame(
+    stream: &mut std::os::unix::net::UnixStream,
+    request: &dot_agent_deck::daemon_protocol::AttachRequest,
+) {
+    use std::io::Write;
+    let payload = serde_json::to_vec(request).unwrap();
+    let mut header = [0u8; 5];
+    header[0] = dot_agent_deck::daemon_protocol::KIND_REQ;
+    header[1..].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    stream.write_all(&header).unwrap();
+    stream.write_all(&payload).unwrap();
+}
+
+/// One frame, `Ok(None)` when none began within `wait`, or `Err` once the
+/// stream ended. A frame that began is read whole, so the stream never loses
+/// its place.
+fn next_frame(
+    stream: &mut std::os::unix::net::UnixStream,
+    wait: std::time::Duration,
+) -> Result<Option<(u8, Vec<u8>)>, std::io::Error> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let mut ready = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, for a descriptor `stream` holds open.
+    let polled = unsafe { libc::poll(&mut ready, 1, wait.as_millis() as libc::c_int) };
+    if polled == 0 {
+        return Ok(None);
+    }
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    let mut header = [0u8; 5];
+    stream.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload)?;
+    Ok(Some((header[0], payload)))
+}

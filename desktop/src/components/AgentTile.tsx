@@ -534,6 +534,12 @@ export function AgentTile({
             {agent.startFailedLine && (
               <p className="agent-delivery-notice" role="status" data-testid={`start-failed-line-${agent.id}`}>{agent.startFailedLine}</p>
             )}
+            {/* PRD #2662 M9a: the deck restarted and took the agent back, in
+                the TUI card's words; drawn here, outside the terminal, so
+                nothing the agent draws hides them. Display only. */}
+            {agent.restartLines?.map((line, index) => (
+              <p key={index} className="agent-delivery-notice" role="status" data-testid={`restart-line-${agent.id}-${index}`}>{line}</p>
+            ))}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}
             {backgroundText && (

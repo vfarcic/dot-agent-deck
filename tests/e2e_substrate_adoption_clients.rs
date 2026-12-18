@@ -17,7 +17,7 @@ use repository::*;
 use serde_json::json;
 use spec::spec;
 use substrate_restart::*;
-use substrate_tui::{tui_with_agent, tui_with_agent_as, tui_with_agent_sized};
+use substrate_tui::{tui_with_agent, tui_with_agent_as};
 
 const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
 
@@ -109,7 +109,7 @@ fn restart_027_a_tui_pane_stays_open_while_the_deck_is_replaced() {
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string(RESTART_NOTICE);
     deck.send_keys(b"after-restart\r");
     deck.wait_for_string("ANSWER:after-restart");
     let grid = deck.snapshot_grid();
@@ -142,7 +142,7 @@ fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string(RESTART_NOTICE);
     // The new daemon's own view, which a client's earlier one cannot stand
     // in for.
     let status = || {
@@ -167,10 +167,10 @@ fn restart_024_the_last_status_is_shown_after_the_deck_is_replaced() {
     deck.wait_for_string("No active agents");
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, and post a deck message to it that it never fetches. Replace the deck's daemon while the TUI stays open. After the restart notice the pane says that messages sent before the restart may not have reached the agent and are not sent again, naming that message's id.
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, and post a deck message to it that it never fetches. Replace the deck's daemon while the TUI stays open. The agent's card says DOT Deck restarted and that the message may not have reached the agent and is not sent again, naming its id.
 #[spec("substrate/restart/025")]
 #[test]
-fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
+fn restart_025_the_card_names_messages_the_agent_had_not_confirmed() {
     let (_fixture, deck) = tui_with_agent(
         &[],
         "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
@@ -196,10 +196,10 @@ fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string("DOT Deck restarted.");
-    deck.wait_for_string("may not have reached it");
+    deck.wait_for_string(RESTART_NOTICE);
+    deck.wait_for_string("not sent again");
     let grid = deck.snapshot_grid();
-    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    assert!(grid.contains(&id), "the card names {id}:\n{grid}");
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
@@ -207,49 +207,174 @@ fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
     deck.wait_for_string("No active agents");
 }
 
-/// Scenario: On a 180-column terminal, where the deck starts an agent one column narrower than the pane it then draws, start an agent from a repository in the TUI and post it a deck message it never fetches. Replace the deck's daemon while the TUI stays open. The pane still shows the restart notice and names the message, because the new daemon adopts the agent at the size it ran at, so the TUI's reattach resizes nothing and clears nothing.
-#[spec("substrate/restart/044")]
-#[test]
-fn restart_044_the_restart_notice_survives_a_pane_resized_since_its_start() {
-    let (_fixture, deck) = tui_with_agent_sized(
-        &[],
-        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
-        "",
-        "pi",
-        (180, 40),
-    );
-    deck.wait_for_string("TUI-INBOX-READY");
+/// A full-screen agent, as Claude Code is: it switches to the terminal's
+/// alternate screen, and each time its terminal is resized, which the deck's
+/// adoption asks for to have it redraw, it clears the screen and draws one
+/// line from the top, counting its draws.
+const FULL_SCREEN_AGENT: &str = "#!/bin/sh\nstty -echo\nn=0\ndraw() { n=$((n+1)); printf '\\033[H\\033[2JFULL-SCREEN-DRAW-%s\\r\\n' \"$n\"; }\nprintf '\\033[?1049h'\ntrap draw WINCH\ndraw\nwhile :; do sleep 1 & wait $!; done\n";
+
+/// The number of [`FULL_SCREEN_AGENT`]'s last draw on `screen`, 0 when none
+/// shows.
+fn draws(screen: &str) -> u32 {
+    const LEAD: &str = "FULL-SCREEN-DRAW-";
+    screen
+        .match_indices(LEAD)
+        .filter_map(|(at, _)| {
+            let digits: String = screen[at + LEAD.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Post a deck message to the only agent of `deck`, which it never fetches,
+/// and wait until the actor map keeps it as unconfirmed. Answers its id.
+fn post_unconfirmed(deck: &common::TuiDeck, body: &str) -> String {
     let records = common::agent_records_on(deck.attach_socket_path());
     let pane = records[0].pane_id_env.clone().expect("pane id");
     let posted = request(
         deck.attach_socket_path(),
         json!({"op":"post-message", "pane_id":pane,
             "expected_agent_id":records[0].id, "subject":"task",
-            "body":"UNCONFIRMED-2662-WIDE", "origin":"seed"}),
+            "body":body, "origin":"seed"}),
     );
     assert_eq!(posted["ok"], true, "post-message: {posted}");
     let id = posted["id"].as_str().expect("the message id").to_string();
     let map = deck.workdir().join("state/actor-map.json");
-    // The pane the deck draws is wider than the size the agent started at,
-    // and the actor map follows the size it runs at.
-    let running = || common::agent_records_on(deck.attach_socket_path())[0].cols;
+    // Says only whether the id is there: the map holds the fixture's
+    // capabilities, which stay out of the test's output.
     assert!(
         common::wait_until(std::time::Duration::from_secs(10), || {
-            let cols = running();
-            std::fs::read_to_string(&map)
-                .is_ok_and(|text| text.contains(&id) && text.contains(&format!("\"cols\": {cols}")))
+            std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id))
         }),
-        "the actor map keeps the unconfirmed message and the size the agent runs at ({} columns): {}",
-        running(),
-        std::fs::read_to_string(&map).unwrap_or_default()
+        "the actor map keeps the unconfirmed message {id}"
     );
+    id
+}
+
+/// The rows and columns agent `id` runs at, as the daemon at `socket` lists it.
+fn agent_size(socket: &std::path::Path, id: &str) -> Option<(u16, u16)> {
+    common::agent_records_on(socket)
+        .into_iter()
+        .find(|record| record.id == id)
+        .map(|record| (record.rows, record.cols))
+}
+
+/// Scenario: Start a full-screen agent from a repository in the TUI on a 160×45 terminal, post it a deck message it never fetches, and make the terminal 200×50. Replace the deck's daemon: the agent clears its screen and draws again, yet the TUI's card for it says DOT Deck restarted and names the message, and still does after the terminal is widened to 220×50 and the agent clears and draws once more.
+#[spec("substrate/restart/044")]
+#[test]
+fn restart_044_a_full_screen_agent_does_not_hide_the_restart_notice() {
+    let (_fixture, mut deck) = tui_with_agent(&[], FULL_SCREEN_AGENT);
+    deck.wait_for_string("FULL-SCREEN-DRAW-");
+    let agent = common::agent_records_on(deck.attach_socket_path())[0]
+        .id
+        .clone();
+    let started = agent_size(deck.attach_socket_path(), &agent);
+    let id = post_unconfirmed(&deck, "UNCONFIRMED-2662-RESIZED");
+
+    deck.resize(200, 50);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            agent_size(deck.attach_socket_path(), &agent) != started
+        }),
+        "the TUI resized the agent from {started:?}"
+    );
+    let resized = agent_size(deck.attach_socket_path(), &agent);
+    let before = draws(&deck.snapshot_grid());
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string("DOT Deck restarted.");
-    deck.wait_for_string("may not have reached it");
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            draws(&deck.snapshot_grid()) > before
+        }),
+        "the agent cleared its screen and drew again after the restart:\n{}",
+        deck.snapshot_grid()
+    );
+    deck.wait_for_string("not sent again");
     let grid = deck.snapshot_grid();
-    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    assert!(grid.contains(RESTART_NOTICE), "{grid}");
+    assert!(grid.contains(&id), "the card names {id}:\n{grid}");
+    assert_eq!(
+        agent_size(deck.attach_socket_path(), &agent),
+        resized,
+        "the TUI's reattach sized the adopted agent to its pane"
+    );
+
+    let redrawn = draws(&grid);
+    deck.resize(220, 50);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            draws(&deck.snapshot_grid()) > redrawn
+        }),
+        "the agent cleared its screen and drew again at the new size"
+    );
+    deck.wait_for_string("not sent again");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(RESTART_NOTICE), "{grid}");
+    assert!(grid.contains(&id), "the card still names {id}:\n{grid}");
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: Start a full-screen agent from a repository in the TUI, post it a deck message it never fetches, and replace the deck's daemon. The deck lists the agent as taken back, naming the message; a desktop-sized client attaching resizes the agent, which clears its screen and draws again, and its screen shows only what the agent drew. A second TUI opened on the same deck at 120×40 shows on the agent's card that DOT Deck restarted and the message's id, and the first TUI still does.
+#[spec("substrate/restart/046")]
+#[test]
+fn restart_046_every_client_shows_the_restart_notice_outside_the_agents_screen() {
+    let (_fixture, deck) = tui_with_agent(&[], FULL_SCREEN_AGENT);
+    deck.wait_for_string("FULL-SCREEN-DRAW-");
+    let socket = deck.attach_socket_path().to_path_buf();
+    let agent = common::agent_records_on(&socket)[0].id.clone();
+    let id = post_unconfirmed(&deck, "UNCONFIRMED-2662-CLIENTS");
+
+    replace_tui_daemon(&deck);
+    deck.wait_for_string("not sent again");
+
+    let restarted =
+        reported_restart(&socket, &agent).expect("the deck lists the agent as taken back");
+    assert_eq!(restarted.unconfirmed, std::slice::from_ref(&id));
+
+    let wait = std::time::Duration::from_secs(10);
+    let mut desktop = Viewer::attach(&socket, &agent, "desktop-sized", (30, 90));
+    assert!(
+        common::wait_until(wait, || agent_size(&socket, &agent) == Some((30, 90))),
+        "the desktop-sized client resized the agent: {:?}",
+        agent_size(&socket, &agent)
+    );
+    assert!(
+        desktop.shows(&["FULL-SCREEN-DRAW-"], wait),
+        "the client's screen shows the agent's draw: {:?}",
+        desktop.text()
+    );
+    let screen = desktop.text();
+    assert!(
+        !screen.contains("DOT Deck restarted") && !screen.contains(&id),
+        "the agent's screen holds only what the agent drew: {screen:?}"
+    );
+
+    let second = common::TuiDeck::builder()
+        .with_pty_size(120, 40)
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            deck.hook_socket_path().to_string_lossy(),
+        )
+        .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", socket.to_string_lossy())
+        .launch_with_fixture("minimal");
+    second.wait_for_string("not sent again");
+    let grid = second.snapshot_grid();
+    assert!(grid.contains(RESTART_NOTICE), "{grid}");
+    assert!(grid.contains(&id), "the second TUI names {id}:\n{grid}");
+    drop((second, desktop));
+
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains(RESTART_NOTICE), "{grid}");
+    assert!(grid.contains(&id), "the TUI still names {id}:\n{grid}");
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
@@ -313,7 +438,7 @@ fn restart_033_a_failed_opencode_run_still_reads_error_after_the_deck_is_replace
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string(RESTART_NOTICE);
     status_becomes(&deck, dot_agent_deck::state::SessionStatus::Error);
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
@@ -343,7 +468,7 @@ fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string("DOT Deck restarted.");
+    deck.wait_for_string(RESTART_NOTICE);
     status_becomes(&deck, dot_agent_deck::state::SessionStatus::Idle);
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
@@ -352,7 +477,7 @@ fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after
     deck.wait_for_string("No active agents");
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its pane names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the pane says the restart and names the message; only then does the saved state let it go.
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its card names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the agent's card says DOT Deck restarted and names the message, which the saved state still holds: naming it is no sign anyone read it.
 #[spec("substrate/restart/035")]
 #[test]
 fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
@@ -400,13 +525,15 @@ fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
     replace_tui_daemon(&deck);
     drop(frozen);
 
-    deck.wait_for_string("DOT Deck restarted.");
-    deck.wait_for_string("may not have reached it");
+    deck.wait_for_string(RESTART_NOTICE);
+    deck.wait_for_string("not sent again");
     let grid = deck.snapshot_grid();
     assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    // Named is not read: the saved state keeps it as long as the agent runs,
+    // so a later restart names it again.
     assert!(
-        common::wait_until(std::time::Duration::from_secs(10), || !kept()),
-        "once named, the saved state lets it go"
+        !common::wait_until(std::time::Duration::from_secs(3), || !kept()),
+        "the saved state keeps the message after the pane named it"
     );
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");

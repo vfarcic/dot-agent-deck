@@ -161,7 +161,7 @@ pub(crate) fn adopt(
 /// back from the actor map. The clone the host made stays where it was, and a
 /// pane restart starts the agent in it again, in the same folder (review of
 /// M9a part 2, finding 4); the sites allowed for the agent alone stay allowed,
-/// and its pane names the messages it had not confirmed (finding 7).
+/// and the clients name the messages it had not confirmed (finding 7).
 pub(crate) fn resumed(
     launch: RemoteLaunch,
     saved: &super::cluster_state::SavedAgent,

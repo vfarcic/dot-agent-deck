@@ -5874,17 +5874,20 @@ fn docs_screenshot_substrate_start_failed() {
     });
 }
 
-/// Scenario: Start an agent in Substrate from a repository and post it a deck
-/// message it never fetches, then replace the deck's daemon while the TUI stays
-/// open. Capture its pane saying DOT Deck restarted and naming the message.
+/// Scenario: Start a full-screen agent in Substrate from a repository and post
+/// it a deck message it never fetches, then replace the deck's daemon while the
+/// TUI stays open. Capture its card saying DOT Deck restarted and naming the
+/// message, while its pane shows the screen the agent drew again.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_restart_unconfirmed() {
     html_dir();
+    // Full-screen, as Claude Code is: the alternate screen, cleared and drawn
+    // again on each resize, which the deck's adoption asks for.
     let (_fixture, deck) = substrate_repository_agent(
         &[],
-        "#!/bin/sh\nstty -echo\necho 'Ready for a task.'\nexec cat >/dev/null\n",
+        "#!/bin/sh\nstty -echo\ndraw() { printf '\\033[H\\033[2JReady for a task.\\r\\n'; }\nprintf '\\033[?1049h'\ntrap draw WINCH\ndraw\nwhile :; do sleep 1 & wait $!; done\n",
     );
     deck.wait_for_string("Ready for a task.");
     let records = common::agent_records_on(deck.attach_socket_path());
@@ -5907,8 +5910,8 @@ fn docs_screenshot_substrate_restart_unconfirmed() {
     substrate_restart::replace_tui_daemon(&deck);
     capture(&deck, "substrate-restart-unconfirmed", |grid| {
         let words = words(grid);
-        words.contains("DOT Deck restarted.")
-            && words.contains("may not have reached it")
+        words.contains("DOT Deck restarted:")
+            && words.contains("not sent again")
             && words.contains(&id)
     });
 }

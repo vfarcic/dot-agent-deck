@@ -281,18 +281,15 @@ pub struct RemoteLaunch {
     saved_host: Option<crate::substrate::cluster_state::SavedHost>,
     /// PRD #2662 M9a: told how the agent's card stands ([`Self::on_status`]).
     statuses: Mutex<Option<StatusSaver>>,
-    /// PRD #2662 M9a: told the size the agent's terminal runs at
-    /// ([`Self::on_size`]); shared with its session, which calls it.
-    sizes: Arc<Mutex<Option<SizeSaver>>>,
     /// PRD #2662 M9a (final review, finding 3): the revision of the last
     /// status saved ([`Self::save_status`]); held while one is saved.
     status_revision: Mutex<u64>,
     /// PRD #2662 M9a: the messages an agent this launch adopts had not
     /// confirmed ([`Self::with_unconfirmed`]).
     unconfirmed: Vec<String>,
-    /// PRD #2662 M9a: told once [`Self::unconfirmed`] were named in the
-    /// pane ([`Self::on_unconfirmed_told`]).
-    unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
+    /// PRD #2662 M9a: set once the agent this launch adopts was taken back
+    /// ([`Self::restarted`]); shared with its session.
+    restarted: Restarted,
     /// PRD #2662 M9a: why the agent never started, once its session ended
     /// for good before its first attach ([`LinkState::StartFailed`]). Kept
     /// here, past the session, so an ended pane still says it.
@@ -406,10 +403,9 @@ impl RemoteLaunch {
             on_attached: Mutex::new(None),
             saved_host: None,
             statuses: Mutex::default(),
-            sizes: Arc::default(),
             status_revision: Mutex::new(0),
             unconfirmed: Vec::new(),
-            unconfirmed_told: Mutex::default(),
+            restarted: Restarted::default(),
             start_failure: StartFailure::default(),
             close_gate: Mutex::new(None),
             #[cfg(test)]
@@ -440,32 +436,26 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M9a: the ids of the messages the agent this launch adopts
-    /// had not confirmed when the daemon before this one went: its pane
-    /// names them after the restart notice, since they are not sent again.
+    /// had not confirmed when the daemon before this one went: the clients
+    /// name them once it is taken back ([`Self::restarted`]), since they are
+    /// not sent again.
     pub fn with_unconfirmed(mut self, ids: Vec<String>) -> Self {
         self.unconfirmed = ids;
         self
     }
 
-    /// PRD #2662 M9a (re-review of M9a part 2, finding 2): run `told` once
-    /// the adopting session named [`Self::with_unconfirmed`]'s messages in
-    /// the pane, after the host greeted it; never, when it did not.
-    pub fn on_unconfirmed_told(&self, told: UnconfirmedTold) {
-        *self
-            .unconfirmed_told
+    /// PRD #2662 M9a: that the agent this launch runs was taken back by
+    /// this daemon process after the deck restarted, with
+    /// [`Self::with_unconfirmed`]'s messages: both clients show it as their
+    /// own lines ([`crate::agent_pty::PlacementView::restart_lines`]), never
+    /// in the agent's terminal, where what the agent draws could hide it.
+    /// Set once its host greeted the adoption; `None` for an agent this
+    /// process started, and again once a new generation of it starts.
+    pub fn restarted(&self) -> Option<crate::agent_pty::RestartedView> {
+        self.restarted
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(told);
-    }
-
-    /// PRD #2662 M9a: told the size the agent's terminal runs at each time
-    /// it changes, for the actor map, so that a new daemon process adopts the
-    /// agent at the size it runs at, not the size it was started at. A viewer
-    /// that attached at the size it had then resizes nothing: a resize clears
-    /// the pane's replay, and with it the restart notice the adoption wrote.
-    /// Called from the session's own task, never under the registry's lock;
-    /// sizes set in a burst are told once, the last of them.
-    pub fn on_size(&self, saver: SizeSaver) {
-        *self.sizes.lock().unwrap_or_else(|e| e.into_inner()) = Some(saver);
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// PRD #2662 M9a: told how the agent's card stands, for the actor map
@@ -697,13 +687,8 @@ impl RemoteLaunch {
                 adopt_generation: Some(generation),
                 on_attached: None,
                 adopt_unconfirmed: self.unconfirmed.clone(),
-                unconfirmed_told: self
-                    .unconfirmed_told
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take(),
+                restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
-                size_saver: Some(Arc::clone(&self.sizes)),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -1071,6 +1056,7 @@ impl RemoteLaunch {
             start_error: self.start_error(),
             blocked: self.blocked(),
             network_note: self.network_note(),
+            restarted: self.restarted(),
         }
     }
 
@@ -1107,6 +1093,9 @@ impl RemoteLaunch {
     /// the next generation starts on that same session instead, so the agent
     /// restarts in the same host, or the same actor, keeping its volume.
     pub fn start(&self, start: RemoteStart) -> Result<AgentPty, AgentPtyError> {
+        // PRD #2662 M9a: a new generation is a new run; the restart was the
+        // adopted one's.
+        *self.restarted.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let live = self
             .session
             .lock()
@@ -1145,9 +1134,8 @@ impl RemoteLaunch {
                     .unwrap_or_else(|e| e.into_inner())
                     .take(),
                 adopt_unconfirmed: Vec::new(),
-                unconfirmed_told: None,
+                restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
-                size_saver: Some(Arc::clone(&self.sizes)),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -1373,24 +1361,17 @@ struct Core {
     /// PRD #2662 M9a: the generation an adopting session registered, which
     /// the host must be running ([`OpenExtras::adopt_generation`]).
     adopt_generation: Option<u32>,
-    /// PRD #2662 M9a: the messages an adopted agent had not confirmed, named
-    /// in its pane after the restart notice.
+    /// PRD #2662 M9a: the messages an adopted agent had not confirmed, which
+    /// the clients name below the restart line ([`RemoteLaunch::restarted`]).
     adopt_unconfirmed: Vec<String>,
-    /// PRD #2662 M9a (re-review of M9a part 2, finding 2): told once
-    /// [`Self::adopt_unconfirmed`] were named in the pane.
-    unconfirmed_told: Mutex<Option<UnconfirmedTold>>,
+    /// PRD #2662 M9a: set once the adoption was greeted
+    /// ([`RemoteLaunch::restarted`]).
+    restarted: Restarted,
     /// PRD #2662 M9a (final review, finding 2): the adopted generation is
     /// registered, so a greeting has a pane to name the restart and the
     /// unconfirmed messages in. An adopting session attempts nothing before.
     registered: AtomicBool,
     registered_now: Notify,
-    /// PRD #2662 M9a: each size the agent's terminal is set to
-    /// ([`RemoteMaster`]'s resize), for [`Self::save_sizes`].
-    size_tx: tokio::sync::watch::Sender<(u16, u16)>,
-    /// Taken by [`Self::run_link`] for [`Self::save_sizes`]; made with the
-    /// session, so a size set before the link runs is still told.
-    size_rx: Mutex<Option<tokio::sync::watch::Receiver<(u16, u16)>>>,
-    size_saver: Option<Arc<Mutex<Option<SizeSaver>>>>,
     /// PRD #2662 M9a: where [`Self::fail_for_good`] records why an agent
     /// it never greeted did not start, for its launch to keep.
     start_failure: StartFailure,
@@ -1426,18 +1407,14 @@ const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old 
 /// PRD #2662 M9a: told the host's boot id at a session's first attach.
 type OnAttached = Box<dyn FnOnce(&str) + Send>;
 
-/// PRD #2662 M9a: told once an adopted agent's unconfirmed messages were
-/// named in its pane ([`RemoteLaunch::on_unconfirmed_told`]).
-pub type UnconfirmedTold = Box<dyn FnOnce() + Send>;
-
-/// PRD #2662 M9a: told the rows and columns the agent's terminal runs at
-/// ([`RemoteLaunch::on_size`]).
-pub type SizeSaver = Arc<dyn Fn(u16, u16) + Send + Sync>;
-
 /// PRD #2662 M9a: told how the agent's card stands each time the deck applies
 /// a report of it (review of M9a part 2, findings 7 and re-review 1).
 pub type StatusSaver =
     Arc<dyn Fn(&str, &crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
+
+/// PRD #2662 M9a: whether, and with which unconfirmed messages, an agent
+/// was taken back after the deck restarted ([`RemoteLaunch::restarted`]).
+type Restarted = Arc<Mutex<Option<crate::agent_pty::RestartedView>>>;
 
 /// PRD #2662 M9a: what a session opened to adopt a running host, or to tell
 /// the deck its first attach, starts with ([`LinkSession::open_with`]).
@@ -1452,39 +1429,10 @@ struct OpenExtras {
     /// The ids of the messages the agent had not confirmed when the daemon
     /// before this one went.
     adopt_unconfirmed: Vec<String>,
-    /// Told once they were named in the pane.
-    unconfirmed_told: Option<UnconfirmedTold>,
+    /// Set once the adoption was greeted.
+    restarted: Restarted,
     /// Where the session records why the agent never started.
     start_failure: StartFailure,
-    /// PRD #2662 M9a: told each new size of the agent's terminal
-    /// ([`RemoteLaunch::on_size`]).
-    size_saver: Option<Arc<Mutex<Option<SizeSaver>>>>,
-}
-
-/// PRD #2662 M9a: what the pane shows once a new daemon process adopted its
-/// agent. Its output so far is not on the new daemon, and keystrokes sent
-/// while the deck restarted may or may not have reached the agent.
-pub const RESTART_NOTICE: &str = "DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.";
-
-/// PRD #2662 M9a: the most message ids [`unconfirmed_notice`] names.
-const UNCONFIRMED_NAMED: usize = 5;
-
-/// PRD #2662 M9a: what the pane of an adopted agent says of the messages it
-/// had not confirmed when the deck restarted (review of M9a part 2, finding
-/// 7): they may not have reached it, and they are not sent again.
-pub fn unconfirmed_notice(ids: &[String]) -> String {
-    let mut named = ids
-        .iter()
-        .take(UNCONFIRMED_NAMED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if ids.len() > UNCONFIRMED_NAMED {
-        named.push_str(&format!(" and {} more", ids.len() - UNCONFIRMED_NAMED));
-    }
-    format!(
-        "Messages sent to this agent before DOT Deck restarted may not have reached it, and are not sent again: {named}. Ask their senders to send them again if they are still needed."
-    )
 }
 
 /// PRD #2662 M9a: how long a leaving session waits for the host to take what
@@ -1746,7 +1694,6 @@ impl LinkSession {
         extras: OpenExtras,
     ) -> std::io::Result<Arc<Self>> {
         let adopting = extras.adopt_boot_id.is_some();
-        let (size_tx, size_rx) = tokio::sync::watch::channel(size);
         let session_key = match session_key {
             Some(key) => key,
             None => super::random_hex(32)?,
@@ -1803,12 +1750,9 @@ impl LinkSession {
             adopt_generation: extras.adopt_generation,
             start_failure: extras.start_failure,
             adopt_unconfirmed: extras.adopt_unconfirmed,
-            unconfirmed_told: Mutex::new(extras.unconfirmed_told),
+            restarted: extras.restarted,
             registered: AtomicBool::new(!adopting),
             registered_now: Notify::new(),
-            size_tx,
-            size_rx: Mutex::new(Some(size_rx)),
-            size_saver: extras.size_saver,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -2697,22 +2641,14 @@ impl Core {
         self.end.adopt_peer(hello.in_applied, input);
         *self.in_sent.lock().unwrap_or_else(|e| e.into_inner()) += input.admitted;
         self.adopting.store(false, Ordering::SeqCst);
-        self.tell_panes(&pane_line(RESTART_NOTICE));
-        // Settled only once a pane took the line (final review of M9a,
-        // finding 2); otherwise the ids stay saved for the next process.
-        let named = self.adopt_unconfirmed.is_empty()
-            || self.tell_panes(&pane_line(&unconfirmed_notice(&self.adopt_unconfirmed)));
-        let told = named
-            .then(|| {
-                self.unconfirmed_told
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-            })
-            .flatten();
-        if let Some(told) = told {
-            told();
-        }
+        // Shown by the clients as their own lines, not written into the
+        // agent's terminal ([`RemoteLaunch::restarted`]); told to them with
+        // the link's state.
+        *self.restarted.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(crate::agent_pty::RestartedView {
+                unconfirmed: self.adopt_unconfirmed.clone(),
+            });
+        self.poke_watcher();
         let running: Vec<u32> = self
             .lock_gens()
             .iter()
@@ -2795,34 +2731,10 @@ impl Core {
         }
     }
 
-    /// PRD #2662 M9a: tell `saver` each size the agent's terminal is set to,
-    /// the last of a burst once ([`RemoteLaunch::on_size`]). Holds no
-    /// reference to the session: it ends once the session is gone.
-    async fn save_sizes(
-        mut sizes: tokio::sync::watch::Receiver<(u16, u16)>,
-        saver: Arc<Mutex<Option<SizeSaver>>>,
-    ) {
-        while sizes.changed().await.is_ok() {
-            let (rows, cols) = *sizes.borrow_and_update();
-            let told = saver.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(told) = told {
-                told(rows, cols);
-            }
-        }
-    }
-
     async fn run_link(self: &Arc<Self>) {
         let (deliver_tx, deliver_rx) = session::deliver_queue();
         let inlet = Arc::new(Inlet::new(deliver_rx));
         tokio::spawn(Arc::clone(self).consume(Arc::clone(&inlet)));
-        let sizes = self
-            .size_rx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let (Some(sizes), Some(saver)) = (sizes, self.size_saver.clone()) {
-            tokio::spawn(Self::save_sizes(sizes, saver));
-        }
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
@@ -3770,11 +3682,6 @@ impl portable_pty::MasterPty for RemoteMaster {
             .size
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = (size.rows, size.cols);
-        // PRD #2662 M9a: for the actor map ([`RemoteLaunch::on_size`]).
-        self.session
-            .core
-            .size_tx
-            .send_if_modified(|was| std::mem::replace(was, (size.rows, size.cols)) != *was);
         self.session.core.end.control(Frame::Resize {
             rows: size.rows,
             cols: size.cols,

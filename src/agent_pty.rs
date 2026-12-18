@@ -2316,18 +2316,6 @@ fn keep_in_map(
                 format!("the deck's actor map could not be written: {e}")
             })
     }));
-    // PRD #2662 M9a: the size the agent runs at, which an adoption restores,
-    // so its first viewer resizes nothing and keeps the restart notice.
-    let (sized, sized_key) = (Arc::clone(state), key.to_string());
-    launch.on_size(Arc::new(move |rows, cols| {
-        let saved = sized.update(&sized_key, |kept| {
-            kept.rows = rows;
-            kept.cols = cols;
-        });
-        if let Err(e) = saved {
-            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-        }
-    }));
     let (state, key) = (Arc::clone(state), key.to_string());
     launch.on_status(Arc::new(move |agent, status| {
         let saved = state.update(&key, |kept| {
@@ -5535,7 +5523,35 @@ pub struct PlacementView {
     /// without the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
+    /// PRD #2662 M9a: this daemon process took the agent back after the deck
+    /// restarted ([`Self::restart_lines`]); `None` for an agent it started.
+    /// Additive: an older daemon sends nothing, and an older client ignores
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<RestartedView>,
 }
+
+/// PRD #2662 M9a: an agent taken back after the deck restarted, and the deck
+/// messages sent to it that it had not confirmed when the deck before went:
+/// they may not have reached it, and are not sent again.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestartedView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
+}
+
+/// PRD #2662 M9a: the first line both clients show for an agent taken back
+/// after the deck restarted ([`PlacementView::restart_lines`]).
+pub const RESTARTED_LINE: &str =
+    "DOT Deck restarted: earlier output is gone; check your last input arrived.";
+
+/// PRD #2662 M9a: how the line naming the unconfirmed messages begins
+/// ([`PlacementView::restart_lines`]).
+pub const UNCONFIRMED_LEAD: &str = "May not have arrived, not sent again: ";
+
+/// PRD #2662 M9a: the most message ids the unconfirmed line names; the rest
+/// are counted.
+pub const UNCONFIRMED_NAMED: usize = 3;
 
 /// PRD #2662: what closing one agent in Substrate, or a `team` of them,
 /// deletes, as the close question of both clients says it (the desktop's
@@ -5574,6 +5590,44 @@ impl PlacementView {
     /// line says it (Substrate's words without their frame); `None` for any
     /// other agent.
     pub fn start_failed_line(&self) -> Option<String> {
+        self.start_failed_text()
+    }
+
+    /// PRD #2662 M9a: the lines both clients show, on the agent's card and
+    /// in its pane's header, for an agent this daemon process took back
+    /// after the deck restarted: [`RESTARTED_LINE`], then, when the agent
+    /// had not confirmed some deck messages, [`UNCONFIRMED_LEAD`] and their
+    /// ids, at most [`UNCONFIRMED_NAMED`] named and the rest counted. Only
+    /// ids shaped as inbox message ids are shown. Empty for any other agent.
+    /// The clients draw them as their own text, so nothing the agent draws
+    /// in its terminal hides them.
+    pub fn restart_lines(&self) -> Vec<String> {
+        let Some(restarted) = &self.restarted else {
+            return Vec::new();
+        };
+        let mut lines = vec![RESTARTED_LINE.to_string()];
+        let ids: Vec<&str> = restarted
+            .unconfirmed
+            .iter()
+            .map(String::as_str)
+            .filter(|id| crate::inbox::is_valid_message_id(id))
+            .collect();
+        if !ids.is_empty() {
+            let mut named = ids
+                .iter()
+                .take(UNCONFIRMED_NAMED)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ids.len() > UNCONFIRMED_NAMED {
+                named.push_str(&format!(" (+{} more)", ids.len() - UNCONFIRMED_NAMED));
+            }
+            lines.push(format!("{UNCONFIRMED_LEAD}{named}"));
+        }
+        lines
+    }
+
+    fn start_failed_text(&self) -> Option<String> {
         let why = self
             .start_error
             .as_deref()
@@ -17062,13 +17116,18 @@ impl AgentPtyRegistry {
                         "the deck's actor map could not be written: {e}. The agent was not restarted."
                     ))
                 })?;
-            return launch.start(start).inspect_err(|_| {
-                if let Some(before) = before
-                    && let Err(e) = state.update(&key, |kept| *kept = before)
-                {
-                    tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-                }
-            });
+            return launch
+                .start(start)
+                // Recheck 5 of M9a, F2: the adopted run's unconfirmed messages
+                // were sent to it, not to the run starting now.
+                .inspect(|_| state.drop_unconfirmed(&key))
+                .inspect_err(|_| {
+                    if let Some(before) = before
+                        && let Err(e) = state.update(&key, |kept| *kept = before)
+                    {
+                        tracing::warn!(error = %e, "cluster state: the actor map could not be written");
+                    }
+                });
         }
         entry.generation = 1;
         state.save(entry).map_err(|e| {
@@ -17204,7 +17263,7 @@ impl AgentPtyRegistry {
                 .map(|m| m.id.to_string())
                 .collect();
             let mut ids = ids;
-            for unnamed in state.unnamed_unconfirmed(&saved.session_key) {
+            for unnamed in state.adopted_unconfirmed(&saved.session_key) {
                 if !ids.contains(&unnamed) {
                     ids.push(unnamed);
                 }
@@ -17287,11 +17346,10 @@ impl AgentPtyRegistry {
             keep_in_map(&launch, &state, &saved.session_key);
             // Named in its pane once its host greets the adoption
             // ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]),
-            // and kept in the map until then (re-review of M9a part 2,
-            // finding 2): this process's inbox does not hold them.
+            // and kept in the map as long as the agent runs: this process's
+            // inbox does not hold them, and naming them is no sign that a
+            // person read them, so a later restart names them again.
             state.hold_unconfirmed(&saved.session_key, &saved.unconfirmed);
-            let (named, key) = (Arc::clone(&state), saved.session_key.clone());
-            launch.on_unconfirmed_told(Box::new(move || named.unconfirmed_named(&key)));
         }
         let host: HostLaunch = Some(launch);
         let opts = SpawnOptions {
@@ -22794,6 +22852,8 @@ impl AgentPtyRegistry {
             let launch = weak.upgrade();
             let blocked = launch.as_ref().and_then(|launch| launch.blocked());
             let network_note = launch.as_ref().and_then(|launch| launch.network_note());
+            // PRD #2662 M9a: taken back after the deck restarted.
+            let restarted = launch.as_ref().and_then(|launch| launch.restarted());
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22803,6 +22863,7 @@ impl AgentPtyRegistry {
                     start_error,
                     blocked,
                     network_note,
+                    restarted,
                 },
             }));
         };

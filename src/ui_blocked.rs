@@ -401,6 +401,7 @@ mod tests {
                     .collect(),
             ),
             network_note: None,
+            restarted: None,
         }
     }
 
