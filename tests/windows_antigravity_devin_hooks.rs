@@ -12,6 +12,9 @@
 //! them, so the deck installs nothing for it there yet and has to say so.
 #![cfg(windows)]
 
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
 use std::io::Write as _;
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -43,12 +46,11 @@ fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temp dir")
 }
 
-/// A folder an agent's configuration may be written into from a test: under
-/// the OS temp dir, one of the roots the deck's test-write containment
-/// (`config_write_guard`) allows by default, in this process and in a deck it
-/// starts.
+/// A folder an agent's configuration may be written into from a test: one of
+/// the places the deck's test-write containment (`config_write_guard`) allows
+/// by default, in this process and in a deck it starts.
 fn config_scratch() -> tempfile::TempDir {
-    tempfile::tempdir().expect("a temp dir")
+    test_temp::tempdir().expect("a temp dir")
 }
 
 /// The built deck installed at `<dir>/<folder>/dot-agent-deck.exe`.
