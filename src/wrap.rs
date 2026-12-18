@@ -546,8 +546,9 @@ pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -
 
 /// [`wrap_launch_command`] for a pane whose shell runs on a Windows host when
 /// `windows_host`, so both dialects can be checked from any host. The host
-/// decides which [`runs_as_plain_argv`] rules apply and the flag that hands
-/// `shell` a command (`/C` for `cmd.exe`, `-c` otherwise).
+/// decides which [`runs_as_plain_argv`] rules apply, the flag that hands
+/// `shell` a command (`/C` for `cmd.exe`, `-c` otherwise), and how the deck's
+/// own path is written in the one-line form ([`deck_command_word`]).
 pub fn wrap_launch_command_for_host(
     command: &str,
     agent_type: &AgentType,
@@ -558,7 +559,7 @@ pub fn wrap_launch_command_for_host(
     if spec.strategy != Some(crate::agent_registry::IntegrationStrategy::Wrapper) {
         return LaunchCommand::Line(command.to_string());
     }
-    let deck = deck_binary_for_wrap();
+    let deck = deck_binary_for_wrap(windows_host);
     if is_wrap_invocation(command, &deck) {
         return LaunchCommand::Line(command.to_string());
     }
@@ -567,7 +568,8 @@ pub fn wrap_launch_command_for_host(
     // label only if an entry somehow ships without one.
     let name = spec.detect_basenames.first().copied().unwrap_or(spec.label);
     if runs_as_plain_argv(command, windows_host) {
-        return LaunchCommand::Line(format!("{deck} wrap --agent {name} -- {command}"));
+        let word = deck_command_word(&deck, windows_host);
+        return LaunchCommand::Line(format!("{word} wrap --agent {name} -- {command}"));
     }
     LaunchCommand::Argv(
         [
@@ -591,7 +593,7 @@ pub fn wrap_launch_command_for_host(
 pub fn launches_wrapper(command: &str, agent_type: &AgentType) -> bool {
     let spec = crate::agent_registry::spec(agent_type);
     spec.strategy == Some(crate::agent_registry::IntegrationStrategy::Wrapper)
-        || is_wrap_invocation(command, &deck_binary_for_wrap())
+        || is_wrap_invocation(command, &deck_binary_for_wrap(cfg!(windows)))
 }
 
 /// What the spawn seam runs for an agent's command, from [`wrap_launch_command`].
@@ -610,11 +612,17 @@ pub enum LaunchCommand {
 /// wrapper can exec — not a `NAME=value` assignment and not a word only the
 /// shell runs ([`shell_only_words`]).
 ///
-/// `windows_host` names the dialect of the shell that runs the line. Only the
-/// POSIX rules are written so far, and both values apply them: the `cmd.exe`
-/// rules are PRD #164 item 6's launch-rewrite step.
+/// `windows_host` names the dialect of the shell that runs the line: `cmd.exe`
+/// on a Windows host, a POSIX shell otherwise.
 ///
-/// A redirection (`>log`, `2>&1`, `&>log`) does not count. That shell applies
+/// For `cmd.exe` (PRD #164 item 6) any of [`CMD_EXE_SYNTAX`] counts, a
+/// redirection included: a pseudoconsole cannot keep one of the wrapper's
+/// streams apart the way the Unix wrapper's routing does, so a redirection is
+/// left to the `cmd.exe` inside the wrapper, which applies it to the agent. So
+/// does a first word `cmd.exe` runs itself ([`shell_only_words`], in any case)
+/// or one opening with `@`.
+///
+/// For a POSIX shell, a redirection (`>log`, `2>&1`, `&>log`) does not count. That shell applies
 /// it to the wrapper, whose per-descriptor routing hands it on to the agent
 /// while still reading the agent's output (PRD #20 finding #11); inside the
 /// wrapper it would send that output past it.
@@ -624,6 +632,16 @@ pub enum LaunchCommand {
 /// different launch shape. A quoted `;` therefore counts, and so does any
 /// `$( … )`.
 fn runs_as_plain_argv(command: &str, windows_host: bool) -> bool {
+    if windows_host {
+        return !command.contains(CMD_EXE_SYNTAX)
+            && command.split_whitespace().next().is_none_or(|first| {
+                !first.starts_with('@')
+                    && !crate::event::is_env_assignment(first)
+                    && !shell_only_words(true)
+                        .iter()
+                        .any(|word| word.eq_ignore_ascii_case(first))
+            });
+    }
     let without_redirections = command
         .replace("&>", ">")
         .replace(">&", ">")
@@ -648,13 +666,28 @@ const SHELL_ONLY_WORDS: &[&str] = &[
     "readonly", "local", "declare", "typeset", "alias", "builtin", "command",
 ];
 
-/// The words [`runs_as_plain_argv`] treats as shell-only for a shell on a
-/// Windows host when `windows_host`. Only the POSIX list exists so far, and
-/// both values return it: the `cmd.exe` built-ins are PRD #164 item 6's
-/// launch-rewrite step.
+/// `cmd.exe`'s internal commands, which have no executable of their own (PRD
+/// #164 item 6). `cmd.exe` reads them in any case.
+const CMD_EXE_ONLY_WORDS: &[&str] = &[
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo",
+    "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move",
+    "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set",
+    "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+];
+
+/// The characters that give a `cmd.exe` line a meaning beyond one program and
+/// its arguments: its operators, grouping, escape, variables and redirections,
+/// and a line break.
+const CMD_EXE_SYNTAX: [char; 11] = ['\r', '\n', '&', '|', '<', '>', '(', ')', '^', '%', '!'];
+
+/// The words [`runs_as_plain_argv`] treats as shell-only: `cmd.exe`'s for a
+/// shell on a Windows host when `windows_host`, a POSIX shell's otherwise.
 fn shell_only_words(windows_host: bool) -> &'static [&'static str] {
-    let _ = windows_host;
-    SHELL_ONLY_WORDS
+    if windows_host {
+        CMD_EXE_ONLY_WORDS
+    } else {
+        SHELL_ONLY_WORDS
+    }
 }
 
 /// Test-only override for the binary [`wrap_launch_command`] names. Set to an
@@ -681,7 +714,11 @@ pub const DOT_AGENT_DECK_WRAP_BIN: &str = "DOT_AGENT_DECK_WRAP_BIN";
 ///
 /// Same rationale (and the same fix) as [`crate::daemon_attach`] locating the
 /// daemon via `current_exe` rather than `$PATH`.
-fn deck_binary_for_wrap() -> String {
+///
+/// `windows_host` is passed on to [`resolve_deck_binary_for_wrap`]. The
+/// override comes back as it was given; [`deck_command_word`] writes either one
+/// for the command line.
+fn deck_binary_for_wrap(windows_host: bool) -> String {
     // Explicit override, consulted first. Resolving the co-located build is what
     // makes the suite honest, but it also takes away the one seam a test had for
     // observing the rewrite: planting a fake `dot-agent-deck` on `$PATH`. This is
@@ -693,7 +730,23 @@ fn deck_binary_for_wrap() -> String {
     {
         return explicit;
     }
-    resolve_deck_binary_for_wrap(std::env::current_exe())
+    resolve_deck_binary_for_wrap(std::env::current_exe(), windows_host)
+}
+
+/// `deck`, the path [`deck_binary_for_wrap`] answered, as the first word of
+/// the one-line form for a pane whose shell runs on a Windows host when
+/// `windows_host`. There it is quoted for `cmd.exe`
+/// ([`crate::platform::shell::cmd_exe_path`]) when it holds anything but
+/// [`is_shell_inert_path_char`]'s characters, so a deck installed under a
+/// folder with a space, `&`, `%` or `(` in its name still starts (PRD #164
+/// item 6). A POSIX host gets it as it is: [`resolve_deck_binary_for_wrap`]
+/// answers no path there that would need quoting.
+fn deck_command_word(deck: &str, windows_host: bool) -> String {
+    if windows_host && !deck.chars().all(|c| is_shell_inert_path_char(c, true)) {
+        crate::platform::shell::cmd_exe_path(deck)
+    } else {
+        deck.to_string()
+    }
 }
 
 /// Pure seam behind [`deck_binary_for_wrap`], with `current_exe()` injected so a
@@ -725,32 +778,43 @@ fn deck_binary_for_wrap() -> String {
 ///   what lets in-process tests drive the build they just compiled;
 /// - a path that no longer exists: Linux reports a replaced binary as
 ///   `<path> (deleted)`, routine while rebuilding during development;
-/// - a path the shell would not read back as the same file — nothing quotes
-///   this command string, so it is rejected rather than quoted, the posture
+/// - a path a POSIX shell would not read back as the same file — nothing quotes
+///   this command string there, so it is rejected rather than quoted, the posture
 ///   [`crate::platform::paths::binary_name`] takes for the same reason. The
 ///   file name must pass `is_safe_binary_name` (ASCII alphanumerics plus
 ///   `-_.+`, no leading `-`), and every character of the path must be in
 ///   [`is_shell_inert_path_char`]'s allowlist, which excludes whitespace,
 ///   quotes, `$`, backticks, `;`, `&`, `|`, `<`, `>`, `(`, `)`, `*`, `?`,
-///   `[`, `#`, `!`, and `~` except in a Windows path. Before issue #533 the file name was pinned to
+///   `[`, `#`, `!`, and `~`. Before issue #533 the file name was pinned to
 ///   `dot-agent-deck` and only whitespace was checked; accepting a renamed
 ///   build's own file name is what made the allowlist necessary.
+///
+///   For a pane on a Windows host (`windows_host`, PRD #164 item 6) the path
+///   is quoted instead ([`deck_command_word`]), so any character but a control
+///   character or `"` (which no Windows path holds) is taken.
 ///
 /// The sibling looked for is the package's own file name
 /// ([`crate::platform::paths::durable_binary_file_name`], `.exe` on Windows),
 /// because that is what cargo names the bin target it builds next to its tests.
-fn resolve_deck_binary_for_wrap(current_exe: std::io::Result<std::path::PathBuf>) -> String {
+fn resolve_deck_binary_for_wrap(
+    current_exe: std::io::Result<std::path::PathBuf>,
+    windows_host: bool,
+) -> String {
     use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir};
-    fn usable(path: &std::path::Path) -> Option<String> {
+    let usable = |path: &std::path::Path| -> Option<String> {
         let text = path.to_str()?;
         let name = path.file_name()?.to_str()?;
         (crate::platform::paths::is_safe_binary_name(name)
-            && text
-                .chars()
-                .all(|c| is_shell_inert_path_char(c, cfg!(windows)))
+            && text.chars().all(|c| {
+                if windows_host {
+                    !c.is_control() && c != '"'
+                } else {
+                    is_shell_inert_path_char(c, false)
+                }
+            })
             && path.is_file())
         .then(|| text.to_string())
-    }
+    };
 
     let Ok(exe) = current_exe else {
         return DEFAULT_BINARY_NAME.to_string();
@@ -809,6 +873,9 @@ fn is_shell_inert_path_char(c: char, windows_host: bool) -> bool {
 /// instead, naming its own binary. What remains is a command that already
 /// carries some OTHER renamed build's `wrap` invocation — typed or configured
 /// that way by hand — which is not recognised and gets a second wrapper.
+///
+/// A program in double quotes, the way the one-line form writes a deck path on
+/// a Windows host ([`deck_command_word`]), is read as one word.
 fn is_wrap_invocation(command: &str, deck: &str) -> bool {
     use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name};
     let file_name = |program: &str| -> Option<String> {
@@ -819,8 +886,19 @@ fn is_wrap_invocation(command: &str, deck: &str) -> bool {
                 .to_string(),
         )
     };
-    let mut tokens = command.split_whitespace();
-    match (tokens.next(), tokens.next()) {
+    let command = command.trim_start();
+    let (program, rest) = match command.strip_prefix('"') {
+        // A quoted program is followed by a space, not glued to the next word.
+        Some(quoted) => match quoted.split_once('"') {
+            Some((program, rest)) if rest.starts_with(char::is_whitespace) => (Some(program), rest),
+            _ => (None, ""),
+        },
+        None => match command.split_once(char::is_whitespace) {
+            Some((program, rest)) => (Some(program), rest),
+            None => (Some(command).filter(|c| !c.is_empty()), ""),
+        },
+    };
+    match (program, rest.split_whitespace().next()) {
         (Some(program), Some("wrap")) => file_name(program).is_some_and(|name| {
             name == DEFAULT_BINARY_NAME
                 || name == durable_binary_file_name()
@@ -957,11 +1035,35 @@ impl Drop for RawModeGuard {
 /// identity alone: `wrap --agent codex -- /bin/sh` (the non-interactive I/O test)
 /// carries Codex identity but launches a shell outside any pane, and must not
 /// write to the user's `~/.codex`.
+///
+/// On Windows the name is read as Windows does (PRD #164 item 6):
+/// [`program_is_codex_for_host`].
 fn program_is_codex(program: &str) -> bool {
-    std::path::Path::new(program)
-        .file_name()
-        .and_then(|s| s.to_str())
-        == Some("codex")
+    program_is_codex_for_host(program, cfg!(windows))
+}
+
+/// [`program_is_codex`] for a program on a Windows host when `windows_host`,
+/// so both readings can be checked from any host. A POSIX host takes the file
+/// name exactly. A Windows host splits the path at `\` as well as `/`, ignores
+/// case, and drops one of the extensions Windows starts a program by (`.exe`,
+/// `.cmd`, `.bat`, `.com`), so `codex.cmd`, `codex.exe` and `CODEX` are Codex.
+fn program_is_codex_for_host(program: &str, windows_host: bool) -> bool {
+    if !windows_host {
+        return std::path::Path::new(program)
+            .file_name()
+            .and_then(|s| s.to_str())
+            == Some("codex");
+    }
+    let name = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let stem = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .unwrap_or(&name);
+    stem == "codex"
 }
 
 /// Issue #2002: the two arguments that start a direct Codex in embedded mode.
@@ -4353,7 +4455,7 @@ mod tests {
         .expect("seed co-located default-named build");
 
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(renamed.clone())),
+            resolve_deck_binary_for_wrap(Ok(renamed.clone()), cfg!(windows)),
             renamed.to_str().expect("tempdir path is UTF-8"),
             "a renamed build must name its own executable, not a sibling build"
         );
@@ -4385,7 +4487,7 @@ mod tests {
             let exe = root.path().join(name);
             std::fs::write(&exe, b"").expect("seed hostile build");
             assert_eq!(
-                resolve_deck_binary_for_wrap(Ok(exe)),
+                resolve_deck_binary_for_wrap(Ok(exe), false),
                 crate::platform::paths::DEFAULT_BINARY_NAME,
                 "{name:?} must not reach the unquoted command word"
             );
@@ -4399,7 +4501,7 @@ mod tests {
         let exe = dir.join(crate::platform::paths::durable_binary_file_name());
         std::fs::write(&exe, b"").expect("seed build in hostile dir");
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(exe)),
+            resolve_deck_binary_for_wrap(Ok(exe), false),
             crate::platform::paths::DEFAULT_BINARY_NAME
         );
     }
@@ -4432,7 +4534,7 @@ mod tests {
         let renamed = deps.join("dot-agent-deck-linux-amd64");
         std::fs::write(&renamed, b"").expect("seed renamed build");
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(renamed.clone())),
+            resolve_deck_binary_for_wrap(Ok(renamed.clone()), cfg!(windows)),
             renamed.to_str().expect("tempdir path is UTF-8")
         );
     }
@@ -4453,13 +4555,13 @@ mod tests {
 
         // No build beside the harness yet: the bare name, never the harness.
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness.clone())),
+            resolve_deck_binary_for_wrap(Ok(harness.clone()), cfg!(windows)),
             crate::platform::paths::DEFAULT_BINARY_NAME
         );
 
         std::fs::write(&built, b"").expect("seed built deck");
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness)),
+            resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
             built.to_str().expect("tempdir path is UTF-8")
         );
     }
@@ -4474,7 +4576,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let renamed = root.path().join("deck-beta");
         std::fs::write(&renamed, b"").expect("seed renamed build");
-        let deck = resolve_deck_binary_for_wrap(Ok(renamed));
+        let deck = resolve_deck_binary_for_wrap(Ok(renamed), cfg!(windows));
 
         let wrapped = format!("{deck} wrap --agent codex -- codex");
         assert!(
@@ -4497,6 +4599,128 @@ mod tests {
             &deck
         ));
         assert!(!is_wrap_invocation("deck-beta daemon serve", &deck));
+    }
+
+    /// PRD #164 item 6: for a pane on a Windows host, a deck installed under a
+    /// folder whose name holds a space, `&`, `%` or `(` is named by its path,
+    /// quoted for `cmd.exe`, instead of falling back to a bare name `PATH`
+    /// may resolve to another build; a POSIX host still refuses that path. The
+    /// one-line form starts with that quoted word.
+    #[test]
+    fn a_windows_hosts_deck_path_is_quoted_for_cmd_exe_rather_than_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for folder in [
+            "deck folder",
+            "r&d",
+            "100% deck",
+            "deck (x86)",
+            "a & b (100%)",
+        ] {
+            let dir = root.path().join(folder);
+            std::fs::create_dir(&dir).expect("deck folder");
+            let exe = dir.join("dot-agent-deck");
+            std::fs::write(&exe, b"").expect("seed deck");
+            let path = exe.to_str().unwrap().to_string();
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(exe.clone()), true),
+                path,
+                "{folder:?}"
+            );
+            assert_eq!(
+                deck_command_word(&path, true),
+                crate::platform::shell::cmd_exe_path(&path),
+                "{folder:?}"
+            );
+            assert!(
+                deck_command_word(&path, true).starts_with('"'),
+                "{folder:?}"
+            );
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(exe), false),
+                crate::platform::paths::DEFAULT_BINARY_NAME,
+                "{folder:?}"
+            );
+        }
+        // A path with nothing to quote is left as it is, on either host.
+        for plain in [
+            r"C:\Users\RUNNER~1\scoop\shims\dot-agent-deck.exe",
+            "dot-agent-deck",
+        ] {
+            assert_eq!(deck_command_word(plain, true), plain);
+        }
+        assert_eq!(deck_command_word("/opt/a b/deck", false), "/opt/a b/deck");
+
+        let deck = deck_binary_for_wrap(true);
+        let launched = line(wrap_launch_command_for_host(
+            "codex",
+            &AgentType::Codex,
+            r"C:\Windows\system32\cmd.exe",
+            true,
+        ));
+        assert_eq!(
+            launched,
+            format!(
+                "{} wrap --agent codex -- codex",
+                deck_command_word(&deck, true)
+            )
+        );
+    }
+
+    /// PRD #164 item 6: on a Windows host a program is Codex by the name
+    /// Windows starts it by, in any case and with one of the extensions it
+    /// starts a program by, so npm's `codex.cmd` gets the embedded-mode pair; a
+    /// POSIX host takes the file name exactly.
+    #[test]
+    fn program_is_codex_reads_a_windows_file_name_on_a_windows_host() {
+        for codex in [
+            "codex",
+            "codex.cmd",
+            "codex.exe",
+            "CODEX",
+            "Codex.CMD",
+            r"C:\Users\dev\AppData\Roaming\npm\codex.cmd",
+            r"C:\Users\dev\scoop\shims\codex.exe",
+            "C:/tools/codex.bat",
+        ] {
+            assert!(program_is_codex_for_host(codex, true), "{codex:?}");
+        }
+        for other in [
+            "codex.ps1",
+            "codex-big",
+            "codexx.exe",
+            "codex.cmd.txt",
+            "devbox",
+            "",
+        ] {
+            assert!(!program_is_codex_for_host(other, true), "{other:?}");
+        }
+        assert!(program_is_codex_for_host("/opt/bin/codex", false));
+        for other in ["codex.cmd", "CODEX", "codex.exe"] {
+            assert!(!program_is_codex_for_host(other, false), "{other:?}");
+        }
+    }
+
+    /// PRD #164 item 6: the guard against wrapping twice reads a quoted deck
+    /// path, the way the one-line form writes one on a Windows host, as one
+    /// word.
+    #[test]
+    fn is_wrap_invocation_reads_a_quoted_deck_path() {
+        let deck = "dot-agent-deck";
+        assert!(is_wrap_invocation(
+            r#""C:/Program Files/dot-agent-deck" wrap --agent codex -- codex"#,
+            deck
+        ));
+        assert!(is_wrap_invocation(
+            r#"  "/opt/a b/dot-agent-deck" wrap -- codex"#,
+            deck
+        ));
+        assert!(!is_wrap_invocation(
+            r#""C:\Program Files\dot-agent-deck.exe"wrap -- codex"#,
+            deck
+        ));
+        assert!(!is_wrap_invocation(r#""C:\a b\codex.exe" wrap"#, deck));
+        assert!(!is_wrap_invocation(r#""unterminated wrap"#, deck));
+        assert!(!is_wrap_invocation("dot-agent-deck", deck));
     }
 
     // PRD #20 finding #12 targeted coverage for the edges the subprocess harness
