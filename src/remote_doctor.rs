@@ -475,11 +475,32 @@ pub struct DoctorInputs {
     /// The host is Windows (PRD #164): the deck reaches it without ssh port
     /// forwarding, so [`SKIPPED_ON_WINDOWS`] read SKIP.
     pub windows_host: bool,
+    /// The doctor runs on Windows (PRD #164): such a client reaches every
+    /// host through `daemon proxy-stdio` without ssh port forwarding, so
+    /// [`SKIPPED_ON_WINDOWS`] read SKIP there too.
+    pub windows_client: bool,
 }
 
-/// The checks that read SKIP on a Windows host: they examine ssh port
-/// forwarding and the host's `sshd -T` policy, and the deck reaches a
-/// Windows host through `daemon proxy-stdio` without either.
+impl DoctorInputs {
+    /// Whether the deck reaches this host without ssh port forwarding, so the
+    /// forwarding and `sshd -T` checks examine something it does not use:
+    /// the rule `remote test` picks its transport by
+    /// ([`crate::remote_test::transport_for`]).
+    fn forwarding_unused(&self) -> bool {
+        let host = if self.windows_host {
+            crate::remote::HostPlatform::Windows
+        } else {
+            crate::remote::HostPlatform::Unix
+        };
+        crate::remote_test::transport_for(self.windows_client, host)
+            == crate::remote_test::Transport::ProxyStdio
+    }
+}
+
+/// The checks that read SKIP on a Windows host or from a Windows client: they
+/// examine ssh port forwarding and the host's `sshd -T` policy, and the deck
+/// reaches a Windows host, or any host from a Windows client, through `daemon
+/// proxy-stdio` without either.
 pub const SKIPPED_ON_WINDOWS: &[CheckId] = &[
     CheckId::RemoteForward,
     CheckId::DynamicForward,
@@ -493,6 +514,10 @@ pub const SKIPPED_ON_WINDOWS: &[CheckId] = &[
 /// The headline of a check skipped on a Windows host. It names no check and
 /// carries no verdict word, as [`report_shape_violation`] requires.
 const SKIPPED_ON_WINDOWS_HEADLINE: &str = "not used for a Windows host, which the deck reaches through `daemon proxy-stdio` without ssh port forwarding";
+
+/// The headline of a check skipped because the doctor runs on Windows, under
+/// the same rules as [`SKIPPED_ON_WINDOWS_HEADLINE`].
+const SKIPPED_FROM_WINDOWS_CLIENT_HEADLINE: &str = "not used from a Windows client, which reaches the host through `daemon proxy-stdio` without ssh port forwarding";
 
 // ---------------------------------------------------------------------------
 // Parsing
@@ -1150,12 +1175,17 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
         ),
     });
 
-    if inputs.windows_host {
+    if inputs.forwarding_unused() {
+        let headline = if inputs.windows_host {
+            SKIPPED_ON_WINDOWS_HEADLINE
+        } else {
+            SKIPPED_FROM_WINDOWS_CLIENT_HEADLINE
+        };
         for check in checks
             .iter_mut()
             .filter(|c| SKIPPED_ON_WINDOWS.contains(&c.check))
         {
-            *check = CheckResult::new(check.check, Verdict::Skip, SKIPPED_ON_WINDOWS_HEADLINE, "");
+            *check = CheckResult::new(check.check, Verdict::Skip, headline, "");
         }
     }
 
@@ -1823,17 +1853,24 @@ struct Observations {
 /// all.
 ///
 /// On a `cmd.exe` host (PRD #164) the deck's probes are written for that
-/// shell, and the `sshd -T` dump and the forward probe do not run: both read
-/// what ssh port forwarding needs, which the deck does not use there.
+/// shell. On such a host, and from a Windows client (`client_windows`), the
+/// `sshd -T` dump and the forward probe do not run: both read what ssh port
+/// forwarding needs, which the deck does not use there
+/// ([`DoctorInputs::forwarding_unused`]).
+///
+/// `read_ssh_config` is [`read_resolved_ssh_config`] outside tests.
 fn observe(
     executor: &dyn SshExecutor,
     target: &SshTarget,
     name: &str,
     install_path: &str,
     shell: RemoteShell,
+    client_windows: bool,
+    read_ssh_config: impl FnOnce(&SshTarget) -> Result<ResolvedSshConfig, String>,
 ) -> Observations {
     let mut inputs = DoctorInputs {
         windows_host: shell == RemoteShell::Cmd,
+        windows_client: client_windows,
         ..DoctorInputs::default()
     };
     let mut ssh_detail = None;
@@ -1842,7 +1879,7 @@ fn observe(
     // `ssh -G` first: it is the one probe that cannot fail because of the
     // network, so the resolved-configuration half of the report survives an
     // unreachable host.
-    match read_resolved_ssh_config(target) {
+    match read_ssh_config(target) {
         Ok(config) => inputs.ssh = config,
         Err(reason) => ssh_config_unreadable = Some(reason),
     }
@@ -1898,7 +1935,7 @@ fn observe(
             };
     }
 
-    if inputs.host_reachable != Some(false) && !inputs.windows_host {
+    if inputs.host_reachable != Some(false) && !inputs.forwarding_unused() {
         if let Ok(capped) = executor.run_capped(target, SSHD_DUMP_COMMAND, SSHD_DUMP_CAP) {
             // A dump that reached its cap is a fragment, and a fragment parsed
             // as if complete is exactly the "confident wrong answer" the PRD
@@ -2161,6 +2198,8 @@ pub fn run_doctor(
         name,
         entry.remote_binary(),
         entry.remote_shell(),
+        cfg!(windows),
+        read_resolved_ssh_config,
     );
     let mut checks = classify(&observations.inputs);
     if let Some(reason) = &observations.ssh_config_unreadable {
@@ -2247,6 +2286,7 @@ remoteforward 1080 [socks]:0
             forward_bound: Some(ForwardObservation::SocksVerified),
             forward_probe_unclassified: None,
             windows_host: false,
+            windows_client: false,
         }
     }
 
@@ -3639,6 +3679,165 @@ remoteforward 1080 [socks]:0
         assert!(
             report.contains("FAIL    ProtocolCompatible"),
             "the deck's own checks still decide:\n{report}"
+        );
+    }
+
+    /// PRD #164: a doctor run on Windows reaches every host through `daemon
+    /// proxy-stdio`, so the seven forwarding and `sshd -T` checks read SKIP
+    /// there even for a Unix host, whatever ssh's configuration says, and the
+    /// deck's own checks still decide.
+    #[test]
+    fn a_windows_client_skips_the_forwarding_checks_and_stays_clear() {
+        let broken_forwarding = DoctorInputs {
+            ssh: ResolvedSshConfig::default(),
+            sshd: ResolvedSshdConfig {
+                allow_tcp_forwarding: Some(AllowTcpForwarding::No),
+                client_alive_interval: None,
+            },
+            forward_bound: None,
+            ..healthy_inputs()
+        };
+        assert!(
+            !overall_verdict(&classify(&broken_forwarding)).is_clear(),
+            "the forwarding problems must matter to a Unix client"
+        );
+        let inputs = DoctorInputs {
+            windows_client: true,
+            ..broken_forwarding
+        };
+        let checks = classify(&inputs);
+        for check in &checks {
+            let expected = if SKIPPED_ON_WINDOWS.contains(&check.check) {
+                Verdict::Skip
+            } else {
+                Verdict::Pass
+            };
+            assert_eq!(check.verdict, expected, "{:?}", check.check);
+        }
+        assert!(overall_verdict(&checks).is_clear());
+
+        let report = rendered(
+            "unix-from-windows",
+            &Observations {
+                inputs: inputs.clone(),
+                ssh_detail: None,
+                ssh_config_unreadable: None,
+            },
+        );
+        for check in SKIPPED_ON_WINDOWS {
+            let line = report
+                .lines()
+                .find(|line| line.split_whitespace().nth(1) == Some(check.label()))
+                .unwrap_or_else(|| panic!("no line for {check:?}:\n{report}"));
+            assert!(line.starts_with("SKIP "), "{line}");
+            assert!(
+                line.contains(SKIPPED_FROM_WINDOWS_CLIENT_HEADLINE),
+                "{line}"
+            );
+            let result = checks.iter().find(|c| c.check == *check).unwrap();
+            assert_eq!(report_shape_violation(result, line, ""), None, "{line}");
+        }
+
+        // A Windows host from a Windows client keeps the host's reason.
+        let both = classify(&DoctorInputs {
+            windows_host: true,
+            ..inputs
+        });
+        for check in both
+            .iter()
+            .filter(|c| SKIPPED_ON_WINDOWS.contains(&c.check))
+        {
+            assert_eq!(
+                check.headline, SKIPPED_ON_WINDOWS_HEADLINE,
+                "{:?}",
+                check.check
+            );
+        }
+        // The rule is `remote test`'s: a Unix client to a Unix host forwards.
+        assert!(!healthy_inputs().forwarding_unused());
+    }
+
+    /// Records every command the doctor sends, answering each with exit 0 and
+    /// no output.
+    #[derive(Default)]
+    struct RecordingExecutor {
+        commands: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::remote::SshExecutor for RecordingExecutor {
+        fn run(
+            &self,
+            _target: &SshTarget,
+            command: &str,
+        ) -> Result<crate::remote::SshOutput, crate::remote::SshError> {
+            self.commands.lock().unwrap().push(command.to_string());
+            Ok(crate::remote::SshOutput {
+                status: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    /// PRD #164: from a Windows client the doctor sends neither the `sshd -T`
+    /// dump nor a forward probe, for a Unix host whose ssh configuration
+    /// declares a reverse forward that a Unix client's doctor does probe.
+    #[test]
+    fn observe_from_a_windows_client_sends_neither_the_sshd_dump_nor_a_forward_probe() {
+        let target = SshTarget {
+            host: "prod.example.test".to_string(),
+            user: Some("deck".to_string()),
+            port: 22,
+            key: None,
+            jump: None,
+        };
+        let sent = |client_windows: bool| {
+            let executor = RecordingExecutor::default();
+            let observations = observe(
+                &executor,
+                &target,
+                "prod",
+                "dot-agent-deck",
+                RemoteShell::Posix,
+                client_windows,
+                |_| {
+                    Ok(ResolvedSshConfig {
+                        forwards: vec![ResolvedForward::RemoteDynamic {
+                            listen: "1080".to_string(),
+                        }],
+                        ..ResolvedSshConfig::default()
+                    })
+                },
+            );
+            assert_eq!(observations.inputs.windows_client, client_windows);
+            assert_ne!(observations.inputs.host_reachable, Some(false));
+            executor.commands.into_inner().unwrap()
+        };
+        let probe = forward_probe_command(ForwardProbe::SocksHandshake, "127.0.0.1", 1080);
+        let from_unix = sent(false);
+        assert!(
+            from_unix.iter().any(|c| c == SSHD_DUMP_COMMAND),
+            "{from_unix:#?}"
+        );
+        assert!(from_unix.iter().any(|c| c == &probe), "{from_unix:#?}");
+
+        let from_windows = sent(true);
+        assert!(
+            !from_windows.iter().any(|c| c == SSHD_DUMP_COMMAND),
+            "{from_windows:#?}"
+        );
+        assert!(
+            !from_windows.iter().any(|c| c == &probe),
+            "{from_windows:#?}"
+        );
+        assert_eq!(
+            from_windows,
+            from_unix
+                .iter()
+                .filter(|c| *c != SSHD_DUMP_COMMAND && **c != probe)
+                .cloned()
+                .collect::<Vec<_>>(),
+            "only those two go"
         );
     }
 
