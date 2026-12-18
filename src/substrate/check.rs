@@ -21,6 +21,11 @@
 //! 7. `router_scope`: always reported, as information: that identity reaches
 //!    every actor in the cluster, not only this deck's.
 //! 8. `snapshots`: always a note: what a sleeping agent's snapshot holds.
+//! 9. `certificate_requests` (PRD #2662 M9b): whether the deck's own account
+//!    may request certificates cluster-wide, in its own namespace or in
+//!    `ate-system`, asked with SelfSubjectAccessReviews. Such a grant lets
+//!    the deck pass as any part of Substrate, so it is a warning by name; it
+//!    does not stop agents from starting.
 //!
 //! A piece whose input is missing, or whose earlier piece failed, is
 //! `skipped` and says why. The report is built from names, addresses, paths,
@@ -86,6 +91,8 @@ pub enum PieceId {
     Credentials,
     /// PRD #2662 M5a: a note on what a sleeping agent's snapshot holds.
     Snapshots,
+    /// PRD #2662 M9b: whether the deck's account may request certificates.
+    CertificateRequests,
     /// A piece a later daemon added.
     #[serde(other)]
     Unknown,
@@ -93,11 +100,12 @@ pub enum PieceId {
 
 impl PieceId {
     /// Every piece, in report order.
-    pub const ALL: [PieceId; 8] = [
+    pub const ALL: [PieceId; 9] = [
         Self::Settings,
         Self::ControlApi,
         Self::Atespace,
         Self::Credentials,
+        Self::CertificateRequests,
         Self::RouterIdentity,
         Self::Router,
         Self::RouterScope,
@@ -115,6 +123,7 @@ impl PieceId {
             Self::RouterScope => "router_scope",
             Self::Credentials => "credentials",
             Self::Snapshots => "snapshots",
+            Self::CertificateRequests => "certificate_requests",
             Self::Unknown => "unknown",
         }
     }
@@ -129,6 +138,7 @@ impl PieceId {
             Self::RouterScope => "Router identity's reach",
             Self::Credentials => "Credentials",
             Self::Snapshots => "Snapshots",
+            Self::CertificateRequests => "Certificate requests",
             Self::Unknown => "Other",
         }
     }
@@ -146,6 +156,10 @@ pub enum PieceState {
     Skipped,
     /// A statement, not a test: it neither passes nor fails.
     Info,
+    /// PRD #2662 M9b: it works, but something about it needs a person: the
+    /// message says what. Agents still start. A client that predates it
+    /// reads it as an unknown state.
+    Warn,
 }
 
 /// One piece's result.
@@ -209,9 +223,12 @@ impl SubstrateTestReport {
                 .position(|id| *id == p.id)
                 .unwrap_or(PieceId::ALL.len())
         });
-        let ok = pieces
-            .iter()
-            .all(|p| matches!(p.state, PieceState::Pass | PieceState::Info));
+        let ok = pieces.iter().all(|p| {
+            matches!(
+                p.state,
+                PieceState::Pass | PieceState::Info | PieceState::Warn
+            )
+        });
         Self {
             ok,
             atespace,
@@ -704,6 +721,120 @@ pub fn snapshots_piece() -> CheckPiece {
     )
 }
 
+/// PRD #2662 M9b: where the `certificate_requests` piece asks, and what.
+const CERTIFICATE_RESOURCES: [(&str, &str); 2] = [
+    ("podcertificaterequests", "PodCertificateRequests"),
+    ("certificatesigningrequests", "CertificateSigningRequests"),
+];
+
+/// What the `certificate_requests` piece found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertificateFinding {
+    /// Every place was asked; each place the account may request
+    /// certificates, in words (`cluster-wide (CertificateSigningRequests)`).
+    Checked(Vec<String>),
+    /// A question went unanswered, for this reason.
+    Unknown(String),
+}
+
+/// The `certificate_requests` piece from what was found.
+pub fn certificate_piece(finding: &CertificateFinding) -> CheckPiece {
+    let id = PieceId::CertificateRequests;
+    match finding {
+        CertificateFinding::Checked(places) if places.is_empty() => CheckPiece::pass(
+            id,
+            format!("not allowed cluster-wide, in this deck's namespace or in {SYSTEM_NAMESPACE}."),
+        ),
+        CertificateFinding::Checked(places) => CheckPiece::new(
+            id,
+            PieceState::Warn,
+            format!(
+                "this deck's account may request certificates {}, which lets it pass as any part of Substrate. Ask your cluster's administrator to remove that permission.",
+                and_list(places)
+            ),
+        ),
+        CertificateFinding::Unknown(why) => CheckPiece::new(
+            id,
+            PieceState::Warn,
+            format!("could not be checked: {why}."),
+        ),
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Ask the Kubernetes API, as the deck's own account, whether it may create
+/// certificate requests cluster-wide, in `namespace` and in `ate-system`.
+pub async fn read_certificate_grants(
+    kube: &KubeClient,
+    namespace: Option<&str>,
+) -> CertificateFinding {
+    let Some(namespace) = namespace else {
+        return CertificateFinding::Unknown(
+            "the deck's Kubernetes token does not say which namespace the deck is in".into(),
+        );
+    };
+    let places: [(Option<&str>, String); 3] = [
+        (None, "cluster-wide".to_string()),
+        (
+            Some(namespace),
+            format!("in this deck's namespace {namespace}"),
+        ),
+        (Some(SYSTEM_NAMESPACE), format!("in {SYSTEM_NAMESPACE}")),
+    ];
+    let mut found = Vec::new();
+    for (scope, place) in &places {
+        let mut kinds = Vec::new();
+        for (resource, kind) in CERTIFICATE_RESOURCES {
+            // A CertificateSigningRequest is cluster-scoped: only the
+            // cluster-wide question means anything for it.
+            if scope.is_some() && resource == "certificatesigningrequests" {
+                continue;
+            }
+            let review = serde_json::json!({
+                "apiVersion": "authorization.k8s.io/v1",
+                "kind": "SelfSubjectAccessReview",
+                "spec": {"resourceAttributes": {
+                    "group": "certificates.k8s.io",
+                    "resource": resource,
+                    "verb": "create",
+                    "namespace": scope.unwrap_or(""),
+                }},
+            });
+            let answer = kube
+                .post(
+                    "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+                    &review,
+                    &format!("asking whether the deck may create {kind} {place}"),
+                )
+                .await;
+            match answer {
+                Ok(answer) => match answer["status"]["allowed"].as_bool() {
+                    Some(true) => kinds.push(kind),
+                    Some(false) => {}
+                    None => {
+                        return CertificateFinding::Unknown(format!(
+                            "the Kubernetes API's answer to whether the deck may create {kind} {place} says neither yes nor no"
+                        ));
+                    }
+                },
+                Err(e) => return CertificateFinding::Unknown(e.to_string()),
+            }
+        }
+        if !kinds.is_empty() {
+            found.push(format!("{place} ({})", kinds.join(", ")));
+        }
+    }
+    CertificateFinding::Checked(found)
+}
+
 /// The `credentials` piece's grant: the namespaces the deck's atespace may
 /// use Secrets from, read from [`NAMESPACE_POLICY`] through `kube`. A policy
 /// that does not exist grants nothing.
@@ -738,6 +869,8 @@ async fn read_grant(kube: &KubeClient, atespace: &str) -> GrantFinding {
 /// the check runs out of time.
 struct Learned {
     grant: GrantFinding,
+    /// PRD #2662 M9b: whether the deck may request certificates.
+    certificates: CertificateFinding,
     /// The deck's own identity, once its certificate was read.
     spiffe_id: Option<String>,
 }
@@ -749,12 +882,14 @@ pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> Subst
     let mut pieces = vec![settings_piece(settings), snapshots_piece()];
     let learned = std::sync::Mutex::new(Learned {
         grant: GrantFinding::NotChecked("the check did not reach the cluster".into()),
+        certificates: CertificateFinding::Unknown("the check did not reach the cluster".into()),
         spiffe_id: None,
     });
     run_within(CHECK_BUDGET, &resolved, deck, &learned, &mut pieces).await;
     let learned = learned.into_inner().unwrap_or_else(|e| e.into_inner());
     pieces.push(scope_piece(&atespace, learned.spiffe_id.as_deref()));
     pieces.push(credentials_piece(settings, &atespace, &learned.grant));
+    pieces.push(certificate_piece(&learned.certificates));
     SubstrateTestReport::from_pieces(atespace, pieces)
 }
 
@@ -870,14 +1005,24 @@ async fn run_connection(
     pieces: &mut Vec<CheckPiece>,
 ) {
     use PieceId::*;
-    let found = match deck.kubernetes().await {
-        Ok(kube) => read_grant(&kube, &r.atespace).await,
-        Err(why) => GrantFinding::Unreadable(format!(
-            "{}/{NAMESPACE_POLICY} could not be read: {why}",
-            SYSTEM_NAMESPACE
-        )),
+    let (found, certificates) = match deck.kubernetes().await {
+        Ok(kube) => (
+            read_grant(&kube, &r.atespace).await,
+            read_certificate_grants(&kube, kube.service_account_namespace().as_deref()).await,
+        ),
+        Err(why) => (
+            GrantFinding::Unreadable(format!(
+                "{}/{NAMESPACE_POLICY} could not be read: {why}",
+                SYSTEM_NAMESPACE
+            )),
+            CertificateFinding::Unknown(format!("the deck cannot reach the Kubernetes API: {why}")),
+        ),
     };
-    learned.lock().unwrap_or_else(|e| e.into_inner()).grant = found;
+    {
+        let mut learned = learned.lock().unwrap_or_else(|e| e.into_inner());
+        learned.grant = found;
+        learned.certificates = certificates;
+    }
     let files = {
         let deck = Arc::clone(deck);
         off_runtime(move || {
@@ -1004,6 +1149,143 @@ async fn control_pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
+
+    /// A Kubernetes API that answers each SelfSubjectAccessReview with
+    /// `allowed(resource, namespace)`, or with 403 when that is `None`.
+    async fn access_reviews(
+        allowed: impl Fn(&str, &str) -> Option<bool> + Send + Sync + 'static,
+    ) -> KubeClient {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let allowed = Arc::new(allowed);
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let allowed = Arc::clone(&allowed);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let body = loop {
+                        let n = conn.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&request).into_owned();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap())
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= length {
+                                break body.to_string();
+                            }
+                        }
+                    };
+                    let review: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let attributes = &review["spec"]["resourceAttributes"];
+                    assert_eq!(attributes["verb"], "create");
+                    assert_eq!(attributes["group"], "certificates.k8s.io");
+                    let reply = match allowed(
+                        attributes["resource"].as_str().unwrap(),
+                        attributes["namespace"].as_str().unwrap(),
+                    ) {
+                        Some(yes) => {
+                            let body = serde_json::json!({"status": {"allowed": yes}}).to_string();
+                            format!(
+                                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
+                        None => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    };
+                    let _ = conn.write_all(reply.as_bytes()).await;
+                    let _ = conn.shutdown().await;
+                });
+            }
+        });
+        KubeClient::with(
+            reqwest::Client::builder().no_proxy(),
+            format!("http://{addr}"),
+            "token".into(),
+        )
+        .unwrap()
+    }
+
+    /// Scenario: The deck asks the Kubernetes API whether its account may request certificates cluster-wide, in its own namespace and in ate-system, against an API that says no everywhere, one that allows PodCertificateRequests in ate-system and CertificateSigningRequests cluster-wide, one that refuses the question, and with no namespace known. No everywhere is an ok line; each yes is a warning naming every place found and telling the reader to ask the administrator to remove it; a refused or impossible question is a warning that it could not be checked, with the reason. No warning makes the report fail.
+    #[spec("substrate/check/007")]
+    #[tokio::test]
+    async fn check_007_certificate_requests_warn_for_each_answer() {
+        let none = access_reviews(|_, _| Some(false)).await;
+        let finding = read_certificate_grants(&none, Some("team-a")).await;
+        assert_eq!(finding, CertificateFinding::Checked(Vec::new()));
+        let piece = certificate_piece(&finding);
+        assert_eq!(piece.state, PieceState::Pass);
+        assert_eq!(
+            piece.message,
+            "not allowed cluster-wide, in this deck's namespace or in ate-system."
+        );
+        assert_eq!(crate::substrate::piece_mark(piece.state), "ok  ");
+
+        let some = access_reviews(|resource, namespace| {
+            Some(matches!(
+                (resource, namespace),
+                ("podcertificaterequests", "ate-system") | ("certificatesigningrequests", "")
+            ))
+        })
+        .await;
+        let piece = certificate_piece(&read_certificate_grants(&some, Some("team-a")).await);
+        assert_eq!(piece.state, PieceState::Warn);
+        assert_eq!(
+            piece.message,
+            "this deck's account may request certificates cluster-wide (CertificateSigningRequests) and in ate-system (PodCertificateRequests), which lets it pass as any part of Substrate. Ask your cluster's administrator to remove that permission."
+        );
+        assert_eq!(crate::substrate::piece_mark(piece.state), "warn");
+        let own = access_reviews(|resource, namespace| {
+            Some(resource == "podcertificaterequests" && namespace == "team-a")
+        })
+        .await;
+        let piece = certificate_piece(&read_certificate_grants(&own, Some("team-a")).await);
+        assert!(
+            piece
+                .message
+                .contains("in this deck's namespace team-a (PodCertificateRequests)"),
+            "{}",
+            piece.message
+        );
+
+        let refused = access_reviews(|_, _| None).await;
+        let piece = certificate_piece(&read_certificate_grants(&refused, Some("team-a")).await);
+        assert_eq!(piece.state, PieceState::Warn);
+        assert!(
+            piece.message.starts_with("could not be checked: "),
+            "{}",
+            piece.message
+        );
+        assert!(
+            piece.message.contains("403 (Forbidden)"),
+            "{}",
+            piece.message
+        );
+        let piece = certificate_piece(&read_certificate_grants(&none, None).await);
+        assert_eq!(
+            piece.message,
+            "could not be checked: the deck's Kubernetes token does not say which namespace the deck is in."
+        );
+
+        let report = SubstrateTestReport::from_pieces("a".into(), vec![piece]);
+        assert!(report.ok, "a warning does not stop agents from starting");
+        assert_eq!(PieceId::CertificateRequests.label(), "Certificate requests");
+        assert_eq!(
+            PieceId::CertificateRequests.as_str(),
+            "certificate_requests"
+        );
+    }
 
     /// Scenario: The check runs on a deck whose mounted router certificate carries its own pod's namespace and service account, with nothing answering at any address. The line on what the router identity reaches names that identity; with a certificate that carries no SPIFFE ID, it names none.
     #[tokio::test]
@@ -1129,6 +1411,7 @@ mod tests {
                 &deck,
                 &std::sync::Mutex::new(Learned {
                     grant: GrantFinding::NotChecked("not reached".into()),
+                    certificates: CertificateFinding::Unknown("not reached".into()),
                     spiffe_id: None,
                 }),
                 &mut pieces,

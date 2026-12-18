@@ -62,6 +62,7 @@ pub mod close_agents;
 pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod close_cli;
+pub mod cluster_link;
 pub mod codex_hooks_manage;
 pub mod codex_rollout_tail;
 pub mod config;

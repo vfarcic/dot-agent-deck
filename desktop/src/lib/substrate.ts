@@ -40,7 +40,7 @@ export interface SubstrateSettingsView {
   problems: string[];
 }
 
-type SubstratePieceState = "pass" | "fail" | "skipped" | "info";
+type SubstratePieceState = "pass" | "fail" | "skipped" | "info" | "warn";
 
 interface SubstratePiece {
   id: string;
@@ -101,7 +101,7 @@ export function substrateDeckChoices(fleet: readonly { id?: string; label: strin
 }
 
 const SOURCES: readonly SubstrateSource[] = ["set", "default", "unset", "installed"];
-const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info"];
+const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info", "warn"];
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -275,10 +275,11 @@ const PIECE_LABELS: Readonly<Record<string, string>> = {
   router: "Router",
   router_scope: "Router identity's reach",
   credentials: "Credentials",
+  certificate_requests: "Certificate requests",
   snapshots: "Snapshots",
   unknown: "Other",
 };
-const PIECE_MARKS: Readonly<Record<SubstratePieceState, string>> = { pass: "ok  ", fail: "FAIL", skipped: "skip", info: "note" };
+const PIECE_MARKS: Readonly<Record<SubstratePieceState, string>> = { pass: "ok  ", fail: "FAIL", skipped: "skip", info: "note", warn: "warn" };
 const VERDICT_OK = "The deck can reach Substrate.";
 const VERDICT_NOT_YET = "The deck cannot use Substrate yet: fix what failed above, then test again.";
 

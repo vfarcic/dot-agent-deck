@@ -111,6 +111,8 @@ pub fn host_label(endpoint: &Endpoint) -> String {
     match endpoint {
         Endpoint::Local(_) => THIS_MACHINE.to_string(),
         Endpoint::Remote(remote) => remote.describe(),
+        // PRD #2662 M9b: the cluster deck's own name, as `connect` takes it.
+        Endpoint::Cluster(deck) => deck.name.clone(),
     }
 }
 

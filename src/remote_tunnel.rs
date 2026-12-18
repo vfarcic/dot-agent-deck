@@ -833,6 +833,10 @@ pub enum TunnelError {
     SshNotFound { searched: String },
     #[error("the ssh program path {path} is not absolute")]
     SshPathNotAbsolute { path: String },
+    /// PRD #2662 M9b: a deck in a cluster is opened through `kubectl`
+    /// ([`EndpointConnection::open_cluster`]), never through ssh.
+    #[error("{deck} is a deck in a cluster: it is opened through kubectl, not ssh")]
+    NotSsh { deck: String },
     #[error("could not prepare the private directory {dir} for the forwarded socket: {source}")]
     SocketDir {
         dir: String,
@@ -1420,6 +1424,10 @@ mod tunnel {
     pub enum EndpointConnection {
         Local(LocalEndpoint),
         Remote(Box<RemoteTunnel>),
+        /// PRD #2662 M9b: a deck in a cluster, through its supervised
+        /// `kubectl port-forward` and the local relay in front of it. Opened
+        /// with [`Self::open_cluster`], because it needs the async runtime.
+        Cluster(Box<crate::cluster_link::connection::ClusterConnection>),
     }
 
     impl EndpointConnection {
@@ -1430,6 +1438,29 @@ mod tunnel {
                 Endpoint::Remote(remote) => {
                     Ok(Self::Remote(Box::new(RemoteTunnel::open(ssh, remote)?)))
                 }
+                Endpoint::Cluster(deck) => Err(TunnelError::NotSsh {
+                    deck: deck.name.clone(),
+                }),
+            }
+        }
+
+        /// PRD #2662 M9b: open a deck in a cluster through `kubectl
+        /// port-forward`. Its error says what to do, a missing `kubectl`
+        /// included.
+        pub async fn open_cluster(
+            deck: &crate::cluster_link::registry::ClusterDeckEntry,
+        ) -> Result<Self, crate::cluster_link::connection::OpenError> {
+            crate::cluster_link::connection::ClusterConnection::open(deck)
+                .await
+                .map(|connection| Self::Cluster(Box::new(connection)))
+        }
+
+        /// PRD #2662 M9b: why the link to a deck in a cluster is down now, or
+        /// `None` while it is up and on every other kind of deck.
+        pub fn link_problem(&self) -> Option<String> {
+            match self {
+                Self::Cluster(connection) => connection.problem(),
+                Self::Local(_) | Self::Remote(_) => None,
             }
         }
 
@@ -1439,6 +1470,7 @@ mod tunnel {
             match self {
                 Self::Local(local) => local.path(),
                 Self::Remote(tunnel) => tunnel.connect_address(),
+                Self::Cluster(connection) => connection.address(),
             }
         }
 
@@ -1456,7 +1488,9 @@ mod tunnel {
         pub fn presence(&self) -> crate::platform::ipc::EndpointPresence {
             match self {
                 Self::Local(_) => crate::platform::ipc::LOCAL_ENDPOINT_PRESENCE,
-                Self::Remote(_) => crate::platform::ipc::EndpointPresence::Elsewhere,
+                Self::Remote(_) | Self::Cluster(_) => {
+                    crate::platform::ipc::EndpointPresence::Elsewhere
+                }
             }
         }
 
@@ -1477,6 +1511,9 @@ mod tunnel {
             match self {
                 Self::Local(_) => TunnelHealth::Alive,
                 Self::Remote(tunnel) => tunnel.health(),
+                // The connection starts its own forward again when it ends,
+                // so it stays alive; `link_problem` says why it is down.
+                Self::Cluster(_) => TunnelHealth::Alive,
             }
         }
     }

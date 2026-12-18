@@ -880,6 +880,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
                 crate::substrate::check::PieceState::Fail => Style::default().fg(Color::Red),
                 crate::substrate::check::PieceState::Skipped => text_dim(),
                 crate::substrate::check::PieceState::Info => Style::default().fg(Color::Yellow),
+                crate::substrate::check::PieceState::Warn => Style::default().fg(Color::Magenta),
             };
             let first = format!("  [{mark}] {}: ", piece.id.label());
             for line in wrapped(&first, "         ", &piece.message, width) {

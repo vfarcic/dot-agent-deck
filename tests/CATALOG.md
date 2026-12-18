@@ -21310,6 +21310,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real cluster's namespace policy (`substrate/check/003` runs with no Secret named), or a client's rendering (each client shows the piece's label and the daemon's sentence, as for every piece).
 - **Platform coverage:** mac+linux.
 
+##### substrate/check/007 — The certificate-requests piece warns for each place a deck's account may request certificates.
+- **Layer:** L1/fast unit (`src/substrate/check.rs`), against a stub Kubernetes API answering SelfSubjectAccessReviews.
+- **Agent:** none.
+- **Asserts:** the check asks whether the deck's account may create CertificateSigningRequests and PodCertificateRequests cluster-wide, PodCertificateRequests in the deck's own namespace and in `ate-system`; no grant passes and names the three places; each grant, and several together, is a `warn` naming every place and asking the cluster's administrator to remove it, and a `warn` leaves the report `ok` so agents still start; a question the API refused, or one that could not be asked because the deck's namespace is unknown, is a `warn` saying it could not be checked and why.
+- **Does not assert:** a real cluster's RBAC (`substrate/check/003`), or either client's rendering beyond the desktop keeping the `warn` state (`desktop/src/lib/clusterDecks.test.ts`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/deck
 
 ##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
@@ -22733,3 +22740,92 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** the cluster New agent form accepts a repository and shows the settings/hooks approval; Claude reads a uniquely named sentinel from that clone, copies its contents to a new file, commits it and reports the nonce that the prompt did not supply. The real pane shows Working, then Idle; the source repository's branch and files stay unchanged.
 - **Does not assert:** a cluster, a clone through Substrate's gateway (`substrate/kind/004`), or an agent other than Claude Code.
 - **Platform coverage:** linux with an authenticated Claude Code.
+
+## Test Case Catalog — Decks in clusters (PRD #2662)
+
+### Reaching a deck in a cluster through kubectl
+
+#### cluster/link
+
+##### cluster/link/001 — The deck's link carries the protocol to the deck's socket for the client it pins.
+- **Layer:** L1/fast unit (`src/cluster_link/listener.rs`), with certificates made in the test.
+- **Agent:** none.
+- **Asserts:** a client presenting the pinned certificate and pinning the deck's completes TLS 1.3 to the link listener, and its bytes reach the deck's local socket and come back unchanged.
+- **Does not assert:** a real pod or `kubectl port-forward` (`cluster/link/004` uses a stand-in `kubectl`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/002 — A wrong or missing client certificate is refused before the first frame.
+- **Layer:** L1/fast unit (`src/cluster_link/listener.rs`).
+- **Agent:** none.
+- **Asserts:** a client with no certificate, and one with a certificate the deck does not pin, fail the handshake, and the deck's socket receives no connection, so no byte of either frame reaches it. A client refusing a deck certificate issued for another deck is `src/cluster_link/tls.rs`'s unit test.
+- **Does not assert:** certificate rotation, which the chart owns.
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/003 — No link listens off loopback, or before its TLS is ready.
+- **Layer:** L1/fast unit (`src/cluster_link/listener.rs`).
+- **Agent:** none.
+- **Asserts:** a non-loopback address is refused naming it; a link directory missing its key file is refused naming the file, and the port stays free.
+- **Does not assert:** the daemon's command line (`daemon serve --cluster --link-listen`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/004 — A client reaches the deck through kubectl with no key outside memory.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`), with a stand-in `kubectl` script that records its arguments.
+- **Agent:** none.
+- **Asserts:** a client on the connection's local socket reaches the deck through the stand-in's Secret and forward, its bytes coming back; `kubectl` is run with the deck's kubeconfig, context and namespace; no file the connection wrote, no `kubectl` argument and no log line holds key material.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/005 — A missing kubectl and a failing forward are stated.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`).
+- **Agent:** none.
+- **Asserts:** with no `kubectl` the open fails with the sentence saying to install it or set `DOT_AGENT_DECK_KUBECTL`, flagged as a missing `kubectl`; a forward that fails before it is up fails the open with `kubectl`'s own reason; neither leaves a socket behind.
+- **Does not assert:** a client's rendering (`cluster/link/007`, `cluster/link/008`).
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/006 — A forward that exits is stated and started again.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`).
+- **Agent:** none.
+- **Asserts:** when `kubectl port-forward` exits the connection reports the forward down with `kubectl`'s reason, in the sentence both clients show; the forward is started again, and a client reaches the deck through the same local socket afterwards.
+- **Does not assert:** a client's rendering (`cluster/link/007`, `cluster/link/008`).
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/008 — The TUI states an ended forward in its status bar.
+- **Layer:** L1/TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** with the forward down the status bar keeps its counts and adds the same sentence the desktop's banner shows; with it up the bar adds nothing.
+- **Does not assert:** `connect` itself, which prints a failed open, a missing `kubectl` included, before the TUI starts (`cluster/link/005`).
+- **Platform coverage:** mac+linux.
+
+#### cluster/registry
+
+##### cluster/registry/001 — Decks in clusters are registered by a unique name.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** an entry is written to `cluster-decks.toml`, read back and removed; a name an ssh deck in `remotes.toml` already uses, a second entry for one deck id, and an id, namespace or name that is not valid are each refused with the reason, leaving the file as it was.
+- **Does not assert:** `remote add --kubernetes` finding the deck through `kubectl`.
+- **Platform coverage:** mac+linux.
+
+#### cluster/shutdown
+
+##### cluster/shutdown/001 — A deck in a cluster refuses every stop and restart.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), against a daemon serving as a deck in a cluster.
+- **Agent:** none.
+- **Asserts:** the deck withholds the `stop-daemon` and `restart-daemon` capabilities; a stop, a forced stop, a restart and a raw shutdown frame are each refused with the sentence saying the cluster keeps it running and to Detach, and the daemon still answers afterwards.
+- **Does not assert:** the clients' controls (`cluster/shutdown/002`, `cluster/link/007`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/shutdown/002 — The quit dialog on a deck in a cluster offers Detach and no Stop.
+- **Layer:** L1/TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** on a deck in a cluster Ctrl+C's dialog offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its keys stop at two choices and Enter on Cancel returns to the dashboard; a deck on this machine still has Stop.
+- **Does not assert:** the desktop, which withholds Stop daemon for the same deck (`desktop/src/lib/clusterDecks.test.ts`).
+- **Platform coverage:** mac+linux.
+
+## Desktop decks in clusters (PRD #2662)
+
+##### cluster/link/007 — The desktop states a missing kubectl and an ended forward.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/endpoint_tunnels.rs`).
+- **Agent:** none.
+- **Asserts:** opening a deck in a cluster with no `kubectl` holds no lease and fails with the missing-`kubectl` sentence, which the deck's banner shows with Reconnect; an ended forward's banner says the connection through kubectl port-forward ended, why, and that it is being started again. `desktop/src/lib/clusterDecks.test.ts` covers the Daemon selector listing the deck and its Stop daemon withheld.
+- **Does not assert:** the banner's layout, which is every disconnected deck's.
+- **Platform coverage:** linux, macOS.

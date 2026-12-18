@@ -2529,6 +2529,10 @@ struct UiState {
     /// PRD #92 F1 widened this from 2 to 3 options; Detach remains the
     /// default so the existing muscle memory does not become destructive.
     quit_confirm_selected: usize,
+    /// PRD #2662 M9b: whether this TUI is attached to a deck in a cluster,
+    /// asked once of the deck. Its cluster keeps it running, so the quit
+    /// dialog offers Detach and Cancel, and no Stop.
+    deck_in_cluster: Option<bool>,
     /// PRD #1790: what Stop's restart does to each agent, by this build's
     /// forecast over the local state directory, shown in the quit dialog;
     /// empty until it is read, and when nothing could be read.
@@ -3187,6 +3191,7 @@ impl UiState {
             config_gen_exists: None,
             config_gen_selected: 0,
             quit_confirm_selected: 0,
+            deck_in_cluster: None,
             quit_forecast: Vec::new(),
             quit_forecast_slot: None,
             forecasts_live: false,
@@ -9266,7 +9271,9 @@ fn handle_quit_confirm_key(key: KeyEvent, ui: &mut UiState, managed_agents_count
     // PRD #92 F1: Stop joins the dialog as a third option. Order is
     // Detach (0, default) / Stop (1) / Cancel (2). Detach stays the
     // default so the existing muscle memory does not become destructive.
-    const QUIT_OPTION_COUNT: usize = 3;
+    // PRD #2662 M9b: a deck in a cluster offers Detach (0) / Cancel (1).
+    let on_cluster = ui.deck_in_cluster == Some(true);
+    let quit_option_count: usize = if on_cluster { 2 } else { 3 };
     match key.code {
         // Ctrl+C from inside the dialog: skip the explicit KIND_DETACH
         // frame and just exit. The daemon treats the socket close as
@@ -9279,14 +9286,14 @@ fn handle_quit_confirm_key(key: KeyEvent, ui: &mut UiState, managed_agents_count
             Action::Continue
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if ui.quit_confirm_selected + 1 < QUIT_OPTION_COUNT {
+            if ui.quit_confirm_selected + 1 < quit_option_count {
                 ui.quit_confirm_selected += 1;
             }
             Action::Continue
         }
         KeyCode::Enter => match ui.quit_confirm_selected {
             0 => Action::DetachAndQuit,
-            1 => {
+            1 if !on_cluster => {
                 // PRD #92 F1 Stop: if no managed agents, proceed directly;
                 // otherwise step through the secondary y/n dialog so the
                 // user has to confirm the destructive action explicitly.
@@ -14936,6 +14943,9 @@ fn dispatch_action(
         // ===== PRD #80 M5: modal button actions =====
         // quit-confirm [Stop]: resolve like Enter-on-Stop — straight to
         // shutdown with no managed agents, else the secondary Stop dialog.
+        // PRD #2662 M9b: a deck in a cluster offers no Stop; a stale click
+        // stops nothing.
+        Action::RequestStop if ui.deck_in_cluster == Some(true) => {}
         Action::RequestStop => {
             let count = snapshot
                 .sessions
@@ -20128,6 +20138,9 @@ fn handle_key_event(
     frame_area: Rect,
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
+    if ui.deck_in_cluster.is_none() {
+        ui.deck_in_cluster = Some(pane.deck_in_cluster());
+    }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
     // dismissal happens HERE, at the top of the funnel, before the key has been
     // classified and before any handler can return — so it is structurally
@@ -25140,7 +25153,12 @@ fn render_frame(
             .split(vertical[1]);
             frame.render_widget(msg, inner[1]);
 
-            render_stats_bar(frame, &state.aggregate_stats(), vertical[2]);
+            render_stats_bar(
+                frame,
+                &state.aggregate_stats(),
+                crate::cluster_link::connection::current_problem().as_deref(),
+                vertical[2],
+            );
         }
         let ctx_buttons = dashboard_context_buttons(
             &ui.keybindings,
@@ -25185,7 +25203,12 @@ fn render_frame(
             Some(&state.orchestrator_pane_ids),
             Some(state),
         );
-        render_stats_bar(frame, &state.aggregate_stats(), stats_area);
+        render_stats_bar(
+            frame,
+            &state.aggregate_stats(),
+            crate::cluster_link::connection::current_problem().as_deref(),
+            stats_area,
+        );
     }
 
     // Full-width hints bar
@@ -25330,7 +25353,7 @@ type QuitForecastSlot =
 /// PRD #1790: start reading the quit dialog's forecast when it opens, take
 /// it once read, and forget it when the dialog closes.
 fn follow_quit_forecast(ui: &mut UiState) {
-    if ui.mode != UiMode::QuitConfirm {
+    if ui.mode != UiMode::QuitConfirm || ui.deck_in_cluster == Some(true) {
         ui.quit_forecast_slot = None;
         ui.quit_forecast.clear();
         return;
@@ -25464,6 +25487,7 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
             area,
             ui.quit_confirm_selected,
             &ui.quit_forecast,
+            ui.deck_in_cluster == Some(true),
         ));
     }
     if ui.mode == UiMode::CloseConfirm {
@@ -26648,7 +26672,14 @@ fn render_copy_mode_marks(buf: &mut Buffer, copy: &crate::copy_mode::CopyMode, r
     }
 }
 
-fn render_stats_bar(frame: &mut Frame, stats: &DashboardStats, area: Rect) {
+/// `link_problem` is PRD #2662 M9b's: why the link to a deck in a cluster is
+/// down, shown after the counts until the forward is back.
+fn render_stats_bar(
+    frame: &mut Frame,
+    stats: &DashboardStats,
+    link_problem: Option<&str>,
+    area: Rect,
+) {
     let mut spans: Vec<Span> = Vec::new();
 
     // Always show active count
@@ -26732,6 +26763,15 @@ fn render_stats_bar(frame: &mut Frame, stats: &DashboardStats, area: Rect) {
         format!("{} tools", stats.total_tools),
         text_primary(),
     ));
+    if let Some(problem) = link_problem {
+        spans.push(Span::styled("  \u{2502}  ", text_dim()));
+        spans.push(Span::styled(
+            problem.to_string(),
+            Style::default()
+                .fg(palette::status_color(&SessionStatus::Error))
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -28108,6 +28148,7 @@ fn render_quit_confirm(
     area: Rect,
     selected: usize,
     forecast: &[(String, crate::interrupted_work::ComesBack)],
+    on_cluster: bool,
 ) -> ConfirmDrawing {
     // PRD #1790: under the choices, what Stop's restart does to each agent.
     // The popup widens, up to the terminal, to show each agent's forecast on
@@ -28167,11 +28208,20 @@ fn render_quit_confirm(
     // PRD #92 F1: Stop joins as a third option (index 1) to restore the
     // pre-daemon "user gesture that takes everything down". Detach stays
     // the default so existing muscle memory does not become destructive.
-    let options = [
-        ("Detach", "leave agents running on the daemon"),
-        ("Stop", "shut down agents and daemon"),
-        ("Cancel", "return to dashboard"),
-    ];
+    // PRD #2662 M9b: a deck in a cluster is kept running by its cluster, so
+    // it offers no Stop.
+    let options: &[(&str, &str)] = if on_cluster {
+        &[
+            ("Detach", "leave the deck running in its cluster"),
+            ("Cancel", "return to dashboard"),
+        ]
+    } else {
+        &[
+            ("Detach", "leave agents running on the daemon"),
+            ("Stop", "shut down agents and daemon"),
+            ("Cancel", "return to dashboard"),
+        ]
+    };
 
     let mut text = vec![
         Line::from(""),
@@ -28197,6 +28247,11 @@ fn render_quit_confirm(
             format!("{indent}  {cursor} {label:<7} \u{2014} {desc}"),
             style,
         ));
+    }
+    // The dialog's rows stay those of three choices, so the buttons keep the
+    // blank row above the key hint (`QUIT_CONFIRM.rows`).
+    if on_cluster {
+        text.push(Line::from(""));
     }
     if !forecast_lines.is_empty() {
         text.push(Line::from(""));
@@ -28228,11 +28283,15 @@ fn render_quit_confirm(
     // PRD #80 M5: explicit clickable buttons ALONGSIDE the option list above.
     // Drawn on the blank row just above the keyboard hint. [Stop] resolves
     // like Enter-on-Stop (see Action::RequestStop).
-    let buttons = [
+    let all_buttons = [
         Button::new("Detach", "", Action::DetachAndQuit, true),
         Button::new("Stop", "", Action::RequestStop, true),
         Button::new("Cancel", "", Action::DismissModal, true),
     ];
+    let buttons: Vec<_> = all_buttons
+        .into_iter()
+        .filter(|button| !(on_cluster && matches!(button.action, Action::RequestStop)))
+        .collect();
     let btn_row = Rect {
         x: column.x + 1,
         y: popup_area.y + popup_area.height.saturating_sub(3),
@@ -28241,7 +28300,7 @@ fn render_quit_confirm(
     };
     ConfirmDrawing {
         buttons: render_confirm_buttons(frame, &buttons, btn_row),
-        choices: QUIT_CONFIRM.choices(column, 0, options.map(|(label, _)| label), selected),
+        choices: QUIT_CONFIRM.choices(column, 0, options.iter().map(|(label, _)| *label), selected),
     }
 }
 
@@ -33046,7 +33105,22 @@ pub fn render_stats_bar_to_buffer(
         // are the caller's raw arguments, and `draw_to_buffer` bounds them
         // (issue #748), so the frame is the only thing that knows the real size.
         let area = frame.area();
-        render_stats_bar(frame, stats, area);
+        render_stats_bar(frame, stats, None, area);
+    })
+}
+
+/// PRD #2662 M9b: [`render_stats_bar_to_buffer`] while the link to a deck
+/// in a cluster is down for `problem`.
+#[doc(hidden)]
+pub fn render_stats_bar_with_link_problem_to_buffer(
+    stats: &DashboardStats,
+    problem: &str,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let area = frame.area();
+        render_stats_bar(frame, stats, Some(problem), area);
     })
 }
 
@@ -33443,7 +33517,21 @@ pub fn render_quit_confirm_forecast_to_buffer(
 ) -> ratatui::buffer::Buffer {
     draw_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        render_quit_confirm(frame, frame_area, selected, forecast);
+        render_quit_confirm(frame, frame_area, selected, forecast, false);
+    })
+}
+
+/// PRD #2662 M9b: [`render_quit_confirm_to_buffer`] on a deck in a cluster,
+/// which offers Detach and Cancel.
+#[doc(hidden)]
+pub fn render_quit_confirm_on_cluster_to_buffer(
+    selected: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_quit_confirm(frame, frame_area, selected, &[], true);
     })
 }
 
@@ -52786,6 +52874,100 @@ mod tests {
         assert_eq!(ui.quit_confirm_selected, 2);
         handle_quit_confirm_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &mut ui, 0);
         assert_eq!(ui.quit_confirm_selected, 2);
+    }
+
+    /// Scenario: On a TUI attached to a deck in a cluster, press Ctrl+C to open the quit dialog. It offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its second choice is Cancel, Down stops there, and Enter on it returns to the dashboard rather than stopping the deck; the plain dialog still has Stop in the middle.
+    #[spec("cluster/shutdown/002")]
+    #[test]
+    fn shutdown_002_the_quit_dialog_on_a_cluster_deck_offers_detach_and_no_stop() {
+        let rows = |buffer: ratatui::buffer::Buffer| {
+            let area = *buffer.area();
+            (0..area.height)
+                .map(|y| {
+                    (0..area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let on_cluster = rows(render_quit_confirm_on_cluster_to_buffer(0, 90, 24));
+        assert!(on_cluster.contains("> Detach"), "{on_cluster}");
+        assert!(
+            on_cluster.contains("leave the deck running in its cluster"),
+            "{on_cluster}"
+        );
+        assert!(
+            on_cluster.contains("Up/Down: navigate  Enter: confirm"),
+            "the key hint is whole:\n{on_cluster}"
+        );
+        assert!(
+            on_cluster.contains("[Detach]") && on_cluster.contains("[Cancel]"),
+            "{on_cluster}"
+        );
+        assert!(on_cluster.contains("Cancel"), "{on_cluster}");
+        assert!(
+            !on_cluster.contains("Stop"),
+            "no Stop on a deck in a cluster:\n{on_cluster}"
+        );
+        let machine = rows(render_quit_confirm_to_buffer(0, 90, 24));
+        assert!(machine.contains("Stop"), "{machine}");
+
+        let mut ui = default_ui();
+        ui.deck_in_cluster = Some(true);
+        ui.mode = UiMode::QuitConfirm;
+        ui.quit_confirm_selected = 0;
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        handle_quit_confirm_key(down, &mut ui, 3);
+        handle_quit_confirm_key(down, &mut ui, 3);
+        assert_eq!(ui.quit_confirm_selected, 1, "two choices");
+        let result = handle_quit_confirm_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut ui,
+            3,
+        );
+        assert!(matches!(result, Action::Continue), "{result:?}");
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Scenario: A TUI opened on a deck in a cluster with `connect`, whose kubectl port-forward has just ended. The status bar keeps its counts and adds, after them, that the connection through kubectl port-forward ended, why, and that DOT Deck is starting it again, in the words the desktop's deck banner uses; with the forward up, nothing is added.
+    #[spec("cluster/link/008")]
+    #[test]
+    fn link_008_the_tui_states_an_ended_forward_in_its_status_bar() {
+        use crate::cluster_link::{connection::problem_of, kubectl::ForwardState};
+        let rows = |buffer: ratatui::buffer::Buffer| {
+            let area = *buffer.area();
+            (0..area.height)
+                .map(|y| {
+                    (0..area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let stats = DashboardStats {
+            active: 2,
+            ..DashboardStats::default()
+        };
+        let ended = problem_of(
+            "team",
+            &ForwardState::Down {
+                reason: "error: lost connection to pod".into(),
+            },
+        )
+        .expect("an ended forward is a problem");
+        let shown = rows(render_stats_bar_with_link_problem_to_buffer(
+            &stats, &ended, 240, 1,
+        ));
+        assert!(shown.contains("2 active"), "{shown}");
+        assert!(
+            shown.contains("The connection to team through kubectl port-forward ended: error: lost connection to pod. DOT Deck is starting it again."),
+            "{shown}"
+        );
+        assert_eq!(problem_of("team", &ForwardState::Up { port: 41000 }), None);
+        let up = rows(render_stats_bar_to_buffer(&stats, 240, 1));
+        assert!(!up.contains("kubectl"), "{up}");
     }
 
     // -----------------------------------------------------------------------

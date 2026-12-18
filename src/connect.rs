@@ -5,7 +5,10 @@
 //! `ssh -t` exec wrapper:
 //!
 //! 1. **lookup / picker** — `lookup_remote` / `pick_remote` resolve the
-//!    registry entry. Kubernetes entries are rejected (planned in PRD #81).
+//!    registry entry. A `kubernetes` row of `remotes.toml` is rejected: a deck
+//!    in a cluster is registered in `cluster-decks.toml` with `remote add
+//!    --kubernetes`, and `main.rs` opens it before reaching this module
+//!    (PRD #2662 M9b).
 //! 2. **version probe** — one short `ssh <target> dot-agent-deck --version`
 //!    classifies host-unreachable and missing-binary outcomes before we hand
 //!    the terminal over, and returns the remote's version for the upgrade
@@ -138,7 +141,7 @@ pub enum RemoteConnectError {
     )]
     UnknownName { name: String },
     #[error(
-        "Remote '{name}' is type 'kubernetes'; kubernetes remotes are not yet supported (planned in PRD #81)."
+        "Remote '{name}' is a 'kubernetes' row of remotes.toml, which connect cannot open. Register the deck with `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>` and connect to that name."
     )]
     KubernetesNotYetSupported { name: String },
     #[error("No remotes configured. Run `dot-agent-deck remote add <name> <host>` to add one.")]

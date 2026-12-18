@@ -2119,7 +2119,9 @@ pub enum RemoteAddError {
     InvalidName(crate::deck_list::DeckNameError),
     #[error("Invalid remote address: {0}.")]
     InvalidAddress(crate::remote_tunnel::SshArgumentError),
-    #[error("Remote type 'kubernetes' is not yet implemented; planned in PRD #81.")]
+    #[error(
+        "`--type kubernetes` registers nothing: to register a deck installed in a Kubernetes cluster, run `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>`."
+    )]
     KubernetesNotYetImplemented,
     #[error("Unsupported remote type '{kind}'. Supported: ssh.")]
     UnsupportedType { kind: String },

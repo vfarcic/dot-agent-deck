@@ -60,7 +60,7 @@ pub(crate) struct SubstratePieceDto {
     pub id: String,
     /// The CLI's label (`Control API`, `Router identity's reach`).
     pub label: String,
-    /// The CLI's mark: `ok  `, `FAIL`, `skip` or `note`.
+    /// The CLI's mark: `ok  `, `FAIL`, `skip`, `note` or `warn`.
     pub mark: String,
     /// `pass`, `fail`, `skipped` or `info`.
     pub state: String,
@@ -97,6 +97,7 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
                     PieceState::Fail => "fail",
                     PieceState::Skipped => "skipped",
                     PieceState::Info => "info",
+                    PieceState::Warn => "warn",
                 }
                 .to_string(),
                 message: escaped_message(&piece.message),

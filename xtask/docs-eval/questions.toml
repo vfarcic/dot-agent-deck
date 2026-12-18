@@ -912,6 +912,24 @@ none = []
 regex = []
 
 [[question]]
+id = "remote-kubernetes-01"
+page = "remote-kubernetes"
+question = "Which dot-agent-deck command registers a DOT Deck installed in a Kubernetes cluster so I can open it from my laptop?"
+all = ["remote add", "--kubernetes"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "remote-kubernetes-02"
+page = "remote-kubernetes"
+question = "What does DOT Deck need installed on my computer to reach a deck running in a Kubernetes cluster?"
+all = ["kubectl"]
+any = []
+none = []
+regex = []
+
+[[question]]
 id = "substrate-credentials-01"
 page = "substrate-credentials"
 question = "Which dot-agent-deck setting names the Kubernetes Secret that holds the OpenAI API key for Codex agents running in Agent Substrate?"

@@ -82,7 +82,7 @@ A change that could not be sent is reported as not saved, and the desktop app an
 The deck cannot use Substrate yet: fix what failed above, then test again.
 ```
 
-`[ok  ]` passed, `[FAIL]` failed and is followed by what to do, `[skip]` was not checked because something it needs failed first, and `[note]` is information. The last line says "The deck can reach Substrate." once every piece passes.
+`[ok  ]` passed, `[FAIL]` failed and is followed by what to do, `[skip]` was not checked because something it needs failed first, `[note]` is information, and `[warn]` is a risk to fix that does not stop agents from starting. The last line says "The deck can reach Substrate." once every piece passes.
 
 | Piece | Passes when | When it fails |
 | --- | --- | --- |
@@ -92,6 +92,7 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Router identity | the deck has its router certificate | Check the pod's volumes and its events. |
 | Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. | Check that Substrate's router is running and that the deck's pod reaches it. |
 | Credentials | the deck's atespace may use Secrets in the namespace of each credential Secret you named. The line also says which agents each Secret serves, and is a `[note]` when none is named or the deck cannot read the cluster's grant. It fails on Subscription with no `claude_token_secret`. | Ask the cluster's admin to grant the atespace that namespace ([Put a key in the cluster](substrate-credentials.md#put-a-key-in-the-cluster)), or set `claude_token_secret`. |
+| Certificate requests | the deck's own account may not request certificates cluster-wide, in its own namespace or in `ate-system`. Otherwise it is a `[warn]` naming each place, since such a grant lets the deck pass as any part of Substrate, or saying it could not be checked and why. Agents still start. It does not see a grant in another namespace. | Ask the cluster's administrator to remove that permission. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow. Two lines are always a `[note]`: Router identity's reach (below), and Snapshots, which says what a sleeping agent's snapshot holds ([who can read it](substrate-credentials.md#what-a-sleeping-agents-snapshot-holds-and-who-can-read-it)).
 

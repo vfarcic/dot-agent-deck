@@ -3,6 +3,7 @@ mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
 mod antigravity_notice;
 mod appearance;
+mod cluster_decks;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;

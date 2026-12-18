@@ -9,7 +9,7 @@
  * changing at all.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type ClusterDeckDto, type DesktopSettingsDto } from "../lib/bridge";
 import { PartialSettingsSaveError } from "../lib/settingsError";
 import type { SaveOutcome } from "../lib/settingsContract";
 import type { DeckRuntimeState } from "../types";
@@ -23,6 +23,11 @@ export interface DesktopSettingsState {
   path?: string;
   /** False until the first load resolves, so the UI can avoid claiming a value it has not read. */
   loaded: boolean;
+  /**
+   * PRD #2662 M9b: the decks in Kubernetes clusters the CLI registered, as the
+   * last load read them. The app does not edit them.
+   */
+  clusterDecks?: readonly ClusterDeckDto[];
   /**
    * Whether `settings` holds a document somebody actually has — read from disk,
    * or changed in this session — rather than the placeholder this hook seeds
@@ -198,6 +203,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     rendered.current = settings;
   }, [settings]);
   const [path, setPath] = useState<string>();
+  const [clusterDecks, setClusterDecks] = useState<readonly ClusterDeckDto[]>();
   const [loaded, setLoaded] = useState(false);
   // Whether a document actually came back, which `loaded` does NOT answer:
   // `loaded` is true once the read has SETTLED, failure included. The two part
@@ -404,6 +410,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           if (newerFile || !pathTaken) {
             pathTaken = true;
             setPath(snapshot.path);
+            if (snapshot.path !== undefined) setClusterDecks(snapshot.clusterDecks);
           }
           if (newerFile) {
             fileRevision.current = stamped ?? fileRevision.current;
@@ -621,5 +628,5 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // here, because it is monotonic (false to true, never back) and every write
   // to it is paired with a `setSettings` in the same call, so the render that
   // observes the new value is one React was already going to perform.
-  return { settings, path, loaded, chosen: read || edited.current, saveError: saveFailure ?? documentProblem, problem: documentProblem, save, apply };
+  return { settings, path, clusterDecks, loaded, chosen: read || edited.current, saveError: saveFailure ?? documentProblem, problem: documentProblem, save, apply };
 }

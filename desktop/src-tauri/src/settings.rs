@@ -592,6 +592,13 @@ impl EndpointSettings {
         let Selection::One(id) = &self.selection else {
             return local();
         };
+        // PRD #2662 M9b: a deck in a cluster, from `cluster-decks.toml`.
+        if let Some(endpoint) = crate::cluster_decks::find(id) {
+            return ResolvedEndpoint {
+                endpoint,
+                fallback: None,
+            };
+        }
         let Some(deck) = self.find(id) else {
             return ResolvedEndpoint {
                 endpoint: crate::local_deck::local_endpoint(),
@@ -651,6 +658,8 @@ impl EndpointSettings {
                 .filter_map(|deck| deck.endpoint())
                 .map(Endpoint::Remote),
         );
+        // PRD #2662 M9b: the decks in clusters, after the ssh rows.
+        observed.extend(crate::cluster_decks::endpoints());
         observed
     }
 
@@ -1413,6 +1422,11 @@ pub struct DesktopSettingsSnapshot {
     /// receives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+    /// PRD #2662 M9b: the decks in clusters the CLI registered
+    /// ([`crate::cluster_decks`]), which the deck selector lists after the
+    /// ssh rows. Not part of the document: the app does not edit them.
+    #[serde(rename = "clusterDecks", skip_serializing_if = "Vec::is_empty")]
+    pub cluster_decks: Vec<crate::cluster_decks::ClusterDeckDto>,
 }
 
 /// Issue #2663: the order of the settings snapshots the app hands its window.
@@ -1498,6 +1512,7 @@ pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSn
         // straight to the webview.
         problem: problem.map(|problem| problem.public().to_string()),
         revision: None,
+        cluster_decks: crate::cluster_decks::refresh(),
     }
 }
 
@@ -6735,6 +6750,7 @@ forms it is.";
             // so it cannot be reached from a `DesktopSettings`.
             problem: None,
             revision: Some(1),
+            cluster_decks: Vec::new(),
         };
         assert_free_of_sentinel(
             &format!("{what}: the `desktop_get_settings` snapshot"),

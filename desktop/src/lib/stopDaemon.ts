@@ -12,10 +12,14 @@ import { deckName } from "./displayText";
  * the crate falls back to a stop that reaches a daemon of any version. A
  * remote deck is offered only while it is connected, and carries
  * `stopDaemonReason` when its daemon is too old to be stopped from the app.
- * A deck with no id has nothing the action could name.
+ * A deck with no id has nothing the action could name, and a deck in a
+ * cluster (PRD #2662 M9b) is never offered.
  */
 export function stopDaemonOffer(connection: ConnectionView): { offered: false } | { offered: true; reason?: string } {
   if (connection.deckId === undefined) return { offered: false };
+  /* PRD #2662 M9b: a deck in a cluster is kept running by its cluster and
+     refuses a stop, so the control is not offered; closing its view is. */
+  if (connection.clusterDeck) return { offered: false };
   if (connection.deckKind === "remote") {
     return connection.status === "connected" ? { offered: true, reason: connection.stopDaemonReason } : { offered: false };
   }

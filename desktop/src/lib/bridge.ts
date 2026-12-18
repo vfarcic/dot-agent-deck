@@ -956,6 +956,21 @@ export interface DesktopSettingsSnapshotDto {
    * defaults over a document it could not read.
    */
   problem?: string;
+  /**
+   * PRD #2662 M9b: the decks in Kubernetes clusters the CLI registered
+   * (`dot-agent-deck remote add <name> --kubernetes`), which the Daemon
+   * selector lists after the ssh rows. Absent when there are none.
+   */
+  clusterDecks?: ClusterDeckDto[];
+}
+
+/** PRD #2662 M9b: a deck in a Kubernetes cluster, as the selector lists it. */
+export interface ClusterDeckDto {
+  /** What a selection names it by: `cluster-<deck id>`. */
+  id: string;
+  name: string;
+  context: string;
+  namespace: string;
 }
 
 /**

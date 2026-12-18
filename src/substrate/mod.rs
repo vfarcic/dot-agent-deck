@@ -160,13 +160,14 @@ pub const VERDICT_NOT_YET: &str =
     "The deck cannot use Substrate yet: fix what failed above, then test again.";
 
 /// The mark a check line starts with, as the CLI, the TUI and the desktop app
-/// write it: `ok  `, `FAIL`, `skip` or `note`.
+/// write it: `ok  `, `FAIL`, `skip`, `note` or `warn`.
 pub fn piece_mark(state: check::PieceState) -> &'static str {
     match state {
         check::PieceState::Pass => "ok  ",
         check::PieceState::Fail => "FAIL",
         check::PieceState::Skipped => "skip",
         check::PieceState::Info => "note",
+        check::PieceState::Warn => "warn",
     }
 }
 

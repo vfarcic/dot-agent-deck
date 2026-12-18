@@ -787,6 +787,21 @@ enum DaemonCmd {
         /// what its pod runs, reading the files the pod mounts.
         #[arg(long, hide = true)]
         cluster: bool,
+        /// PRD #2662 M9b: with `--cluster`, also listen for clients on this
+        /// loopback address, inside TLS with the deck's link keys from
+        /// `--link-dir`. What the deck's pod runs; clients reach it through
+        /// `kubectl port-forward`.
+        #[arg(long, hide = true, requires = "cluster", value_name = "ADDRESS")]
+        link_listen: Option<std::net::SocketAddr>,
+        /// PRD #2662 M9b: where the deck's link keys are mounted.
+        #[arg(
+            long,
+            hide = true,
+            requires = "link_listen",
+            value_name = "DIR",
+            default_value = dot_agent_deck::cluster_link::LINK_DIR
+        )]
+        link_dir: std::path::PathBuf,
     },
     /// Print the binary's attach-protocol version as JSON. Used by the
     /// laptop-side `connect` flow (PRD #76 M2.21) to detect wire-format skew
@@ -920,14 +935,37 @@ enum CliRemoteType {
 
 #[derive(Subcommand)]
 enum RemoteCmd {
-    /// Register a remote ssh-reachable host as a deck environment.
+    /// Register a remote ssh-reachable host as a deck environment, or with
+    /// `--kubernetes` a deck installed in a Kubernetes cluster.
     Add {
         /// Friendly name for the registry (e.g. hetzner-1). Must be unique.
+        /// With `--kubernetes`, the name the deck was installed with.
         name: String,
-        /// ssh target: `[user@]host`.
-        target: String,
-        /// Remote type. Defaults to `ssh` (the only transport implemented today);
-        /// `kubernetes` is planned in PRD #81.
+        /// ssh target: `[user@]host`. Not with `--kubernetes`.
+        #[arg(required_unless_present = "kubernetes")]
+        target: Option<String>,
+        /// PRD #2662 M9b: register a deck installed in a Kubernetes cluster,
+        /// reached through this computer's `kubectl port-forward`. Finds the
+        /// deck by its name in `--namespace`, checks that it answers, and
+        /// records it in `cluster-decks.toml`.
+        #[arg(long, conflicts_with_all = ["target", "key", "no_install", "service"])]
+        kubernetes: bool,
+        /// With `--kubernetes`: the kubeconfig context of the deck's cluster.
+        #[arg(long, requires = "kubernetes", required_if_eq("kubernetes", "true"))]
+        context: Option<String>,
+        /// With `--kubernetes`: the deck's namespace.
+        #[arg(long, requires = "kubernetes", required_if_eq("kubernetes", "true"))]
+        namespace: Option<String>,
+        /// With `--kubernetes`: the kubeconfig `kubectl` reads; its own
+        /// default when omitted.
+        #[arg(long, requires = "kubernetes")]
+        kubeconfig: Option<std::path::PathBuf>,
+        /// With `--kubernetes`: the deck's id, when more than one deck in the
+        /// namespace has its name.
+        #[arg(long, requires = "kubernetes")]
+        id: Option<String>,
+        /// Remote type. Only `ssh` registers a remote here; a deck in a
+        /// Kubernetes cluster is registered with `--kubernetes`.
         #[arg(long = "type", value_enum, default_value_t = CliRemoteType::Ssh)]
         kind: CliRemoteType,
         /// ssh port.
@@ -3817,7 +3855,11 @@ fn main() -> ExitCode {
             }
         },
         Some(Commands::Daemon { cmd }) => match cmd {
-            DaemonCmd::Serve { cluster } => {
+            DaemonCmd::Serve {
+                cluster,
+                link_listen,
+                link_dir,
+            } => {
                 // PRD #2662: before any other work, so a cluster deck missing a
                 // file says so at once and starts nothing.
                 let deck_kind =
@@ -3939,7 +3981,8 @@ fn main() -> ExitCode {
                     elapsed_ms = pre_bind_started.elapsed().as_millis() as u64,
                     "daemon serve: pre-bind work done, starting the server"
                 );
-                run_daemon_serve_cli(hook_binaries, deck_kind, cluster_state)
+                let link = link_listen.map(|address| (address, link_dir));
+                run_daemon_serve_cli(hook_binaries, deck_kind, cluster_state, link)
             }
             DaemonCmd::Hello => run_daemon_hello_cli(),
             DaemonCmd::Stop { force } => run_daemon_stop_cli(force),
@@ -3974,6 +4017,15 @@ fn main() -> ExitCode {
         },
         Some(Commands::Remote { cmd }) => match cmd {
             RemoteCmd::Add {
+                kubernetes: true,
+                name,
+                context,
+                namespace,
+                kubeconfig,
+                id,
+                ..
+            } => run_remote_add_cluster(name, context, namespace, kubeconfig, id),
+            RemoteCmd::Add {
                 name,
                 target,
                 kind,
@@ -3982,7 +4034,12 @@ fn main() -> ExitCode {
                 version,
                 no_install,
                 service,
+                ..
             } => {
+                let Some(target) = target else {
+                    eprintln!("remote add: give the ssh target ([user@]host), or --kubernetes");
+                    return ExitCode::FAILURE;
+                };
                 let opts = dot_agent_deck::remote::AddOptions {
                     name,
                     remote_type: match kind {
@@ -4011,7 +4068,7 @@ fn main() -> ExitCode {
                 let path = dot_agent_deck::remote::default_remotes_path();
                 let mut stdout = std::io::stdout().lock();
                 match dot_agent_deck::remote::list(&path, &mut stdout) {
-                    Ok(()) => ExitCode::SUCCESS,
+                    Ok(()) => list_cluster_decks(&mut stdout),
                     Err(e) => {
                         eprintln!("{e}");
                         ExitCode::FAILURE
@@ -4019,6 +4076,23 @@ fn main() -> ExitCode {
                 }
             }
             RemoteCmd::Remove { name } => {
+                // PRD #2662 M9b: a cluster deck's entry, by the same name.
+                match dot_agent_deck::cluster_link::registry::remove(
+                    &dot_agent_deck::cluster_link::registry::default_path(),
+                    &name,
+                ) {
+                    Ok(true) => {
+                        println!(
+                            "Removed cluster deck '{name}' from this computer's list. The deck and its agents keep running in the cluster."
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
                 let path = dot_agent_deck::remote::default_remotes_path();
                 match dot_agent_deck::remote::remove(&name, &path) {
                     Ok(removed) => {
@@ -4529,14 +4603,24 @@ async fn run_tui_session() -> ExitCode {
     if std::env::var_os("DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE").is_some() {
         return ExitCode::SUCCESS;
     }
-    // PRD #76 M2.17: subscribe to the daemon's `AgentEvent` broadcast so
-    // the TUI's `AppState` mirrors live agent activity.
-    spawn_event_subscriber(attach_path.clone(), state.clone());
-
     // Issue #1635: check for a newer release at start and every re-check
     // interval, and plan this machine's copies, for the footer badge and the
     // upgrade dialog.
     tokio::spawn(dot_agent_deck::upgrade_dialog::run_checker(state.clone()));
+    run_tui_attached(attach_path, state, startup_hooks.0.take()).await
+}
+
+/// The TUI on the deck at `attach_path`, once it answers: this machine's
+/// daemon ([`run_tui_session`]), or PRD #2662 M9b's deck in a cluster
+/// through its link ([`run_connect_cluster`]).
+async fn run_tui_attached(
+    attach_path: std::path::PathBuf,
+    state: dot_agent_deck::state::SharedState,
+    startup_note: Option<dot_agent_deck::hooks_refresh::StartupNote>,
+) -> ExitCode {
+    // PRD #76 M2.17: subscribe to the daemon's `AgentEvent` broadcast so
+    // the TUI's `AppState` mirrors live agent activity.
+    spawn_event_subscriber(attach_path.clone(), state.clone());
 
     let config = dot_agent_deck::config::DashboardConfig::load();
 
@@ -4553,7 +4637,6 @@ async fn run_tui_session() -> ExitCode {
             .with_protocol_gate(),
     );
     let tui_state = state.clone();
-    let startup_note = startup_hooks.0.take();
     let tui_result = tokio::task::spawn_blocking(move || {
         run_tui(
             tui_state,
@@ -4780,6 +4863,19 @@ fn run_remote_test(name: &str) -> ExitCode {
 /// exit code.
 fn run_connect(name: Option<String>) -> ExitCode {
     let registry_path = dot_agent_deck::remote::default_remotes_path();
+    // PRD #2662 M9b: a deck in a cluster is opened here, through this
+    // computer's `kubectl port-forward`, and this computer's TUI runs on it.
+    if let Some(n) = &name {
+        let cluster = dot_agent_deck::cluster_link::registry::default_path();
+        match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(&cluster) {
+            Ok(file) => {
+                if let Some(deck) = file.find(n) {
+                    return run_connect_cluster(deck.clone());
+                }
+            }
+            Err(e) => eprintln!("warning: {e}"),
+        }
+    }
 
     let entry = match name {
         Some(n) => match dot_agent_deck::connect::lookup_remote(&n, &registry_path) {
@@ -4819,6 +4915,151 @@ fn run_connect(name: Option<String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// PRD #2662 M9b: `remote list`'s second part, the decks in clusters.
+fn list_cluster_decks(out: &mut impl std::io::Write) -> ExitCode {
+    let path = dot_agent_deck::cluster_link::registry::default_path();
+    match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(&path) {
+        Ok(file) if file.decks.is_empty() => ExitCode::SUCCESS,
+        Ok(file) => {
+            let _ = writeln!(out, "\nDecks in clusters (reached through kubectl):");
+            for deck in &file.decks {
+                let _ = writeln!(
+                    out,
+                    "  {}  context {}, namespace {}, id {}",
+                    deck.name, deck.context, deck.namespace, deck.id
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// PRD #2662 M9b: `remote add <name> --kubernetes`: find the deck in its
+/// namespace, open its link once to check that it answers as a deck in a
+/// cluster, then record it.
+#[tokio::main]
+async fn run_remote_add_cluster(
+    name: String,
+    context: Option<String>,
+    namespace: Option<String>,
+    kubeconfig: Option<std::path::PathBuf>,
+    id: Option<String>,
+) -> ExitCode {
+    use dot_agent_deck::cluster_link::{connection::ClusterConnection, kubectl::Kubectl, registry};
+    let (Some(context), Some(namespace)) = (context, namespace) else {
+        eprintln!("remote add --kubernetes: give --context and --namespace");
+        return ExitCode::FAILURE;
+    };
+    let mut entry = registry::ClusterDeckEntry {
+        name,
+        // Validated below, once the id is known.
+        id: id.clone().unwrap_or_else(|| "aaaaaaaa".into()),
+        kubeconfig,
+        context,
+        namespace,
+    };
+    if let Err(e) = entry.validate() {
+        eprintln!("remote add: {e}");
+        return ExitCode::FAILURE;
+    }
+    if id.is_none() {
+        match Kubectl::for_deck(&entry).deck_id_named(&entry.name).await {
+            Ok(found) => entry.id = found,
+            Err(e) => {
+                eprintln!("remote add: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let connection = match ClusterConnection::open(&entry).await {
+        Ok(connection) => connection,
+        Err(e) => {
+            eprintln!("remote add: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let client = DaemonClient::new(connection.address().to_path_buf()).with_protocol_gate();
+    match client.capabilities().await {
+        Ok(caps) if caps.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK) => {}
+        Ok(_) => {
+            eprintln!(
+                "remote add: {} answered, but not as a deck in a cluster",
+                entry.name
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!(
+                "remote add: {} did not answer through the link: {e}",
+                entry.name
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    drop(connection);
+    match registry::add(
+        &registry::default_path(),
+        &dot_agent_deck::remote::default_remotes_path(),
+        entry.clone(),
+    ) {
+        Ok(()) => {
+            println!(
+                "Added {} (deck {}, context {}, namespace {}). Open it with `dot-agent-deck connect {}`.",
+                entry.name, entry.id, entry.context, entry.namespace, entry.name
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("remote add: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// PRD #2662 M9b: `connect <name>` for a deck in a cluster: open its link
+/// through `kubectl port-forward` and run this computer's TUI over it. The
+/// forward is stopped when the TUI exits; the deck keeps running.
+#[tokio::main]
+async fn run_connect_cluster(
+    deck: dot_agent_deck::cluster_link::registry::ClusterDeckEntry,
+) -> ExitCode {
+    use dot_agent_deck::cluster_link::connection::ClusterConnection;
+    let connection = match ClusterConnection::open(&deck).await {
+        Ok(connection) => connection,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let attach_path = connection.address().to_path_buf();
+    let client = DaemonClient::new(attach_path.clone()).with_protocol_gate();
+    match client.capabilities().await {
+        Ok(caps) if caps.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK) => {}
+        Ok(_) => {
+            eprintln!(
+                "cannot open {}: it answered, but not as a deck in a cluster",
+                deck.name
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("cannot open {}: {e}", deck.name);
+            return ExitCode::FAILURE;
+        }
+    }
+    let publisher = connection.publish_problems();
+    dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    let state = Arc::new(RwLock::new(AppState::default()));
+    let code = run_tui_attached(attach_path, state, None).await;
+    publisher.abort();
+    drop(connection);
+    code
 }
 
 /// `dot-agent-deck worktree list [--json]`. Pure CLI-subprocess operation
@@ -6245,6 +6486,7 @@ async fn run_daemon_serve_cli(
     hook_binaries: dot_agent_deck::hook_binary::HookBinaryState,
     deck_kind: dot_agent_deck::substrate::cluster_deck::DeckKind,
     cluster_state: Option<std::sync::Arc<dot_agent_deck::substrate::cluster_state::ClusterState>>,
+    link: Option<(std::net::SocketAddr, std::path::PathBuf)>,
 ) -> ExitCode {
     // NOTE: logging is initialized by the `DaemonCmd::Serve` dispatch arm in
     // `main`, before the login-shell PATH capture and before this runtime is
@@ -6338,9 +6580,36 @@ async fn run_daemon_serve_cli(
         )),
     );
     let trust_sweep = tokio::spawn(dot_agent_deck::trust_requests::run_sweep());
+    // PRD #2662 M9b: a deck in a cluster's link, which reads its keys and
+    // makes its TLS before it binds, so it never listens without them. Each
+    // connection it verifies is handed to the attach socket, which serves it
+    // as it serves a client on this machine.
+    let link_task = match link {
+        Some((address, dir)) => {
+            match dot_agent_deck::cluster_link::listener::LinkListener::bind(
+                address,
+                &dir,
+                attach_path.clone(),
+            )
+            .await
+            {
+                Ok(listener) => Some(tokio::spawn(listener.serve())),
+                Err(reason) => {
+                    eprintln!("Daemon error: the deck's link cannot listen: {reason}");
+                    pin_refresh.abort();
+                    trust_sweep.abort();
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => None,
+    };
     let result = run_daemon_with(&path, daemon).await;
     pin_refresh.abort();
     trust_sweep.abort();
+    if let Some(link_task) = link_task {
+        link_task.abort();
+    }
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");
         // Issue #2861: a service manager restarts a failure, and this one lasts

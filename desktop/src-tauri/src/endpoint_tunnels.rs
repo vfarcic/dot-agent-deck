@@ -148,6 +148,16 @@ impl TunnelLease {
             Err(_) => false,
         }
     }
+
+    /// PRD #2662 M9b: why the `kubectl port-forward` under a deck in a
+    /// cluster is down now, or `None` while it is up and for every other
+    /// kind of deck.
+    pub(crate) fn link_problem(&self) -> Option<String> {
+        self.connection
+            .lock()
+            .ok()
+            .and_then(|connection| connection.link_problem())
+    }
 }
 
 /// Why [`EndpointTunnels::acquire`] could not hand back a lease.
@@ -220,6 +230,9 @@ pub(crate) struct EndpointTunnels {
     ///
     /// [`DaemonLinks`]: crate::daemon_bridge::DaemonLinks
     generation: Generation,
+    /// PRD #2662 M9b: the last open's error of each deck in a cluster that
+    /// could not be opened, for its banner.
+    cluster_problems: std::sync::Mutex<HashMap<EndpointIdentity, String>>,
 }
 
 #[cfg(unix)]
@@ -335,6 +348,24 @@ impl EndpointTunnels {
                 tunnels.remove(&key);
             }
         }
+        // PRD #2662 M9b: the second kind of lease, a deck in a cluster through
+        // this computer's supervised `kubectl port-forward`. Its error is the
+        // sentence the deck's banner shows, a missing `kubectl` included.
+        if let Endpoint::Cluster(deck) = endpoint {
+            let connection = EndpointConnection::open_cluster(deck)
+                .await
+                .map_err(|error| {
+                    self.record_cluster_problem(&key, Some(error.to_string()));
+                    AcquireError::Local(error.to_string())
+                })?;
+            self.record_cluster_problem(&key, None);
+            let lease = Arc::new(TunnelLease {
+                address: connection.connect_address().to_path_buf(),
+                connection: Mutex::new(connection),
+            });
+            self.publish(key, &lease, wanted_at).await;
+            return Ok(lease);
+        }
         let ssh = SshProgram::resolve().map_err(|error| AcquireError::Local(error.to_string()))?;
         let endpoint = endpoint.clone();
         // `EndpointConnection::open` is blocking — it spawns `ssh` and polls for
@@ -391,6 +422,32 @@ impl EndpointTunnels {
     /// [`DaemonLinks`]: crate::daemon_bridge::DaemonLinks
     pub(crate) fn generation(&self) -> &Generation {
         &self.generation
+    }
+
+    /// PRD #2662 M9b: why the deck in a cluster `endpoint` names is not
+    /// reachable now: its last open's error, or its forward's problem while
+    /// a lease is held. `None` when nothing is known to be wrong.
+    pub(crate) async fn cluster_problem(&self, endpoint: &Endpoint) -> Option<String> {
+        let key = endpoint.identity();
+        if let Some(lease) = self.tunnels.lock().await.get(&key) {
+            return lease.link_problem();
+        }
+        self.cluster_problems
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+    }
+
+    fn record_cluster_problem(&self, key: &EndpointIdentity, problem: Option<String>) {
+        let mut problems = self
+            .cluster_problems
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match problem {
+            Some(problem) => problems.insert(key.clone(), problem),
+            None => problems.remove(key),
+        };
     }
 
     /// This deck's establishment gate, minting one if it has none. See
@@ -618,6 +675,13 @@ impl EndpointTunnels {
         &self.generation
     }
 
+    /// PRD #2662 M9b: this build opens no deck in a cluster (the relay is
+    /// reached the way a remote deck's tunnel is, which this build lacks), so
+    /// it has nothing to add to `acquire`'s own refusal.
+    pub(crate) async fn cluster_problem(&self, _endpoint: &Endpoint) -> Option<String> {
+        None
+    }
+
     pub(crate) async fn release(&self, endpoint: &Endpoint) {
         let mut tunnels = self.tunnels.lock().await;
         self.generation.bump();
@@ -683,6 +747,52 @@ impl EndpointTunnels {
 mod tests {
     use super::*;
     use dot_agent_deck::daemon_client::LocalEndpoint;
+    use spec::spec;
+
+    /// Scenario: The desktop opens a deck in a cluster on a computer with no kubectl. The open fails with the sentence that says to install kubectl, the deck's banner shows that sentence with Reconnect, and a forward that ended later shows that it ended and is being started again, in the words the TUI's status bar uses.
+    #[spec("cluster/link/007")]
+    #[tokio::test]
+    async fn link_007_the_desktop_states_a_missing_kubectl_and_an_ended_forward() {
+        use dot_agent_deck::cluster_link::{
+            connection::problem_of, kubectl::ForwardState, kubectl::KUBECTL_ENV,
+            kubectl::KUBECTL_MISSING,
+        };
+        use dot_agent_deck::daemon_start::DisconnectedAction;
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var(KUBECTL_ENV, "/nonexistent/dot-agent-deck-test/kubectl") };
+        let tunnels = EndpointTunnels::default();
+        let endpoint = Endpoint::Cluster(crate::cluster_decks::tests::deck("team", "abcdefgh"));
+        let error = tunnels
+            .acquire(&endpoint)
+            .await
+            .expect_err("no kubectl, no lease");
+        assert!(error.to_string().contains(KUBECTL_MISSING), "{error}");
+        let problem = tunnels.cluster_problem(&endpoint).await;
+        let reason = crate::daemon_bridge::cluster_disconnected_reason("team", problem);
+        assert!(
+            reason.summary("team").contains(KUBECTL_MISSING)
+                || format!("{reason:?}").contains(KUBECTL_MISSING),
+            "{reason:?}"
+        );
+        assert_eq!(reason.action(), DisconnectedAction::Reconnect);
+        assert_eq!(tunnels.held().await, 0);
+
+        // An ended forward: the connection's own words, which the TUI shows too.
+        let ended = problem_of(
+            "team",
+            &ForwardState::Down {
+                reason: "error: lost connection to pod".into(),
+            },
+        );
+        let reason = crate::daemon_bridge::cluster_disconnected_reason("team", ended.clone());
+        let shown = format!("{reason:?}");
+        assert!(shown.contains("kubectl port-forward ended"), "{shown}");
+        assert!(
+            shown.contains("lost connection to pod") && shown.contains("starting it again"),
+            "{shown}"
+        );
+        unsafe { std::env::remove_var(KUBECTL_ENV) };
+    }
 
     /// A local deck is leased like any other, holds no child, and answers with
     /// the configured socket path.

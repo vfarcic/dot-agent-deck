@@ -469,6 +469,12 @@ impl DaemonLinks {
     pub(crate) async fn disconnected_reason(&self, endpoint: &Endpoint) -> DisconnectedReason {
         match endpoint {
             Endpoint::Local(local) => dot_agent_deck::daemon_start::probe_local(local).await,
+            // PRD #2662 M9b: why its `kubectl port-forward` is not up, a
+            // missing `kubectl` included, or that it is being opened.
+            Endpoint::Cluster(deck) => cluster_disconnected_reason(
+                &deck.name,
+                self.tunnels.cluster_problem(endpoint).await,
+            ),
             Endpoint::Remote(_) => self
                 .stored_reasons()
                 .get(&endpoint.identity())
@@ -2288,6 +2294,17 @@ pub(crate) async fn start_deck_daemon(endpoint: &Endpoint) -> StartOutcome {
             )
             .await
         }
+        // PRD #2662 M9b: its cluster runs it, and the app does not start it.
+        Endpoint::Cluster(deck) => {
+            StartOutcome::Failed(dot_agent_deck::daemon_start::StartProblem {
+                failure: dot_agent_deck::daemon_start::StartFailure::StartFailed,
+                message: format!(
+                    "{} runs in its cluster, which starts it: the app does not start it.",
+                    deck.name
+                ),
+                detail: None,
+            })
+        }
         Endpoint::Remote(remote) => {
             let remote = remote.clone();
             let lookup = endpoint.clone();
@@ -2315,6 +2332,20 @@ pub(crate) async fn start_deck_daemon(endpoint: &Endpoint) -> StartOutcome {
             })
         }
     }
+}
+
+/// PRD #2662 M9b: why the deck in a cluster named `name` is not connected:
+/// `problem`, what its link last said (a missing `kubectl`, a forward that
+/// ended), or that it is being opened. The client offers Reconnect.
+pub(crate) fn cluster_disconnected_reason(
+    name: &str,
+    problem: Option<String>,
+) -> DisconnectedReason {
+    DisconnectedReason::Unknown(dot_agent_deck::daemon_start::StartProblem {
+        failure: dot_agent_deck::daemon_start::StartFailure::CheckFailed,
+        message: problem.unwrap_or_else(|| format!("Opening {name} through kubectl port-forward.")),
+        detail: None,
+    })
 }
 
 /// Start `endpoint`'s daemon and return what it did with the deck's snapshot

@@ -139,7 +139,11 @@ impl KubeClient {
         Self::with(http, server, token)
     }
 
-    fn with(http: reqwest::ClientBuilder, server: String, token: String) -> Result<Self, String> {
+    pub(super) fn with(
+        http: reqwest::ClientBuilder,
+        server: String,
+        token: String,
+    ) -> Result<Self, String> {
         // No redirect is followed: the token is for this server, not for
         // another a redirect names.
         let http = http
@@ -161,9 +165,48 @@ impl KubeClient {
 
     /// GET `path`; `what` is what was read, for the error.
     pub async fn get(&self, path: &str, what: &str) -> Result<serde_json::Value, KubeError> {
-        let resp = self
-            .http
-            .get(format!("{}{path}", self.server))
+        let request = self.http.get(format!("{}{path}", self.server));
+        self.send(request, what).await
+    }
+
+    /// PRD #2662 M9b: POST `body` to `path`, for a review the API answers in
+    /// its reply (a SelfSubjectAccessReview); `what` is what was asked.
+    pub async fn post(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        what: &str,
+    ) -> Result<serde_json::Value, KubeError> {
+        let request = self.http.post(format!("{}{path}", self.server)).json(body);
+        self.send(request, what).await
+    }
+
+    /// The namespace of the service account this client's token is for,
+    /// from the token's own subject (`system:serviceaccount:<ns>:<name>`).
+    /// Nothing is decided from the token's other claims, and it is not
+    /// repeated.
+    pub fn service_account_namespace(&self) -> Option<String> {
+        let claims = self.token.split('.').nth(1)?;
+        let claims = base64::Engine::decode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            claims.trim_end_matches('=').as_bytes(),
+        )
+        .ok()?;
+        let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+        let subject = claims["sub"].as_str()?;
+        let namespace = subject
+            .strip_prefix("system:serviceaccount:")?
+            .split(':')
+            .next()?;
+        crate::cluster_link::registry::is_dns_label(namespace).then(|| namespace.to_string())
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        what: &str,
+    ) -> Result<serde_json::Value, KubeError> {
+        let resp = request
             .header("Accept", "application/json")
             .bearer_auth(&self.token)
             .send()

@@ -7359,10 +7359,12 @@ pub const WITHHELD_ON_A_CLUSTER_DECK: &str = "this deck runs its agents in sandb
 /// ([`withheld_request`]). Every other capability a deck on a machine
 /// advertises, a deck in a cluster advertises too.
 ///
-/// `stop-daemon` and `restart-daemon`, which the design lists here, stay
-/// advertised in M9a: the TUI's Stop and the tests' teardown still stop a
-/// cluster deck through them until M9b withholds them with `KIND_SHUTDOWN`.
+/// PRD #2662 M9b: `stop-daemon` and `restart-daemon` too, with the
+/// `KIND_SHUTDOWN` frame (the TUI's Stop), because the cluster keeps the deck
+/// running: a client detaches instead ([`SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK`]).
 pub const CLUSTER_WITHHELD_CAPABILITIES: &[&str] = &[
+    CAP_STOP_DAEMON,
+    CAP_RESTART_DAEMON,
     CAP_LIST_DIRECTORIES,
     CAP_LIST_DIRECTORIES_OPTIONS,
     CAP_LIST_PROJECTS,
@@ -7383,10 +7385,20 @@ pub const CLUSTER_WITHHELD_CAPABILITIES: &[&str] = &[
 /// ([`crate::substrate::repository::E2E_DIRECTORIES_ENV`]), nothing is
 /// withheld: its tests of teams start from folders until M9f.
 pub fn withheld_on_a_cluster_deck(capability: &str) -> Option<&'static str> {
+    if capability == CAP_STOP_DAEMON || capability == CAP_RESTART_DAEMON {
+        return Some(SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK);
+    }
     (CLUSTER_WITHHELD_CAPABILITIES.contains(&capability)
         && !crate::substrate::repository::e2e_directories())
     .then_some(WITHHELD_ON_A_CLUSTER_DECK)
 }
+
+/// PRD #2662 M9b (design section 9): why a deck in a cluster refuses a stop
+/// or a restart from a client, `KIND_SHUTDOWN` included. Its cluster keeps
+/// it running, and starts it again if it stops.
+pub const SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK: &str = "this deck runs in its cluster, which keeps \
+     it running, so a client does not stop or restart it. Detach to close this view: the deck and \
+     its agents keep running.";
 
 /// The withheld capability ([`CLUSTER_WITHHELD_CAPABILITIES`]) `request`
 /// needs, or `None` when a cluster deck serves it.
@@ -7403,6 +7415,8 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         }
         AttachRequest::DenyTrustRequest { .. } => Some(CAP_TRUST_REQUESTS),
         AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
+        AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
+        AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
         AttachRequest::GetSubstrateSettings
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
@@ -7436,7 +7450,6 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         | AttachRequest::FocusGained { .. }
         | AttachRequest::AnswerQuestion { .. }
         | AttachRequest::RecordOrchestratorContext { .. }
-        | AttachRequest::StopDaemon { .. }
         | AttachRequest::NewAgentOptions { .. }
         | AttachRequest::SeedLastCommand { .. }
         | AttachRequest::PostMessage { .. }
@@ -7444,7 +7457,6 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         | AttachRequest::InboxRetry { .. }
         | AttachRequest::InboxCancel { .. }
         | AttachRequest::ListInbox { .. }
-        | AttachRequest::RestartDaemon { .. }
         | AttachRequest::HostMetrics
         | AttachRequest::ListAgentCards
         | AttachRequest::AgentCardCatalog
@@ -8983,6 +8995,16 @@ async fn handle_connection(
                 payload_len = frame.1.len(),
                 "KIND_SHUTDOWN rejected — frame is contractually header-only"
             );
+            return Ok(());
+        }
+        // PRD #2662 M9b: a deck in a cluster is not stopped from a client.
+        // Refused as a restart under way refuses it, with a `KIND_RESP`
+        // error, which `send_shutdown` reports as a failed Stop.
+        if registry.deck_kind().is_cluster() {
+            let resp = AttachResponse::err(SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK.to_string());
+            if let Err(e) = write_resp(&mut stream, &resp).await {
+                warn!(error = %e, "failed to write the KIND_SHUTDOWN refusal");
+            }
             return Ok(());
         }
         // PRD #1886 (design 3.3, 7.1): judged by the class stored at accept.
@@ -15086,12 +15108,72 @@ mod tests {
             CAP_PREPARED_ROLE_COMMAND,
             CAP_KEEP_WORKTREE,
         ];
+        // Stop and restart are asked by `cluster/shutdown/001`.
+        let shutdown = [CAP_STOP_DAEMON, CAP_RESTART_DAEMON];
         for capability in CLUSTER_WITHHELD_CAPABILITIES {
             assert!(
-                withheld.contains(capability) || options.contains(capability),
+                withheld.contains(capability)
+                    || options.contains(capability)
+                    || shutdown.contains(capability),
                 "{capability}"
             );
         }
+        server.abort();
+    }
+
+    /// Scenario: a deck in a cluster is sent, as raw frames with no capability check before them, a stop, a forced stop, a restart and the TUI's Stop frame. Each is refused with the words that say the cluster keeps the deck running and to detach instead, and the deck still answers a request afterwards.
+    #[spec("cluster/shutdown/001")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_001_a_cluster_deck_refuses_every_stop_and_restart() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = tokio::spawn({
+            let sock = sock.clone();
+            async move {
+                let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let _ =
+                    run_attach_server_with_counter(&sock, registry, event_tx, counter, state).await;
+            }
+        });
+        eventually("the attach socket is up", || sock.exists()).await;
+        for request in [
+            serde_json::json!({"op": "stop-daemon"}),
+            serde_json::json!({"op": "stop-daemon", "force": true}),
+            serde_json::json!({"op": "restart-daemon"}),
+        ] {
+            let parsed: AttachRequest = serde_json::from_value(request.clone())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+            assert!(withheld_request(&parsed).is_some(), "{request}");
+            let reply = raw_attach_request(&sock, &request).await;
+            assert_eq!(reply["ok"], false, "{request}: {reply}");
+            assert_eq!(
+                reply["error"], SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK,
+                "{request}"
+            );
+        }
+        let mut stream = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        stream
+            .write_all(&[KIND_SHUTDOWN, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let mut header = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(15), stream.read_exact(&mut header))
+            .await
+            .expect("an answer")
+            .unwrap();
+        assert_eq!(header[0], KIND_RESP, "refused, not acknowledged");
+        let mut body = vec![0u8; u32::from_be_bytes(header[1..].try_into().unwrap()) as usize];
+        stream.read_exact(&mut body).await.unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["error"], SHUTDOWN_WITHHELD_ON_A_CLUSTER_DECK);
+        let reply = raw_attach_request(&sock, &serde_json::json!({"op": "list-agents"})).await;
+        assert_eq!(reply["ok"], true, "the deck still answers: {reply}");
         server.abort();
     }
 
