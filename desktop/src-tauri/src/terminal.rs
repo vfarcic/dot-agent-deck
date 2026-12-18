@@ -1617,7 +1617,6 @@ async fn detach_matching(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spec::spec;
 
     #[test]
     fn opaque_session_ids_are_stable_and_distinct() {
@@ -3217,7 +3216,7 @@ mod tests {
     /// deadline and says so, the pane is shown again, and the show reaches the
     /// deck numbered after the hide, so the agent is woken and a hide that
     /// lands late cannot put it back to sleep (Qodo finding 4883751554).
-    #[spec("substrate/sleep/012")]
+    #[spec::spec("substrate/sleep/012")]
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hide_the_deck_never_answers_does_not_hold_back_the_next_show() {
