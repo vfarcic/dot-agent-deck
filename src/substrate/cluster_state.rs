@@ -307,11 +307,13 @@ fn read_map(dir: &Path) -> Result<Map, String> {
                 return Err(NEWER.into());
             }
             // Re-audit of M9a part 2, R1: the clients show the ids; anything
-            // not shaped as an inbox message id is dropped.
+            // not shaped as an inbox message id is dropped. Recheck 6 of M9a,
+            // F2: and only the most recent are kept.
             for agent in &mut map.agents {
                 agent
                     .unconfirmed
                     .retain(|id| crate::inbox::is_valid_message_id(id));
+                agent.unconfirmed = crate::agent_pty::newest(&agent.unconfirmed).to_vec();
             }
             Ok(map)
         }
@@ -392,10 +394,6 @@ fn refuse_foreign_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Recheck 5 of M9a, F2: the most unconfirmed message ids the map keeps for
-/// one adopted agent, the most recent. The clients name at most three.
-pub const ADOPTED_IDS_CAP: usize = 16;
-
 /// The deck's saved state while its daemon runs.
 #[derive(Debug)]
 pub struct ClusterState {
@@ -411,12 +409,13 @@ pub struct ClusterState {
     /// closing. Not written: the map on disk is left as it was.
     kept: Mutex<BTreeMap<String, String>>,
     /// The unconfirmed message ids of each agent this process adopted (re-review
-    /// of M9a part 2, finding 2): kept in the map, whatever this process's
-    /// inbox holds, as long as this run of the agent lasts. The clients
-    /// naming them is no sign that a person read them, so a later restart
-    /// names them again. At most [`ADOPTED_IDS_CAP`] per agent, the most
-    /// recent; dropped when the agent is forgotten or a new run of it starts.
-    adopted: Mutex<BTreeMap<String, Vec<String>>>,
+    /// of M9a part 2, finding 2), with the generation adopted: kept in the
+    /// map, whatever this process's inbox holds, as long as that run of the
+    /// agent lasts. The clients naming them is no sign that a person read
+    /// them, so a later restart names them again. Oldest first, at most
+    /// [`crate::agent_pty::UNCONFIRMED_CAP`], the most recent; dropped when
+    /// the agent is forgotten, and ignored once a newer run of it starts.
+    adopted: Mutex<BTreeMap<String, (u32, Vec<String>)>>,
     /// Held for the daemon's life.
     _lock: std::fs::File,
 }
@@ -651,15 +650,45 @@ impl ClusterState {
         }
     }
 
-    /// The agent of `session_key` was adopted with `ids` unconfirmed: keep
-    /// them in the map as long as this run of it lasts, the last
-    /// [`ADOPTED_IDS_CAP`] of them (recheck 5 of M9a, F2).
-    pub fn hold_unconfirmed(&self, session_key: &str, ids: &[String]) {
+    /// Generation `generation` of `session_key`'s agent was adopted with
+    /// `ids` unconfirmed, oldest first: keep them in the map as long as that
+    /// run lasts, the most recent [`crate::agent_pty::UNCONFIRMED_CAP`].
+    pub fn hold_unconfirmed(&self, session_key: &str, generation: u32, ids: &[String]) {
         if !ids.is_empty() {
-            let kept = &ids[ids.len().saturating_sub(ADOPTED_IDS_CAP)..];
-            self.lock_adopted()
-                .insert(session_key.to_string(), kept.to_vec());
+            self.lock_adopted().insert(
+                session_key.to_string(),
+                (generation, crate::agent_pty::newest(ids).to_vec()),
+            );
         }
+    }
+
+    /// Recheck 6 of M9a, R2 and R3: keep `current`, the ids of the messages
+    /// this process's inbox holds unconfirmed for generation `generation` of
+    /// agent `agent_id`, oldest first, as the map's unconfirmed messages of
+    /// `session_key`'s agent, after those its adopted run had not confirmed
+    /// before, at most [`crate::agent_pty::UNCONFIRMED_CAP`], the most recent.
+    /// Nothing is written once the map names another agent or generation
+    /// there: a count read before a pane restart does not reach the run
+    /// after it.
+    pub fn keep_unconfirmed(
+        &self,
+        session_key: &str,
+        agent_id: &str,
+        generation: u32,
+        current: Vec<String>,
+    ) -> std::io::Result<()> {
+        let mut ids = self.adopted_unconfirmed(session_key, generation);
+        for id in current {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let ids = crate::agent_pty::newest(&ids).to_vec();
+        self.update(session_key, |kept| {
+            if kept.agent_id == agent_id && kept.generation == generation {
+                kept.unconfirmed = ids;
+            }
+        })
     }
 
     /// A new run of `session_key`'s agent started, or the agent was
@@ -669,15 +698,17 @@ impl ClusterState {
         self.lock_adopted().remove(session_key);
     }
 
-    /// The ids [`Self::hold_unconfirmed`] keeps for `session_key`'s agent.
-    pub fn adopted_unconfirmed(&self, session_key: &str) -> Vec<String> {
+    /// The ids [`Self::hold_unconfirmed`] keeps for generation `generation`
+    /// of `session_key`'s agent; none for another generation.
+    pub fn adopted_unconfirmed(&self, session_key: &str, generation: u32) -> Vec<String> {
         self.lock_adopted()
             .get(session_key)
-            .cloned()
+            .filter(|(adopted, _)| *adopted == generation)
+            .map(|(_, ids)| ids.clone())
             .unwrap_or_default()
     }
 
-    fn lock_adopted(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<String>>> {
+    fn lock_adopted(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (u32, Vec<String>)>> {
         self.adopted.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -974,14 +1005,67 @@ mod tests {
         let key = agent("1").session_key;
         state.save(agent("1")).unwrap();
         let ids: Vec<String> = (0..20).map(|n| format!("m-k3xzq2ab-{n:016x}")).collect();
-        state.hold_unconfirmed(&key, &ids);
-        assert_eq!(state.adopted_unconfirmed(&key), ids[20 - ADOPTED_IDS_CAP..]);
+        let generation = agent("1").generation;
+        state.hold_unconfirmed(&key, generation, &ids);
+        assert_eq!(
+            state.adopted_unconfirmed(&key, generation),
+            ids[20 - crate::agent_pty::UNCONFIRMED_CAP..]
+        );
+        assert!(state.adopted_unconfirmed(&key, generation + 1).is_empty());
         state.drop_unconfirmed(&key);
-        assert!(state.adopted_unconfirmed(&key).is_empty());
-        state.hold_unconfirmed(&key, &ids[..2]);
+        assert!(state.adopted_unconfirmed(&key, generation).is_empty());
+        state.hold_unconfirmed(&key, generation, &ids[..2]);
         state.forget(&key).unwrap();
-        assert!(state.adopted_unconfirmed(&key).is_empty());
+        assert!(state.adopted_unconfirmed(&key, generation).is_empty());
         assert!(state.agents().is_empty());
+    }
+
+    /// Scenario: An agent is taken back with sixteen messages it had not confirmed, and one more is posted to it that it does not confirm either. The deck's saved state keeps the newest sixteen, the new one included and the oldest dropped. A saved state holding twenty is read back as its newest sixteen, and one at the cap keeps all of them.
+    #[spec("substrate/restart/050")]
+    #[test]
+    fn restart_050_the_newest_sixteen_messages_are_kept_across_restarts() {
+        use crate::agent_pty::UNCONFIRMED_CAP;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let id = |n: u64| format!("m-k3xzq2ab-{n:016x}");
+        let state = ClusterState::open_as(dir.path(), || Ok("p".into())).unwrap();
+        let saved = agent("1");
+        let key = saved.session_key.clone();
+        state.save(saved.clone()).unwrap();
+        let old: Vec<String> = (0..16).map(id).collect();
+        state.hold_unconfirmed(&key, saved.generation, &old);
+        let newer = id(99);
+        state
+            .keep_unconfirmed(&key, &saved.agent_id, saved.generation, vec![newer.clone()])
+            .unwrap();
+        let kept = state.agents()[0].unconfirmed.clone();
+        assert_eq!(kept.len(), UNCONFIRMED_CAP);
+        assert_eq!(kept.last(), Some(&newer), "the newest is kept: {kept:?}");
+        assert!(!kept.contains(&id(0)), "the oldest gives way: {kept:?}");
+        assert_eq!(kept[..15], old[1..]);
+
+        let twenty: Vec<String> = (0..20).map(id).collect();
+        state
+            .update(&key, |a| a.unconfirmed = twenty.clone())
+            .unwrap();
+        let at_cap: Vec<String> = (100..116).map(id).collect();
+        let other = SavedAgent {
+            session_key: "c".repeat(64),
+            unconfirmed: at_cap.clone(),
+            ..agent("2")
+        };
+        state.save(other.clone()).unwrap();
+        drop(state);
+        let state = ClusterState::open_as(dir.path(), || Ok("q".into())).unwrap();
+        let read = |key: &str| {
+            state
+                .agents()
+                .into_iter()
+                .find(|a| a.session_key == key)
+                .unwrap()
+                .unconfirmed
+        };
+        assert_eq!(read(&key), twenty[4..]);
+        assert_eq!(read(&other.session_key), at_cap);
     }
 
     /// Scenario: A cluster deck's state directory stops taking writes. Handing out an agent id fails and leaves the saved high-water mark where it was, and changing a saved agent fails and leaves its entry as it was; once the directory takes writes again, the same id is handed out, not one past it.

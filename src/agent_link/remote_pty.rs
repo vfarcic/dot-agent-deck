@@ -440,7 +440,8 @@ impl RemoteLaunch {
     /// name them once it is taken back ([`Self::restarted`]), since they are
     /// not sent again.
     pub fn with_unconfirmed(mut self, ids: Vec<String>) -> Self {
-        self.unconfirmed = ids;
+        // Recheck 6 of M9a, F2: oldest first, so the most recent are kept.
+        self.unconfirmed = crate::agent_pty::newest(&ids).to_vec();
         self
     }
 
@@ -451,11 +452,17 @@ impl RemoteLaunch {
     /// in the agent's terminal, where what the agent draws could hide it.
     /// Set once its host greeted the adoption; `None` for an agent this
     /// process started, and again once a new generation of it starts.
+    ///
+    /// Recheck 6 of M9a, R1: owned by the generation that was taken back. A
+    /// pane restarted before the adoption was greeted starts a newer one, and
+    /// this is `None` for it even once that greeting comes.
     pub fn restarted(&self) -> Option<crate::agent_pty::RestartedView> {
-        self.restarted
+        let (generation, view) = self
+            .restarted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone()?;
+        (self.last_generation() == Some(generation)).then_some(view)
     }
 
     /// PRD #2662 M9a: told how the agent's card stands, for the actor map
@@ -1412,9 +1419,9 @@ type OnAttached = Box<dyn FnOnce(&str) + Send>;
 pub type StatusSaver =
     Arc<dyn Fn(&str, &crate::substrate::cluster_state::SavedStatus) + Send + Sync>;
 
-/// PRD #2662 M9a: whether, and with which unconfirmed messages, an agent
-/// was taken back after the deck restarted ([`RemoteLaunch::restarted`]).
-type Restarted = Arc<Mutex<Option<crate::agent_pty::RestartedView>>>;
+/// PRD #2662 M9a: the generation taken back after the deck restarted, and its
+/// unconfirmed messages ([`RemoteLaunch::restarted`]).
+type Restarted = Arc<Mutex<Option<(u32, crate::agent_pty::RestartedView)>>>;
 
 /// PRD #2662 M9a: what a session opened to adopt a running host, or to tell
 /// the deck its first attach, starts with ([`LinkSession::open_with`]).
@@ -2643,11 +2650,19 @@ impl Core {
         self.adopting.store(false, Ordering::SeqCst);
         // Shown by the clients as their own lines, not written into the
         // agent's terminal ([`RemoteLaunch::restarted`]); told to them with
-        // the link's state.
-        *self.restarted.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(crate::agent_pty::RestartedView {
-                unconfirmed: self.adopt_unconfirmed.clone(),
-            });
+        // the link's state. Recheck 6 of M9a, R1: only while the adopted
+        // generation is still the newest; a pane restarted before this
+        // greeting started a run that was not taken back. Checked and set
+        // under the generations' lock, which a new generation takes to start.
+        if let Some(adopted) = self.adopt_generation {
+            let gens = self.lock_gens();
+            if gens.keys().copied().max() == Some(adopted) {
+                *self.restarted.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+                    adopted,
+                    crate::agent_pty::RestartedView::new(&self.adopt_unconfirmed),
+                ));
+            }
+        }
         self.poke_watcher();
         let running: Vec<u32> = self
             .lock_gens()
