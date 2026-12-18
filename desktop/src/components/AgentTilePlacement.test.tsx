@@ -3,6 +3,8 @@ import { expect, it, vi } from "vitest";
 import { createFixtureStartedAgent } from "../data/fixture";
 import { AgentTile } from "./AgentTile";
 import { START_FAILED_NOTICE } from "../lib/terminalInput";
+import { statusFromDaemon } from "../lib/bridge";
+import { statusWord } from "../lib/statusWords";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
 
@@ -33,4 +35,17 @@ it("substrate/pane: an agent whose start failed reads start failed, with its rea
   expect(screen.getByTestId("start-failed-line-9")).toHaveTextContent(line);
   expect(screen.getByText(START_FAILED_NOTICE)).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("link lost");
+});
+
+/// Scenario: An agent whose start failed for good comes from the daemon with the status `error` (it never ran, so no hook ever reported one); its pane header and the Dashboard's status word read error, as the TUI's card does, never working (PRD #2662 M9a, CLAUDE.md rule 22).
+it("substrate/pane: an agent whose start failed reads error, not working", () => {
+  const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
+  const failed = { ...original, status: statusFromDaemon("error"), daemonStatus: "error" as const, placement: "Substrate · start failed", startFailedLine: "Did not start: the cluster has no room for the agent" };
+  expect(statusWord(failed)).toBe("error");
+  const { container } = render(<AgentTile agent={failed} mode="live"
+    tab="terminal" onTabChange={vi.fn()}
+    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
+  const label = container.querySelector(".status-label");
+  expect(label).toHaveTextContent(/^error$/);
+  expect(label).not.toHaveTextContent(/working|running/);
 });

@@ -2653,10 +2653,20 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         .map(agent_type_name)
         .unwrap_or("none")
         .to_string();
-    let status = live
-        .map(|snapshot| session_status_name(&snapshot.status))
-        .unwrap_or("running")
-        .to_string();
+    // PRD #2662 M9a (rule 22): an agent whose start failed for good never ran,
+    // so it reads `error`, as the TUI's card does, not the `running` an agent
+    // with no hook state yet falls back to.
+    let start_failed = record
+        .placement
+        .as_ref()
+        .is_some_and(|p| p.link == dot_agent_deck::agent_pty::LinkView::StartFailed);
+    let status = if start_failed {
+        "error"
+    } else {
+        live.map(|snapshot| session_status_name(&snapshot.status))
+            .unwrap_or("running")
+    }
+    .to_string();
     let active_tool = live
         .and_then(|snapshot| snapshot.active_tool.as_ref())
         .map(|tool| DesktopActiveTool {
@@ -6338,10 +6348,10 @@ mod tests {
         assert!(mapped.spawned_at_ms.is_none());
     }
 
-    /// Scenario: A cluster deck lists an agent whose start failed for good: its placement reads start failed with the cluster's reason, and it never sent a hook. The desktop maps it to the webview with its `Did not start:` line and a status that is not `running` (nor any of the working words), because an agent that never started is not working, and the TUI's card does not say it is.
+    /// Scenario: A cluster deck lists an agent whose start failed for good: its placement reads start failed with the cluster's reason, and it never sent a hook. The desktop maps it to the webview with its `Did not start:` line and the status `error`, the word the TUI's card shows, never `running` or another working word, because an agent that never started is not working.
     #[spec("substrate/start/009")]
     #[test]
-    fn start_009_a_failed_start_does_not_map_to_running() {
+    fn start_009_a_failed_start_maps_to_error_not_running() {
         use dot_agent_deck::agent_pty::{LinkView, PlacementView};
         let mut record = fixture_record();
         // A start that failed never ran its agent, so no hook ever came.
@@ -6372,6 +6382,32 @@ mod tests {
                 "an agent whose start failed must not reach the webview as `{working}`"
             );
         }
+        // The word both clients chose for it: Error, as the TUI's card reads.
+        assert_eq!(mapped.status, "error");
+    }
+
+    /// PRD #2662 M9a (rule 22): an agent whose start failed for good reads
+    /// `error`, as the TUI's card does, with no hook state (it never ran) and
+    /// whatever a snapshot says; an agent with no hook state otherwise still
+    /// reads `running`.
+    #[test]
+    fn record_whose_start_failed_reads_error() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let placed = |link: LinkView, live: bool| {
+            let mut record = fixture_record();
+            if !live {
+                record.live = None;
+            }
+            record.placement = Some(PlacementView {
+                link,
+                start_error: Some("the cluster has no room for the agent".into()),
+                ..PlacementView::default()
+            });
+            map_agent(record).status
+        };
+        assert_eq!(placed(LinkView::StartFailed, false), "error");
+        assert_eq!(placed(LinkView::StartFailed, true), "error");
+        assert_eq!(placed(LinkView::Connected, false), "running");
     }
 
     /// Issue #714: a quota-blocked session maps to its own `"blocked"` status,

@@ -1567,8 +1567,16 @@ fn project_entry(
     let empty_answers = HashMap::new();
     let answered = slot.map_or(&empty_answers, |s| &s.answered);
 
-    // Status: stopped wins over everything.
-    let status = if facts.stopped {
+    // Status: a start that failed for good reads `error`, as its listing and
+    // the TUI's card do (PRD #2662 M9a, rule 22): it never ran, and it stays
+    // until a person closes it. Otherwise stopped wins over everything.
+    let start_failed = record
+        .placement
+        .as_ref()
+        .is_some_and(|p| p.link == crate::agent_pty::LinkView::StartFailed);
+    let status = if start_failed {
+        "error".to_string()
+    } else if facts.stopped {
         "stopped".to_string()
     } else {
         live.map_or("unknown", |l| session_status_name(&l.status))
@@ -5566,6 +5574,34 @@ mod tests {
         assert!(!other.needs_you);
         assert_eq!(other.primary_action_id, "open");
         assert_eq!(other.group.kind, "standalone");
+    }
+
+    /// PRD #2662 M9a (rule 22): the card of an agent whose start failed for
+    /// good reads `error`, as its listing and the TUI's card do, though the
+    /// agent counts as exited; any other exited agent still reads `stopped`.
+    #[test]
+    fn a_start_that_failed_reads_error_not_stopped() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let catalog = resolve(None);
+        let mut failed = facts("1", "p1");
+        failed.stopped = true;
+        failed.record.placement = Some(PlacementView {
+            link: LinkView::StartFailed,
+            start_error: Some("the cluster has no room for the agent".into()),
+            ..PlacementView::default()
+        });
+        let mut ended = facts("2", "p2");
+        ended.stopped = true;
+        let entries = project_all(&[failed, ended], &HashMap::new(), &catalog, &[], "i");
+        let status = |agent: &str| {
+            entries
+                .iter()
+                .find(|e| e.agent_id == agent)
+                .map(|e| e.status.clone())
+                .unwrap()
+        };
+        assert_eq!(status("1"), "error");
+        assert_eq!(status("2"), "stopped");
     }
 
     #[test]
