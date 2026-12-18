@@ -55,10 +55,7 @@ use crate::event::{
     AGENT_EVENT_SCHEMA_VERSION, AgentEvent, AgentType, EventType, LiveTarget,
     SESSION_START_ORIGIN_METADATA_KEY, TargetKind, WRAPPER_FORK_SESSION_START_ORIGIN, Writable,
 };
-// Issue #243: the interface-origin values are named only by `InterfaceFact`,
-// which reads the inner pty's termios and so exists only where `run_wrap_pty`
-// does. Importing them ungated would be an unused import on Windows.
-#[cfg(unix)]
+// Issue #243: the interface-origin values are named only by `InterfaceFact`.
 use crate::event::{
     WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN, WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN,
 };
@@ -364,9 +361,9 @@ impl Emitter {
     /// observation that may upgrade it — and the send is bounded so neither can
     /// linger either.
     ///
-    /// `#[cfg(unix)]` because [`InterfaceFact`] is: the watch reads a pty's
-    /// termios, and only `run_wrap_pty` — itself Unix-only — has one.
-    #[cfg(unix)]
+    /// Off Unix nothing calls it yet: a Windows port of the runtime
+    /// (PRD #164 item 6) announces [`InterfaceFact::OutputSettled`] only.
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn emit_interface_ready(&self, fact: InterfaceFact) {
         let mut metadata = HashMap::new();
         metadata.insert(
@@ -542,6 +539,19 @@ fn tee<R: Read, W: Write>(mut reader: R, mut writer: W, mut on_line: impl FnMut(
 /// claims no prompt reports for the pane (#1703); a launcher script stays
 /// opaque to it.
 pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -> LaunchCommand {
+    wrap_launch_command_for_host(command, agent_type, shell, cfg!(windows))
+}
+
+/// [`wrap_launch_command`] for a pane whose shell runs on a Windows host when
+/// `windows_host`, so both dialects can be checked from any host. The host
+/// decides which [`runs_as_plain_argv`] rules apply and the flag that hands
+/// `shell` a command (`/C` for `cmd.exe`, `-c` otherwise).
+pub fn wrap_launch_command_for_host(
+    command: &str,
+    agent_type: &AgentType,
+    shell: &str,
+    windows_host: bool,
+) -> LaunchCommand {
     let spec = crate::agent_registry::spec(agent_type);
     if spec.strategy != Some(crate::agent_registry::IntegrationStrategy::Wrapper) {
         return LaunchCommand::Line(command.to_string());
@@ -554,7 +564,7 @@ pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -
     // wrapper resolves back through `detect_from_basename`); fall back to the
     // label only if an entry somehow ships without one.
     let name = spec.detect_basenames.first().copied().unwrap_or(spec.label);
-    if runs_as_plain_argv(command) {
+    if runs_as_plain_argv(command, windows_host) {
         return LaunchCommand::Line(format!("{deck} wrap --agent {name} -- {command}"));
     }
     LaunchCommand::Argv(
@@ -565,7 +575,7 @@ pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -
             name,
             "--",
             shell,
-            crate::platform::shell::shell_command_flag(),
+            if windows_host { "/C" } else { "-c" },
             command,
         ]
         .map(str::to_string)
@@ -596,7 +606,11 @@ pub enum LaunchCommand {
 /// the argv the user meant (issue #1685): no control operator, grouping or
 /// newline that would end the wrapper's arguments early, and a first word the
 /// wrapper can exec — not a `NAME=value` assignment and not a word only the
-/// shell runs ([`SHELL_ONLY_WORDS`]).
+/// shell runs ([`shell_only_words`]).
+///
+/// `windows_host` names the dialect of the shell that runs the line. Only the
+/// POSIX rules are written so far, and both values apply them: the `cmd.exe`
+/// rules are PRD #164 item 6's launch-rewrite step.
 ///
 /// A redirection (`>log`, `2>&1`, `&>log`) does not count. That shell applies
 /// it to the wrapper, whose per-descriptor routing hands it on to the agent
@@ -607,7 +621,7 @@ pub enum LaunchCommand {
 /// inside the wrapper, which is correct for a plain invocation too, only a
 /// different launch shape. A quoted `;` therefore counts, and so does any
 /// `$( … )`.
-fn runs_as_plain_argv(command: &str) -> bool {
+fn runs_as_plain_argv(command: &str, windows_host: bool) -> bool {
     let without_redirections = command
         .replace("&>", ">")
         .replace(">&", ">")
@@ -616,7 +630,7 @@ fn runs_as_plain_argv(command: &str) -> bool {
         return false;
     }
     command.split_whitespace().next().is_none_or(|first| {
-        !crate::event::is_env_assignment(first) && !SHELL_ONLY_WORDS.contains(&first)
+        !crate::event::is_env_assignment(first) && !shell_only_words(windows_host).contains(&first)
     })
 }
 
@@ -624,11 +638,22 @@ fn runs_as_plain_argv(command: &str) -> bool {
 /// an agent's launch command — words a wrapper handed them as a program could
 /// not exec. Not exhaustive: a word missing here keeps the plain launch, which
 /// is what every command had before issue #1685.
+///
+/// Read through [`shell_only_words`], which picks the list for a host.
 const SHELL_ONLY_WORDS: &[&str] = &[
     "!", "{", "[[", "if", "case", "for", "select", "while", "until", "function", "time", "coproc",
     "exec", "cd", ".", "source", "eval", "export", "set", "unset", "umask", "ulimit", "trap",
     "readonly", "local", "declare", "typeset", "alias", "builtin", "command",
 ];
+
+/// The words [`runs_as_plain_argv`] treats as shell-only for a shell on a
+/// Windows host when `windows_host`. Only the POSIX list exists so far, and
+/// both values return it: the `cmd.exe` built-ins are PRD #164 item 6's
+/// launch-rewrite step.
+fn shell_only_words(windows_host: bool) -> &'static [&'static str] {
+    let _ = windows_host;
+    SHELL_ONLY_WORDS
+}
 
 /// Test-only override for the binary [`wrap_launch_command`] names. Set to an
 /// absolute path so a test can point the rewrite at a recorder instead of the
@@ -970,7 +995,10 @@ pub(crate) fn opens_with_codex_embedded_args<S: AsRef<std::ffi::OsStr>>(args: &[
 /// carries the pair itself is not given a second one. Every other program —
 /// a launcher declared as Codex included, where the pair would reach
 /// `devbox` or a shell rather than Codex — gets `args` unchanged.
-#[cfg(unix)]
+///
+/// Shared with a Windows port of the runtime (PRD #164 item 6); off Unix
+/// nothing calls it yet.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn launch_args<'a>(program: &str, args: &'a [String]) -> std::borrow::Cow<'a, [String]> {
     if !program_is_codex(program) || opens_with_codex_embedded_args(args) {
         return std::borrow::Cow::Borrowed(args);
@@ -1883,7 +1911,7 @@ unsafe fn close_all_descriptors(ceiling: libc::c_int) {
 /// indistinguishable from "no deadline" in practice while staying total.
 ///
 /// Async-signal-safe: pure arithmetic, no allocation, no libc call.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn millis_saturating(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
@@ -1902,6 +1930,16 @@ fn monotonic_millis() -> i64 {
     (ts.tv_sec as i64)
         .saturating_mul(1000)
         .saturating_add((ts.tv_nsec as i64) / 1_000_000)
+}
+
+/// A monotonic clock in milliseconds off Unix, where no forked reaper needs
+/// one that is async-signal-safe: time since this process first asked, plus
+/// one, so it never reads as [`InterfaceWatch`]'s "nothing written yet" `0`.
+#[cfg(not(unix))]
+#[allow(dead_code)]
+fn monotonic_millis() -> i64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    millis_saturating(EPOCH.get_or_init(Instant::now).elapsed()).saturating_add(1)
 }
 
 /// Async-signal-safe sleep for the forked reaper. A short sleep cut off by a
@@ -2213,7 +2251,7 @@ fn set_pty_size(fd: RawFd, rows: u16, cols: u16) {
 /// longer than the gap between two frames of a TUI painting itself and far
 /// shorter than the 30 s fallback it replaces; a settle this long followed by an
 /// injected prompt is exactly the sequence a human performs by hand.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 const INTERFACE_SETTLE_WINDOW: Duration = Duration::from_millis(750);
 
 /// Issue #243 audit F3: how long the interface-ready send may spend on the daemon
@@ -2234,25 +2272,29 @@ const INTERFACE_SETTLE_WINDOW: Duration = Duration::from_millis(750);
 /// fresh Codex whose announcement was lost stays pending until a native event
 /// or someone typing into the pane starts a turn. Nothing bounds that wait: no
 /// readiness fallback stands behind this event (PRD #1666).
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 const INTERFACE_READY_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Issue #243 (review finding 1): WHICH of [`InterfaceWatch`]'s two facts fired.
 ///
 /// Reported rather than collapsed to a bool because the two are not equally
 /// strong — see [`InterfaceWatch`] for what each one is worth and why.
-#[cfg(unix)]
+///
+/// Both exist on every platform, so the event and its origin values are
+/// shared; only a Unix pty has the termios [`Self::RawInputMode`] is read
+/// from, so off Unix only [`Self::OutputSettled`] is ever observed.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InterfaceFact {
     /// The child cleared `ICANON`/`ECHO` on the inner PTY — fact 1, an
-    /// observation that the child reads raw keystrokes.
+    /// observation that the child reads raw keystrokes. Unix only.
     RawInputMode,
     /// The child wrote at least one byte and then stayed quiet for
     /// [`INTERFACE_SETTLE_WINDOW`] — fact 2, a guess.
     OutputSettled,
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 impl InterfaceFact {
     /// The `session_start_origin` value this fact rides to the daemon. Distinct
     /// per fact so the event records which one fired; see [`InterfaceWatch`].
@@ -2349,7 +2391,10 @@ impl InterfaceFact {
 /// straight to the daemon's hook socket (issue #243 audit F1/F2), but it does
 /// mean "observation, not announcement" is a statement about the HONEST case and
 /// not a security property. Do not build a new privilege on it.
-#[cfg(unix)]
+///
+/// Off Unix there is no termios to read, so the watch reports only fact 2
+/// ([`Self::claim_settled`]); [`Self::claim`] and fact 1 are Unix-only.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct InterfaceWatch {
     /// [`InterfaceFact::RawInputMode`] has been announced. Latching this ends
     /// the watch outright: nothing the child does afterwards can produce a
@@ -2369,17 +2414,29 @@ struct InterfaceWatch {
     /// child ran, so fact 1 above compares against what this pty actually started
     /// as rather than against an assumed default. `None` when it could not be
     /// read, which simply disables fact 1.
+    #[cfg(unix)]
     cooked_lflag: Option<libc::tcflag_t>,
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 impl InterfaceWatch {
+    #[cfg(unix)]
     fn new(cooked_lflag: Option<libc::tcflag_t>) -> Self {
+        Self {
+            cooked_lflag,
+            ..Self::output_only()
+        }
+    }
+
+    /// A watch that can report only fact 2, [`InterfaceFact::OutputSettled`]:
+    /// for a child with no Unix pty to read termios from.
+    fn output_only() -> Self {
         Self {
             announced_ready: AtomicBool::new(false),
             announced_settled: AtomicBool::new(false),
             last_output_ms: AtomicI64::new(0),
-            cooked_lflag,
+            #[cfg(unix)]
+            cooked_lflag: None,
         }
     }
 
@@ -2398,6 +2455,7 @@ impl InterfaceWatch {
     /// Read from the MASTER descriptor: a pty's termios is one shared structure,
     /// so the master's `tcgetattr` reports the line discipline the slave-side
     /// child installed.
+    #[cfg(unix)]
     fn child_took_raw_input(&self, master_fd: RawFd) -> bool {
         let Some(cooked) = self.cooked_lflag else {
             return false;
@@ -2441,6 +2499,7 @@ impl InterfaceWatch {
     /// REPL. That is the same order as the up-to-three `terminal_size` ioctls
     /// the same 50 ms tick already performs unconditionally, and it buys the
     /// only signal that can tell the two cases apart at all.
+    #[cfg(unix)]
     fn claim(&self, master_fd: RawFd) -> Option<InterfaceFact> {
         if self.announced_ready.load(Ordering::SeqCst) {
             return None;
@@ -2449,6 +2508,14 @@ impl InterfaceWatch {
             return (!self.announced_ready.swap(true, Ordering::SeqCst))
                 .then_some(InterfaceFact::RawInputMode);
         }
+        self.claim_settled()
+    }
+
+    /// Fact 2 alone: [`InterfaceFact::OutputSettled`] once the child has
+    /// written and then stayed quiet for [`INTERFACE_SETTLE_WINDOW`], at most
+    /// once per watch. [`Self::claim`]'s second half, and the whole claim
+    /// where no termios can be read.
+    fn claim_settled(&self) -> Option<InterfaceFact> {
         if self.announced_settled.load(Ordering::SeqCst) {
             return None;
         }
@@ -2534,13 +2601,12 @@ fn pty_lflag(fd: RawFd) -> Option<libc::tcflag_t> {
 /// per chunk. The store happens whether or not the downstream write succeeds —
 /// the child wrote those bytes either way, and whether the wrapper could forward
 /// them is a different question.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 struct ActivityWriter<W: Write> {
     inner: W,
     watch: Arc<InterfaceWatch>,
 }
 
-#[cfg(unix)]
 impl<W: Write> Write for ActivityWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if !buf.is_empty() {
@@ -3094,10 +3160,14 @@ fn run_wrap_pty(
     };
 
     // Redirected output descriptors: tee each pipe to the matching real fd.
-    let out_pipe_thread = pipe_out
-        .map(|r| spawn_pipe_tee(r, libc::STDOUT_FILENO, emitter, &detector, Some(&interface)));
-    let err_pipe_thread = pipe_err
-        .map(|r| spawn_pipe_tee(r, libc::STDERR_FILENO, emitter, &detector, Some(&interface)));
+    let out_pipe_thread = pipe_out.map(|r| {
+        let out = FdWriter(libc::STDOUT_FILENO);
+        spawn_pipe_tee(r, out, emitter, &detector, Some(&interface))
+    });
+    let err_pipe_thread = pipe_err.map(|r| {
+        let out = FdWriter(libc::STDERR_FILENO);
+        spawn_pipe_tee(r, out, emitter, &detector, Some(&interface))
+    });
 
     // Input pump (outer stdin → inner master when stdin is a terminal, else →
     // the child's stdin pipe). Detached: on child exit the main loop returns and
@@ -3386,10 +3456,27 @@ fn run_wrap_pipe(
     // time only — `claim` is never called on this path, so it announces no
     // interface readiness (see `spawn_pipe_tee`).
     let quiet = (emitter.agent_type == AgentType::Codex && emitter.prompt_reports_unavailable)
-        .then(|| (QuietOutputIdle::new(), Arc::new(InterfaceWatch::new(None))));
+        .then(|| {
+            (
+                QuietOutputIdle::new(),
+                Arc::new(InterfaceWatch::output_only()),
+            )
+        });
     let watch = quiet.as_ref().map(|(_, watch)| watch);
-    let out_thread = spawn_pipe_tee(child_stdout, libc::STDOUT_FILENO, emitter, &detector, watch);
-    let err_thread = spawn_pipe_tee(child_stderr, libc::STDERR_FILENO, emitter, &detector, watch);
+    let out_thread = spawn_pipe_tee(
+        child_stdout,
+        FdWriter(libc::STDOUT_FILENO),
+        emitter,
+        &detector,
+        watch,
+    );
+    let err_thread = spawn_pipe_tee(
+        child_stderr,
+        FdWriter(libc::STDERR_FILENO),
+        emitter,
+        &detector,
+        watch,
+    );
     let mut quiet = quiet;
 
     // Input pump (outer stdin → child stdin, verbatim). On EOF/close of our
@@ -3487,15 +3574,17 @@ fn child_exit_metadata(status: Option<&std::process::ExitStatus>) -> HashMap<Str
     )])
 }
 
-/// Spawn a tee thread copying `reader` verbatim to the raw fd `out_fd` while
-/// feeding completed lines through the shared classification `detector`. Used
-/// for every REDIRECTED descriptor on both wrap paths (the non-interactive pipe
+/// Spawn a tee thread copying `reader` verbatim to `out` while feeding
+/// completed lines through the shared classification `detector`. Used for
+/// every REDIRECTED descriptor on both wrap paths (the non-interactive pipe
 /// path's stdout/stderr, and a PTY-path descriptor that was redirected) so each
-/// stays separate on its own outer fd.
-#[cfg(unix)]
-fn spawn_pipe_tee<R: Read + Send + 'static>(
+/// stays separate on its own outer stream. On Unix `out` is an unbuffered
+/// [`FdWriter`] on the outer descriptor; it is any [`Write`] so a port without
+/// raw descriptors can hand it its own stdout and stderr.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn spawn_pipe_tee<R: Read + Send + 'static, W: Write + Send + 'static>(
     reader: R,
-    out_fd: RawFd,
+    out: W,
     emitter: &Arc<Emitter>,
     detector: &Arc<Mutex<Detector>>,
     interface: Option<&Arc<InterfaceWatch>>,
@@ -3511,17 +3600,10 @@ fn spawn_pipe_tee<R: Read + Send + 'static>(
     // there is no terminal for an interface to exist on.
     let interface = interface.map(Arc::clone);
     std::thread::spawn(move || match interface {
-        Some(watch) => tee(
-            reader,
-            ActivityWriter {
-                inner: FdWriter(out_fd),
-                watch,
-            },
-            |line| {
-                classify_and_emit(line, &detector, &emitter);
-            },
-        ),
-        None => tee(reader, FdWriter(out_fd), |line| {
+        Some(watch) => tee(reader, ActivityWriter { inner: out, watch }, |line| {
+            classify_and_emit(line, &detector, &emitter);
+        }),
+        None => tee(reader, out, |line| {
             classify_and_emit(line, &detector, &emitter);
         }),
     })
@@ -3532,7 +3614,6 @@ mod tests {
     use super::*;
 
     /// Issue #2002: only a direct Codex gets the embedded pair, once, in front.
-    #[cfg(unix)]
     #[test]
     fn only_a_direct_codex_gets_the_embedded_pair_once() {
         let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -4117,7 +4198,7 @@ mod tests {
             "codex &>log </dev/null",
             "",
         ] {
-            assert!(runs_as_plain_argv(plain), "{plain:?}");
+            assert!(runs_as_plain_argv(plain, false), "{plain:?}");
         }
         for shell_syntax in [
             "FOO=1 codex",
@@ -4134,7 +4215,7 @@ mod tests {
             "if true; then codex; fi",
             "codex --prompt \"$(cat prompt)\"",
         ] {
-            assert!(!runs_as_plain_argv(shell_syntax), "{shell_syntax:?}");
+            assert!(!runs_as_plain_argv(shell_syntax, false), "{shell_syntax:?}");
         }
     }
 
