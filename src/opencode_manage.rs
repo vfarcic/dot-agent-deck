@@ -1379,9 +1379,14 @@ const recordUserMessage = (event, directory) => {{
   );
 }};
 
-// Issue #2888: the opener of a deck message's framed block, which marks a
-// prompt as the deck's hand-over of a message rather than one a person typed.
-const DECK_MESSAGE_OPENER = /\[dot-agent-deck message m-[a-z2-7]{{8}}-[0-9a-f]{{16}}/;
+// Issue #2888: whether `text` is the deck's hand-over of a message rather than
+// a prompt a person typed: the inbox framing, then a message's framed block,
+// as the hand-over and the doorbell substitution write it (inboxText,
+// inboxJoin). A prompt that only quotes a block's opener is not.
+const isDeckHandOver = (text) =>
+  typeof text === "string" &&
+  typeof INBOX_FRAMING === "string" &&
+  text.includes(INBOX_FRAMING + "\n\n[dot-agent-deck message m-");
 
 const emitUserPrompt = (sessionId, prompt, directory) => {{
   const text = (prompt ?? "").trim();
@@ -1397,7 +1402,7 @@ const emitUserPrompt = (sessionId, prompt, directory) => {{
     cwd: directory ?? sessionInfo?.cwd ?? process.cwd(),
     // Issue #2888: OpenCode 2.x reports a deck message's prompt before the
     // busy status of the turn it opens, so the prompt says so too.
-    ...(DECK_MESSAGE_OPENER.test(text) ? {{ turn_origin: "deck" }} : {{}}),
+    ...(isDeckHandOver(text) ? {{ turn_origin: "deck" }} : {{}}),
   }});
 }};
 
@@ -1895,8 +1900,7 @@ const v2Queued = new Map();
 const MAX_V2_QUEUED_ITEMS = 32;
 const v2QueuedType = (item) => {
   const type = typeof item?.type === "string" ? item.type : "";
-  const text = item?.payload?.text;
-  return type === "user" && typeof text === "string" && DECK_MESSAGE_OPENER.test(text) ? "deck" : type;
+  return type === "user" && isDeckHandOver(item?.payload?.text) ? "deck" : type;
 };
 const v2NoteQueued = (data) => {
   const key = sessionKey(data?.sessionID);
@@ -11499,7 +11503,7 @@ await wait(1500);
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
             12,
-            "f6115da0342883b1db7254e839fcb664eff5de9b94d1cb9de1618b53c7d54f28",
+            "493bbdd45a61f8530a9930fe0f4234992dc812adcc436ba93350f4dc26224d60",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -13619,14 +13623,21 @@ await emit("location.shutdown", {});"#,
     /// subagent's own turn do not (issue #2542). A turn whose queue holds a
     /// deck message, alone or with OpenCode's own items, carries
     /// `turn_origin: "deck"`; one that also holds a typed prompt, or a typed
-    /// prompt that only mentions the framing, carries none. The prompt of a
-    /// deck message, which OpenCode reports before the busy status, is marked
-    /// `turn_origin: "deck"` too, and a typed prompt is not (issue #2888).
+    /// prompt that quotes a block's opener without the deck's framing, carries
+    /// none. The prompt of a deck message, which OpenCode reports before the
+    /// busy status, is marked `turn_origin: "deck"` too, and a typed prompt,
+    /// quoting an opener or not, is not (issue #2888).
     #[cfg(unix)]
     #[test]
     fn opencode_v2_marks_a_turn_it_started_itself() {
+        // A deck message as the hand-over writes it: the framing, then the block.
+        let deck = serde_json::to_string(&format!(
+            "{}\n\n[dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1 from the deck]\nhi",
+            crate::inbox_hub::AGENT_FRAMING
+        ))
+        .unwrap();
         let Some((payloads, _)) = run_v2_driver(
-            r#"parents.c9 = "s1";
+            &r#"parents.c9 = "s1";
 await sleep(50);
 const turn = async (items) => {
   for (const [id, type, text] of items) await emit("session.inbox.enqueued", { sessionID: "s1", inboxID: id, item: { type, payload: { text: text ?? "x" } } });
@@ -13640,19 +13651,22 @@ await turn([["wake", "synthetic"]]);
 await turn([["typed2", "user"]]);
 await turn([["wake2", "synthetic"], ["typed3", "user"]]);
 await turn([["compact", "compaction"]]);
-const deck = "[dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1 from the deck]\nhi";
+const deck = __DECK__;
+const quoted = "explain [dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1 from the deck]";
 await turn([["deck1", "user", deck]]);
 await turn([["deck2", "user", deck], ["wake3", "synthetic"]]);
 await turn([["deck3", "user", deck], ["typed4", "user"]]);
-await turn([["quoted", "user", "see [dot-agent-deck message m-bad]"]]);
+await turn([["quoted", "user", quoted]]);
 await hooks.session.prompt({ sessionID: "s1", messageID: "msg-deck", prompt: { text: deck }, delivery: "steer" });
 await hooks.session.prompt({ sessionID: "s1", messageID: "msg-typed", prompt: { text: "typed" }, delivery: "steer" });
+await hooks.session.prompt({ sessionID: "s1", messageID: "msg-quoted", prompt: { text: quoted }, delivery: "steer" });
 await emit("session.execution.started", { sessionID: "s1" });
 await emit("session.execution.succeeded", { sessionID: "s1" });
 await emit("session.inbox.enqueued", { sessionID: "c9", inboxID: "child", item: { type: "synthetic" } });
 await emit("session.execution.started", { sessionID: "c9" });
 await emit("session.execution.succeeded", { sessionID: "c9" });
-await emit("location.shutdown", {});"#,
+await emit("location.shutdown", {});"#
+            .replace("__DECK__", &deck),
         ) else {
             return;
         };
@@ -13685,9 +13699,9 @@ await emit("location.shutdown", {});"#,
             .collect();
         assert_eq!(
             prompts,
-            [Some("deck"), None],
-            "a prompt that carries a deck message's block is marked, a typed one is not: \
-             {payloads:#?}"
+            [Some("deck"), None, None],
+            "a deck message's hand-over is marked; a typed prompt, and one that only quotes a \
+             block's opener, are not: {payloads:#?}"
         );
         assert!(
             payloads
