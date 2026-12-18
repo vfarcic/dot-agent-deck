@@ -191,6 +191,18 @@ impl DeckProcess {
         }
     }
 
+    /// Run the deck's CLI with `args` against this deck.
+    pub fn cli(&self, args: &[&str]) -> std::process::Output {
+        Command::new(common::contained_deck_binary())
+            .args(args)
+            .env_clear()
+            .envs(self.env.iter().cloned())
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
     pub fn with_env(&mut self, key: &str, value: &str) {
         self.env.push((key.into(), value.into()));
     }

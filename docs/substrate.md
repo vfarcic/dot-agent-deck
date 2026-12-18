@@ -69,7 +69,7 @@ Every client shows where each value comes from: **installed** (decided when the 
 | `size.memory` | you | the installation's, saved at the first start | An agent's memory, as whole bytes or with a unit and up to three decimals (`8Gi`, `1.5Gi`, `512Mi`), unless its start names another. |
 | `sleep_after` | you | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
-**The default size is the deck's own.** At its first start the deck saves the size it was installed with as `size.cpu` and `size.memory`, shown as **set**. From then on it changes only through the deck's settings: a later `helm upgrade` with another size does not change it. It cannot be cleared, only replaced with a new value. If the deck cannot save it, because its settings file cannot be read or written, it says so in its log, and every agent start is refused with the reason until saving succeeds; each start tries again.
+**The default size is the deck's own.** At its first start the deck saves the size it was installed with as `size.cpu` and `size.memory`, shown as **set**. From then on it changes only through the deck's settings: a later `helm upgrade` with another size does not change it. It cannot be cleared, only replaced with a new value. If the deck cannot save it, because its settings file cannot be read or replaced, it says so in its log and among the problems its settings show, and every new agent is refused with the reason until saving succeeds; each new agent's start tries again. Agents already running, and agents that wake from sleep, keep their size.
 
 ## The connection check
 

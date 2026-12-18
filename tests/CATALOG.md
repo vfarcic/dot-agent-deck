@@ -21283,9 +21283,30 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/settings/006 — The size is seeded whole or not at all.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** seeding 2 CPU and 8Gi into an empty settings file while the first write fails, and again while the second write fails, saves neither number or both, never one; a failed seed leaves the file without either, and the check an agent start makes refuses the start saying the size is not saved and that nothing was started; seeding again after the installation moved to 4 CPU and 16Gi leaves both numbers from one installation.
-- **Does not assert:** an agent start on a real cluster deck reaching the refusal (`substrate::launch::build` calls the same check before it reads the settings).
+- **Asserts:** seeding 2 CPU and 8Gi into an empty settings file while the first write fails, and again while the second write fails, saves neither number or both, never one; a failed seed leaves the file without either, and the check a new agent start makes refuses the start saying the size is not saved and that nothing was started; seeding again after the installation moved to 4 CPU and 16Gi leaves both numbers from one installation.
+- **Does not assert:** an agent start on a real cluster deck reaching the refusal (`substrate::launch::build` calls the same check before it reads the settings), a failure inside the real writer (`substrate/settings/008`), or an amount past any number (`substrate/settings/007`).
 - **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/007 — An amount past any number the deck can use is refused as too large.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** CPU and memory amounts whose whole part is 30 nines, 40 nines or 1 followed by 29 zeros, with and without three decimals, in every memory unit, in cores and in millicores, are each refused with the deck's "too large" reason, with no overflow panic and none accepted.
+- **Does not assert:** a release build's behaviour separately: the arithmetic is checked, so it does not depend on the build's overflow setting.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/008 — A seed that cannot replace the file whole writes nothing.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** with the settings file holding another setting and a second hard link, seeding the installation's size is refused as not saved whole, the file keeps its bytes, and a new agent start's check refuses the start, still leaving the file unchanged.
+- **Does not assert:** the writer's other refusals (a folder that takes no new file, a rename the file system will not do), which refuse through the same `InPlace::Refused` checks in `config::write_config_whole`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/009 — A deck that cannot save its size stays up and starts no new agent.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_repository.rs`): the real daemon binary as a cluster deck whose sandboxes the e2e direct host stands in for.
+- **Agent:** none (the start is refused before any agent runs).
+- **Asserts:** with the settings file holding another setting and a second hard link, the daemon starts and stays up; `substrate show --json` names that file and a problem saying the default size is not saved and why (not saved whole); a new agent's repository start is refused saying the size is not saved and nothing was started, no agent is listed, and the file keeps its bytes.
+- **Does not assert:** a deck in a real cluster, whose start reaches the same check in `substrate::launch::build` before its deck-kind branch.
+- **Platform coverage:** linux, mac.
 
 #### substrate/check
 
@@ -21417,7 +21438,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** helm versions other than the pinned one.
 - **Platform coverage:** mac+linux.
 
-##### substrate/install/013 — The deck, `prepare` and the chart take the same sizes.
+##### substrate/install/013 — The deck, `prepare` and the chart check the same size forms, and the deck refuses what it cannot count.
 - **Layer:** fast integration: the deck's validator, the built `prepare` and the pinned `helm` (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
 - **Agent:** none.
 - **Asserts:** the chart's schema carries the deck's own CPU and memory patterns and takes a whole number of cores up to 2^53 - 1; for every CPU and memory amount of one table (zero, more than three decimals, a fraction of a byte, an exponent, a sign, an unknown unit, leading zeros, amounts on either side of the largest the deck can count in each form, and the forms each takes) the three accept or refuse alike, `prepare` refusing before kubectl, except an amount too large for the deck to count, which the deck and `prepare` refuse saying so and the chart, checking the form only, renders.
@@ -21435,7 +21456,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`).
 - **Agent:** none.
 - **Asserts:** with a symlink to a file of the user's at the values file's path, the write is refused naming the link, the user's file keeps its bytes and the link still points at it; with a regular file there, the write replaces it with the deck's values.
-- **Does not assert:** a link planted between the check and the rename, which the rename replaces rather than follows.
+- **Does not assert:** a link planted between the check and the rename, which the rename replaces rather than follows, or a FIFO swapped in before the write probe (`substrate/install/016`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/016 — A FIFO swapped in at the values file's path is refused without waiting.
+- **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`), through a test seam between the write's check of the path and its write probe.
+- **Agent:** none.
+- **Asserts:** with the regular values file replaced by a FIFO that has no reader after the check, the write returns within ten seconds refusing a file that is not regular, and the FIFO is left in place.
+- **Does not assert:** a FIFO with a reader, which the probe opens and then refuses by the opened file's type.
 - **Platform coverage:** mac+linux.
 
 #### substrate/deck

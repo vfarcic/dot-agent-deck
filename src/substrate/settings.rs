@@ -668,24 +668,32 @@ fn whole_and_decimals(value: &str) -> (&str, &str) {
     value.split_once('.').unwrap_or((value, ""))
 }
 
-/// `digits`, ASCII digits, as a number; `None` when it has more digits than
-/// any amount the deck can count, leading zeros aside.
+/// `digits`, ASCII digits, as a number; `None` when it does not fit an i128.
 fn whole_number(digits: &str) -> Option<i128> {
     let digits = digits.trim_start_matches('0');
     if digits.is_empty() {
         return Some(0);
     }
-    (digits.len() <= 30).then(|| digits.parse().ok()).flatten()
+    digits.parse().ok()
+}
+
+/// `whole` units and `decimals` thousandths of one more, in units of
+/// `per_unit` each, rounded to whole units; `None` when any step overflows
+/// an i128, which is too large for the deck however it is counted.
+fn amount(whole: &str, decimals: &str, per_unit: i128) -> Option<i128> {
+    whole_number(whole)?
+        .checked_mul(per_unit)?
+        .checked_add(thousandths(decimals, per_unit)?)
 }
 
 /// `decimals` (at most three digits) of one `unit`, rounded to whole units:
 /// `5` of 1000 is 500.
-fn thousandths(decimals: &str, unit: i128) -> i128 {
+fn thousandths(decimals: &str, unit: i128) -> Option<i128> {
     if decimals.is_empty() {
-        return 0;
+        return Some(0);
     }
-    let scaled: i128 = format!("{decimals:0<3}").parse().unwrap_or(0);
-    (scaled * unit + 500) / 1000
+    let scaled: i128 = format!("{decimals:0<3}").parse().ok()?;
+    Some(scaled.checked_mul(unit)?.checked_add(500)? / 1000)
 }
 
 /// What the deck says of a CPU amount whose millicores do not fit the number
@@ -720,7 +728,7 @@ pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
         Some(milli) => whole_number(milli),
         None => {
             let (whole, decimals) = whole_and_decimals(value);
-            whole_number(whole).map(|cores| cores * 1000 + thousandths(decimals, 1000))
+            amount(whole, decimals, 1000)
         }
     };
     millicores
@@ -772,8 +780,7 @@ pub fn parse_bytes(value: &str) -> Result<i64, String> {
         return Err("it is not a usable size".into());
     }
     let (whole, decimals) = whole_and_decimals(number);
-    whole_number(whole)
-        .map(|whole| whole * multiplier + thousandths(decimals, multiplier))
+    amount(whole, decimals, multiplier)
         .and_then(|bytes| i64::try_from(bytes).ok())
         .ok_or_else(|| MEMORY_TOO_LARGE.to_string())
 }
@@ -1089,13 +1096,44 @@ pub fn edit_at_checked(
 /// later change to the chart changes no size a deck has saved (design
 /// section 6). From then on the size changes through the deck's settings.
 pub fn seed_default_size(path: &Path, install: &Install) -> Result<(), String> {
-    seed_default_size_with(path, install, crate::config::write_config_atomically)
+    noted(seed_default_size_with(
+        path,
+        install,
+        crate::config::write_config_whole,
+    ))
+}
+
+/// Why this process could not save the deck's default size, while it cannot
+/// ([`seed_default_size`], [`size_saved_for_start`]).
+static SIZE_NOT_SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// `result` of saving the default size, noted for [`size_not_saved`].
+fn noted(result: Result<(), String>) -> Result<(), String> {
+    *SIZE_NOT_SAVED.lock().unwrap_or_else(|e| e.into_inner()) = result.as_ref().err().cloned();
+    result
+}
+
+/// PRD #2662 M9b: the problem a cluster deck's settings name while its last
+/// try to save its default size failed: no new agent starts until it is
+/// saved. `None` once a save succeeded, or before any was tried.
+pub fn size_not_saved() -> Option<String> {
+    SIZE_NOT_SAVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|why| {
+            format!(
+                "the deck's default size is not saved, so no new agent starts until it is: {why}"
+            )
+        })
 }
 
 /// [`seed_default_size`], saving through `write`. Every number the file does
-/// not hold is saved in one write, under the settings' edit lock, so a failed
-/// save leaves the file as it was rather than holding one number of the
-/// installation's size: a later start then seeds both from one installation.
+/// not hold is saved in one write, under the settings' edit lock, and that
+/// write ([`crate::config::write_config_whole`]) replaces the file whole or
+/// refuses, never writing in place, so a failed save leaves the file as it
+/// was rather than holding one number of the installation's size: a later
+/// start then seeds both from one installation.
 fn seed_default_size_with(
     path: &Path,
     install: &Install,
@@ -1130,23 +1168,31 @@ fn seed_default_size_with(
     .map(|_| ())
 }
 
-/// PRD #2662 M9b: why an agent cannot start on a cluster deck whose default
-/// size is not saved yet, after saving it again ([`seed_default_size`]): a
-/// deck whose first start could not save it would otherwise start agents on
-/// the installation's size of the moment, which a later chart change moves.
+/// PRD #2662 M9b: why a new agent cannot start on a cluster deck whose
+/// default size is not saved yet, after saving it again
+/// ([`seed_default_size`]): a deck whose first start could not save it would
+/// otherwise start new agents on the installation's size of the moment, which
+/// a later chart change moves. An agent the deck takes back, restarts in its
+/// pane or wakes reuses its sandbox and is not asked.
 pub fn size_saved_for_start(path: &Path, install: &Install) -> Result<(), String> {
-    size_saved_for_start_with(path, install, crate::config::write_config_atomically)
+    seed_default_size(path, install).map_err(start_refused)
 }
 
 /// [`size_saved_for_start`], saving through `write`.
+#[cfg(test)]
 fn size_saved_for_start_with(
     path: &Path,
     install: &Install,
     write: impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    seed_default_size_with(path, install, write).map_err(|why| {
-        format!("the deck's default size is not saved yet, and saving it failed: {why}. Nothing was started.")
-    })
+    seed_default_size_with(path, install, write).map_err(start_refused)
+}
+
+/// The refusal of a new agent's start while saving the size fails with `why`.
+fn start_refused(why: String) -> String {
+    format!(
+        "the deck's default size is not saved yet, and saving it failed: {why}. Nothing was started."
+    )
 }
 
 /// PRD #2662 M9b: why a cluster deck refuses `edit` whatever the file holds:
@@ -2074,7 +2120,7 @@ mod seed_tests {
         )
     }
 
-    /// Scenario: seed the installation's 2 CPU and 8Gi into an empty settings file while saving fails, once on the first write and once on the second, then seed again after the installation moved to 4 CPU and 16Gi. A failed seed saves neither number, an agent start while the size cannot be saved is refused saying so, and every seed leaves both numbers from one installation, never 2 CPU with 16Gi.
+    /// Scenario: seed the installation's 2 CPU and 8Gi into an empty settings file while saving fails, once on the first write and once on the second, then seed again after the installation moved to 4 CPU and 16Gi. A failed seed saves neither number, a new agent start while the size cannot be saved is refused saying so, and every seed leaves both numbers from one installation, never 2 CPU with 16Gi.
     #[spec("substrate/settings/006")]
     #[test]
     fn settings_006_the_size_is_seeded_whole_or_not_at_all() {
@@ -2118,5 +2164,24 @@ mod seed_tests {
                 "failing write {fail_at}, then a moved chart: {pair:?}"
             );
         }
+    }
+
+    /// Scenario: give the settings file a second hard link, so replacing it whole would split it from that link, and seed the installation's size. The seed is refused rather than written in place, the file's bytes are unchanged, and an agent start is refused until the size is saved.
+    #[cfg(unix)]
+    #[spec("substrate/settings/008")]
+    #[test]
+    fn settings_008_a_seed_that_cannot_replace_the_file_whole_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("substrate.toml");
+        std::fs::write(&path, "sleep_after = \"10m\"\n").unwrap();
+        std::fs::hard_link(&path, dir.path().join("second-name.toml")).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let install = install_sized("2", "8Gi");
+        let why = seed_default_size(&path, &install).unwrap_err();
+        assert!(why.contains("not saved whole"), "{why}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let why = size_saved_for_start(&path, &install).unwrap_err();
+        assert!(why.contains("Nothing was started"), "{why}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

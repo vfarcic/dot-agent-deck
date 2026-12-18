@@ -8851,6 +8851,7 @@ fn substrate_settings_view(
         Ok(stored) => (stored, Vec::new()),
         Err(reason) => (settings::SubstrateSettings::default(), vec![reason]),
     };
+    problems.extend(settings::size_not_saved());
     if let Some(state) = registry.cluster_state() {
         problems.extend(state.not_deleted());
     }

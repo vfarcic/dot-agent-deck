@@ -603,11 +603,11 @@ const MEMORY_CASES: &[(&str, Size)] = &[
     ("1.0625Gi", Refused),
 ];
 
-/// Scenario: Read the chart's schema and find the deck's own CPU and memory patterns in it, and the largest whole number of cores it takes. Then give each CPU and memory amount of one table to the deck's own check, to `cluster-deck prepare` and to the chart. Amounts the deck refuses for their form (zero, more than three decimals, a fraction of a byte, an exponent, a sign, a unit it does not know) are refused by `prepare` before it runs kubectl and by the chart's schema before anything renders; an amount too large for the deck to count, in any form, is refused by the deck and `prepare` and rendered by the chart, whose schema checks the form only; every other amount, leading zeros included, is taken by all three.
+/// Scenario: Read the chart's schema and find the deck's own CPU and memory patterns in it, and the largest whole number of cores it takes. Then give each CPU and memory amount of one table to the deck's own check, to `cluster-deck prepare` and to the chart. Amounts the deck refuses for their form (zero, more than three decimals, a fraction of a byte, an exponent, a sign, a unit it does not know) are refused by `prepare` before it runs kubectl and by the chart's schema before anything renders; an amount too large for the deck to count, in any form, is refused by the deck and `prepare`, and the chart, whose schema checks the form only, renders it for the deck to refuse at its start; every other amount, leading zeros included, is taken by all three.
 #[cfg(unix)]
 #[spec("substrate/install/013")]
 #[test]
-fn install_013_the_deck_prepare_and_the_chart_take_the_same_sizes() {
+fn install_013_the_deck_prepare_and_the_chart_check_the_same_size_forms() {
     use dot_agent_deck::substrate::settings::{
         CPU_PATTERN, CPU_ZERO_PATTERN, MEMORY_PATTERN, MEMORY_ZERO_PATTERN, validate_value,
     };

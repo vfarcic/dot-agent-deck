@@ -30,6 +30,13 @@ pub(crate) fn build(
         .find(|(k, _)| k == DOT_AGENT_DECK_PANE_ID)
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| "agent".to_string());
+    // PRD #2662 M9b: the deck's own size, saved before anything else is done
+    // for a fresh sandbox, so a deck whose first start could not save it
+    // starts no new agent on the installation's size of the moment. Adoption,
+    // a pane restart and a wake reuse their sandbox and do not come here.
+    if let Some(install) = registry.deck_kind().install() {
+        super::settings::size_saved_for_start(&registry.deck_network().settings_path(), install)?;
+    }
     let deck = match registry.deck_kind() {
         DeckKind::Cluster(deck) => Arc::clone(deck),
         DeckKind::Machine => return Err(ONLY_IN_A_CLUSTER.to_string()),
@@ -41,13 +48,6 @@ pub(crate) fn build(
                 .map_err(|e| e.to_string());
         }
     };
-    // PRD #2662 M9b: the deck's own size, saved before its settings are read,
-    // so a deck whose first start could not save it starts no agent on the
-    // installation's size of the moment.
-    super::settings::size_saved_for_start(
-        &registry.deck_network().settings_path(),
-        deck.install(),
-    )?;
     // Audit A11-2: read before the settings, so an agent whose settings a deck
     // allow saved over before it was published is caught up then.
     let deck_revision = registry.deck_network().revision();

@@ -195,3 +195,51 @@ fn restart_001_future_format_stops_before_writing_saved_state() {
 fn restart_002_unreadable_actor_map_stops_before_writing_saved_state() {
     refuses_saved_state("actor-map.json", false, "actor map");
 }
+
+/// Scenario: start a cluster deck whose settings file holds another setting and has a second hard link, so the deck cannot save its default size whole. The daemon stays up, `substrate show` names the unsaved size as a problem, a new agent's start is refused saying the size is not saved and nothing was started, and the settings file keeps its bytes.
+#[spec("substrate/settings/009")]
+#[test]
+fn settings_009_a_deck_that_cannot_save_its_size_stays_up_and_starts_nothing() {
+    let mut deck = DeckProcess::new();
+    let conf = deck.root.join("conf");
+    std::fs::create_dir(&conf).unwrap();
+    let settings = conf.join("substrate.toml");
+    std::fs::write(&settings, "sleep_after = \"10m\"\n").unwrap();
+    std::fs::hard_link(&settings, conf.join("second-name.toml")).unwrap();
+    let before = std::fs::read(&settings).unwrap();
+    deck.with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1");
+    deck.with_env(
+        "DOT_AGENT_DECK_CONFIG",
+        conf.join("config.toml").to_str().unwrap(),
+    );
+    deck.spawn(false);
+    deck.wait_ready();
+
+    let shown = deck.cli(&["substrate", "show", "--json"]);
+    assert!(shown.status.success(), "{shown:?}");
+    let view: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(view["file"], settings.to_str().unwrap(), "{view:#}");
+    let problems = view["problems"].to_string();
+    assert!(
+        problems.contains("default size is not saved") && problems.contains("not saved whole"),
+        "{view:#}"
+    );
+
+    let reply = request(&deck.socket, start_request("pi", "seed-refused", URL));
+    assert_eq!(reply["ok"], false, "{reply}");
+    let error = reply["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("default size is not saved") && error.contains("Nothing was started"),
+        "{reply}"
+    );
+    assert_eq!(
+        request(&deck.socket, json!({"op":"list-agents"}))["agent_records"],
+        json!([])
+    );
+    assert!(
+        deck.exited().is_none(),
+        "the daemon must stay up: {}",
+        deck.log()
+    );
+    assert_eq!(std::fs::read(&settings).unwrap(), before);
+}

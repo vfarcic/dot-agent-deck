@@ -429,4 +429,40 @@ mod tests {
         write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("k7m2q4xa"));
     }
+
+    /// Scenario: between the values-file write's check of its path and its write probe, another account swaps a FIFO, with no reader, into the path. The write is refused within seconds, saying a regular file is needed, instead of waiting on the FIFO, and the FIFO is left in place.
+    #[spec("substrate/install/016")]
+    #[test]
+    fn install_016_a_fifo_swapped_in_is_refused_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck-values.yaml");
+        std::fs::write(&path, "old values\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let swapped = path.clone();
+        std::thread::spawn(move || {
+            let fifo = swapped.clone();
+            crate::config::after_next_entry_check(move || {
+                std::fs::remove_file(&fifo).unwrap();
+                let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+                // SAFETY: `name` is a NUL-terminated path that outlives the call.
+                assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            });
+            let _ = tx.send(crate::config::write_file_replacing_entry(
+                &swapped,
+                b"values\n",
+            ));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the write waited on the FIFO instead of refusing it");
+        let why = result.unwrap_err().to_string();
+        assert!(why.contains("not a regular file"), "{why}");
+        use std::os::unix::fs::FileTypeExt as _;
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+    }
 }

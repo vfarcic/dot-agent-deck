@@ -3929,8 +3929,10 @@ fn main() -> ExitCode {
                             // build's and this process holds the volume; one
                             // already saved is kept, so a later chart change
                             // does not change it. A failed save is retried
-                            // at every agent start, which is refused until
-                            // the size is saved.
+                            // at every new agent start, which is refused
+                            // until the size is saved; an agent this deck
+                            // takes back, restarts in its pane or wakes keeps
+                            // the sandbox it has.
                             if let Some(install) = deck_kind.install()
                                 && let Err(why) =
                                     dot_agent_deck::substrate::settings::seed_default_size(

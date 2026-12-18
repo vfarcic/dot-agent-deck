@@ -384,3 +384,30 @@ fn settings_005_the_installations_size_is_saved_at_the_first_start_and_kept() {
     };
     assert_eq!(settings::cluster_deck_edit_refusal(&other), None);
 }
+
+/// Scenario: give CPU and memory amounts of 30 and 40 nines, with every unit and with three decimals, so the deck's arithmetic would overflow any number it could use. Each is refused as too large to count, with no panic and never accepted.
+#[spec("substrate/settings/007")]
+#[test]
+fn settings_007_an_amount_past_any_number_is_refused_as_too_large() {
+    let thirty = "9".repeat(30);
+    let forty = "9".repeat(40);
+    let mut cases = Vec::new();
+    for whole in [&thirty, &forty, &format!("1{}", "0".repeat(29))] {
+        for decimals in ["", ".999"] {
+            for unit in ["", "Ki", "K", "k", "Mi", "M", "Gi", "G", "Ti", "T"] {
+                if !(unit.is_empty() && !decimals.is_empty()) {
+                    cases.push(("size.memory", format!("{whole}{decimals}{unit}")));
+                }
+            }
+            cases.push(("size.cpu", format!("{whole}{decimals}")));
+        }
+        cases.push(("size.cpu", format!("{whole}m")));
+    }
+    for (key, value) in cases {
+        let why = validate_value(key, &value).unwrap_err();
+        assert!(
+            why.contains("too large: the deck counts"),
+            "{key}={value}: {why}"
+        );
+    }
+}

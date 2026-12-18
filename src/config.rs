@@ -1119,7 +1119,12 @@ fn swap_keeps_owner_and_links(target: Option<FileOwnership>, replacement: FileOw
 /// place: a folder that takes no new file refuses the write.
 pub(crate) fn write_file_replacing_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let perms = match std::fs::symlink_metadata(path) {
+    let checked = std::fs::symlink_metadata(path);
+    #[cfg(test)]
+    if let Some(hook) = AFTER_ENTRY_CHECK.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+    let perms = match checked {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1134,16 +1139,34 @@ pub(crate) fn write_file_replacing_entry(path: &Path, bytes: &[u8]) -> std::io::
         }
         Ok(meta) => {
             // As [`write_config_atomically`] does: a file the user cannot
-            // write is refused rather than replaced. Not following a link
-            // planted since the check above.
+            // write is refused rather than replaced. Whatever is at the path
+            // now may not be what was checked above (re-audit S2): the probe
+            // follows no link and does not wait on a FIFO (`O_NONBLOCK`), and
+            // what it opened must itself be a regular file.
+            let not_regular = || {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "it is not a regular file (a FIFO, a socket or a link is in its place now)",
+                )
+            };
             let mut probe = std::fs::OpenOptions::new();
             probe.write(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
-                probe.custom_flags(libc::O_NOFOLLOW);
+                probe.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
             }
-            probe.open(path)?;
+            let opened = match probe.open(path) {
+                Ok(opened) => opened,
+                #[cfg(unix)]
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENXIO | libc::ELOOP)) => {
+                    return Err(not_regular());
+                }
+                Err(e) => return Err(e),
+            };
+            if !opened.metadata()?.is_file() {
+                return Err(not_regular());
+            }
             Some(meta.permissions())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1162,9 +1185,60 @@ pub(crate) fn write_file_replacing_entry(path: &Path, bytes: &[u8]) -> std::io::
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's change to the values file's path between
+    /// [`write_file_replacing_entry`]'s check of the entry and its write probe.
+    static AFTER_ENTRY_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only seam (PRD #2662 M9b re-audit S2): run `hook` on this thread's
+/// next [`write_file_replacing_entry`] right after it looked at the entry.
+#[cfg(all(test, unix))]
+pub(crate) fn after_next_entry_check(hook: impl FnOnce() + 'static) {
+    AFTER_ENTRY_CHECK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
 fn write_config_atomically_with(
     path: &Path,
     bytes: &[u8],
+    write_body: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write_config_swapping(path, bytes, InPlace::Allowed, write_body)
+}
+
+/// PRD #2662 M9b re-audit S3: [`write_config_atomically`] with no in-place
+/// fallback, for a write that must land whole or not at all, such as the
+/// several settings one seed saves together. Where the shared writer would
+/// write in place (a folder that takes no new file, a swap that would change
+/// the file's owner or split it from its other hard links, a rename the file
+/// system will not do), this refuses and leaves the file as it was. Links to
+/// the file are resolved as [`write_config_atomically`] resolves them.
+pub(crate) fn write_config_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_config_swapping(path, bytes, InPlace::Refused, |file, bytes| {
+        use std::io::Write as _;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })
+}
+
+/// Whether [`write_config_swapping`] may write in place where it cannot swap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InPlace {
+    Allowed,
+    Refused,
+}
+
+/// What [`write_config_whole`] answers in place of an in-place write.
+fn not_saved_whole(why: String) -> std::io::Error {
+    std::io::Error::other(format!("it is not saved whole: {why}; nothing was written"))
+}
+
+fn write_config_swapping(
+    path: &Path,
+    bytes: &[u8],
+    in_place: InPlace,
     write_body: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let target = resolve_symlink_chain(path);
@@ -1183,6 +1257,11 @@ fn write_config_atomically_with(
     let (mut file, tmp) = match create_temp_beside(&target, target_perms.as_ref()) {
         Ok(created) => created,
         Err(e) if falls_back_to_in_place_write(AtomicSaveStep::CreateTemp, &e) => {
+            if in_place == InPlace::Refused {
+                return Err(not_saved_whole(format!(
+                    "its folder takes no new file ({e})"
+                )));
+            }
             return std::fs::write(&target, bytes);
         }
         Err(e) => return Err(e),
@@ -1201,6 +1280,10 @@ fn write_config_atomically_with(
             drop(file);
             let _ = std::fs::remove_file(&tmp);
             return match other {
+                Ok(_) if in_place == InPlace::Refused => Err(not_saved_whole(
+                    "replacing it would change its owner or split it from its other hard links"
+                        .to_string(),
+                )),
                 Ok(_) => std::fs::write(&target, bytes),
                 Err(e) => Err(e),
             };
@@ -1223,6 +1306,11 @@ fn write_config_atomically_with(
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             if falls_back_to_in_place_write(AtomicSaveStep::Rename, &e) {
+                if in_place == InPlace::Refused {
+                    return Err(not_saved_whole(format!(
+                        "the file system would not swap it in ({e})"
+                    )));
+                }
                 std::fs::write(&target, bytes)
             } else {
                 Err(e)
