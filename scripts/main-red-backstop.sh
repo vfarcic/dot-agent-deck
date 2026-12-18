@@ -35,13 +35,16 @@
 #            That message is this stretch's one message, so this sends nothing.
 #   success  the agent fixed it. Ignored here: a fixed red is a green run.
 #
-# HOW THE ONE MESSAGE IS REMEMBERED. Before it sends, this sets a commit status
-# with context SENT_CONTEXT on each of those commits, and any of them carrying
-# one means the message went out. When it cannot set a single one it sends
-# nothing and exits 1, since a send it could not record would repeat on every
-# tick. When it set some but not all, it sends anyway and exits 1: the commits
-# it did mark already answer SENT on the next tick, so holding the message
-# back would lose it for good (Greptile on #2899).
+# HOW THE ONE MESSAGE IS REMEMBERED. It sends first, and only once Telegram
+# has confirmed delivery (the `message_id=` line `scripts/notify.sh` writes to
+# its log, since that script exits 0 whatever happens) does it set a commit
+# status with context SENT_CONTEXT on each of those commits; any of them
+# carrying one means the message went out. A send that was skipped or
+# rejected marks nothing and exits 1, so the next tick tries again and the
+# job reads red meanwhile (Qodo on #2899). A delivered message it could mark
+# on no commit exits 1 and will repeat on the next tick, which beats losing
+# it; marked on some commits only, it exits 1 too, and those commits already
+# answer SENT (Greptile on #2899).
 #
 # THE OWNER'S CHECK. Marks are read before the age, so an owning agent about
 # to give up runs this without --send: SENT or GAVE_UP means this stretch
@@ -165,6 +168,14 @@ message="$(printf 'dot-agent-deck CI — main red for %s min, no agent owns it\n
 echo "ALERT red for ${minutes} min, unowned $url"
 $send || exit 0
 
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+NOTIFY_LOG="$log" "$notify" "$message" >/dev/null 2>&1 || true
+if ! grep -q 'message_id=' "$log"; then
+  echo "NOT_SENT $(grep -o 'send=[a-z]*: [^|]*' "$log" | tail -n 1 || true)"
+  exit 1
+fi
+
 marked=0; unmarked=""
 for s in $shas; do
   if gh api -X POST "repos/$repo/statuses/$s" -f state=success -f context="$SENT_CONTEXT" \
@@ -174,12 +185,11 @@ for s in $shas; do
     unmarked="$unmarked ${s:0:8}"
   fi
 done
+echo "sent"
 if [ "$marked" -eq 0 ]; then
-  echo "NOT_SENT could not mark any commit, so the message would repeat"
+  echo "UNMARKED could not mark any commit, so the message will repeat on the next tick"
   exit 1
 fi
-"$notify" "$message"
-echo "sent"
 if [ -n "$unmarked" ]; then
   echo "PARTIAL could not mark$unmarked"
   exit 1

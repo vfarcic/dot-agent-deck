@@ -102,15 +102,16 @@ The bound is 45 minutes; the run takes about 15 to 25 (the full Linux matrix and
 
   **When you give up on it, and only then**, send the one message this red gets. Giving up means you cannot fix it in this session, or the fix needs a decision only the maintainer can make. In this order:
 
-  1. Check whether this red stretch already has its message: run `scripts/main-red-backstop.sh` (no `--send`; it only reads). An answer starting `SENT` (the backstop already told the maintainer) or `GAVE_UP` (another owner of the same stretch did) means you send nothing in step 4.
-  2. Set your mark to `-f state=failure -f description="Gave up: <reason>"`, which tells the backstop that this red already has its message. Set it after the check, since the check would otherwise read your own mark.
-  3. Open an issue with what you found, and say in your report that you gave up and why.
-  4. Unless step 1 said not to, send:
+  1. Check whether this red stretch already has its message: run `scripts/main-red-backstop.sh` (no `--send`; it only reads). An answer starting `SENT` (the backstop already told the maintainer) or `GAVE_UP` (another owner of the same stretch did) means you send nothing in step 3.
+  2. Open an issue with what you found, and say in your report that you gave up and why.
+  3. Unless step 1 said not to, send:
 
      ```bash
      scripts/notify.sh "dot-agent-deck main is RED — gave up: <one-line reason>. <issue URL>"
      ```
 
-  A worker in an orchestration does not send it, because its role says never to notify. It does steps 1 to 3 and reports the give-up, its reason, and step 1's answer through `work-done`, and its orchestrator sends this message unless step 1 said not to.
+  4. Set your mark to `-f state=failure -f description="Gave up: <reason>"`, which tells the backstop that this red already has its message. Do it only when step 1 said not to send, or when step 3 printed `notify: sent`. When the send was skipped or rejected, leave your pending mark to lapse, so the backstop sends the message instead of nobody.
+
+  A worker in an orchestration does not send it, because its role says never to notify. It does steps 1 and 2 and reports the give-up, its reason, and step 1's answer through `work-done`, and its orchestrator does steps 3 and 4.
 
 A skill that merges several PRs in a row (`/land-prs`) watches each merge commit's run; they run side by side, so the batch costs one wait, not one per PR.

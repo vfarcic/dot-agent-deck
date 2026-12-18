@@ -67,9 +67,17 @@ esac
 jq -r "$expr" "$f"
 "#;
 
-/// Records the message instead of sending it.
+/// Records the message instead of sending it, and writes the log line
+/// `scripts/notify.sh` writes: a `message_id=` on delivery, or a
+/// `send=failed:` when a `notify-fail` file exists (exiting 0 either way, as
+/// the real one does).
 const FAKE_NOTIFY: &str = r#"#!/usr/bin/env bash
+if [ -f "$FAKE_GH_DIR/notify-fail" ]; then
+  printf '| t | m | send=failed: Bad Request: chat not found |\n' >> "$NOTIFY_LOG"
+  exit 0
+fi
 printf '%s\n' "$1" >> "$FAKE_GH_DIR/sent"
+printf '| t | m | message_id=42 |\n' >> "$NOTIFY_LOG"
 "#;
 
 /// 2026-12-16T16:00:00Z, the moment every test judges at.
@@ -405,17 +413,43 @@ fn main_red_backstop_006_an_owner_mark_quiets_it_while_it_is_live() {
     assert_eq!(fake.file("sent").matches("dot-agent-deck CI").count(), 1);
 }
 
-/// A send it could not record would repeat every 15 minutes, so a marker that
-/// fails stops the send.
+/// The message goes out before the marker, so a marker that cannot be written
+/// at all fails the job and lets the next tick repeat the message rather than
+/// lose it.
 #[test]
-fn main_red_backstop_007_no_send_without_the_marker() {
+fn main_red_backstop_007_a_delivered_message_it_cannot_mark_fails_the_job() {
     tools_present();
     let fake = Fake::new();
     fake.runs(&[run(2, "bbb", 300, 240, "failure")])
         .flag("fail-post");
     let out = fake.run(&["--send"]);
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
-    assert_eq!(fake.file("sent"), "");
+    assert!(stdout(&out).contains("UNMARKED"), "{}", stdout(&out));
+    assert_eq!(fake.file("sent").matches("dot-agent-deck CI").count(), 1);
+}
+
+/// `scripts/notify.sh` exits 0 when Telegram rejects or skips the message, so
+/// delivery is read from its log line. An undelivered message marks nothing
+/// and fails the job, and the next tick tries again (Qodo on #2899).
+#[test]
+fn main_red_backstop_013_an_undelivered_message_is_not_marked_sent() {
+    tools_present();
+    let fake = Fake::new();
+    fake.runs(&[run(2, "bbb", 300, 240, "failure")])
+        .flag("notify-fail");
+    let out = fake.run(&["--send"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("NOT_SENT send=failed: Bad Request: chat not found"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(fake.file("posts"), "", "nothing may read as SENT");
+    assert_eq!(
+        first_word(&fake.run(&[])),
+        "ALERT",
+        "the next tick tries again"
+    );
 }
 
 /// A marker written on some commits but not all still sends: the commits it
