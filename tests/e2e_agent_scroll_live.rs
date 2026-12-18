@@ -88,11 +88,25 @@ fn record_named(deck: &TuiDeck, suffix: &str) -> AgentRecord {
         .unwrap_or_else(|| panic!("no agent whose name ends with {suffix:?}: {records:?}"))
 }
 
+/// How [`write_the_list`] makes sure the agent took the prompt.
+enum Resubmit<'a> {
+    /// One Enter is enough.
+    Once,
+    /// Repeat Enter until this text, the agent's empty input box, is back
+    /// (Codex drops a submit that lands while it is still initialising).
+    UntilShown(&'a str),
+    /// Repeat Enter while the agent shows this refusal and has written none of
+    /// the list. Pi 1.10.0 puts a prompt submitted during its startup back in
+    /// the editor and says "Startup is still in progress"; its startup runs
+    /// long when it first downloads `fd` into the test's fresh home. Pi ignores
+    /// an empty Enter, so one more after the prompt went is harmless.
+    WhileRefused(&'a str),
+}
+
 /// Type the list prompt on an attach stream and press Enter as a write of its
-/// own; with `resubmit_ready`, repeat Enter until the agent's empty input box is
-/// back (Codex drops a submit that lands while it is still initialising). Then
-/// wait for the whole list, and for the screen to settle.
-fn write_the_list(deck: &TuiDeck, input: &mut common::AttachInput, resubmit_ready: Option<&str>) {
+/// own, resubmitting as `resubmit` says. Then wait for the whole list, and for
+/// the screen to settle.
+fn write_the_list(deck: &TuiDeck, input: &mut common::AttachInput, resubmit: Resubmit<'_>) {
     input.write(&prompt());
     deck.wait_until_grid_then_hold(
         "the prompt settled in the input box",
@@ -100,15 +114,37 @@ fn write_the_list(deck: &TuiDeck, input: &mut common::AttachInput, resubmit_read
         |grid| grid.contains(MARKER),
     );
     input.write("\r");
-    if let Some(ready) = resubmit_ready {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !deck.wait_for_grid_string_within(ready, Duration::from_secs(2)) {
-            assert!(
-                Instant::now() < deadline,
-                "the prompt never left the input box:\n{}",
-                deck.snapshot_grid()
-            );
-            input.write("\r");
+    match resubmit {
+        Resubmit::Once => {}
+        Resubmit::UntilShown(ready) => {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !deck.wait_for_grid_string_within(ready, Duration::from_secs(2)) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the prompt never left the input box:\n{}",
+                    deck.snapshot_grid()
+                );
+                input.write("\r");
+            }
+        }
+        Resubmit::WhileRefused(refusal) => {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let refused = std::cell::Cell::new(false);
+                let started = deck.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
+                    refused.set(grid.contains(refusal));
+                    highest_listed(grid).is_some()
+                });
+                if started || !refused.get() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the agent kept refusing the prompt ({refusal:?}):\n{}",
+                    deck.snapshot_grid()
+                );
+                input.write("\r");
+            }
         }
     }
     assert!(
@@ -286,7 +322,7 @@ fn mode_scroll_009_fullscreen_claude_scrolls_its_transcript_on_page_keys() {
     skip_unless!(common::check_claude_available());
     let (deck, agent_id, _cwd) = launch_claude("scroll-claude-fullscreen", true);
     let mut input = common::AttachInput::attach(deck.attach_socket_path(), &agent_id);
-    write_the_list(&deck, &mut input, None);
+    write_the_list(&deck, &mut input, Resubmit::Once);
     page_up_and_back(&deck, &mut input, "full-screen Claude Code");
     assert_running(&deck, &agent_id, "the page keys");
 }
@@ -298,7 +334,7 @@ fn mode_scroll_010_default_claude_leaves_history_the_deck_scrolls() {
     skip_unless!(common::check_claude_available());
     let (deck, agent_id, _cwd) = launch_claude("scroll-claude-default", false);
     let mut input = common::AttachInput::attach(deck.attach_socket_path(), &agent_id);
-    write_the_list(&deck, &mut input, None);
+    write_the_list(&deck, &mut input, Resubmit::Once);
     deck.send_keys(b"\x04"); // Ctrl+D -> command mode
     deck.wait_until_grid("command mode", |grid| {
         grid.lines().any(|line| line.starts_with(" COMMAND "))
@@ -346,7 +382,7 @@ fn mode_scroll_011_opencode_scrolls_its_transcript_on_page_keys() {
         common::OPENCODE_SUBMIT_READY,
     );
     let mut input = common::AttachInput::attach(deck.attach_socket_path(), &agent_id);
-    write_the_list(&deck, &mut input, None);
+    write_the_list(&deck, &mut input, Resubmit::Once);
     page_up_and_back(&deck, &mut input, "OpenCode");
     assert_running(&deck, &agent_id, "the page keys");
 }
@@ -367,12 +403,12 @@ fn mode_scroll_012_codex_scrolls_its_transcript_on_page_keys() {
     let (deck, agent_id) =
         launch_from_dialog(builder, "codex-live", "scroll-codex", &command, READY);
     let mut input = common::AttachInput::attach(deck.attach_socket_path(), &agent_id);
-    write_the_list(&deck, &mut input, Some(READY));
+    write_the_list(&deck, &mut input, Resubmit::UntilShown(READY));
     page_up_and_back(&deck, &mut input, "Codex");
     assert_running(&deck, &agent_id, "the page keys");
 }
 
-/// Scenario: Start a real interactive Pi on its cheap test model with its built-in tools off, restored from a saved session as `pi/live/001` does, and have it type the numbers 1 to 150. Write PageUp on an attach stream, as the desktop's "scroll up" over the pane does: earlier numbers show and 150 leaves the screen; PageDown brings 150 back, with the agent still running.
+/// Scenario: Start a real interactive Pi on its cheap test model with its built-in tools off, restored from a saved session as `pi/live/001` does, and have it type the numbers 1 to 150, pressing Enter again while Pi says its startup is still in progress. Write PageUp on an attach stream, as the desktop's "scroll up" over the pane does: earlier numbers show and 150 leaves the screen; PageDown brings 150 back, with the agent still running.
 #[spec("mode/scroll/013")]
 #[test]
 fn mode_scroll_013_pi_scrolls_its_transcript_on_page_keys() {
@@ -403,7 +439,11 @@ fn mode_scroll_013_pi_scrolls_its_transcript_on_page_keys() {
     );
     let agent_id = record_named(&deck, NAME).id;
     let mut input = common::AttachInput::attach(deck.attach_socket_path(), &agent_id);
-    write_the_list(&deck, &mut input, None);
+    write_the_list(
+        &deck,
+        &mut input,
+        Resubmit::WhileRefused("Startup is still in progress"),
+    );
     page_up_and_back(&deck, &mut input, "Pi");
     assert_running(&deck, &agent_id, "the page keys");
 }

@@ -12297,7 +12297,7 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 
 ##### mode/scroll/013 — A REAL Pi scrolls its own transcript on PageUp / PageDown written to its pane (issue #1673).
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_scroll_live.rs`; the keys are written on an attach stream as `KIND_STREAM_IN` frames, the way the desktop writes what its terminal sends; asserted on the rendered vt100 grid as the numbers at the start of a pane line).
-- **Agent:** REAL interactive Pi on `common::pi_test_model()` with `--approve --no-builtin-tools --thinking off` (so the list is typed rather than collapsed behind a `seq` call), restored from a saved session with the bundled extension, credentials imported.
+- **Agent:** REAL interactive Pi on `common::pi_test_model()` with `--approve --no-builtin-tools --thinking off` (so the list is typed rather than collapsed behind a `seq` call), restored from a saved session with the bundled extension, credentials imported. A prompt Pi refuses with "Startup is still in progress" (Pi 1.10.0, while it first downloads `fd` into the fresh test home) is submitted again.
 - **Asserts:** as `mode/scroll/009`.
 - **Does not assert:** as `mode/scroll/009`.
 - **Platform coverage:** mac+linux.
@@ -17165,7 +17165,7 @@ The desktop's question age and its notification. These tests live in the webview
 - **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop on a Unix socket with an attested pane token, plus an `AppState` fed only the daemon's broadcast).
 - **Agent:** none (`/bin/sh` stand-in).
 - **Asserts:** when a producer holding a question closes its connection without an answer, the daemon broadcasts an event carrying `question_resolved_id` and its own release marker; a client applying the broadcast drops the question and keeps Needs Input, as the daemon does; the frame's `event_type` is `unknown`, which an older client reads as a no-op. The producer's `question` line is written as raw JSON.
-- **Does not assert:** the desktop's projection of the snapshot (`question/desktop/001`), or two clients seeing the same sequence (`question/hold/026`).
+- **Does not assert:** how the desktop tile shows the question (`question/desktop/037`), or two clients seeing the same sequence (`question/hold/026`).
 - **Platform coverage:** mac+linux.
 
 ##### question/hold/006 — Identical question ids on two panes stay apart.
