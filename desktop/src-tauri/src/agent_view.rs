@@ -670,7 +670,6 @@ mod tests {
             live: None,
             spawned_at_ms: Some(1_700_000_000_000),
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -1257,7 +1256,6 @@ mod tests {
             pull_request_revision: None,
             background: None,
             background_revision: None,
-            answer_settlements: Vec::new(),
             input_held: None,
         });
 
@@ -1310,7 +1308,6 @@ mod tests {
             pull_request_revision: None,
             background: None,
             background_revision: None,
-            answer_settlements: Vec::new(),
             input_held: None,
         });
 
@@ -1360,7 +1357,6 @@ mod tests {
             pull_request_revision: None,
             background: None,
             background_revision: None,
-            answer_settlements: Vec::new(),
             input_held: None,
         });
 
@@ -1583,7 +1579,6 @@ mod tests {
             pull_request_revision: None,
             background: (!work.is_empty()).then_some(work),
             background_revision: Some(revision),
-            answer_settlements: Vec::new(),
             input_held: None,
         });
         record

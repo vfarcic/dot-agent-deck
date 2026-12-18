@@ -58,7 +58,7 @@ fn question_event(agent_id: &str) -> AgentEvent {
 async fn hold_with_confirmation(
     write_capacity: usize,
     within: Duration,
-) -> (Option<Option<crate::agent_pty::HeldReply>>, Fixture) {
+) -> (Option<Option<crate::question::QuestionReply>>, Fixture) {
     let registry = Arc::new(AgentPtyRegistry::new());
     let agent = registry
         .spawn_agent(SpawnOptions {

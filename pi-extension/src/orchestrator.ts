@@ -181,32 +181,6 @@ export function buildWorkDoneArgv(summary: string, done = false, taskId?: string
 }
 
 /**
- * The `agent-event` flags that announce a settled turn's final reply (PRD
- * #1497): the reply itself comes on the CLI's stdin, and the second flag says
- * the message it came from ended in an error. The deck reads a short summary
- * of it aloud while reading mode is on.
- *
- * The text never goes on the command line, where any local user who can list
- * processes could read it (`/proc/<pid>/cmdline`). `pi.exec` spawns with stdin
- * ignored and takes no stdin option (Pi 0.84.4 and 1.1.0), so a report that
- * carries a reply is spawned by {@link execWithStdin} instead.
- */
-export const TURN_REPLY_STDIN_FLAG = "--turn-reply-stdin";
-export const TURN_REPLY_FAILED_FLAG = "--turn-reply-failed";
-
-/**
- * The longest reply written to the CLI's stdin, in UTF-8 bytes: what the deck
- * keeps of a reply (`MAX_TURN_REPLY_BYTES`), so nothing past it is ever sent.
- */
-export const MAX_TURN_REPLY_BYTES = 8192;
-
-/** A settled turn's final reply, as the extension reports it. */
-export interface TurnReply {
-	text: string;
-	failed: boolean;
-}
-
-/**
  * Build the argv for `dot-agent-deck agent-event`. Rejects any type the CLI
  * does not accept so a bogus `--type` can never reach it, and appends each
  * non-blank detail as its own flag in a fixed order. With no detail, a
@@ -220,7 +194,6 @@ export interface TurnReply {
 export function buildAgentEventArgv(
 	type: string,
 	detail: AgentEventDetail = {},
-	reply?: TurnReply,
 	session?: string,
 ): string[] {
 	if (!isAgentEventType(type)) {
@@ -251,16 +224,6 @@ export function buildAgentEventArgv(
 	const id = agentSessionId(session);
 	if (id !== undefined) {
 		argv.push(`${AGENT_SESSION_FLAG}=${id}`);
-	}
-	// PRD #1497: LAST, and only on a report that carries a reply (an empty
-	// one included: the turn ended with nothing to read) — an older CLI's
-	// refusal of it is handled by `createReporter`, which drops the reply
-	// first. Only the flags: the text goes on stdin (`turnReplyStdin`).
-	if (turnReplyStdin(reply) !== undefined) {
-		argv.push(TURN_REPLY_STDIN_FLAG);
-		if (reply!.failed) {
-			argv.push(TURN_REPLY_FAILED_FLAG);
-		}
 	}
 	return argv;
 }
@@ -340,21 +303,6 @@ export type DetailEvent = (typeof DETAIL_EVENTS)[number];
  */
 export const MAX_PROMPT_CHARS = 4000;
 
-/** Cut `text` to at most `max` UTF-8 bytes, never splitting a code point. */
-function clipUtf8(text: string, max: number): string {
-	let bytes = 0;
-	let end = 0;
-	for (const char of text) {
-		const size = char.codePointAt(0)! < 0x80 ? 1 : char.codePointAt(0)! < 0x800 ? 2 : char.codePointAt(0)! < 0x10000 ? 3 : 4;
-		if (bytes + size > max) {
-			return text.slice(0, end);
-		}
-		bytes += size;
-		end += char.length;
-	}
-	return text;
-}
-
 /** Cut `text` to at most `max` code points, never splitting a surrogate pair. */
 function clip(text: string, max: number): string {
 	const chars = Array.from(text);
@@ -405,91 +353,10 @@ export function piToolDetail(toolName: string, args: unknown): string | undefine
 	}
 }
 
-/**
- * The final reply in one of Pi's messages (PRD #1497): the text blocks of an
- * assistant message, joined, with its thinking and tool calls left out, and
- * `failed` when the message ended in an error (`stopReason: "error"`). An
- * errored message with no text carries its `errorMessage` instead. `undefined`
- * for any other message, and for one with nothing to read.
- */
-export function piAssistantReply(message: unknown): TurnReply | undefined {
-	const record = asRecord(message);
-	if (!record || record.role !== "assistant") {
-		return undefined;
-	}
-	const blocks = Array.isArray(record.content) ? record.content : [];
-	const text = blocks
-		.map((block) => asRecord(block))
-		.filter((block): block is Record<string, unknown> => block !== null && block.type === "text")
-		.map((block) => nonBlankString(block.text)?.trim())
-		.filter((part): part is string => part !== undefined)
-		.join("\n\n");
-	const failed = record.stopReason === "error";
-	const said = text.length > 0 ? text : failed ? nonBlankString(record.errorMessage)?.trim() : undefined;
-	return said === undefined ? undefined : { text: clipUtf8(said, MAX_TURN_REPLY_BYTES), failed };
-}
-
-/**
- * The stdin a report carrying `reply` writes for {@link TURN_REPLY_STDIN_FLAG}:
- * its text, at most {@link MAX_TURN_REPLY_BYTES} — empty for a reply with
- * nothing to read, which the deck takes as the turn ending with no reply — or
- * `undefined` when the report carries no reply, in which case no reply flag
- * is sent either.
- */
-export function turnReplyStdin(reply: TurnReply | undefined): string | undefined {
-	if (reply === undefined) {
-		return undefined;
-	}
-	return reply.text.trim().length > 0 ? clipUtf8(reply.text, MAX_TURN_REPLY_BYTES) : "";
-}
-
-/**
- * Keeps the last assistant reply of the run Pi is in, for its `agent_settled`
- * report (PRD #1497). `observe` is handed every `agent_start` and
- * `message_end` in the order Pi emits them: a run starting forgets the last
- * run's reply, and each assistant message replaces the one before, so what
- * `take` answers at `agent_settled` is the run's final reply. An assistant
- * message with nothing to read (only thinking or tool calls, empty, or an
- * error with no message) replaces it too, with an empty reply: the commentary
- * an earlier message carried is not the turn's reply, and the deck is told
- * the turn ended with nothing to read (audit A2). `take` answers `undefined`
- * only when no run or assistant message was seen since the last `take`, and
- * clears what it answers, so each turn end is reported once.
- */
-export function createTurnReplyTracker(): {
-	observe: (eventName: string, event: unknown) => void;
-	take: () => TurnReply | undefined;
-} {
-	let last: TurnReply | undefined;
-	let ran = false;
-	return {
-		observe(eventName, event) {
-			if (eventName === "agent_start") {
-				last = undefined;
-				ran = true;
-			} else if (eventName === "message_end") {
-				const message = asRecord(event)?.message;
-				if (asRecord(message)?.role === "assistant") {
-					last = piAssistantReply(message) ?? { text: "", failed: asRecord(message)?.stopReason === "error" };
-					ran = true;
-				}
-			}
-		},
-		take() {
-			const reply = ran ? (last ?? { text: "", failed: false }) : undefined;
-			last = undefined;
-			ran = false;
-			return reply;
-		},
-	};
-}
-
 /** What the extension reports for one Pi event: the `--type` and its detail. */
 export interface AgentEventReport {
 	type: AgentEventType;
 	detail: AgentEventDetail;
-	/** A settled turn's final reply (PRD #1497), on `agent_settled` only. */
-	reply?: TurnReply;
 	/** Pi's own session id (issue #2495), on every report that knows it. */
 	session?: string;
 }
@@ -538,7 +405,6 @@ export function piEventReport(
 	eventName: string,
 	event: unknown,
 	cwd: string | undefined,
-	reply?: TurnReply,
 ): AgentEventReport | null {
 	const detail: AgentEventDetail = {};
 	const dir = nonBlankString(cwd);
@@ -547,8 +413,7 @@ export function piEventReport(
 	}
 	const state = piEventToAgentState(eventName);
 	if (state) {
-		// PRD #1497: only the settled turn carries its reply.
-		return eventName === "agent_settled" && reply !== undefined ? { type: state, detail, reply } : { type: state, detail };
+		return { type: state, detail };
 	}
 	const payload = asRecord(event) ?? {};
 	switch (eventName) {
@@ -614,24 +479,12 @@ export type ReportLevel = (typeof REPORT_LEVELS)[number];
 
 /**
  * The argv for `report` at `level`, or `null` when that level has nothing to
- * send for it — a detail report at `lifecycle`. The report's reply (PRD
- * #1497) is added only with `withReply`, and only at `detail`: a deck whose
- * CLI cannot take the detail cannot take the reply either.
+ * send for it — a detail report at `lifecycle`.
  */
-export function reportArgvAt(
-	report: AgentEventReport,
-	level: ReportLevel,
-	withReply = false,
-	withSession = false,
-): string[] | null {
+export function reportArgvAt(report: AgentEventReport, level: ReportLevel, withSession = false): string[] | null {
 	switch (level) {
 		case "detail":
-			return buildAgentEventArgv(
-				report.type,
-				report.detail,
-				withReply ? report.reply : undefined,
-				withSession ? report.session : undefined,
-			);
+			return buildAgentEventArgv(report.type, report.detail, withSession ? report.session : undefined);
 		case "lifecycle":
 			return isAgentState(report.type) ? buildAgentEventArgv(report.type) : null;
 	}
@@ -664,40 +517,24 @@ export class DeckExecError extends Error {
  * level alone and retries a lifecycle report once, bare, so the card keeps its
  * status. Every report is best-effort: nothing here throws. `signal` is handed
  * to every `run` for that report.
- *
- * A settled turn's reply (PRD #1497) rides on top of whatever level the
- * session is at. The reply flags are the newest the extension sends, so a CLI
- * that refuses any flag of a report carrying a reply cannot take the reply:
- * the first such refusal drops the reply for the rest of the session and
- * sends the report again at the same level, and only a refusal of that steps
- * the level down. The levels themselves move exactly as they did before. A
- * report carrying the reply hands `run` its text as `stdin`
- * ({@link turnReplyStdin}); every other report hands it none.
  */
-export function createReporter(
-	run: (argv: string[], signal?: AbortSignal, stdin?: string) => Promise<unknown>,
-): {
+export function createReporter(run: (argv: string[], signal?: AbortSignal) => Promise<unknown>): {
 	send: (report: AgentEventReport, signal?: AbortSignal) => Promise<void>;
 	level: () => ReportLevel;
-	replies: () => boolean;
 	sessions: () => boolean;
 } {
 	let level: ReportLevel = "detail";
-	let replies = true;
 	let sessions = true;
 	const send = async (report: AgentEventReport, signal?: AbortSignal): Promise<void> => {
 		let tried: ReportLevel | null = level;
-		let withReply = replies && report.reply !== undefined;
 		let withSession = sessions && agentSessionId(report.session) !== undefined;
 		while (tried !== null) {
-			const argv = reportArgvAt(report, tried, withReply, withSession);
+			const argv = reportArgvAt(report, tried, withSession);
 			if (argv === null) {
 				return;
 			}
-			// The reply flags are on `argv` exactly when this is defined.
-			const stdin = tried === "detail" && withReply ? turnReplyStdin(report.reply) : undefined;
 			try {
-				await (stdin === undefined ? run(argv, signal) : run(argv, signal, stdin));
+				await run(argv, signal);
 				level = tried;
 				return;
 			} catch (err) {
@@ -707,11 +544,6 @@ export function createReporter(
 					if (withSession) {
 						withSession = false;
 						sessions = false;
-						continue;
-					}
-					if (withReply) {
-						withReply = false;
-						replies = false;
 						continue;
 					}
 					tried = levelBelow(tried);
@@ -731,7 +563,7 @@ export function createReporter(
 			}
 		}
 	};
-	return { send, level: () => level, replies: () => replies, sessions: () => sessions };
+	return { send, level: () => level, sessions: () => sessions };
 }
 
 /**
@@ -823,117 +655,6 @@ export function spawnFailureMessage(argv: string[], err: unknown, bin: string = 
 			? ` (is \`${DECK_BIN}\` installed and on PATH?)`
 			: ` (does \`${bin}\` still exist?)`;
 	return `Failed to run \`${cmd}\`${hint}: ${reason}`;
-}
-
-/** The part of a spawned child {@link execWithStdin} uses (Node's `ChildProcess`). */
-export interface StdinChild {
-	stdin: { on(event: string, listener: (...args: any[]) => void): unknown; end(data: string): unknown } | null;
-	stdout: { on(event: string, listener: (...args: any[]) => void): unknown } | null;
-	stderr: { on(event: string, listener: (...args: any[]) => void): unknown } | null;
-	kill(signal?: "SIGTERM" | "SIGKILL"): boolean;
-	once(event: string, listener: (...args: any[]) => void): unknown;
-}
-
-/** Node's `child_process.spawn`, as {@link execWithStdin} calls it. */
-export type SpawnWithStdin = (
-	command: string,
-	args: string[],
-	options: { cwd?: string; shell: false; stdio: ["pipe", "pipe", "pipe"]; windowsHide: boolean },
-) => StdinChild;
-
-/** How long {@link execWithStdin} waits for a SIGTERMed child before SIGKILL, as `pi.exec` does. */
-const FORCE_KILL_AFTER_MS = 5000;
-/** How long after `exit` it waits for the output pipes to close, as `pi.exec` does. */
-const EXIT_STDIO_GRACE_MS = 100;
-
-/**
- * Run `bin argv` and write `stdin` to it (PRD #1497), resolving with the same
- * `{code, stdout, stderr, killed}` `pi.exec` gives, which cannot write a
- * child's stdin. Spawned the way `pi.exec` spawns: an argv array, no shell,
- * in `cwd`, killed on `signal` (SIGTERM, then SIGKILL after 5s) or after
- * `timeout` ms when one is given. Rejects only when the child cannot be
- * spawned (e.g. ENOENT), which callers report as a spawn failure. A child that
- * exits without reading its stdin — an older CLI refusing a flag — is not an
- * error here: the write's EPIPE is ignored and its exit code answers. A child
- * killed by a signal reports a non-zero code.
- */
-export function execWithStdin(
-	spawn: SpawnWithStdin,
-	bin: string,
-	argv: string[],
-	stdin: string,
-	options: { signal?: AbortSignal; cwd?: string; timeout?: number } = {},
-): Promise<{ code: number; stdout: string; stderr: string; killed: boolean }> {
-	return new Promise((resolve, reject) => {
-		let child: StdinChild;
-		try {
-			child = spawn(bin, argv, { cwd: options.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-		} catch (err) {
-			reject(err);
-			return;
-		}
-		let stdout = "";
-		let stderr = "";
-		let killed = false;
-		let settled = false;
-		let exitCode: number | null = null;
-		const timers: Array<ReturnType<typeof setTimeout>> = [];
-		const kill = () => {
-			if (killed) {
-				return;
-			}
-			killed = true;
-			child.kill("SIGTERM");
-			timers.push(setTimeout(() => child.kill("SIGKILL"), FORCE_KILL_AFTER_MS));
-		};
-		const cleanup = () => {
-			settled = true;
-			for (const timer of timers) {
-				clearTimeout(timer);
-			}
-			options.signal?.removeEventListener("abort", kill);
-		};
-		const finish = (code: number | null) => {
-			if (settled) {
-				return;
-			}
-			cleanup();
-			resolve({ stdout, stderr, code: code ?? 1, killed });
-		};
-		child.once("error", (err: unknown) => {
-			if (settled) {
-				return;
-			}
-			cleanup();
-			reject(err);
-		});
-		child.once("exit", (code: number | null) => {
-			if (settled) {
-				return;
-			}
-			exitCode = code;
-			timers.push(setTimeout(() => finish(exitCode), EXIT_STDIO_GRACE_MS));
-		});
-		child.once("close", (code: number | null) => finish(code ?? exitCode));
-		child.stdout?.on("data", (chunk: unknown) => {
-			stdout += String(chunk);
-		});
-		child.stderr?.on("data", (chunk: unknown) => {
-			stderr += String(chunk);
-		});
-		if (options.signal?.aborted) {
-			kill();
-		} else {
-			options.signal?.addEventListener("abort", kill, { once: true });
-		}
-		if (options.timeout !== undefined && options.timeout > 0) {
-			timers.push(setTimeout(kill, options.timeout));
-		}
-		// An older CLI exits on its usage error without reading stdin, and the
-		// write then fails with EPIPE; its exit code is the answer, not this.
-		child.stdin?.on("error", () => {});
-		child.stdin?.end(stdin);
-	});
 }
 
 // --- PRD #1666: the deck's inbox --------------------------------------------
@@ -1154,7 +875,7 @@ export function untagHandOver(text: unknown): { attempt: string; text: string } 
 }
 
 // ---------------------------------------------------------------------------
-// PRD #1631: answering another extension's dialog from the deck
+// PRD #1631: showing another extension's dialog on the deck
 // ---------------------------------------------------------------------------
 
 /**
@@ -1171,43 +892,18 @@ export interface PiDialog {
 	placeholder?: string;
 }
 
-/** The argv that holds `dialog` with the deck until it answers. */
+/**
+ * The argv that holds `dialog` with the deck while it is open, so the deck
+ * shows the question on the agent's card until the dialog is answered at the
+ * keyboard. The deck answers nothing on it.
+ */
 export function buildAwaitAnswerArgv(dialog: PiDialog): string[] {
 	return ["await-answer", "--agent", "pi", "--question", JSON.stringify(dialog)];
 }
 
-/**
- * The deck's answer from `await-answer`'s stdout: `{ value }` on its one line,
- * or `undefined` — print-nothing, an unparseable line, or a value of the wrong
- * type for the dialog — which means "leave the dialog to the keyboard".
- */
-export function parseAwaitAnswer(
-	kind: PiDialog["kind"],
-	stdout: string | undefined | null,
-): { value: string | boolean } | undefined {
-	const line = (stdout ?? "").split("\n").find((l) => l.trim().length > 0);
-	if (!line) {
-		return undefined;
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(line);
-	} catch {
-		return undefined;
-	}
-	if (!parsed || typeof parsed !== "object" || !("value" in parsed)) {
-		return undefined;
-	}
-	const value = (parsed as { value: unknown }).value;
-	if (kind === "confirm" ? typeof value === "boolean" : typeof value === "string") {
-		return { value: value as string | boolean };
-	}
-	return undefined;
-}
-
 /** What the wrapper needs from Pi: run the deck CLI, mint an id. */
 export interface QuestionDeps {
-	exec(argv: string[], signal: AbortSignal): Promise<{ code: number; stdout: string }>;
+	exec(argv: string[], signal: AbortSignal): Promise<unknown>;
 	mintId(): string;
 }
 
@@ -1230,17 +926,16 @@ const WRAPPED = "__dotAgentDeckQuestionWrapper";
 const WRAPPED_ON = new WeakMap<object, Set<string>>();
 
 /**
- * Race the original dialog against the deck's answer. Whichever settles first
- * wins: a deck answer aborts the dialog through the signal Pi documents for
- * dismissing it programmatically, and a keyboard answer aborts the
- * `await-answer` child, whose closed connection tells the deck the question is
- * gone. A caller's own signal cancels both at once and settles the race as Pi
- * settles a dismissed dialog — `false` for `confirm`, `undefined` otherwise —
- * so no later deck answer can win it, whether or not the original dialog
+ * Show the original dialog and hold it with the deck while it is open. The
+ * keyboard answers it: when the dialog settles, the `await-answer` child is
+ * stopped, and its closed connection tells the deck the question is gone.
+ * Whatever the child prints is ignored. A caller's own signal cancels both at
+ * once and settles the dialog as Pi settles a dismissed one — `false` for
+ * `confirm`, `undefined` otherwise — whether or not the original dialog
  * settles on its signal. A signal already aborted settles it before either is
  * started, as Pi resolves such a dialog without showing it.
  */
-function raceDialog(
+function holdDialog(
 	open: (signal: AbortSignal) => Promise<unknown>,
 	dialog: PiDialog,
 	deps: QuestionDeps,
@@ -1291,38 +986,21 @@ function raceDialog(
 					reject(err);
 				}),
 		);
-		let deck: Promise<{ code: number; stdout: string }>;
 		try {
-			deck = deps.exec(buildAwaitAnswerArgv(dialog), execAbort.signal);
+			deps.exec(buildAwaitAnswerArgv(dialog), execAbort.signal).catch(() => {
+				// No deck, or the child was stopped: the keyboard answers.
+			});
 		} catch {
 			// No deck could be launched: the keyboard's handlers, attached
-			// above, settle the race, as when the deck answers nothing.
-			return;
+			// above, settle the dialog.
 		}
-		deck.then(
-			(outcome) => {
-				if (settled) {
-					return;
-				}
-				const answer = parseAwaitAnswer(dialog.kind, outcome?.stdout);
-				if (!answer) {
-					return;
-				}
-				settle(() => {
-					dialogAbort.abort();
-					resolve(answer.value);
-				});
-			},
-			() => {
-				// No deck, or the child was stopped: the keyboard answers.
-			},
-		);
 	});
 }
 
 /**
  * PRD #1631: replace `select`, `confirm` and `input` on Pi's shared `ctx.ui`
- * with wrappers that let the deck answer them. This rests on behaviour Pi does
+ * with wrappers that hold each dialog with the deck while it is open, so the
+ * agent's card shows the question. This rests on behaviour Pi does
  * NOT document — the object is shared by every extension and its methods are
  * writable [observed on 0.87.1] — so every step is guarded: anything missing or
  * read-only leaves that method alone, and the function never throws. Returns
@@ -1367,7 +1045,7 @@ export function installQuestionWrappers(ui: unknown, deps: QuestionDeps): number
 	const select = target.select;
 	if (typeof select === "function") {
 		replace("select", ((title: string, options: string[], opts?: DialogOptions) =>
-			raceDialog(
+			holdDialog(
 				(signal) => select.call(ui, title, options, { ...opts, signal }),
 				{ id: deps.mintId(), kind: "select", title: String(title ?? ""), options: (options ?? []).map(String) },
 				deps,
@@ -1377,7 +1055,7 @@ export function installQuestionWrappers(ui: unknown, deps: QuestionDeps): number
 	const confirm = target.confirm;
 	if (typeof confirm === "function") {
 		replace("confirm", ((title: string, message?: string, opts?: DialogOptions) =>
-			raceDialog(
+			holdDialog(
 				(signal) => confirm.call(ui, title, message, { ...opts, signal }),
 				{
 					id: deps.mintId(),
@@ -1392,7 +1070,7 @@ export function installQuestionWrappers(ui: unknown, deps: QuestionDeps): number
 	const input = target.input;
 	if (typeof input === "function") {
 		replace("input", ((title: string, placeholder?: string, opts?: DialogOptions) =>
-			raceDialog(
+			holdDialog(
 				(signal) => input.call(ui, title, placeholder, { ...opts, signal }),
 				{
 					id: deps.mintId(),

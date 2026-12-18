@@ -2328,7 +2328,7 @@ async fn ingest_hook_line(
 ///
 /// An event is ingested holding the question lifecycle of the pane it lands
 /// on (PRD #1631, audit R1–R3 —
-/// [`crate::agent_pty::QuestionAnswers::lock_lifecycle`]): any event can
+/// [`crate::agent_pty::QuestionLifecycles::lock_lifecycle`]): any event can
 /// raise, replace or clear the pane's question, so none may land between a
 /// question transition's check and its commit. That is the pane the event
 /// names, or — for one that names none — the pane of the session it resolves
@@ -2360,12 +2360,12 @@ where
             None => state.read().await.session_pane(&event.session_id),
         };
         let lifecycle = match pane.as_deref() {
-            Some(pane_id) => Some(registry.question_answers().lock_lifecycle(pane_id).await),
+            Some(pane_id) => Some(registry.question_lifecycles().lock_lifecycle(pane_id).await),
             None => None,
         };
         if event.pane_id.is_none() {
             registry
-                .question_answers()
+                .question_lifecycles()
                 .barrier("ingest:paneless_resolved")
                 .await;
         }
@@ -2872,7 +2872,7 @@ where
     // every hold this sees is already published (audit R3): the one kept is
     // the pending question's own registration, by id AND generation.
     if let Some(pane_id) = question_pane.as_deref() {
-        let pending = note_pending_question(&state, registry, pane_id);
+        let pending = state.pending_question_on_pane(pane_id);
         let keep = pending.as_ref().map(|q| (q.id.clone(), q.revision));
         let reason = if keep.is_some() {
             crate::question::ReleaseReason::Superseded
@@ -2898,42 +2898,17 @@ where
     Ok(true)
 }
 
-/// PRD #1631 (audit A4/N1/T1): record which question is pending on `pane_id`
-/// now, as `state` has it — which registration, and the human-input sequence
-/// when it arrived, for the keys channel's "did a human type into the pane
-/// since?", and what a queued answer key is checked against on the PTY thread
-/// ([`crate::agent_pty::AnswerGate`]). Called after every change to the pane's
-/// pending question, under the pane's question lifecycle and the `AppState`
-/// write lock that made it. Returns the pending question.
-pub(crate) fn note_pending_question(
-    state: &crate::state::AppState,
-    registry: &AgentPtyRegistry,
-    pane_id: &str,
-) -> Option<crate::question::PendingQuestion> {
-    let pending = state.pending_question_on_pane(pane_id);
-    registry.question_answers().note_pending(
-        pane_id,
-        pending.as_ref().map(|q| (q.id.as_str(), q.revision)),
-        registry.human_input_counter(),
-    );
-    pending
-}
-
 /// PRD #1631 (audit A4): stamp the question `event` raises with the daemon's
 /// revision for it, overwriting whatever a producer put there.
 ///
 /// - The event publishing a held question takes `registration`, the generation
-///   its own hold captured when it was registered — the registration the held
-///   reply will be checked against. Never one looked up in the hold map by id
-///   (audit R1): an event that is not that registration's — a repeat, or an
-///   unheld event under a held id — must not borrow its revision.
+///   its own hold captured when it was registered. Never one looked up in the
+///   hold map by id (audit R1): an event that is not that registration's — a
+///   repeat, or an unheld event under a held id — must not borrow its
+///   revision.
 /// - Otherwise a repeat of the question already pending on the pane, with the
 ///   same id and content ([`crate::question::PendingQuestion::same_content`]),
-///   keeps that revision — and keeps a keyboard-only channel the daemon set on
-///   it after typing part of an answer, so a repeat cannot make a half-typed
-///   form answerable again. (The `answer_queued` mark of an answer a fence
-///   holds is kept by the state's apply, which reads the question off the
-///   event, sanitized of the mark: Q35-17.)
+///   keeps that revision.
 /// - Anything else is new content and gets a fresh revision; a hold on the old
 ///   one is then released by the reconciliation that follows the apply.
 ///
@@ -2957,20 +2932,14 @@ fn stamp_question_revision(
         (None, Some(current)) if current.revision.is_some() => current.revision,
         _ => Some(registry.question_holds().mint_revision()),
     };
-    if let Some(current) = current
-        && current.revision == question.revision
-        && current.channel == crate::question::AnswerChannel::Unsupported
-    {
-        question.channel = crate::question::AnswerChannel::Unsupported;
-    }
     event.set_question(&question);
 }
 
 // Issue #2075: the daemon holds a question for its producer for as long as the
 // question waits. No deck-side timeout releases a hold: one ends when the
-// question is answered, cleared, superseded, refused a hold, or when its
-// producer's connection closes (the agent cancelled the hook, answered by
-// keyboard, or exited). Every shipped producer waits as long as its agent lets
+// question is cleared, superseded, refused a hold, or when its producer's
+// connection closes (the agent cancelled the hook, answered by keyboard, or
+// exited). Every shipped producer waits as long as its agent lets
 // it: Claude Code's hook until [`crate::hook::CLAUDE_HOLD_DEADLINE`], just
 // short of the longest hook `timeout` Claude Code keeps, and an `await-answer`
 // child until its parent agent goes. [`MAX_HELD_QUESTIONS`] bounds how many
@@ -2989,14 +2958,6 @@ fn stamp_question_revision(
 /// prompt is answered by keyboard.
 pub const MAX_HELD_QUESTIONS: usize = 64;
 
-/// PRD #1631: how long the daemon waits, after writing an answer to a producer
-/// that acknowledges (`QuestionSignal::ack` — OpenCode's plugin), for its
-/// report of whether the agent took it. The plugin posts to OpenCode's local
-/// reply API, which answers in milliseconds; past this the deck's answer is
-/// reported unconfirmed. Kept well inside the desktop's own 15 s wait for the
-/// answer's report.
-pub const HELD_REPLY_ACK_WAIT: Duration = Duration::from_secs(5);
-
 /// The most bytes read from a holding producer's connection while it waits.
 /// A holding producer sends nothing more, so any byte at all means it is gone
 /// or misbehaving; the small cap keeps a held connection from costing a
@@ -3010,7 +2971,6 @@ struct HookLoopLimits {
     idle_timeout: Duration,
     max_connections: usize,
     max_holds: usize,
-    ack_wait: Duration,
     /// Issue #1664: how long an earlier connection that has sent nothing can
     /// hold back a later event ([`crate::hook_event_order::PREDECESSOR_WAIT`]).
     event_order_wait: Duration,
@@ -3022,7 +2982,6 @@ impl HookLoopLimits {
             idle_timeout,
             max_connections: MAX_CONCURRENT_HOOK_CONNECTIONS,
             max_holds: MAX_HELD_QUESTIONS,
-            ack_wait: HELD_REPLY_ACK_WAIT,
             event_order_wait: crate::hook_event_order::PREDECESSOR_WAIT,
         }
     }
@@ -3047,8 +3006,9 @@ struct QuestionConnection<'a, R, W> {
     turn: Option<crate::hook_event_order::Turn>,
 }
 
-/// PRD #1631: apply a producer's [`crate::event::QuestionSignal`] and, for a
-/// held question, wait for its answer.
+/// PRD #1631, PRD #2875: apply a producer's [`crate::event::QuestionSignal`]
+/// and, for a held question, keep it shown for as long as the producer holds
+/// its connection open. The deck never answers on the connection.
 ///
 /// `attested_agent` is the agent the provenance gate attested for the pane
 /// (audit A5/A9): the event is stamped with it, a hold is registered as its,
@@ -3082,12 +3042,12 @@ struct QuestionConnection<'a, R, W> {
 /// that point, with a `held` line, so it can tell this daemon from an older one
 /// that never answers a `question` at all.
 ///
-/// Returns the reply line to write — with, for an answer, where to report
-/// what became of it ([`crate::agent_pty::ReplyDelivery`]) — or `None` when
-/// the producer's connection closed while it waited, or its `held` line could
-/// not be written within `write_timeout` (issue #1976): the producer is gone, so
-/// the question goes too (Claude Code kills its hook when the keyboard answers
-/// No or Esc [observed]); the status is left for the next event to decide.
+/// Returns the release line to write — the question was not held, or a newer
+/// one, a clear or a shutdown let it go — or `None` when the producer's
+/// connection closed while it waited, or its `held` line could not be written
+/// within `write_timeout` (issue #1976): the producer is gone, so the question
+/// goes too (Claude Code kills its hook when the keyboard answers No or Esc
+/// [observed]); the status is left for the next event to decide.
 async fn handle_question_signal<R, W>(
     signal: crate::event::QuestionSignal,
     attested_agent: Option<String>,
@@ -3096,16 +3056,12 @@ async fn handle_question_signal<R, W>(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     registry: &Arc<AgentPtyRegistry>,
     conn: QuestionConnection<'_, R, W>,
-) -> Option<crate::agent_pty::HeldReply>
+) -> Option<crate::question::QuestionReply>
 where
     R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
     use crate::question::{QuestionReply, ReleaseReason};
-    let reply = |reply: QuestionReply| crate::agent_pty::HeldReply {
-        reply,
-        delivery: None,
-    };
     let crate::event::QuestionSignal {
         pane_id,
         mut event,
@@ -3131,10 +3087,10 @@ where
         "Received question"
     );
     let mut holding = None;
-    if let (Some(id), true, Some(agent_id)) = (&question_id, hold, &attested_agent) {
+    if let (Some(id), true, Some(_)) = (&question_id, hold, &attested_agent) {
         match Arc::clone(conn.holds).try_acquire_owned() {
             Ok(budget) => {
-                holding = Some((id.clone(), agent_id.clone(), budget));
+                holding = Some((id.clone(), budget));
             }
             Err(_) => {
                 // No budget: the event still applies, without its question,
@@ -3161,22 +3117,21 @@ where
     // Issue #2795: the events ahead of this one of its session or pane were
     // applied before it got here; the turn is handed back once it is applied.
     let turn = conn.turn;
-    let Some((id, agent_id, _budget)) = holding else {
+    let Some((id, _budget)) = holding else {
         ingest_hook_event(state, event_tx, registry, event, unproven, attested_agent).await;
         drop(turn);
-        return Some(reply(QuestionReply::released(
+        return Some(QuestionReply::released(
             question_id.as_deref().unwrap_or(""),
             ReleaseReason::NotHeld,
-        )));
+        ));
     };
-    let Some(hold) =
-        register_and_publish_held(state, event_tx, registry, &pane_id, &agent_id, event).await
+    let Some(hold) = register_and_publish_held(state, event_tx, registry, &pane_id, event).await
     else {
-        return Some(reply(QuestionReply::released(&id, ReleaseReason::NotHeld)));
+        return Some(QuestionReply::released(&id, ReleaseReason::NotHeld));
     };
     // Held: the hook-pool slot goes back, so this wait never queues another
     // producer's hook (audit A6). `_budget` bounds it instead. The turn goes
-    // back too: the events behind it wait for the apply, not the answer.
+    // back too: the events behind it wait for the apply, not the hold.
     drop(turn);
     drop(conn.slot.take());
     if confirm_hold
@@ -3204,72 +3159,30 @@ where
     // producer sends nothing more on this connection.
     let gone = crate::bounded_read::read_capped_line(conn.reader, HELD_CONNECTION_READ_CAP);
     tokio::select! {
-        held = hold.rx => Some(held.unwrap_or_else(|_| reply(QuestionReply::released(&id, ReleaseReason::Cleared)))),
+        released = hold.rx => Some(released.unwrap_or_else(|_| QuestionReply::released(&id, ReleaseReason::Cleared))),
         _ = gone => {
-            drop_held_question(state, event_tx, registry, &pane_id, &id, hold.generation, "the producer stopped waiting before an answer").await;
+            drop_held_question(state, event_tx, registry, &pane_id, &id, hold.generation, "the producer closed its connection").await;
             None
         }
     }
 }
 
-/// PRD #1631: write a held connection's one reply line and, for an answer,
-/// report what became of it to the deck's `AnswerQuestion` handler waiting on
-/// `delivery`. A producer that asked to acknowledge (`ack`, the OpenCode
-/// plugin's child) then writes one [`crate::question::ReplyAck`] line, read
-/// within `ack_wait`; any other producer acts on the line itself, so a written
-/// line is a delivered answer, as it always was. A line whose write or flush
-/// failed, or did not finish within `write_timeout`, is unconfirmed for every
-/// producer.
-async fn write_held_reply<R, W>(
-    reader: &mut R,
+/// PRD #1631: write a question connection's one reply line, bounded like every
+/// other reply on the connection (issue #1693).
+async fn write_question_reply<W>(
     writer: &mut W,
-    held: crate::agent_pty::HeldReply,
-    ack: bool,
-    ack_wait: Duration,
+    reply: crate::question::QuestionReply,
     write_timeout: Duration,
 ) where
-    R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use crate::agent_pty::ReplyDelivery;
-    let Ok(json) = serde_json::to_string(&held.reply) else {
-        return;
-    };
-    // Issue #1693: bounded like every other reply on the connection.
-    let written = write_hook_reply(writer, &format!("{json}\n"), write_timeout)
-        .await
-        .is_ok();
-    let Some(delivery) = held.delivery else {
-        return;
-    };
-    // A line that could not be written may or may not have reached the
-    // producer, whether or not it acknowledges (PR #1698 review).
-    let outcome = if !written {
-        ReplyDelivery::Unconfirmed
-    } else if !ack {
-        ReplyDelivery::Delivered
-    } else {
-        match tokio::time::timeout(
-            ack_wait,
-            crate::bounded_read::read_capped_line(reader, HELD_CONNECTION_READ_CAP),
-        )
-        .await
-        {
-            Ok(Ok(Some(line))) => {
-                match serde_json::from_str::<crate::question::ReplyAck>(line.trim()) {
-                    Ok(ack) if ack.delivered => ReplyDelivery::Delivered,
-                    Ok(ack) => ReplyDelivery::NotAccepted(ack.detail_for_client()),
-                    Err(_) => ReplyDelivery::Unconfirmed,
-                }
-            }
-            _ => ReplyDelivery::Unconfirmed,
-        }
-    };
-    let _ = delivery.send(outcome);
+    if let Ok(json) = serde_json::to_string(&reply) {
+        let _ = write_hook_reply(writer, &format!("{json}\n"), write_timeout).await;
+    }
 }
 
 /// PRD #1631 (audit R1/R3): register a hold for the question `event` raises on
-/// `pane_id` as `agent_id`'s, and publish it — both under one acquisition of
+/// `pane_id`, and publish it — both under one acquisition of
 /// the pane's question lifecycle, with the event stamped with the generation
 /// this registration captured. Returns the hold when the question is then
 /// pending at that revision; otherwise the registration is forgotten, still
@@ -3279,14 +3192,13 @@ pub async fn register_and_publish_held(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
-    agent_id: &str,
     event: AgentEvent,
 ) -> Option<crate::agent_pty::QuestionHold> {
     let id = event.question()?.id;
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
-    let hold = registry.question_holds().hold(pane_id, agent_id, &id);
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
+    let hold = registry.question_holds().hold(pane_id, &id);
     registry
-        .question_answers()
+        .question_lifecycles()
         .barrier("question_signal:registered")
         .await;
     ingest_event_in_lifecycle(
@@ -3313,12 +3225,12 @@ pub async fn register_and_publish_held(
     Some(hold)
 }
 
-/// PRD #1631: drop a held question that will not be answered — its producer's
-/// connection closed or its `held` line could not be written — when the hold
+/// PRD #1631: drop a held question whose producer went — its connection
+/// closed or its `held` line could not be written — when the hold
 /// `generation` registered is still the one in place. Told to every attached
 /// client, not only applied here: a client still showing the question would
-/// offer an answer the daemon can only refuse. The event names the question
-/// and asserts no status (see `QUESTION_RELEASED_BY_DECK_METADATA_KEY`).
+/// show a dialog the agent no longer has. The event names the question and
+/// asserts no status (see `QUESTION_RELEASED_BY_DECK_METADATA_KEY`).
 ///
 /// **Under the pane's question lifecycle, and revision-checked (audit A5/R3).**
 /// The whole cleanup — the `forget`, the release event and the fallback clear —
@@ -3337,12 +3249,12 @@ async fn drop_held_question(
     generation: u64,
     why: &'static str,
 ) {
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
     if !registry.question_holds().forget(pane_id, id, generation) {
         return;
     }
     registry
-        .question_answers()
+        .question_lifecycles()
         .barrier("drop_held_question:forgotten")
         .await;
     let revision = Some(generation);
@@ -3370,16 +3282,14 @@ async fn drop_held_question(
     // The fallback for an event the card refused.
     let cleared = {
         let mut guard = state.write().await;
-        let cleared = guard.clear_pending_question_revision(pane_id, id, revision);
-        note_pending_question(&guard, registry, pane_id);
-        cleared
+        guard.clear_pending_question_revision(pane_id, id, revision)
     };
     info!(
         pane_id = %escape_id_for_log(pane_id),
         question_id = %id,
         cleared,
         why,
-        "question: released without an answer; the question is cleared"
+        "question: its producer let go; the question is cleared"
     );
 }
 
@@ -3447,13 +3357,19 @@ fn keep_wrapper_report_from_own_child(
     }
 }
 
+/// PRD #2875: the marker the daemon put on the event it ingested after
+/// answering a question itself, before the deck stopped answering questions.
+/// Nothing sets it now; [`admit_producer_event`] still strips it from every
+/// producer frame, because a client from before PRD #2875 reads it as the
+/// daemon's own.
+const LEGACY_QUESTION_ANSWERED_BY_DECK_METADATA_KEY: &str = "question_answered_by_deck";
+
 /// PRD #1631: an event the daemon itself ingests about the question
-/// `question_id` — its answer (`Thinking`, or `Unknown` for a deny, marked
-/// [`crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_KEY`]) or its release
-/// when the producer stopped waiting (`Unknown`, marked
-/// [`crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY`]). Both carry
-/// [`crate::event::QUESTION_RESOLVED_METADATA_KEY`], so applying the event
-/// drops the question in this daemon and in every attached client alike.
+/// `question_id` — its release when the producer stopped waiting (`Unknown`,
+/// marked [`crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY`]). It
+/// carries [`crate::event::QUESTION_RESOLVED_METADATA_KEY`], so applying the
+/// event drops the question in this daemon and in every attached client
+/// alike.
 pub(crate) fn deck_question_event(
     session_id: String,
     agent_type: crate::event::AgentType,
@@ -3470,7 +3386,7 @@ pub(crate) fn deck_question_event(
     );
     metadata.insert(
         marker_key.to_string(),
-        crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_VALUE.to_string(),
+        crate::event::QUESTION_RELEASED_BY_DECK_METADATA_VALUE.to_string(),
     );
     AgentEvent {
         session_id,
@@ -3490,40 +3406,6 @@ pub(crate) fn deck_question_event(
         background: None,
         background_revision: None,
     }
-}
-
-/// PRD #1631 (PR #1698 review): the event the daemon ingests after it typed
-/// part of `question`'s answer and stopped, carrying the question as it now
-/// stands — keyboard-only, at a new revision — so every attached client's
-/// fold shows what the daemon's snapshot does. An `Unknown`: the card's
-/// status is left alone, and reading mode announces nothing from it.
-pub(crate) fn deck_keyboard_only_event(
-    session_id: String,
-    agent_type: crate::event::AgentType,
-    pane_id: Option<String>,
-    agent_id: Option<String>,
-    question: &crate::question::PendingQuestion,
-) -> AgentEvent {
-    let mut event = AgentEvent {
-        session_id,
-        agent_type,
-        event_type: crate::event::EventType::Unknown,
-        tool_name: None,
-        tool_detail: None,
-        cwd: None,
-        timestamp: chrono::Utc::now(),
-        user_prompt: None,
-        metadata: std::collections::HashMap::new(),
-        pane_id,
-        agent_id,
-        agent_version: None,
-        schema_version: None,
-        live_target: None,
-        background: None,
-        background_revision: None,
-    };
-    event.set_question(question);
-    event
 }
 
 /// Issue #714: the one notice to the orchestrator of a worker whose block
@@ -3638,12 +3520,14 @@ fn admit_producer_event(event: &mut AgentEvent) {
     event
         .metadata
         .remove(crate::inbox_prompt::DECK_MESSAGE_METADATA_KEY);
-    // PRD #1631: the deck's own answered marker never comes from a producer,
-    // and a question is rewritten sanitized — or dropped — so every reader of
-    // the fan-out sees the question the snapshot will hold.
+    // PRD #1631: the deck's own markers never come from a producer, and a
+    // question is rewritten sanitized — or dropped — so every reader of the
+    // fan-out sees the question the snapshot will hold. PRD #2875: the deck
+    // answers no question any more, but a client from before it still counts
+    // its answered marker as the daemon's own, so a producer's copy goes too.
     event
         .metadata
-        .remove(crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_KEY);
+        .remove(LEGACY_QUESTION_ANSWERED_BY_DECK_METADATA_KEY);
     event
         .metadata
         .remove(crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY);
@@ -3784,91 +3668,20 @@ fn normalize_quota_blocked_metadata(
     }
 }
 
-/// PRD #1497: publish the final reply a hook-socket `line` carries beside its
-/// turn-ending `event` ([`crate::turn_reply::TURN_REPLY_LINE_KEY`]).
-///
-/// Only for an attested or legacy-admitted event (the caller has excluded an
-/// outside agent's), only for a turn end — `Idle`, or the `Error` /
-/// `QuotaBlocked` a failed turn becomes — and only when the event names its
-/// agent and that agent is the live owner of the pane it names, so a payload
-/// cannot speak for another pane's agent.
-///
-/// Review RV-B1: a Codex turn is reported twice — by its `Stop` hook, whose
-/// payload names no turn, and by its rollout's `task_complete`, which does —
-/// and the hub can drop the second report only when both name the turn (and
-/// only within the bounds [`crate::turn_reply::TurnReplyHub::publish`]
-/// defines). So the turn a
-/// Codex `UserPromptSubmit` (a `Thinking` carrying
-/// [`crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY`]) begins is
-/// recorded here, and a Codex turn end whose reply names no turn is given it.
-/// One source per turn was the alternative: suppressing the `Stop` reply would
-/// leave only the rollout, which is read every
-/// [`crate::codex_rollout_tail::POLL_INTERVAL`] and only when Codex named a
-/// rollout to watch, and suppressing the rollout's would lose the errored turn
-/// it alone reports. Matching on the reply's text was not considered: two turns
-/// can end with the same words.
-fn publish_hook_turn_reply(
-    registry: &AgentPtyRegistry,
-    event: &AgentEvent,
-    attested_agent: Option<&str>,
-    line: &str,
-) {
-    use crate::event::{AgentType, EventType};
-    if event.is_daemon_synthetic() {
-        return;
-    }
-    let (Some(pane_id), Some(agent_id)) = (event.pane_id.as_deref(), event.agent_id.as_deref())
-    else {
-        return;
-    };
-    if attested_agent.is_some_and(|attested| attested != agent_id) {
-        return;
-    }
-    let codex = event.agent_type == AgentType::Codex;
-    if codex && event.event_type == EventType::Thinking {
-        if let Some(turn_id) = event
-            .metadata
-            .get(crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY)
-            && registry.is_live_owner(pane_id, agent_id)
-        {
-            registry.turn_replies().begin_turn(agent_id, turn_id);
-        }
-        return;
-    }
-    if !matches!(
-        event.event_type,
-        EventType::Idle | EventType::Error | EventType::QuotaBlocked
-    ) {
-        return;
-    }
-    let Some(mut reply) = crate::turn_reply::reply_from_line(line) else {
-        return;
-    };
-    if codex && registry.is_live_owner(pane_id, agent_id) {
-        let begun = registry.turn_replies().take_begun_turn(agent_id);
-        reply.turn_id = reply.turn_id.or(begun);
-    }
-    registry.publish_turn_reply(pane_id, agent_id, reply);
-}
-
 /// Issue #714: queue the Codex rollout tailer's side of a Codex hook event
 /// (`crate::codex_rollout_tail`). `SessionStart` / `UserPromptSubmit` name the
-/// rollout and the turn to watch; a native `Stop` for the watched turn disarms
-/// it — but only a `Stop` whose hook `line` carried the turn's final reply
-/// ([`crate::turn_reply::reply_from_line`]). A `Stop` without one leaves the
-/// turn armed, so its `task_complete` is still read for the reply (PRD #1497
-/// re-audit R3) and disarms it then, but it queues
-/// [`crate::codex_rollout_tail::ArmCommand::StoppedWithoutReply`], which retires
-/// the watch with nothing delivered if that record has not come within
-/// [`crate::codex_rollout_tail::DRAIN_AFTER_STOP`]. A hook CLI older than PRD
-/// #1497 attaches no reply to any `Stop`, so under one every Codex turn takes
-/// that path. A `Stop` that names no turn queues nothing.
+/// rollout and the turn to watch. A native `Stop` for the watched turn leaves
+/// it armed, so its `task_complete` is still read, and disarms it then: it
+/// queues [`crate::codex_rollout_tail::ArmCommand::Stopped`], which retires the
+/// watch with nothing reported if that record has not come within
+/// [`crate::codex_rollout_tail::DRAIN_AFTER_STOP`]. A `Stop` that names no turn
+/// queues nothing.
 /// `crate::codex_rollout_tail`'s module doc lists every way a watch ends.
 /// Only for an event whose pane and agent
 /// name the pane's LIVE owner, so a payload can never make the daemon read a
 /// file on another pane's behalf. The file itself is opened and read by
 /// [`run_codex_rollout_monitor`], never here.
-fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent, line: &str) {
+fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent) {
     use crate::codex_rollout_tail::{
         ArmCommand, ArmRequest, CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
     };
@@ -3892,21 +3705,12 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent, line
             let Some(turn_id) = turn_id else {
                 return;
             };
-            // The rollout is the turn's only report of its reply when the
-            // `Stop` carried none (`crate::hook::extract_codex_hook_turn_reply`),
-            // so the watch stays armed, but only for the bounded drain.
-            if crate::turn_reply::reply_from_line(line).is_none() {
-                ArmCommand::StoppedWithoutReply {
-                    pane_id: pane_id.to_string(),
-                    agent_id: agent_id.to_string(),
-                    turn_id,
-                }
-            } else {
-                ArmCommand::Disarm {
-                    pane_id: pane_id.to_string(),
-                    agent_id: agent_id.to_string(),
-                    turn_id,
-                }
+            // The watch stays armed for the turn's `task_complete`, but only
+            // for the bounded drain.
+            ArmCommand::Stopped {
+                pane_id: pane_id.to_string(),
+                agent_id: agent_id.to_string(),
+                turn_id,
             }
         }
         crate::event::EventType::SessionStart | crate::event::EventType::Thinking
@@ -3933,8 +3737,7 @@ fn queue_codex_rollout_arm(registry: &AgentPtyRegistry, event: &AgentEvent, line
 }
 
 /// Issues #714 and #1359: the daemon half of Codex failed-turn detection
-/// (`crate::codex_rollout_tail`), and PRD #1497's source of a Codex turn's final
-/// reply when no `Stop` hook reports it (an errored turn runs none).
+/// (`crate::codex_rollout_tail`).
 ///
 /// Every [`crate::codex_rollout_tail::POLL_INTERVAL`] it applies the arm
 /// commands the hook loop queued, then polls every armed tailer on a blocking
@@ -3962,14 +3765,6 @@ async fn run_codex_rollout_monitor(
         }
         let failures;
         (tailers, failures) = poll_codex_rollouts(&registry, tailers).await;
-        // PRD #1497: a watched turn's reply, published before its failure (if
-        // any) is reported, as the hook loop publishes a reply before its
-        // event. It is dropped as a duplicate of the turn's `Stop` report only
-        // under the conditions `crate::turn_reply::TurnReplyHub::publish`
-        // defines (both name the turn, nothing else recorded between them).
-        for found in tailers.take_replies() {
-            registry.publish_turn_reply(&found.pane_id, &found.agent_id, found.reply);
-        }
         for failure in failures {
             report_codex_rollout_failure(&state, &event_tx, &registry, failure).await;
         }
@@ -4528,30 +4323,30 @@ async fn report_status_updates(
     }
 }
 
-/// PRD #211 (audit suggestion): the release of `agent_type` whose answer
-/// digits a permission question of generation `agent_id` may offer, as
+/// PRD #211 (audit suggestion): the release of `agent_type` whose menu a
+/// permission question of generation `agent_id` is read by, as
 /// `(major, minor, patch)`: the one that generation drew in its own start-up
-/// header ([`answer_release`]).
+/// header ([`question_release`]).
 fn pane_agent_release(
     registry: &AgentPtyRegistry,
     agent_id: &str,
     agent_type: &crate::event::AgentType,
 ) -> Option<(u64, u64, u64)> {
-    answer_release(
+    question_release(
         registry.spawn_agent_type(agent_id).as_ref(),
         registry.latched_release(agent_id, agent_type),
     )
 }
 
 /// PRD #211: [`pane_agent_release`] from what the generation was spawned as
-/// and the release it latched. `None`, so every answer is keyboard-only, when
-/// it latched none (no header the release scanner read, or two different
+/// and the release it latched. `None`, so the question's channel is
+/// unsupported, when it latched none (no header the release scanner read, or two different
 /// ones: the agent on the daemon's PATH is not evidence of what runs in the
 /// pane), and always for a generation spawned as a shell, whatever its
 /// session latched: an `agy` resumed there (`agy --conversation=<id>`) fires
 /// no `SessionStart` and draws its header where the deck does not read it, so
 /// nothing tells that its release is the one latched before.
-fn answer_release(
+fn question_release(
     spawned_as: Option<&crate::event::AgentType>,
     latched: Option<crate::doorbell_activation::LatchedRelease>,
 ) -> Option<(u64, u64, u64)> {
@@ -4615,7 +4410,7 @@ async fn report_status_update(
     // question lifecycle, which a hook event's ingest holds, so a call that
     // was being ingested when the signal was read is in by now if it was
     // waiting for the lifecycle — not read from the state before it.
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
     let (session_id, question, prompting) = {
         let state = state.read().await;
         let session_id = state
@@ -4847,7 +4642,7 @@ async fn rebuild_antigravity_permission_question(
             .clone();
         Some((session_id, prompt))
     };
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
     let (session_id, prompt, question) = {
         let state = state.read().await;
         let Some((session_id, prompt)) = unasked(&state) else {
@@ -6291,10 +6086,10 @@ fn clamp_for_log(line: &str) -> std::borrow::Cow<'_, str> {
 /// avoid — already a live one for a `DaemonMessage` line that failed to decode.
 ///
 /// PRD #1497 audit AU-B3: and so is a turn's final reply. A turn-ending line
-/// carries the agent's reply under [`crate::turn_reply::TURN_REPLY_LINE_KEY`]
-/// (a hook's `Stop`, the OpenCode plugin's idle report, Pi's `agent-event`),
-/// and that text reaches only `subscribe-turn-replies` connections — never the
-/// log, whichever diagnostic the line trips ([`redact_hook_token`] says how).
+/// from a hook binary older than PRD #2875 still carries the agent's reply
+/// under [`LEGACY_TURN_REPLY_LINE_KEY`]. The daemon reads nothing from it, and
+/// it never reaches the log either, whichever diagnostic the line trips
+/// ([`redact_hook_token`] says how).
 fn hook_line_for_log(line: &str) -> String {
     crate::config_validation::escape_for_terminal(&clamp_for_log(&redact_hook_token(line)))
         .into_owned()
@@ -6327,7 +6122,7 @@ fn hook_line_for_log(line: &str) -> String {
 /// the mask does not recognise, is not logged at all beyond saying so.
 ///
 /// A turn reply is withheld the same two ways (PRD #1497): in a line that
-/// parses, every [`crate::turn_reply::TURN_REPLY_LINE_KEY`] member at any depth
+/// parses, every [`LEGACY_TURN_REPLY_LINE_KEY`] member at any depth
 /// is replaced by its serialized length; in one that does not, nothing from the
 /// first occurrence of that key onwards is logged, only how many bytes were
 /// withheld. Every producer serializes the key after the event's identifiers
@@ -6341,7 +6136,7 @@ fn hook_line_for_log(line: &str) -> String {
 /// its identifiers and how many bytes were withheld.
 fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) {
-        withhold_turn_replies(&mut value);
+        withhold_reports(&mut value);
         redact_json_capabilities(&mut value);
         return std::borrow::Cow::Owned(value.to_string());
     }
@@ -6349,7 +6144,7 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed("<withheld: an unparseable line with a \\u escape>");
     }
     let first = [
-        crate::turn_reply::TURN_REPLY_LINE_KEY,
+        LEGACY_TURN_REPLY_LINE_KEY,
         CARD_REPORT_LINE_KEY,
         FLEET_VIEW_LINE_KEY,
     ]
@@ -6372,6 +6167,11 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The member under which a hook binary older than PRD #2875 attached a
+/// turn's final reply to a turn-ending line (PRD #1497). Nothing reads it any
+/// more; it is still withheld from every log line.
+const LEGACY_TURN_REPLY_LINE_KEY: &str = "turn_reply";
+
 /// The member a `card_publish` line carries an agent's card report under
 /// (PRD #2374): withheld from every log line like a turn reply (audit F7).
 const CARD_REPORT_LINE_KEY: &str = "report";
@@ -6380,15 +6180,16 @@ const CARD_REPORT_LINE_KEY: &str = "report";
 /// (PRD #2557): withheld from every log line like a card report.
 const FLEET_VIEW_LINE_KEY: &str = "fleet_view";
 
-/// [`redact_hook_token`]'s turn-reply half over a parsed line: every
-/// [`crate::turn_reply::TURN_REPLY_LINE_KEY`] member, at any depth, becomes a
-/// note of its serialized length.
-fn withhold_turn_replies(value: &mut serde_json::Value) {
+/// [`redact_hook_token`]'s withholding half over a parsed line: every
+/// [`LEGACY_TURN_REPLY_LINE_KEY`], [`CARD_REPORT_LINE_KEY`] and
+/// [`FLEET_VIEW_LINE_KEY`] member, at any depth, becomes a note of its
+/// serialized length.
+fn withhold_reports(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::Array(items) => items.iter_mut().for_each(withhold_turn_replies),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(withhold_reports),
         serde_json::Value::Object(map) => {
             for (key, item) in map.iter_mut() {
-                if key == crate::turn_reply::TURN_REPLY_LINE_KEY
+                if key == LEGACY_TURN_REPLY_LINE_KEY
                     || key == CARD_REPORT_LINE_KEY
                     || key == FLEET_VIEW_LINE_KEY
                 {
@@ -6397,7 +6198,7 @@ fn withhold_turn_replies(value: &mut serde_json::Value) {
                         item.to_string().len()
                     ));
                 } else {
-                    withhold_turn_replies(item);
+                    withhold_reports(item);
                 }
             }
         }
@@ -9712,7 +9513,6 @@ async fn run_hook_loop_with_limits(
                                     // handler, so a socket kept open past the
                                     // reply would otherwise read and dispatch
                                     // more lines outside both bounds.
-                                    let ack = signal.ack;
                                     let mut signal = *signal;
                                     keep_wrapper_report_from_own_child(
                                         &mut signal.event,
@@ -9720,7 +9520,7 @@ async fn run_hook_loop_with_limits(
                                         attested_agent.as_deref(),
                                         &pty_registry,
                                     );
-                                    let Some(held) = handle_question_signal(
+                                    let Some(reply) = handle_question_signal(
                                         signal,
                                         attested_agent.clone(),
                                         unproven,
@@ -9740,15 +9540,8 @@ async fn run_hook_loop_with_limits(
                                     else {
                                         break;
                                     };
-                                    write_held_reply(
-                                        &mut reader,
-                                        &mut write_half,
-                                        held,
-                                        ack,
-                                        limits.ack_wait,
-                                        idle_timeout,
-                                    )
-                                    .await;
+                                    write_question_reply(&mut write_half, reply, idle_timeout)
+                                        .await;
                                     break;
                                 }
                                 DaemonMessage::ListTargets(req) => {
@@ -10018,7 +9811,7 @@ async fn run_hook_loop_with_limits(
                             // An outside agent's rollout is not this daemon's to
                             // tail; the arm is for panes it spawned.
                             if !unproven {
-                                queue_codex_rollout_arm(&pty_registry, &event, &line);
+                                queue_codex_rollout_arm(&pty_registry, &event);
                             }
                             // Persist the agent type this hook revealed into
                             // the PTY registry (keyed by pane id), so a later
@@ -10160,20 +9953,6 @@ async fn run_hook_loop_with_limits(
                             // different connection, so doing it first only
                             // means a client that reacts to the event by
                             // listing agents sees the fresher answer.
-                            //
-                            // PRD #1497: a turn-ending event's final reply goes
-                            // to `subscribe-turn-replies` connections, published
-                            // BEFORE the event is broadcast, so a client that
-                            // has seen this turn end and subscribes afterwards
-                            // is not handed its reply as if it were new.
-                            if !unproven {
-                                publish_hook_turn_reply(
-                                    &pty_registry,
-                                    &event,
-                                    attested_agent.as_deref(),
-                                    &line,
-                                );
-                            }
                             // Issue #1637: which deck binary sent this line,
                             // read off the line like the token, and never part
                             // of the event.
@@ -10557,9 +10336,9 @@ mod quota_admission_tests {
     /// Issue #1981 M8 (PR #2010 review): every event admitted from a producer
     /// carries the daemon's receipt stamp, set when it was admitted and over
     /// any copy the producer sent, so a producer can neither forge one nor
-    /// skew the latency read from it. The event the daemon ingests after
-    /// typing part of an answer is the daemon's own and carries none, so
-    /// telemetry does not count it as an agent's hook.
+    /// skew the latency read from it. The event the daemon ingests when a
+    /// held question's producer stopped waiting is the daemon's own and
+    /// carries none, so telemetry does not count it as an agent's hook.
     #[test]
     fn the_receipt_stamp_is_the_daemons_alone() {
         use crate::event::RECEIVED_BY_DECK_AT_METADATA_KEY;
@@ -10569,24 +10348,14 @@ mod quota_admission_tests {
                 .get(RECEIVED_BY_DECK_AT_METADATA_KEY)
                 .map(|v| v.parse::<i64>().expect("a stamp is Unix nanoseconds"))
         };
-        let question: crate::question::PendingQuestion =
-            serde_json::from_value(serde_json::json!({
-                "id": "q1",
-                "kind": "permission",
-                "questions": [{"prompt": "Allow?", "options": [
-                    {"index": 1, "label": "Yes", "role": "allow_once"},
-                    {"index": 2, "label": "No", "role": "deny"},
-                ]}],
-                "raised_at_ms": 1,
-                "channel": "unsupported",
-            }))
-            .unwrap();
-        let made = deck_keyboard_only_event(
+        let made = deck_question_event(
             "s".to_string(),
             AgentType::ClaudeCode,
             Some("pane-1".to_string()),
             Some("1".to_string()),
-            &question,
+            "q1",
+            crate::event::EventType::Unknown,
+            crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY,
         );
         assert_eq!(stamp(&made), None, "{:?}", made.metadata);
         let before = chrono::Utc::now().timestamp_nanos_opt().unwrap();
@@ -11163,42 +10932,34 @@ mod hook_ingestion_tests {
                 .insert(CODEX_TURN_ID_METADATA_KEY.to_string(), "t1".to_string());
             event
         };
-        queue_codex_rollout_arm(&registry, &prompt("someone-else"), "");
+        queue_codex_rollout_arm(&registry, &prompt("someone-else"));
         let mut classified = prompt(&owner);
         classified.metadata.insert(
             crate::event::WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY.to_string(),
             crate::event::WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE.to_string(),
         );
-        queue_codex_rollout_arm(&registry, &classified, "");
+        queue_codex_rollout_arm(&registry, &classified);
         assert!(registry.codex_rollout_arms().drain().is_empty());
 
-        queue_codex_rollout_arm(&registry, &prompt(&owner), "");
+        queue_codex_rollout_arm(&registry, &prompt(&owner));
         let mut stop = prompt(&owner);
         stop.event_type = crate::event::EventType::Idle;
-        queue_codex_rollout_arm(
-            &registry,
-            &stop,
-            r#"{"turn_reply":{"text":"All tests pass."}}"#,
-        );
+        queue_codex_rollout_arm(&registry, &stop);
         let queued = registry.codex_rollout_arms().drain();
         assert!(
-            matches!(&queued[..], [ArmCommand::Arm(req), ArmCommand::Disarm { turn_id, .. }]
+            matches!(&queued[..], [ArmCommand::Arm(req), ArmCommand::Stopped { turn_id, .. }]
                 if req.turn_id.as_deref() == Some("t1") && turn_id == "t1"),
             "{queued:?}"
         );
         registry.shutdown_all();
     }
 
-    /// Scenario (PRD #1497 re-audit R3): a Codex turn `t1` is armed, and its
-    /// `Stop` arrives naming `t1` but without a reply (no
-    /// `last_assistant_message`, or a hook CLI older than PRD #1497), BEFORE
-    /// Codex has written the turn's `task_complete`. The `Stop` queues no
-    /// disarm, so the next poll still reads the rollout, hands the turn's
-    /// reply once and disarms it. A `Stop` that did carry the reply disarms the turn as
-    /// before, and its later `task_complete` hands nothing — the hook's frame
-    /// was the turn's one.
+    /// Scenario (re-audit R3): a Codex turn `t1` is armed, and its `Stop`
+    /// arrives naming `t1` BEFORE Codex has written the turn's
+    /// `task_complete`. The `Stop` does not disarm the turn, so the next poll
+    /// still reads the rollout, reports the turn's failure once and disarms it.
     #[test]
-    fn codex_stop_without_a_reply_keeps_the_rollout_read_for_that_turn() {
+    fn a_codex_stop_keeps_the_rollout_read_for_that_turn() {
         use crate::codex_rollout_tail::{
             CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY, CodexRolloutTailers,
         };
@@ -11241,9 +11002,9 @@ mod hook_ingestion_tests {
                 .insert(CODEX_TURN_ID_METADATA_KEY.to_string(), turn.to_string());
             event
         };
-        let complete = |turn: &str, text: &str| {
+        let failed = |turn: &str, message: &str| {
             format!(
-                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"turn_id\":\"{turn}\",\"last_agent_message\":\"{text}\"}}}}\n"
+                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"turn_id\":\"{turn}\",\"error\":{{\"message\":\"{message}\",\"codex_error_info\":\"other\"}}}}}}\n"
             )
         };
         let live = |pane: &str, agent: &str| registry.is_live_owner(pane, agent);
@@ -11252,61 +11013,37 @@ mod hook_ingestion_tests {
             for command in registry.codex_rollout_arms().drain() {
                 tailers.apply(command);
             }
-            tailers.tick(live);
-            tailers.take_replies()
+            tailers.tick(live)
         };
 
-        // The Stop carries no reply: the turn stays armed through the next
-        // poll, which reads the task_complete Codex writes after it.
-        queue_codex_rollout_arm(
-            &registry,
-            &event(crate::event::EventType::Thinking, "t1"),
-            "",
-        );
-        queue_codex_rollout_arm(
-            &registry,
-            &event(crate::event::EventType::Idle, "t1"),
-            r#"{"event_type":"idle"}"#,
-        );
+        // The turn stays armed through the next poll, which reads the
+        // task_complete Codex writes after the Stop.
+        queue_codex_rollout_arm(&registry, &event(crate::event::EventType::Thinking, "t1"));
+        queue_codex_rollout_arm(&registry, &event(crate::event::EventType::Idle, "t1"));
         assert!(poll(&mut tailers).is_empty(), "nothing written yet");
-        append(&complete("t1", "All 42 tests pass."));
-        let replies = poll(&mut tailers);
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.turn_id.as_deref(), Some("t1"));
-        assert_eq!(replies[0].reply.text, "All 42 tests pass.");
+        append(&failed("t1", "The model is not supported."));
+        let failures = poll(&mut tailers);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].turn_id, "t1");
+        assert_eq!(
+            failures[0].message.as_deref(),
+            Some("The model is not supported.")
+        );
         assert!(
             !tailers.is_armed(&owner),
             "the turn's task_complete disarms it"
         );
-        assert!(poll(&mut tailers).is_empty(), "handed once");
-
-        // The Stop carries the reply: the turn is disarmed, and its
-        // task_complete hands nothing more.
-        queue_codex_rollout_arm(
-            &registry,
-            &event(crate::event::EventType::Thinking, "t2"),
-            "",
-        );
-        queue_codex_rollout_arm(
-            &registry,
-            &event(crate::event::EventType::Idle, "t2"),
-            r#"{"event_type":"idle","turn_reply":{"text":"Done."}}"#,
-        );
-        assert!(poll(&mut tailers).is_empty());
-        append(&complete("t2", "Done."));
-        assert!(poll(&mut tailers).is_empty(), "a disarmed turn is not read");
-        assert!(!tailers.is_armed(&owner));
+        assert!(poll(&mut tailers).is_empty(), "reported once");
         registry.shutdown_all();
     }
 
-    /// Scenario (PRD #1497 re-audit R3): a Codex turn `t1` is armed and its
-    /// `Stop` arrives without a reply, but Codex never writes the turn's
-    /// `task_complete`. The `Stop` queues the bounded drain; once
-    /// `DRAIN_AFTER_STOP` has passed the next poll retires the watch, closes
-    /// the rollout and hands nothing, and a `task_complete` written later is
-    /// not read.
+    /// Scenario (re-audit R3): a Codex turn `t1` is armed and its `Stop`
+    /// arrives, but Codex never writes the turn's `task_complete`. The `Stop`
+    /// queues the bounded drain; once `DRAIN_AFTER_STOP` has passed the next
+    /// poll retires the watch, closes the rollout and reports nothing, and a
+    /// `task_complete` written later is not read.
     #[test]
-    fn codex_stop_without_a_reply_retires_the_watch_after_the_drain() {
+    fn a_codex_stop_retires_the_watch_after_the_drain() {
         use crate::codex_rollout_tail::{
             ArmCommand, CODEX_TRANSCRIPT_PATH_METADATA_KEY, CODEX_TURN_ID_METADATA_KEY,
             CodexRolloutTailers, DRAIN_AFTER_STOP,
@@ -11353,15 +11090,11 @@ mod hook_ingestion_tests {
         let live = |pane: &str, agent: &str| registry.is_live_owner(pane, agent);
         let mut tailers = CodexRolloutTailers::default();
 
-        queue_codex_rollout_arm(&registry, &event(crate::event::EventType::Thinking), "");
-        queue_codex_rollout_arm(
-            &registry,
-            &event(crate::event::EventType::Idle),
-            r#"{"event_type":"idle"}"#,
-        );
+        queue_codex_rollout_arm(&registry, &event(crate::event::EventType::Thinking));
+        queue_codex_rollout_arm(&registry, &event(crate::event::EventType::Idle));
         let queued = registry.codex_rollout_arms().drain();
         assert!(
-            matches!(&queued[..], [ArmCommand::Arm(_), ArmCommand::StoppedWithoutReply { turn_id, .. }] if turn_id == "t1"),
+            matches!(&queued[..], [ArmCommand::Arm(_), ArmCommand::Stopped { turn_id, .. }] if turn_id == "t1"),
             "{queued:?}"
         );
         for command in queued {
@@ -11378,15 +11111,13 @@ mod hook_ingestion_tests {
             "no task_complete within the drain"
         );
         assert!(!tailers.holds_file(&owner), "the rollout is closed");
-        assert!(tailers.take_replies().is_empty());
 
         append(
-            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"t1\",\"last_agent_message\":\"Too late.\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"t1\",\"error\":{\"message\":\"Too late.\",\"codex_error_info\":\"other\"}}}\n",
         );
-        assert!(tailers.tick(live).is_empty());
         assert!(
-            tailers.take_replies().is_empty(),
-            "the retired turn hands nothing"
+            tailers.tick(live).is_empty(),
+            "the retired turn reports nothing"
         );
         registry.shutdown_all();
     }
@@ -11437,7 +11168,7 @@ mod hook_ingestion_tests {
         // The hook loop's order for a prompt: queue its arm, then apply it.
         let submit = |turn: &'static str| {
             let event = prompt(turn);
-            queue_codex_rollout_arm(&registry, &event, "");
+            queue_codex_rollout_arm(&registry, &event);
             ingest_event(&state, &event_tx, &registry, event)
         };
         let failure = || CodexTurnFailure {
@@ -11744,7 +11475,7 @@ mod hook_ingestion_tests {
             .iter()
             .map(|c| match c {
                 ArmCommand::Arm(req) => (req.path.as_deref(), req.turn_id.as_deref()),
-                ArmCommand::Disarm { .. } | ArmCommand::StoppedWithoutReply { .. } => {
+                ArmCommand::Stopped { .. } => {
                     panic!("no Stop was sent: {c:?}")
                 }
             })
@@ -13396,11 +13127,11 @@ mod hook_ingestion_tests {
         }
     }
 
-    /// PRD #1497 audit AU-B3: a turn-ending line carries the agent's private
-    /// reply, and no diagnostic that logs the raw line may put it in the log.
-    /// Drives the real `run_hook_loop` with lines built by the production
-    /// producer (`agent_event_cli_line`, the shape Pi's `agent-event` and every
-    /// hook's `Stop` send): one whose `event_type` is a typo (the
+    /// PRD #1497 audit AU-B3: a turn-ending line from a hook binary older than
+    /// PRD #2875 carries the agent's private reply, and no diagnostic that
+    /// logs the raw line may put it in the log. Drives the real
+    /// `run_hook_loop` with lines shaped as that binary sent them (the event
+    /// with its reply under `turn_reply`): one whose `event_type` is a typo (the
     /// unrecognized-event warning), one cut off inside the reply (unparseable,
     /// the `Malformed event:` warning), and one that parses but is not an event.
     /// The sentinel never reaches the captured log, while each warning still
@@ -13444,12 +13175,11 @@ mod hook_ingestion_tests {
             "timestamp": "2026-10-08T12:00:00Z", "pane_id": "reply-log-pane", "metadata": {},
         }))
         .unwrap();
-        let reply = crate::daemon_protocol::FinalReply {
-            turn_id: None,
-            text: format!("{SENTINEL}: all tests pass. {}", "padding ".repeat(80)),
-            failed: false,
-        };
-        let line = crate::hook::agent_event_cli_line(&event, None, Some(&reply)).unwrap();
+        let mut legacy = serde_json::to_value(&event).unwrap();
+        legacy[LEGACY_TURN_REPLY_LINE_KEY] = serde_json::json!({
+            "text": format!("{SENTINEL}: all tests pass. {}", "padding ".repeat(80)),
+        });
+        let line = legacy.to_string();
         assert!(
             line.contains(SENTINEL),
             "the producer put the reply on the line"
@@ -22632,7 +22362,7 @@ mod question_hold_tests {
     use super::*;
     use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions};
     use crate::event::{AgentEvent, AgentType, EventType};
-    use crate::question::{QuestionAnswer, QuestionReply, ReleaseReason, ReplyOutcome};
+    use crate::question::{QuestionReply, ReleaseReason, ReplyOutcome};
     use spec::spec;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     use tokio::net::{UnixListener, UnixStream};
@@ -22689,15 +22419,41 @@ mod question_hold_tests {
         }
     }
 
-    /// Scenario: On the real hook loop, a producer holds a question. When its
-    /// connection closes with no answer — Claude Code killing its hook on a
-    /// keyboard No — the daemon drops the question and leaves the card on Needs
-    /// Input for the next event to decide. A second producer holds the next
-    /// question, the deck answers it, and the answer arrives on that producer's
-    /// connection as one `answered` line.
+    /// The wire line a holding producer writes: a `question` message for
+    /// [`PANE`] that holds its connection open, built as JSON so it reads the
+    /// way an installed hook, plugin or extension sends it.
+    fn held_signal_line(token: &str, event: &AgentEvent, confirm_hold: bool) -> String {
+        let mut msg = serde_json::json!({
+            "message_type": "question",
+            "pane_id": PANE,
+            "token": token,
+            "event": event,
+            "hold": true,
+        });
+        if confirm_hold {
+            msg["confirm_hold"] = serde_json::Value::Bool(true);
+        }
+        format!("{msg}\n")
+    }
+
+    /// Whether the daemon wrote nothing on `stream` within `budget`.
+    async fn silent_for(stream: &mut UnixStream, budget: Duration) -> bool {
+        use tokio::io::AsyncReadExt;
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(budget, stream.read(&mut byte))
+            .await
+            .is_err()
+    }
+
+    /// Scenario: On the real hook loop, a producer holds a question, and the
+    /// card reads Needs Input with it. While the producer's connection stays
+    /// open the question stays and the daemon writes nothing on it; when the
+    /// connection closes — Claude Code killing its hook on a keyboard No — the
+    /// daemon drops the question at once and leaves the card on Needs Input
+    /// for the next event to decide.
     #[spec("question/hold/003")]
     #[tokio::test]
-    async fn question_hold_003_a_closed_hold_clears_and_an_open_one_hears_the_answer() {
+    async fn question_hold_003_a_closed_hold_clears_its_question_and_keeps_needs_input() {
         let registry = Arc::new(AgentPtyRegistry::new());
         let agent = registry
             .spawn_agent(SpawnOptions {
@@ -22732,40 +22488,39 @@ mod question_hold_tests {
                 .await
             }
         });
-        let hold = |id: &str| {
-            let msg =
-                crate::event::DaemonMessage::Question(Box::new(crate::event::QuestionSignal {
-                    pane_id: PANE.to_string(),
-                    token: Some(token.clone()),
-                    event: question_event(&agent, id),
-                    hold: true,
-                    ack: false,
-                    confirm_hold: false,
-                }));
-            let sock = sock.clone();
-            async move {
-                let mut stream = UnixStream::connect(&sock).await.expect("connect");
-                let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
-                stream.write_all(line.as_bytes()).await.unwrap();
-                stream.flush().await.unwrap();
-                stream
-            }
-        };
-        let pending = |id: &'static str| {
-            move |s: &crate::state::AppState| {
-                s.pending_question_id_on_pane(PANE).as_deref() == Some(id)
-            }
-        };
 
-        let first = hold("q-first").await;
-        wait_for(
-            &state,
-            "the first question to be pending",
-            pending("q-first"),
-        )
+        let mut producer = UnixStream::connect(&sock).await.expect("connect");
+        producer
+            .write_all(
+                held_signal_line(&token, &question_event(&agent, "q-first"), false).as_bytes(),
+            )
+            .await
+            .unwrap();
+        producer.flush().await.unwrap();
+        wait_for(&state, "the question to be pending", |s| {
+            s.pending_question_id_on_pane(PANE).as_deref() == Some("q-first")
+        })
         .await;
-        assert!(registry.question_holds().is_held(PANE, "q-first"));
-        drop(first);
+        assert_eq!(
+            state.read().await.sessions[SESSION].status,
+            crate::state::SessionStatus::WaitingForInput,
+            "a held question reads Needs Input"
+        );
+        assert!(
+            silent_for(&mut producer, Duration::from_secs(1)).await,
+            "the daemon writes nothing on a held connection while the dialog is up"
+        );
+        assert_eq!(
+            state
+                .read()
+                .await
+                .pending_question_id_on_pane(PANE)
+                .as_deref(),
+            Some("q-first"),
+            "an open hold keeps its question"
+        );
+
+        drop(producer);
         wait_for(&state, "the closed hold to clear its question", |s| {
             s.pending_question_id_on_pane(PANE).is_none()
         })
@@ -22775,48 +22530,176 @@ mod question_hold_tests {
             crate::state::SessionStatus::WaitingForInput,
             "a closed hold says nothing about where the agent went"
         );
-        assert!(!registry.question_holds().is_held(PANE, "q-first"));
 
-        let second = hold("q-second").await;
-        wait_for(
-            &state,
-            "the second question to be pending",
-            pending("q-second"),
-        )
-        .await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !registry.question_holds().is_held(PANE, "q-second") {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the hold never registered"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        handle.abort();
+        registry.shutdown_all();
+    }
+
+    /// Scenario: On the real hook loop, two attached clients — stand-ins for
+    /// the TUI and the desktop app — fold the daemon's event stream. A
+    /// producer holds one question and asks to be told when it is held; by
+    /// the time it reads `held`, both clients already have the question, and
+    /// both see the identical sequence: Needs Input with the question, then,
+    /// when the producer's connection closes, Needs Input without it.
+    #[spec("question/hold/026")]
+    #[tokio::test]
+    async fn question_hold_026_one_held_question_reaches_every_client_before_held() {
+        use crate::state::SessionStatus;
+
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let agent = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/sh"),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), PANE.to_string())],
+                ..SpawnOptions::default()
+            })
+            .expect("spawn shell agent");
+        let token = registry.hook_token_of(&agent).expect("a hook token");
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hook.sock");
+        let listener =
+            IpcListener::from_tokio_listener(UnixListener::bind(&sock).expect("bind hook socket"));
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        state.write().await.register_pane(PANE.to_string());
+        let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        // Both clients are attached before the question is asked.
+        let mut tui_events = event_tx.subscribe();
+        let mut desktop_events = event_tx.subscribe();
+        let handle = tokio::spawn({
+            let registry = registry.clone();
+            let state = state.clone();
+            let event_tx = event_tx.clone();
+            let wtr = crate::worktree::new_worktree_registry();
+            async move {
+                run_hook_loop(
+                    listener,
+                    state,
+                    event_tx,
+                    registry,
+                    Arc::new(Notify::new()),
+                    wtr,
+                )
+                .await
+            }
+        });
+
+        /// One attached client: an `AppState` fed only what the daemon fans
+        /// out, and what its card read after each frame.
+        struct Client {
+            mirror: crate::state::AppState,
+            seen: Vec<(Option<SessionStatus>, Option<String>)>,
         }
-        crate::daemon_protocol::answer_question(
-            &registry,
-            &state,
-            &event_tx,
-            &agent,
-            "q-second",
-            &[QuestionAnswer {
-                question_index: 0,
-                option_indices: vec![1],
-                text: None,
-            }],
-            false,
-        )
-        .await
-        .expect("the deck answers the held question");
-        let mut reader = tokio::io::BufReader::new(second);
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
+        impl Client {
+            fn new() -> Self {
+                let mut mirror = crate::state::AppState::default();
+                mirror.register_pane(PANE.to_string());
+                Self {
+                    mirror,
+                    seen: Vec::new(),
+                }
+            }
+            fn fold(&mut self, event: AgentEvent) {
+                self.mirror.apply_event(event);
+                self.seen.push((
+                    self.mirror.sessions.get(SESSION).map(|s| s.status.clone()),
+                    self.mirror.pending_question_id_on_pane(PANE),
+                ));
+            }
+            /// Fold every frame already published, without waiting.
+            fn fold_published(&mut self, events: &mut broadcast::Receiver<BroadcastMsg>) {
+                while let Ok(msg) = events.try_recv() {
+                    if let BroadcastMsg::Event(event) = msg {
+                        self.fold(event);
+                    }
+                }
+            }
+            /// Fold frames as they arrive until one clears `question`.
+            async fn fold_until_cleared(
+                &mut self,
+                events: &mut broadcast::Receiver<BroadcastMsg>,
+                question: &str,
+            ) {
+                loop {
+                    let msg = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                        .await
+                        .expect("the daemon fans the clear out")
+                        .expect("broadcast open");
+                    if let BroadcastMsg::Event(event) = msg {
+                        let clears = event.resolved_question_id() == Some(question);
+                        self.fold(event);
+                        if clears {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let mut tui = Client::new();
+        let mut desktop = Client::new();
+
+        let mut producer = UnixStream::connect(&sock).await.expect("connect");
+        producer
+            .write_all(held_signal_line(&token, &question_event(&agent, "q-both"), true).as_bytes())
             .await
-            .expect("the answer arrives")
             .unwrap();
-        let reply: QuestionReply = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
-        assert_eq!(reply.question_id, "q-second");
-        assert!(reply.answers_for("q-second").is_some());
+        producer.flush().await.unwrap();
+        let mut first = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            let n = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::io::AsyncReadExt::read(&mut producer, &mut byte),
+            )
+            .await
+            .expect("the daemon tells the producer the hold started")
+            .unwrap();
+            assert!(n > 0, "the daemon closed the hold instead of taking it");
+            if byte[0] == b'\n' {
+                break;
+            }
+            first.push(byte[0]);
+        }
+        let held: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        assert_eq!(held["outcome"], "held", "{held}");
+        assert_eq!(held["question_id"], "q-both", "{held}");
+
+        // Published before the producer was told: both clients already hold
+        // the question without waiting for another frame.
+        tui.fold_published(&mut tui_events);
+        desktop.fold_published(&mut desktop_events);
+        let asked = (
+            Some(SessionStatus::WaitingForInput),
+            Some("q-both".to_string()),
+        );
+        assert_eq!(
+            tui.seen.last(),
+            Some(&asked),
+            "the TUI's card must read Needs Input with the question before the producer reads `held`: {:?}",
+            tui.seen
+        );
+        assert_eq!(
+            desktop.seen.last(),
+            Some(&asked),
+            "the desktop's card must read Needs Input with the question before the producer reads `held`: {:?}",
+            desktop.seen
+        );
+
+        drop(producer);
+        tui.fold_until_cleared(&mut tui_events, "q-both").await;
+        desktop
+            .fold_until_cleared(&mut desktop_events, "q-both")
+            .await;
+        assert_eq!(
+            tui.seen.last(),
+            Some(&(Some(SessionStatus::WaitingForInput), None)),
+            "the clear keeps Needs Input: {:?}",
+            tui.seen
+        );
+        assert_eq!(
+            tui.seen, desktop.seen,
+            "both clients see the identical Needs Input and question sequence"
+        );
 
         handle.abort();
         registry.shutdown_all();
@@ -23144,17 +23027,13 @@ mod question_hold_tests {
             }
         });
 
-        let msg = crate::event::DaemonMessage::Question(Box::new(crate::event::QuestionSignal {
-            pane_id: PANE.to_string(),
-            token: Some(token.clone()),
-            event: question_event(&agent, "q-gone"),
-            hold: true,
-            ack: false,
-            confirm_hold: false,
-        }));
         let mut producer = UnixStream::connect(&sock).await.expect("connect");
-        let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
-        producer.write_all(line.as_bytes()).await.unwrap();
+        producer
+            .write_all(
+                held_signal_line(&token, &question_event(&agent, "q-gone"), false).as_bytes(),
+            )
+            .await
+            .unwrap();
         producer.flush().await.unwrap();
 
         // The attached client: an `AppState` fed only what the daemon fans out.
@@ -23176,14 +23055,6 @@ mod question_hold_tests {
             mirror.pending_question_id_on_pane(PANE).as_deref(),
             Some("q-gone")
         );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !registry.question_holds().is_held(PANE, "q-gone") {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the hold never registered"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
 
         drop(producer);
         let released = next_frame().await;
@@ -23298,22 +23169,6 @@ mod question_hold_tests {
         /// [`Self::hold`], for a Bash permission whose command is `detail` —
         /// the question's content.
         async fn hold_with(&self, agent: &Agent, question_id: &str, detail: &str) -> UnixStream {
-            self.hold_signal(agent, question_id, detail, false).await
-        }
-
-        /// A producer that acknowledges (`ack`, as the OpenCode plugin's
-        /// child does) holding `question_id` for `agent`.
-        async fn hold_acking(&self, agent: &Agent, question_id: &str) -> UnixStream {
-            self.hold_signal(agent, question_id, "touch x", true).await
-        }
-
-        async fn hold_signal(
-            &self,
-            agent: &Agent,
-            question_id: &str,
-            detail: &str,
-            ack: bool,
-        ) -> UnixStream {
             let mut event = self.question_on(agent, question_id, detail);
             let question = event.question().unwrap();
             event.set_question(&question);
@@ -23323,7 +23178,7 @@ mod question_hold_tests {
                     token: Some(agent.token.clone()),
                     event,
                     hold: true,
-                    ack,
+                    ack: false,
                     confirm_hold: false,
                 }));
             let mut stream = UnixStream::connect(&self.sock).await.expect("connect");
@@ -23353,31 +23208,6 @@ mod question_hold_tests {
                 .pending_question_on_pane(&agent.pane)
         }
 
-        /// Answer `agent`'s `question_id` naming `revision`, as a client that
-        /// read that revision would.
-        async fn answer_revision(
-            &self,
-            agent: &Agent,
-            question_id: &str,
-            revision: Option<u64>,
-        ) -> Result<(), crate::question::AnswerRefusal> {
-            crate::daemon_protocol::answer_question_at(
-                &self.registry,
-                &self.state,
-                &self.event_tx,
-                &agent.id,
-                question_id,
-                revision,
-                &[QuestionAnswer {
-                    question_index: 0,
-                    option_indices: vec![1],
-                    text: None,
-                }],
-                false,
-            )
-            .await
-        }
-
         async fn until_held(&self, agent: &Agent, question_id: &str) {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             while !self
@@ -23392,27 +23222,6 @@ mod question_hold_tests {
                 );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }
-
-        async fn answer(
-            &self,
-            agent: &Agent,
-            question_id: &str,
-        ) -> Result<(), crate::question::AnswerRefusal> {
-            crate::daemon_protocol::answer_question(
-                &self.registry,
-                &self.state,
-                &self.event_tx,
-                &agent.id,
-                question_id,
-                &[QuestionAnswer {
-                    question_index: 0,
-                    option_indices: vec![1],
-                    text: None,
-                }],
-                false,
-            )
-            .await
         }
     }
 
@@ -23470,10 +23279,9 @@ mod question_hold_tests {
     }
 
     /// Scenario: Two agents on two panes each wait on a question that happens
-    /// to carry the same id. Answering the first agent's question reaches only
-    /// the producer on its own pane; the second agent's producer keeps waiting
-    /// and is still held, and an answer naming the wrong agent for a hold is
-    /// never delivered.
+    /// to carry the same id. When the first agent's producer lets go, only the
+    /// question on its own pane is cleared; the second agent's producer hears
+    /// nothing, is still held, and its question is still pending.
     #[spec("question/hold/006")]
     #[tokio::test]
     async fn question_hold_006_identical_ids_on_two_panes_stay_apart() {
@@ -23484,26 +23292,13 @@ mod question_hold_tests {
         deck.until_held(&a, "q-same").await;
         let mut on_b = deck.hold(&b, "q-same").await;
         deck.until_held(&b, "q-same").await;
-        assert!(
-            deck.registry
-                .question_holds()
-                .answer(
-                    &b.pane,
-                    &a.id,
-                    "q-same",
-                    deck.registry
-                        .question_holds()
-                        .generation_of(&b.pane, "q-same"),
-                    QuestionReply::answered("q-same", Vec::new())
-                )
-                .is_none(),
-            "a hold is answered only for the agent that registered it"
-        );
-        assert!(deck.registry.question_holds().is_held(&b.pane, "q-same"));
 
-        deck.answer(&a, "q-same").await.expect("answered");
-        let reply = reply_on(on_a).await.expect("pane A's producer hears it");
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
+        drop(on_a);
+        wait_for(&deck.state, "pane A's question to clear", |s| {
+            s.pending_question_id_on_pane(&a.pane).is_none()
+        })
+        .await;
+        assert!(!deck.registry.question_holds().is_held(&a.pane, "q-same"));
         assert!(
             no_reply_within(&mut on_b, Duration::from_millis(300)).await,
             "pane B's producer heard nothing"
@@ -23521,9 +23316,9 @@ mod question_hold_tests {
 
     /// Scenario: A producer holds a question, and a second registration for the
     /// same pane and question replaces it. The first producer is told it was
-    /// superseded; when its handler then lets go late — its connection closing,
-    /// or its deadline passing — the replacement's hold and the pending
-    /// question are untouched, and the answer reaches the replacement.
+    /// superseded; when its handler then lets go late — its connection
+    /// closing — the replacement's hold and the pending question are
+    /// untouched, and the replacement hears nothing.
     #[spec("question/hold/007")]
     #[tokio::test]
     async fn question_hold_007_a_superseded_handler_cannot_drop_its_replacement() {
@@ -23534,13 +23329,10 @@ mod question_hold_tests {
         let first_generation = {
             // The registration in place now is the first one; a late forget
             // naming it is what a superseded handler would do.
-            let probe = deck
-                .registry
-                .question_holds()
-                .hold("pane-probe", &a.id, "q-probe");
+            let probe = deck.registry.question_holds().hold("pane-probe", "q-probe");
             probe.generation - 1
         };
-        let second = deck.hold(&a, "q-again").await;
+        let mut second = deck.hold(&a, "q-again").await;
         let superseded = reply_on(first).await.expect("the first producer is let go");
         assert_eq!(
             superseded.reason,
@@ -23567,9 +23359,10 @@ mod question_hold_tests {
                 .as_deref(),
             Some("q-again")
         );
-        deck.answer(&a, "q-again").await.expect("answered");
-        let reply = reply_on(second).await.expect("the replacement hears it");
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
+        assert!(
+            no_reply_within(&mut second, Duration::from_millis(300)).await,
+            "the replacement is still held"
+        );
     }
 
     /// Scenario: A producer holding a question goes away, and the daemon starts
@@ -23577,8 +23370,7 @@ mod question_hold_tests {
     /// before it clears the question — a new producer asks the same question id
     /// on the same pane. The new one is not even registered until the old
     /// cleanup has finished; it is then registered and shown at its own
-    /// revision, nothing the old cleanup did touches it, and the deck's answer
-    /// reaches it.
+    /// revision, and nothing the old cleanup did touches it.
     #[spec("question/hold/011")]
     #[tokio::test]
     async fn question_hold_011_a_late_cleanup_cannot_clear_a_same_id_replacement() {
@@ -23589,13 +23381,13 @@ mod question_hold_tests {
         let old_revision = deck.pending(&a).await.unwrap().revision;
         let (cleaned, resume_cleanup) = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .arm_barrier("drop_held_question:forgotten");
         drop(first);
         cleaned.await.expect("the old cleanup let go of its hold");
         let (registered, resume_registration) = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .arm_barrier("question_signal:registered");
         let second = deck.hold(&a, "q-late").await;
         // Audit R3: the replacement cannot reach its registration while the
@@ -23628,20 +23420,15 @@ mod question_hold_tests {
             Some(("q-late".to_string(), replacement.revision)),
             "the replacement's question survives the old cleanup"
         );
-        deck.answer_revision(&a, "q-late", replacement.revision)
-            .await
-            .expect("answered");
-        let reply = reply_on(second).await.expect("the replacement hears it");
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
+        drop(second);
     }
 
     /// Scenario: A producer asks a question and is registered, but is delayed
     /// before its question is shown; a second producer asks the same question
     /// id on the same pane with a different command. The second waits until
-    /// the first is shown, then replaces it: the first producer is let go, the
-    /// pane shows the second command at the second registration's revision, an
-    /// answer naming the first revision is refused, and the answer reaches the
-    /// second producer. A delayed event from a superseded registration is never
+    /// the first is shown, then replaces it: the first producer is let go, and
+    /// the pane shows the second command at the second registration's
+    /// revision. A delayed event from a superseded registration is never
     /// applied, and an event repeating a held id with other content never takes
     /// the hold's revision.
     #[spec("question/hold/012")]
@@ -23651,7 +23438,7 @@ mod question_hold_tests {
         let a = deck.agent("pane-r1").await;
         let (registered, resume) = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .arm_barrier("question_signal:registered");
         let first = deck.hold_with(&a, "q-r1", "touch first").await;
         registered
@@ -23695,18 +23482,13 @@ mod question_hold_tests {
             .question_holds()
             .generation_of(&a.pane, "q-r1");
         assert_eq!(shown.revision, second_generation);
-        assert!(matches!(
-            deck.answer_revision(&a, "q-r1", Some(first_generation))
-                .await,
-            Err(crate::question::AnswerRefusal::Stale { .. })
-        ));
 
         // The defense at ingestion: an event from the superseded registration,
         // ingested late under the lifecycle, is refused outright.
         let late = {
             let lifecycle = deck
                 .registry
-                .question_answers()
+                .question_lifecycles()
                 .lock_lifecycle(&a.pane)
                 .await;
             ingest_event_in_lifecycle(
@@ -23727,14 +23509,7 @@ mod question_hold_tests {
                 .map(|q| (q.revision, q.tool.and_then(|t| t.detail))),
             Some((second_generation, Some("rm -rf second".to_string())))
         );
-
-        deck.answer_revision(&a, "q-r1", second_generation)
-            .await
-            .expect("answered");
-        let reply = reply_on(second)
-            .await
-            .expect("the second producer hears it");
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
+        drop(second);
 
         // An unheld event under a held id, with other content, gets a revision
         // of its own and lets the hold go: the hold's revision never describes
@@ -23759,73 +23534,6 @@ mod question_hold_tests {
         let released = reply_on(held).await.expect("the held producer is let go");
         assert_eq!(released.outcome, ReplyOutcome::Released);
         assert!(!deck.registry.question_holds().is_held(&b.pane, "q-r1b"));
-    }
-
-    /// Scenario: The deck answers a held question, and right after the answer
-    /// reaches its producer — before the deck's own event clears the question —
-    /// the agent asks the same question id again. The new question is not
-    /// registered until the deck's clearing event is applied, and that event
-    /// does not touch it: the new question stays held and pending at its own
-    /// revision.
-    #[spec("question/hold/013")]
-    #[tokio::test]
-    async fn question_hold_013_an_answer_s_clearing_event_cannot_release_a_new_registration() {
-        let deck = Deck::start(limits()).await;
-        let a = deck.agent("pane-r3-answer").await;
-        let first = deck.hold(&a, "q-again").await;
-        deck.until_held(&a, "q-again").await;
-        let (delivered, resume) = deck
-            .registry
-            .question_answers()
-            .arm_barrier("answer_question:delivered");
-        let answering = tokio::spawn({
-            let registry = deck.registry.clone();
-            let state = deck.state.clone();
-            let event_tx = deck.event_tx.clone();
-            let agent_id = a.id.clone();
-            async move {
-                crate::daemon_protocol::answer_question(
-                    &registry,
-                    &state,
-                    &event_tx,
-                    &agent_id,
-                    "q-again",
-                    &[QuestionAnswer {
-                        question_index: 0,
-                        option_indices: vec![1],
-                        text: None,
-                    }],
-                    false,
-                )
-                .await
-            }
-        });
-        delivered.await.expect("the answer reached its holder");
-        let reply = reply_on(first).await.expect("the first producer hears it");
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
-        let second = deck.hold(&a, "q-again").await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !deck.registry.question_holds().is_held(&a.pane, "q-again"),
-            "the new question registered before the answer's clearing event"
-        );
-        resume.send(()).unwrap();
-        answering.await.unwrap().expect("answered");
-        deck.until_held(&a, "q-again").await;
-        let again = loop {
-            if let Some(q) = deck.pending(&a).await {
-                break q;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(deck.registry.question_holds().is_held(&a.pane, "q-again"));
-        assert_eq!(
-            deck.pending(&a).await.map(|q| q.revision),
-            Some(again.revision),
-            "the new question survives the answer's clearing event"
-        );
-        drop(second);
     }
 
     /// Scenario: With the hook connection pool cut to two, three agents each
@@ -24157,101 +23865,6 @@ mod question_hold_tests {
             Some("q-long-wait".to_string()),
             "the card no longer shows the question after a day"
         );
-        deck.answer(&a, "q-long-wait")
-            .await
-            .expect("a question that waited a day is still answerable");
-        let reply = reply_on(producer)
-            .await
-            .expect("the answer reaches the producer");
-        assert_eq!(reply.outcome, ReplyOutcome::Answered);
-    }
-
-    /// Scenario: A producer that reports whether the agent took the answer —
-    /// the OpenCode plugin's child — holds a question. The deck answers; the
-    /// producer hears it and reports that OpenCode refused the reply, so the
-    /// deck's answer is refused as not sent, saying why, and the same question
-    /// raised again can be answered again, this time reported taken. A
-    /// producer that reports nothing in time leaves the answer unconfirmed.
-    #[spec("question/hold/015")]
-    #[tokio::test]
-    async fn question_hold_015_an_answer_the_agent_does_not_take_is_reported_and_answerable_again()
-    {
-        let deck = Deck::start(HookLoopLimits {
-            ack_wait: Duration::from_millis(300),
-            ..limits()
-        })
-        .await;
-        let a = deck.agent("pane-ack").await;
-        let acknowledge = |producer: UnixStream, ack: Option<&'static str>| async move {
-            let mut reader = tokio::io::BufReader::new(producer);
-            let mut line = String::new();
-            tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
-                .await
-                .expect("the answer arrives")
-                .unwrap();
-            let reply: QuestionReply = serde_json::from_str(line.trim()).unwrap();
-            assert_eq!(reply.outcome, ReplyOutcome::Answered);
-            if let Some(ack) = ack {
-                let mut producer = reader.into_inner();
-                producer
-                    .write_all(format!("{ack}\n").as_bytes())
-                    .await
-                    .unwrap();
-                producer.flush().await.unwrap();
-                producer
-            } else {
-                reader.into_inner()
-            }
-        };
-
-        // OpenCode refuses the reply: the deck says so, and why.
-        let producer = deck.hold_acking(&a, "per_ack").await;
-        deck.until_held(&a, "per_ack").await;
-        let (answered, _producer) = tokio::join!(
-            deck.answer(&a, "per_ack"),
-            acknowledge(
-                producer,
-                Some(r#"{"delivered":false,"detail":"OpenCode answered 500\u202e"}"#)
-            )
-        );
-        match answered {
-            Err(crate::question::AnswerRefusal::WriteFailed { detail }) => {
-                assert!(detail.contains("OpenCode answered 500"), "{detail}");
-                assert!(detail.contains("asking again"), "{detail}");
-                assert!(
-                    !detail.contains('\u{202e}'),
-                    "the detail is sanitized: {detail:?}"
-                );
-            }
-            other => panic!("not reported as not sent: {other:?}"),
-        }
-
-        // The plugin raises it again under the same id: answerable, and taken.
-        let producer = deck.hold_acking(&a, "per_ack").await;
-        deck.until_held(&a, "per_ack").await;
-        let (answered, _producer) = tokio::join!(
-            deck.answer(&a, "per_ack"),
-            acknowledge(producer, Some(r#"{"delivered":true}"#))
-        );
-        assert_eq!(answered, Ok(()), "the re-raised question is answered");
-        assert_eq!(
-            deck.answer(&a, "per_ack").await,
-            Err(crate::question::AnswerRefusal::NoPendingQuestion),
-            "and, once taken, not answered twice"
-        );
-
-        // No report in time: unconfirmed, never "answered".
-        let producer = deck.hold_acking(&a, "per_silent").await;
-        deck.until_held(&a, "per_silent").await;
-        let (answered, _producer) =
-            tokio::join!(deck.answer(&a, "per_silent"), acknowledge(producer, None));
-        assert_eq!(answered, Err(crate::question::AnswerRefusal::Unconfirmed));
-        assert!(
-            deck.registry
-                .question_answers()
-                .is_answered(&a.pane, "per_silent", None),
-            "an unconfirmed answer may have been taken, so it is not offered again"
-        );
     }
 
     /// Scenario: A producer holds a question on a pane, and the pane then moves
@@ -24300,11 +23913,6 @@ mod question_hold_tests {
             deck.state.read().await.pending_question_id_on_pane(&a.pane),
             None
         );
-        assert_eq!(
-            deck.answer(&a, "q-old").await,
-            Err(crate::question::AnswerRefusal::ChannelGone),
-            "the old question is not answered"
-        );
     }
 
     /// Scenario: An agent waits on a held question, then starts a new hook
@@ -24312,7 +23920,7 @@ mod question_hold_tests {
     /// producer go. Late frames from the old session — a question of its own
     /// and a tool starting — then arrive stamped newer than anything the new
     /// session sent. The old question comes back nowhere: not as the pane's
-    /// question, not on the agent's snapshot, and not to an answer.
+    /// question, and not on the agent's snapshot.
     #[spec("question/hold/023")]
     #[tokio::test]
     async fn question_hold_023_a_late_event_from_a_superseded_session_does_not_revive_its_question()
@@ -24377,28 +23985,19 @@ mod question_hold_tests {
                 "the snapshot shows no question"
             );
         }
-        assert_eq!(
-            deck.answer(&a, "q-old").await,
-            Err(crate::question::AnswerRefusal::NoPendingQuestion),
-            "the old question is not answerable"
-        );
     }
 
     /// Scenario: An OpenCode subagent's child session asks a permission, and
     /// the plugin's `await-answer` child holds it on the deck as the plugin
     /// sends it: filed under the main session with the child's id. The deck
     /// shows it pending, attributed to that subagent, with the card on Needs
-    /// Input; the deck answers it and the child reports OpenCode took the
-    /// reply. OpenCode's own `permission.replied` from the child, carrying the
-    /// request id, then takes the card off Needs Input.
+    /// Input, and writes nothing on the child's connection. Once the prompt is
+    /// answered in OpenCode, its own `permission.replied` from the child,
+    /// carrying the request id, takes the card off Needs Input.
     #[spec("question/hold/019")]
     #[tokio::test]
     async fn question_hold_019_an_opencode_subagents_permission_prompt_is_held_and_answered() {
-        let deck = Deck::start(HookLoopLimits {
-            ack_wait: Duration::from_millis(2000),
-            ..limits()
-        })
-        .await;
+        let deck = Deck::start(limits()).await;
         let a = deck.agent("pane-oc-subagent").await;
         let session = format!("{}-session", a.pane);
         let decode = |payload: serde_json::Value| {
@@ -24466,23 +24065,10 @@ mod question_hold_tests {
             );
         }
 
-        let acknowledge = async move {
-            let mut reader = tokio::io::BufReader::new(producer);
-            let mut line = String::new();
-            tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
-                .await
-                .expect("the answer arrives")
-                .unwrap();
-            let reply: QuestionReply = serde_json::from_str(line.trim()).unwrap();
-            assert_eq!(reply.outcome, ReplyOutcome::Answered);
-            assert!(reply.answers_for(&request_id).is_some());
-            let mut producer = reader.into_inner();
-            producer.write_all(b"{\"delivered\":true}\n").await.unwrap();
-            producer.flush().await.unwrap();
-            producer
-        };
-        let (answered, _producer) = tokio::join!(deck.answer(&a, &pending.id), acknowledge);
-        assert_eq!(answered, Ok(()), "the subagent's prompt is answered");
+        assert!(
+            no_reply_within(&mut producer, Duration::from_millis(300)).await,
+            "the deck writes nothing on the held connection"
+        );
 
         // OpenCode reports the child's prompt answered, as the plugin sends it.
         let (replied, _) = decode(serde_json::json!({
@@ -24502,54 +24088,158 @@ mod question_hold_tests {
         .await;
         assert_eq!(deck.pending(&a).await, None);
     }
+}
 
-    /// Scenario: A held producer that does not acknowledge — Claude Code's
-    /// hook, Pi's extension — closes its connection just as the deck answers,
-    /// so writing the answer fails. The deck reports the answer unconfirmed,
-    /// never delivered; a write that succeeds is still reported delivered.
-    #[spec("question/hold/020")]
-    #[tokio::test]
-    async fn question_hold_020_an_answer_the_producer_never_received_is_not_reported_delivered() {
-        use crate::agent_pty::{HeldReply, ReplyDelivery};
-        let deliver = |closed: bool| async move {
-            let (ours, theirs) = tokio::io::duplex(64);
-            if closed {
-                drop(theirs);
-            } else {
-                // Kept open (and drained) so the write lands.
-                tokio::spawn(async move {
-                    let mut theirs = tokio::io::BufReader::new(theirs);
-                    let mut line = String::new();
-                    let _ = theirs.read_line(&mut line).await;
-                });
-            }
-            let (read_half, mut write_half) = tokio::io::split(ours);
-            let mut reader = tokio::io::BufReader::new(read_half);
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let held = HeldReply {
-                reply: QuestionReply::answered("q-noack", Vec::new()),
-                delivery: Some(tx),
+/// PRD #1631: a held question against a real registry and state, with no
+/// hook loop: the registration [`register_and_publish_held`] makes, and what
+/// a later event does to it.
+#[cfg(all(test, unix))]
+mod late_question_tests {
+    use super::*;
+    use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions};
+    use crate::event::{AgentEvent, AgentType, EventType};
+    use crate::question::PendingQuestion;
+    use spec::spec;
+
+    const PANE: &str = "pane-late-question";
+    const SESSION: &str = "late-question-session";
+
+    struct Fixture {
+        registry: Arc<AgentPtyRegistry>,
+        state: SharedState,
+        event_tx: broadcast::Sender<BroadcastMsg>,
+        agent_id: String,
+    }
+
+    impl Fixture {
+        /// A `cat` in a PTY standing in for Claude Code, with a session the
+        /// state attributes to it.
+        async fn start() -> Self {
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let agent_id = registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), PANE.to_string())],
+                    ..SpawnOptions::default()
+                })
+                .expect("spawn the stand-in agent");
+            let state: SharedState =
+                Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+            state.write().await.register_pane(PANE.to_string());
+            let (event_tx, _rx) = broadcast::channel(64);
+            let fx = Self {
+                registry,
+                state,
+                event_tx,
+                agent_id,
             };
-            write_held_reply(
-                &mut reader,
-                &mut write_half,
-                held,
-                false,
-                Duration::from_millis(100),
-                HOOK_CONNECTION_IDLE_TIMEOUT,
-            )
-            .await;
-            rx.await.expect("an outcome is always reported")
-        };
+            let mut start = fx.event(EventType::SessionStart);
+            start.agent_type = AgentType::ClaudeCode;
+            fx.state.write().await.apply_event(start);
+            fx
+        }
+
+        fn event(&self, event_type: EventType) -> AgentEvent {
+            AgentEvent {
+                session_id: SESSION.to_string(),
+                agent_type: AgentType::None,
+                event_type,
+                tool_name: None,
+                tool_detail: None,
+                cwd: None,
+                timestamp: chrono::Utc::now(),
+                user_prompt: None,
+                metadata: std::collections::HashMap::new(),
+                pane_id: Some(PANE.to_string()),
+                agent_id: Some(self.agent_id.clone()),
+                agent_version: None,
+                schema_version: None,
+                live_target: None,
+                background: None,
+                background_revision: None,
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.registry.shutdown_all();
+        }
+    }
+
+    fn claude_bash(id: &str, command: &str) -> PendingQuestion {
+        crate::question::claude_permission_request(
+            id.into(),
+            "Bash",
+            None,
+            Some(command.into()),
+            None,
+            None,
+            1,
+            None,
+        )
+        .question
+    }
+
+    /// Scenario: An agent's pane has moved on to a new conversation, which is
+    /// holding a permission prompt. A question event from the conversation the
+    /// pane left then arrives late, stamped with the current time. The live
+    /// prompt stays the pane's question at its revision and stays held: the
+    /// late question neither replaces it, nor reaches any client, nor lets its
+    /// holder go.
+    #[spec("question/hold/017")]
+    #[tokio::test]
+    async fn question_hold_017_a_late_question_from_a_superseded_session_leaves_the_live_one() {
+        const NEW: &str = "late-question-new-session";
+        let fx = Fixture::start().await;
+        let mut moved = fx.event(EventType::SessionStart);
+        moved.session_id = NEW.into();
+        moved.agent_type = AgentType::ClaudeCode;
+        ingest_event(&fx.state, &fx.event_tx, &fx.registry, moved).await;
+        let mut asked = fx.event(EventType::PermissionRequest);
+        asked.session_id = NEW.into();
+        asked.set_question(&claude_bash("q-bash", "touch x"));
+        let mut held =
+            register_and_publish_held(&fx.state, &fx.event_tx, &fx.registry, PANE, asked)
+                .await
+                .expect("the live question is held")
+                .rx;
+        let live = fx
+            .state
+            .read()
+            .await
+            .pending_question_on_pane(PANE)
+            .unwrap();
+        assert_eq!(live.id, "q-bash");
+
+        let mut late = fx.event(EventType::PermissionRequest);
+        late.set_question(&claude_bash("q-late", "rm -rf build"));
+        assert_eq!(late.session_id, SESSION, "from the session the pane left");
+        let mut clients = fx.event_tx.subscribe();
+        ingest_event(&fx.state, &fx.event_tx, &fx.registry, late).await;
+        while let Ok(msg) = clients.try_recv() {
+            if let BroadcastMsg::Event(event) = msg {
+                assert_eq!(
+                    event.question(),
+                    None,
+                    "no client is shown the late question"
+                );
+            }
+        }
+
+        let now = fx.state.read().await.pending_question_on_pane(PANE);
         assert_eq!(
-            deliver(true).await,
-            ReplyDelivery::Unconfirmed,
-            "a reply that could not be written is not delivered"
+            now.as_ref().map(|q| (q.id.as_str(), q.revision)),
+            Some(("q-bash", live.revision)),
+            "the live question is still the pane's"
         );
-        assert_eq!(
-            deliver(false).await,
-            ReplyDelivery::Delivered,
-            "a written reply to a producer that does not acknowledge is delivered"
+        assert!(fx.registry.question_holds().is_held(PANE, "q-bash"));
+        assert!(
+            matches!(
+                held.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
+            "the live question's holder was not let go"
         );
     }
 }
@@ -24866,9 +24556,9 @@ mod held_confirmation_deadline_tests;
 mod hook_event_order_tests;
 
 #[cfg(test)]
-mod antigravity_answer_release_tests {
-    //! PRD #211: an Antigravity permission question offers deck answers only
-    //! in a generation spawned as `agy` ([`answer_release`]).
+mod antigravity_question_release_tests {
+    //! PRD #211: an Antigravity permission question is on the keys channel
+    //! only in a generation spawned as `agy` ([`question_release`]).
     use super::*;
     use crate::doorbell_activation::LatchedRelease;
     use crate::event::AgentType;
@@ -24895,40 +24585,28 @@ mod antigravity_answer_release_tests {
     }
 
     /// A generation spawned as a shell, whose `agy` session latched release
-    /// 1.5.9, still gets a question whose every option, the grants and Deny
-    /// alike, is answered at the keyboard; a generation spawned as `agy`
-    /// with the same release keeps the options the deck can answer.
+    /// 1.5.9, still gets a question on the unsupported channel, its options
+    /// listed; a generation spawned as `agy` with the same release gets the
+    /// keys channel.
     #[test]
-    fn a_shell_generation_gets_keyboard_only_answers_whatever_release_it_latched() {
-        let shell = question(answer_release(None, agy_1_5_9()));
+    fn a_shell_generation_gets_an_unsupported_channel_whatever_release_it_latched() {
+        let shell = question(question_release(None, agy_1_5_9()));
         assert_eq!(shell.channel, AnswerChannel::Unsupported);
-        let options = &shell.questions[0].options;
-        assert!(!options.is_empty());
-        assert!(
-            options.iter().all(|o| o.keyboard_only),
-            "every answer keyboard-only in a shell: {options:?}"
-        );
+        assert!(!shell.questions[0].options.is_empty());
 
-        let spawned = question(answer_release(Some(&AgentType::Antigravity), agy_1_5_9()));
+        let spawned = question(question_release(Some(&AgentType::Antigravity), agy_1_5_9()));
         assert_eq!(spawned.channel, AnswerChannel::Keys);
-        assert!(
-            spawned.questions[0]
-                .options
-                .iter()
-                .any(|o| !o.keyboard_only),
-            "a generation spawned as agy keeps answerable options"
-        );
     }
 
     /// Spawned as `agy` but with no release latched, or two different ones,
-    /// the answers are keyboard-only too.
+    /// there is no release to read the menu by either.
     #[test]
-    fn without_a_known_release_the_answers_are_keyboard_only() {
+    fn without_a_known_release_there_is_no_release_for_the_question() {
         let agy = Some(&AgentType::Antigravity);
-        assert_eq!(answer_release(agy, None), None);
-        assert_eq!(answer_release(agy, Some(LatchedRelease::Unseen)), None);
-        assert_eq!(answer_release(agy, Some(LatchedRelease::Conflict)), None);
-        assert_eq!(answer_release(agy, agy_1_5_9()), Some((1, 5, 9)));
+        assert_eq!(question_release(agy, None), None);
+        assert_eq!(question_release(agy, Some(LatchedRelease::Unseen)), None);
+        assert_eq!(question_release(agy, Some(LatchedRelease::Conflict)), None);
+        assert_eq!(question_release(agy, agy_1_5_9()), Some((1, 5, 9)));
     }
 }
 
@@ -25385,7 +25063,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-a")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25709,7 +25387,11 @@ mod status_signal_park_tests {
             .write_user_bytes(&pane, &agent, b"say hi\r")
             .await
             .unwrap();
-        let held = deck.registry.question_answers().lock_lifecycle(&pane).await;
+        let held = deck
+            .registry
+            .question_lifecycles()
+            .lock_lifecycle(&pane)
+            .await;
         let _first = deck.hook(0, "pre-invocation.json").await;
         deck.until_in_flight(0).await;
         deck.registry
@@ -25828,7 +25510,7 @@ mod status_signal_park_tests {
         deck.thinking(1).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-c")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25896,7 +25578,7 @@ mod status_signal_park_tests {
         deck.thinking(1).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-e")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25992,7 +25674,7 @@ mod status_signal_park_tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-h")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -26090,7 +25772,7 @@ mod status_signal_park_tests {
             deck.thinking(1).await;
             let held = deck
                 .registry
-                .question_answers()
+                .question_lifecycles()
                 .lock_lifecycle("agy-hold-a")
                 .await;
             assert!(
@@ -26179,7 +25861,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-cancel-a")
             .await;
         deck.signal(0, IDLE);
@@ -26223,7 +25905,7 @@ mod status_signal_park_tests {
         let first = deck.registry.status_reader_epoch(&agent);
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-cancel-b")
             .await;
         deck.signal(0, IDLE);
@@ -26274,7 +25956,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-order-a")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;

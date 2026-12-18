@@ -144,8 +144,6 @@ pub enum Writer {
     /// A person's keys, or a report a client forwards as input: the only
     /// writer whose op can be an exempt report.
     Human,
-    /// A voice answer's keys.
-    Answer,
 }
 
 /// R3 §3.1's numbers. See the module documentation.
@@ -474,7 +472,7 @@ struct State {
     /// moves the epoch past it.
     human_submit: Option<HumanSubmit>,
     /// PRD #211 (PR #2370 review, Greptile P1): the unbroken run of a
-    /// person's or a voice answer's menu-key ops ([`menu_keys`]) that began
+    /// person's menu-key ops ([`menu_keys`]) that began
     /// in a box untouched just before its first op, keys that may have
     /// answered a permission menu ([`GenerationInput::reconcile_menu_answer`]).
     /// Ended by any other op, by any key after its action key, and by a new
@@ -635,7 +633,7 @@ struct Live {
     /// retries). Its `broken` bit is presentation only (O-20.6).
     schedule: Schedule,
     /// The epoch the last op entering the input other than a deck job's
-    /// moved it to (a person's key, an answer, an unnamed deck write): not
+    /// moved it to (a person's key, an unnamed deck write): not
     /// an inferred edit (an unexplained pair or an external one), which can
     /// be a probe's own round trip read before its record. Q147b's
     /// settlement reads it.
@@ -1146,9 +1144,9 @@ fn plan_locked(state: &mut State, writer: Writer, bytes: &[u8], plan: Option<Pla
         state.modes.enabled(report)
             || QueryKind::exempt_reply(report).is_some_and(|k| state.ledger.exempts(k))
     });
-    // A person's keys and a voice answer's are the planner's; the deck's own
-    // bytes open no segment and are never native.
-    let person = matches!(writer, Writer::Human | Writer::Answer);
+    // A person's keys are the planner's; the deck's own bytes open no
+    // segment and are never native.
+    let person = writer == Writer::Human;
     let liability = liability_out(state);
     let (cutting, numbering) = match plan.filter(|_| person) {
         None => (false, false),
@@ -1227,7 +1225,7 @@ fn plan_locked(state: &mut State, writer: Writer, bytes: &[u8], plan: Option<Pla
         None => {
             let owner = match writer {
                 Writer::Deck(job) => Some(job),
-                Writer::UnnamedDeck | Writer::Human | Writer::Answer => None,
+                Writer::UnnamedDeck | Writer::Human => None,
             };
             let untouched_before = !state.epoch.touched();
             let before = state.epoch.epoch();
@@ -1531,34 +1529,6 @@ impl GenerationInput {
         plan_locked(&mut self.state.lock_recovering(), writer, bytes, Some(plan))
     }
 
-    /// [`Self::enqueue_planned`], unless the planner would cut the op
-    /// (Q16-1): then `Err` with where, and nothing changed. The decision and
-    /// the acceptance are one hold of this lock, so no liability raised or
-    /// segment opened between a separate read and the acceptance can give
-    /// the op a cut its caller refused to take (a voice answer, whose keys
-    /// are never split away from their gate).
-    pub fn enqueue_planned_uncut(
-        &self,
-        writer: Writer,
-        bytes: &[u8],
-        plan: Plan,
-    ) -> Result<Planned, usize> {
-        let mut state = self.state.lock_recovering();
-        let cutting = matches!(writer, Writer::Human | Writer::Answer)
-            && match plan {
-                Plan::Held => true,
-                Plan::Open => liability_out(&state),
-                Plan::Bypass => false,
-            };
-        if cutting {
-            let solicited = solicited_reply(&state, writer, bytes);
-            if let Some(cut) = first_cut(&state.framing, bytes, solicited) {
-                return Err(cut.at);
-            }
-        }
-        Ok(plan_locked(&mut state, writer, bytes, Some(plan)))
-    }
-
     /// Where `bytes` from `writer` would be cut, read from the framing as it
     /// stands, while a segment is open (`segment_open`) or a liability is
     /// out: the end of their first candidate. `None` when nothing cuts.
@@ -1566,9 +1536,7 @@ impl GenerationInput {
     /// those bytes alone, so the rest is read once, when it comes again.
     pub fn would_cut(&self, writer: Writer, bytes: &[u8], segment_open: bool) -> Option<usize> {
         let state = self.state.lock_recovering();
-        if !matches!(writer, Writer::Human | Writer::Answer)
-            || !(segment_open || liability_out(&state))
-        {
+        if writer != Writer::Human || !(segment_open || liability_out(&state)) {
             return None;
         }
         let solicited = solicited_reply(&state, writer, bytes);
@@ -1662,7 +1630,7 @@ impl GenerationInput {
     /// witness of the generation's own, read at `read_at`, that the agent
     /// left its permission prompt or dialog ([`Departure`]). When everything
     /// entered into the box since it was last untouched is one run of menu
-    /// keys ([`menu_keys`]), a person's or a voice answer's, that ended in
+    /// keys ([`menu_keys`]), a person's, that ended in
     /// its action key and was all written before the witness was read, the
     /// menu took them as its answer and the box is as untouched as it was,
     /// provided either the deck saw the prompt appear before the first of
@@ -3068,8 +3036,8 @@ mod tests {
 
     /// PRD #211 (PR #2370 review, Greptile P1): a person's op ending in Enter,
     /// with nothing after it, is the submit the agent's prompt hook speaks
-    /// for, and only that: an op after it, an Enter inside a longer op, a
-    /// voice answer's Enter and the deck's own bytes leave the box touched.
+    /// for, and only that: an op after it, an Enter inside a longer op and
+    /// the deck's own bytes leave the box touched.
     #[test]
     fn only_a_persons_last_enter_is_the_submit_a_prompt_hook_speaks_for() {
         let input = GenerationInput::default();
@@ -3095,11 +3063,6 @@ mod tests {
         assert!(
             !input.reconcile_human_submit(Instant::now()),
             "text after the Enter"
-        );
-        input.enqueue(Writer::Answer, b"\r");
-        assert!(
-            !input.reconcile_human_submit(Instant::now()),
-            "a voice answer's Enter"
         );
         input.enqueue(Writer::Human, b"y\r");
         input.enqueue(Writer::UnnamedDeck, b"z");
@@ -3137,8 +3100,8 @@ mod tests {
         assert!(!input.touched());
     }
 
-    /// PRD #211 (PR #2370 review, Greptile P1): a lone digit, a person's or a
-    /// voice answer's, typed into an untouched box before the agent's status
+    /// PRD #211 (PR #2370 review, Greptile P1): a person's lone digit, typed
+    /// into an untouched box before the agent's status
     /// left its prompt leaves the box untouched; a digit into a touched box,
     /// an op after the digit, two digits in one op with no prompt seen, a
     /// status read before the digit was written and a card not on the prompt
@@ -3173,11 +3136,6 @@ mod tests {
         );
         assert!(!input.touched());
 
-        input.enqueue(Writer::Answer, b"4");
-        assert!(
-            input.reconcile_menu_answer(Instant::now(), ON_CARD),
-            "a voice answer"
-        );
         input.enqueue(Writer::Human, b"12");
         assert!(
             !input.reconcile_menu_answer(Instant::now(), ON_CARD),
@@ -3221,10 +3179,10 @@ mod tests {
     }
 
     /// PRD #211 (PR #2370 review): Enter alone, Down, Down, Enter (in either
-    /// cursor mode, in separate ops or one), Escape, a digit after arrows and
-    /// the deck's own answer keys, typed into an untouched box while the
-    /// agent's prompt is up, leave it untouched once the agent's status
-    /// leaves the prompt.
+    /// cursor mode, in separate ops or one), Escape and a digit after arrows,
+    /// typed into an untouched box while the agent's prompt is up, leave it
+    /// untouched once the agent's status leaves the prompt, for a second
+    /// prompt of the same generation too.
     #[test]
     fn menu_keys_answering_a_prompt_leave_an_untouched_box_untouched() {
         assert!(after_prompt_keys(&[b"\r"]), "Enter alone");
@@ -3249,10 +3207,10 @@ mod tests {
         let answer = GenerationInput::default();
         answer.note_prompt_shown(Instant::now());
         answer.enqueue(Writer::Human, b"\x1b[B");
-        answer.enqueue(Writer::Answer, b"\r");
+        answer.enqueue(Writer::Human, b"\r");
         assert!(
             answer.reconcile_menu_answer(Instant::now(), ON_CARD),
-            "a person's arrow, then the deck's answer"
+            "an arrow, then Enter"
         );
         assert!(!answer.touched());
 

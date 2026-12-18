@@ -33,7 +33,7 @@ function tile(agent: AgentSession) {
 }
 
 const QUESTION = {
-  id: "q-1", kind: "choice", channel: "held", answerable: true,
+  id: "q-1", kind: "choice", channel: "held",
   questions: [{ prompt: "Which colour?", multiSelect: false, options: [] }],
 };
 

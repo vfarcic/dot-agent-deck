@@ -436,26 +436,25 @@ enum Commands {
         /// that any more, so the flag does nothing.
         #[arg(long = "reports-prompts", hide = true)]
         _reports_prompts: bool,
-        /// Read the final reply of the turn that just settled (with `--type
-        /// finished`) from stdin, for the deck's reading mode (PRD #1497). Sent
-        /// by the bundled Pi extension, which writes the reply to stdin so it
-        /// never appears on a command line; the daemon passes it only to
-        /// clients reading this agent, and never shows or stores it.
-        #[arg(long = "turn-reply-stdin")]
+        /// Accepted and ignored (PRD #2875). Pi extensions from before PRD
+        /// #2875 pass it on a settled turn's report and write the turn's
+        /// reply to stdin; the CLI reads stdin to its end and discards it, so
+        /// that write never fails, and sends no reply.
+        #[arg(long = "turn-reply-stdin", hide = true)]
         turn_reply_stdin: bool,
-        /// The turn whose reply `--turn-reply-stdin` reads ended in an error.
-        #[arg(long = "turn-reply-failed")]
-        turn_reply_failed: bool,
+        /// Accepted and ignored (PRD #2875), beside `--turn-reply-stdin`.
+        #[arg(long = "turn-reply-failed", hide = true)]
+        _turn_reply_failed: bool,
         /// The agent's own conversation id, which the deck records so the
         /// agent can be restored into that conversation after a restart
         /// (issue #2495). Sent by the bundled Pi extension.
         #[arg(long = "agent-session", allow_hyphen_values = true)]
         agent_session: Option<String>,
     },
-    /// Report a question an agent is asking and wait for the deck's answer
-    /// (PRD #1631). Run by the deck's OpenCode plugin and Pi extension, not by
-    /// hand: prints one line — what the producer should answer the agent with —
-    /// or nothing, and always exits 0.
+    /// Report a question an agent is asking, and hold the connection open
+    /// while it is asked (PRD #1631, PRD #2875). Run by the deck's OpenCode
+    /// plugin and Pi extension, not by hand: the deck shows the question until
+    /// the command ends, prints nothing, and always exits 0.
     #[command(hide = true)]
     AwaitAnswer {
         /// The producer: `opencode` (the question on stdin) or `pi`.
@@ -464,9 +463,8 @@ enum Commands {
         /// The question, for a producer that cannot write stdin (Pi).
         #[arg(long)]
         question: Option<String>,
-        /// After printing the answer, read one line from stdin — whether the
-        /// agent took it — and pass it to the deck (the OpenCode plugin). The
-        /// question is then the first line of stdin rather than all of it.
+        /// Accepted for plugins installed before PRD #2875: the question is
+        /// then the first line of stdin rather than all of it.
         #[arg(long)]
         ack: bool,
     },
@@ -3249,7 +3247,7 @@ fn main() -> ExitCode {
             tool_detail,
             _reports_prompts,
             turn_reply_stdin,
-            turn_reply_failed,
+            _turn_reply_failed,
             agent_session,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
@@ -3280,25 +3278,16 @@ fn main() -> ExitCode {
             // stable session id derived from the pane so repeated events update
             // the same card. The daemon's `run_hook_loop` falls back to
             // `AgentEvent` and `apply_event` drives the card.
-            // PRD #1497: the settled turn's reply rides the line beside the
-            // event, never inside it, exactly as a hook's does. It arrives on
-            // stdin, read only for a turn end and never for longer than
-            // `TURN_REPLY_STDIN_TIMEOUT`. A flagged turn end whose stdin gave
-            // nothing is a turn that ended with nothing to read (audit A2).
-            let turn_reply = (turn_reply_stdin
-                && event_type == dot_agent_deck::event::EventType::Idle)
-                .then(|| {
-                    dot_agent_deck::hook::read_turn_reply_stdin(
-                        std::io::stdin(),
-                        dot_agent_deck::hook::TURN_REPLY_STDIN_TIMEOUT,
-                    )
-                    .unwrap_or_default()
-                });
-            let reply = dot_agent_deck::hook::agent_event_cli_turn_reply(
-                &event_type,
-                turn_reply,
-                turn_reply_failed,
-            );
+            // PRD #2875: an older Pi extension still writes a settled turn's
+            // reply to stdin beside `--turn-reply-stdin`. It is read to its
+            // end and discarded, never for longer than
+            // `RETIRED_TURN_REPLY_STDIN_TIMEOUT`, so the write never fails.
+            if turn_reply_stdin {
+                dot_agent_deck::hook::drain_stdin(
+                    std::io::stdin(),
+                    dot_agent_deck::hook::RETIRED_TURN_REPLY_STDIN_TIMEOUT,
+                );
+            }
             let event = dot_agent_deck::hook::build_agent_event_cli(
                 pane_id,
                 agent_id,
@@ -3313,11 +3302,7 @@ fn main() -> ExitCode {
             );
             // Issue #318: present this pane's hook capability token.
             let token = dot_agent_deck::hook_provenance::token_from_env();
-            let json = match dot_agent_deck::hook::agent_event_cli_line(
-                &event,
-                token.as_deref(),
-                reply.as_ref(),
-            ) {
+            let json = match dot_agent_deck::hook::agent_event_cli_line(&event, token.as_deref()) {
                 Ok(j) => j,
                 Err(e) => {
                     eprintln!("Failed to serialize agent-event: {e}");

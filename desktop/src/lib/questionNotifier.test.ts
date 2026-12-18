@@ -98,7 +98,7 @@ describe("the notifier hook (issue #2075)", () => {
   afterEach(() => vi.useRealTimers());
 
   function fleetWith(
-    question: { id: string; raisedAtMs?: number; answerQueued?: boolean } | undefined,
+    question: { id: string; raisedAtMs?: number } | undefined,
     status = "connected",
   ): DeckFleet {
     return [{
@@ -106,8 +106,7 @@ describe("the notifier hook (issue #2075)", () => {
       agents: [{
         id: "7", daemonId: "deck-a", displayName: "reviewer",
         pendingQuestion: question && {
-          id: question.id, kind: "choice", channel: "held", answerable: true, raisedAtMs: question.raisedAtMs,
-          answerQueued: question.answerQueued,
+          id: question.id, kind: "choice", channel: "held", raisedAtMs: question.raisedAtMs,
           questions: [{ prompt: "Which colour?", multiSelect: false, options: [] }],
         },
       }],
@@ -115,13 +114,11 @@ describe("the notifier hook (issue #2075)", () => {
   }
 
   /**
-   * Scenario (question/desktop/036, PR #2208 review): a question whose answer
-   * the daemon has accepted and is delivering is not waiting, and neither is a
-   * question cached from a deck the app is no longer connected to.
+   * Scenario (question/desktop/036, PR #2208 review): a question cached from a
+   * deck the app is no longer connected to is not waiting.
    */
-  it("question/desktop/036: a queued answer and a deck out of reach are not waiting", () => {
+  it("question/desktop/036: a deck out of reach is not waiting", () => {
     expect(waitingQuestionsOf(fleetWith({ id: "q-1", raisedAtMs: RAISED }))).toHaveLength(1);
-    expect(waitingQuestionsOf(fleetWith({ id: "q-1", raisedAtMs: RAISED, answerQueued: true }))).toEqual([]);
     expect(waitingQuestionsOf(fleetWith({ id: "q-1", raisedAtMs: RAISED }, "disconnected"))).toEqual([]);
   });
 

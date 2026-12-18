@@ -411,12 +411,6 @@ impl JobTicket {
         self.report(how);
     }
 
-    /// The job ended having written nothing on purpose (a voice answer whose
-    /// question changed before its keys were reached).
-    pub(crate) fn settle_cancelled(self) {
-        self.report(Settlement::Cancelled);
-    }
-
     /// The job was refused before it wrote anything: a released op whose
     /// generation retired before the writer reached it (Q35-15, core §8.1).
     pub(crate) fn settle_refused(self, reason: &'static str) {

@@ -135,7 +135,7 @@ fn expire_version_cache(root: &std::path::Path) {
 }
 
 /// Scenario: Run the real hook CLI with Codex and Claude version-only stand-ins and captured question payloads.
-/// Newer minors make typed answers keyboard-only, while a verified patch and an unknown version remain answerable; repeated hook processes reuse the version until the executable changes, and held Claude answers do not probe.
+/// Newer minors turn the keys channel unsupported, while a verified patch and an unknown version keep it; repeated hook processes reuse the version until the executable changes, and held Claude questions do not probe.
 #[spec("question/detect/021")]
 #[test]
 fn question_detect_021_hook_probes_versions_before_offering_typed_answers() {
@@ -156,13 +156,6 @@ fn question_detect_021_hook_probes_versions_before_offering_typed_answers() {
                     AnswerChannel::Unsupported
                 },
                 "{version}, {phase}"
-            );
-            assert_eq!(q.has_answerable_option(), covered, "{version}");
-            assert!(
-                q.questions[0]
-                    .options
-                    .iter()
-                    .all(|o| o.keyboard_only != covered)
             );
         }
         assert_eq!(
@@ -245,7 +238,6 @@ fn question_detect_021_hook_probes_versions_before_offering_typed_answers() {
     install_version(root.path(), "claude", "2.2.0 (Claude Code)");
     let q = hook_question(root.path(), "claude-code", "claude-permission-plan.json");
     assert_eq!(q.channel, AnswerChannel::Unsupported);
-    assert!(q.questions[0].options.iter().all(|o| o.keyboard_only));
     assert_eq!(
         std::fs::read_to_string(root.path().join("probe.log")).unwrap(),
         "probe\n"
@@ -259,12 +251,6 @@ fn question_detect_021_hook_probes_versions_before_offering_typed_answers() {
     ] {
         let q = hook_question(root.path(), "claude-code", fixture);
         assert_eq!(q.channel, AnswerChannel::Held);
-        assert!(!q.questions[0].options[0].keyboard_only);
-        assert!(
-            q.questions[0].options.last().unwrap().answerable(),
-            "{fixture}: the last option, No or the form's Type something else, stays answerable"
-        );
-        assert!(q.has_answerable_option());
         assert!(
             !root.path().join("probe.log").exists(),
             "{fixture}: held answers must not run --version"

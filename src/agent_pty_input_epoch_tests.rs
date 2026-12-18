@@ -98,25 +98,24 @@ fn recorder() -> InputRecorder {
 /// op has to be given a number here, and then listed by [`every_op`].
 fn constructor(op: &PtyOp) -> usize {
     match op {
-        PtyOp::Write(_, ByteSource::Deck | ByteSource::User | ByteSource::Answer) => 0,
+        PtyOp::Write(_, ByteSource::Deck | ByteSource::User) => 0,
         #[cfg(target_os = "linux")]
         PtyOp::Write(_, ByteSource::Probe(_)) => 0,
-        PtyOp::WriteAll(_, ByteSource::Deck | ByteSource::User | ByteSource::Answer, _) => 1,
+        PtyOp::WriteAll(_, ByteSource::Deck | ByteSource::User, _) => 1,
         #[cfg(target_os = "linux")]
         PtyOp::WriteAll(_, ByteSource::Probe(_), _) => 1,
         PtyOp::Write(_, ByteSource::Ring(_)) => 0,
         PtyOp::WriteAll(_, ByteSource::Ring(_), _) => 1,
-        PtyOp::Answer(..) => 2,
-        PtyOp::Flush => 3,
-        PtyOp::Surrender(_) => 4,
+        PtyOp::Flush => 2,
+        PtyOp::Surrender(_) => 3,
     }
 }
 
 /// Every production op constructor with every byte source, labelled, and
 /// whether it carries bytes.
-fn every_op(answers: &QuestionAnswers) -> Vec<(String, PtyOp)> {
+fn every_op() -> Vec<(String, PtyOp)> {
     let mut ops = Vec::new();
-    let sources = [ByteSource::Deck, ByteSource::User, ByteSource::Answer].into_iter();
+    let sources = [ByteSource::Deck, ByteSource::User].into_iter();
     #[cfg(target_os = "linux")]
     let sources = sources.chain([ByteSource::Probe(crate::composer_probe::epoch::DeckJobId(
         7,
@@ -140,10 +139,6 @@ fn every_op(answers: &QuestionAnswers) -> Vec<(String, PtyOp)> {
             ));
         }
     }
-    ops.push((
-        "Answer".to_string(),
-        PtyOp::Answer(b"answer".to_vec(), answers.answer_gate("p", "q", None)),
-    ));
     ops.push(("Flush".to_string(), PtyOp::Flush));
     ops
 }
@@ -157,9 +152,7 @@ fn expected_writer(op: &PtyOp) -> Option<Writer> {
             ByteSource::Probe(job) => Writer::Deck(*job),
             ByteSource::Ring(job) => Writer::Deck(*job),
             ByteSource::User => Writer::Human,
-            ByteSource::Answer => Writer::Answer,
         }),
-        PtyOp::Answer(..) => Some(Writer::Answer),
         PtyOp::Flush | PtyOp::Surrender(_) => None,
     }
 }
@@ -168,16 +161,11 @@ fn expected_writer(op: &PtyOp) -> Option<Writer> {
 #[spec("inbox/probe/001")]
 #[test]
 fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
-    let answers = QuestionAnswers::default();
-    let ops = every_op(&answers);
+    let ops = every_op();
     let mut listed: Vec<usize> = ops.iter().map(|(_, op)| constructor(op)).collect();
     listed.sort_unstable();
     listed.dedup();
-    assert_eq!(
-        listed,
-        [0, 1, 2, 3],
-        "every production constructor is listed"
-    );
+    assert_eq!(listed, [0, 1, 2], "every production constructor is listed");
     for (label, op) in ops {
         let (w, witness) = Witnessed::new(false);
         let pty = PtyWriterThread::spawn(Box::new(witness), recorder(), Arc::clone(&w.input));
@@ -192,7 +180,7 @@ fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
         assert_eq!(before.epoch(), 1, "{label}: the blocker moved it");
         let writer = expected_writer(&op);
         let bytes = match &op {
-            PtyOp::Write(b, _) | PtyOp::WriteAll(b, _, _) | PtyOp::Answer(b, _) => b.clone(),
+            PtyOp::Write(b, _) | PtyOp::WriteAll(b, _, _) => b.clone(),
             _ => Vec::new(),
         };
         let (tx, done) = std::sync::mpsc::sync_channel(1);
@@ -217,7 +205,7 @@ fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
         }
         w.open();
         done.recv().unwrap();
-        if writer.is_some() && label != "Answer" {
+        if writer.is_some() {
             assert_eq!(
                 w.seen_at(&bytes),
                 Some(2),
@@ -228,12 +216,11 @@ fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
     }
 }
 
-/// Scenario: Write through each of the pane writer's paths: a person's frame with and without an ingress ticket, the `std::io::Write` impl, a voice answer, an unnamed deck job and a doorbell transaction's ring job. Each moves the epoch once before the writer takes its bytes: as foreign input, except the ring's, which is its own job's.
+/// Scenario: Write through each of the pane writer's paths: a person's frame with and without an ingress ticket, the `std::io::Write` impl, an unnamed deck job and a doorbell transaction's ring job. Each moves the epoch once before the writer takes its bytes: as foreign input, except the ring's, which is its own job's.
 #[spec("inbox/probe/001")]
 #[tokio::test(flavor = "multi_thread")]
 async fn probe_001_every_pane_writer_path_moves_the_epoch() {
     use std::io::Write as _;
-    let answers = QuestionAnswers::default();
     let (w, witness) = Witnessed::new(true);
     let mut writer = PaneWriter::new(
         Box::new(witness),
@@ -254,28 +241,15 @@ async fn probe_001_every_pane_writer_path_moves_the_epoch() {
     assert_eq!(w.seen_at(b"ticketed"), Some(2));
     tokio::task::block_in_place(|| writer.write_all(b"io-write")).unwrap();
     assert_eq!(w.seen_at(b"io-write"), Some(3));
-    let answered = writer
-        .write_answer(b"answer", answers.answer_gate("p", "q", None), || {}, None)
-        .await
-        .unwrap();
-    assert!(
-        matches!(answered, AnswerWrite::Superseded),
-        "no question was raised"
-    );
-    assert_eq!(
-        w.input.epoch().epoch(),
-        4,
-        "a superseded answer writes nothing and still moved it"
-    );
     let mut job = writer
         .queue_deck_job(b"deck".to_vec(), Arc::default())
         .expect("the writer thread runs");
     job.done().await.expect("the deck job ran");
-    assert_eq!(w.seen_at(b"deck"), Some(5));
+    assert_eq!(w.seen_at(b"deck"), Some(4));
     let epoch = w.input.epoch();
     assert_eq!(
         (epoch.epoch(), epoch.last_foreign(), epoch.owner()),
-        (5, 5, None)
+        (4, 4, None)
     );
     // Q35-21 (R3 §3.5): the doorbell's own job names its ring, so it moves
     // the epoch once as that job's and not as foreign input.
@@ -284,11 +258,11 @@ async fn probe_001_every_pane_writer_path_moves_the_epoch() {
         .queue_ring_job(b"ring".to_vec(), Arc::default(), ring)
         .expect("the writer thread runs");
     job.done().await.expect("the ring's job ran");
-    assert_eq!(w.seen_at(b"ring"), Some(6));
+    assert_eq!(w.seen_at(b"ring"), Some(5));
     let epoch = w.input.epoch();
     assert_eq!(
         (epoch.epoch(), epoch.last_foreign(), epoch.owner()),
-        (6, 5, Some(ring))
+        (5, 4, Some(ring))
     );
 }
 
@@ -399,12 +373,11 @@ fn probe_052_retirement_drops_the_generation_structures() {
     ));
 }
 
-/// Scenario: With the agent's focus reporting on, queue a whole focus report as each byte source's `WriteAll` and as a voice answer. Only a person's report is exempt and leaves the epoch where it was; the deck's and a voice answer's move it.
+/// Scenario: With the agent's focus reporting on, queue a whole focus report as each byte source's `WriteAll`. Only a person's report is exempt and leaves the epoch where it was; the deck's moves it.
 #[spec("inbox/probe/001")]
 #[test]
 fn probe_001_each_byte_source_is_its_epoch_writer() {
     use crate::composer_probe::epoch::OutputNote;
-    let answers = QuestionAnswers::default();
     for (label, op, exempt) in [
         (
             "deck",
@@ -415,16 +388,6 @@ fn probe_001_each_byte_source_is_its_epoch_writer() {
             "user",
             PtyOp::WriteAll(b"\x1b[I".to_vec(), ByteSource::User, true),
             true,
-        ),
-        (
-            "answer source",
-            PtyOp::Write(b"\x1b[I".to_vec(), ByteSource::Answer),
-            false,
-        ),
-        (
-            "answer",
-            PtyOp::Answer(b"\x1b[I".to_vec(), answers.answer_gate("p", "q", None)),
-            false,
         ),
     ] {
         let (w, witness) = Witnessed::new(true);

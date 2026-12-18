@@ -1592,20 +1592,6 @@ pub enum FocusReport {
     Superseded,
 }
 
-/// PRD #1631 — what became of an answer to an agent's question.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnswerReport {
-    /// The daemon answered the question through the agent's own channel.
-    Answered,
-    /// The daemon does not advertise `answer-question`, so nothing was sent.
-    Withheld,
-    /// The caller's `still_wanted` returned `false` at the last moment the
-    /// answer could be dropped, so nothing was sent.
-    Superseded,
-    /// The daemon refused the answer, and says why.
-    Refused(crate::question::AnswerRefusal),
-}
-
 /// PRD #1258 — what [`DaemonClient::host_metrics`] got.
 ///
 /// `NotAvailable` is an **outcome, not an error**, for the reason
@@ -1900,13 +1886,11 @@ pub struct DaemonClient {
     /// **Gated:** attaches ([`Self::attach_as_viewer`] and its wrappers);
     /// listings ([`Self::list_agents_detailed`], [`Self::list_inbox`]);
     /// subscriptions ([`Self::subscribe_events`],
-    /// [`Self::subscribe_events_with_snapshot`],
-    /// [`Self::subscribe_turn_replies`]); starts and preparation (every
+    /// [`Self::subscribe_events_with_snapshot`]); starts and preparation (every
     /// `StartAgent` and `StartPreparedAgent` sender,
     /// [`Self::prepare_orchestration`]); and the requests that create, change or
     /// end state the deck holds for an agent: [`Self::post_message`],
-    /// [`Self::inbox_action`], [`Self::answer_question_while`],
-    /// [`Self::stop_agent`], [`Self::set_agent_label`],
+    /// [`Self::inbox_action`], [`Self::stop_agent`], [`Self::set_agent_label`],
     /// [`Self::seed_last_command`] and [`Self::record_orchestrator_context`];
     /// and the interrupted-work verbs ([`Self::list_interrupted_work`] and
     /// its siblings), which also need the daemon to advertise
@@ -2403,7 +2387,6 @@ impl DaemonClient {
                     // filled one in from its own table would be reinstating the
                     // derivation this field exists to remove.
                     cli_name: None,
-                    prompt_keys: None,
                     crashed: None,
                     orchestrator_context_path: None,
                     authoring_kind: None,
@@ -3765,98 +3748,6 @@ impl DaemonClient {
             ));
         }
         Ok(FocusReport::Recorded)
-    }
-
-    /// PRD #1631 — answer the question `agent_id` is waiting on, naming the
-    /// `revision` of it the answer was worked out against, as the snapshot
-    /// carried it ([`crate::question::PendingQuestion::revision`], audit A4):
-    /// the daemon refuses the answer as stale unless that revision — `None`
-    /// included — is still the pending one.
-    ///
-    /// **Withholds unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_ANSWER_QUESTION`]**, answering
-    /// [`AnswerReport::Withheld`] with nothing sent, so no call site needs a
-    /// capability check of its own. `still_wanted` is asked after the
-    /// connection is open and immediately before the request is written, as
-    /// [`Self::focus_gained_while`] asks it: an answer whose countdown was
-    /// cancelled, or whose question changed on screen, is dropped there and
-    /// reported [`AnswerReport::Superseded`]. A refusal is an outcome
-    /// ([`AnswerReport::Refused`]), not an error; `Err` is a transport failure
-    /// or an error the daemon did not classify.
-    pub async fn answer_question_while(
-        &self,
-        still_wanted: impl Fn() -> bool,
-        agent_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        answers: Vec<crate::question::QuestionAnswer>,
-        confirmed_always: bool,
-    ) -> Result<AnswerReport, ClientError> {
-        self.answer_question_with_token_while(
-            still_wanted,
-            agent_id,
-            question_id,
-            revision,
-            answers,
-            confirmed_always,
-            None,
-        )
-        .await
-    }
-
-    /// PRD #1666 part 3 (Q35): [`Self::answer_question_while`], naming the
-    /// answer by `client_token`, so a client whose own request timed out can
-    /// read what became of it from the snapshot's
-    /// [`crate::question::AnswerSettlement`] naming that token. The token is
-    /// sent only to a daemon that advertises
-    /// [`crate::daemon_protocol::CAP_ANSWER_SETTLEMENT`]; an older one is
-    /// sent the same request without it, and reports no settlement.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn answer_question_with_token_while(
-        &self,
-        still_wanted: impl Fn() -> bool,
-        agent_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        answers: Vec<crate::question::QuestionAnswer>,
-        confirmed_always: bool,
-        client_token: Option<u64>,
-    ) -> Result<AnswerReport, ClientError> {
-        let capabilities = self.capabilities().await?;
-        if !capabilities.supports(crate::daemon_protocol::CAP_ANSWER_QUESTION) {
-            return Ok(AnswerReport::Withheld);
-        }
-        let client_token = client_token
-            .filter(|_| capabilities.supports(crate::daemon_protocol::CAP_ANSWER_SETTLEMENT));
-        // Admitted first, then `still_wanted`: the wait for the gate's `Hello`
-        // is part of the window a cancelled answer must still be dropped in.
-        let (mut rd, mut wr) = self.admitted_connect().await?;
-        if !still_wanted() {
-            return Ok(AnswerReport::Superseded);
-        }
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::AnswerQuestion {
-                agent_id: agent_id.to_string(),
-                question_id: question_id.to_string(),
-                answers,
-                confirmed_always,
-                revision,
-                client_token,
-            },
-        )
-        .await?;
-        if resp.ok {
-            return Ok(AnswerReport::Answered);
-        }
-        match resp.answer_refusal {
-            Some(refusal) => Ok(AnswerReport::Refused(refusal)),
-            None => Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "answer-question failed".into()),
-            )),
-        }
     }
 
     /// PRD #1258 — ask the daemon for its host's disk, load and memory.
@@ -5792,48 +5683,6 @@ impl DaemonClient {
         })
     }
 
-    /// PRD #1497: open a subscription to the finished-turn replies of the agent
-    /// `id` names ([`AttachRequest::SubscribeTurnReplies`]). Returns once the
-    /// daemon has confirmed it; every turn of that agent that ends after that is
-    /// on the returned stream, and none from before it.
-    ///
-    /// **Withholds unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_TURN_REPLIES`]**, answering
-    /// [`GatedQuery::Unsupported`] without sending anything but the `Hello`. The
-    /// capability is read from a fresh `Hello`, not the cache: reading is turned
-    /// on at an arbitrary moment, possibly long after the cache was filled and
-    /// the daemon behind this socket replaced. A daemon replaced between that
-    /// `Hello` and the request refuses the unknown variant, which comes back as
-    /// [`ClientError::Server`] and opens nothing.
-    pub async fn subscribe_turn_replies(
-        &self,
-        id: &str,
-    ) -> Result<GatedQuery<TurnReplySubscription>, ClientError> {
-        if !self
-            .fresh_capabilities()
-            .await?
-            .supports(crate::daemon_protocol::CAP_TURN_REPLIES)
-        {
-            return Ok(GatedQuery::Unsupported);
-        }
-        let (mut rd, mut wr) = self.admitted_connect().await?;
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::SubscribeTurnReplies { id: id.to_owned() },
-        )
-        .await?;
-        if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "subscribe-turn-replies failed".into()),
-            ));
-        }
-        // The write half stays alive with the subscription, for the reason
-        // `subscribe_events` gives.
-        Ok(GatedQuery::Answered(TurnReplySubscription { rd, _wr: wr }))
-    }
-
     /// Issue #1555: open an event subscription together with the daemon's agents
     /// as of the instant it opened
     /// ([`AttachRequest::SubscribeEventsWithSnapshot`]), so no event on the
@@ -6395,63 +6244,6 @@ impl EventSubscription {
                     );
                     return Ok(None);
                 }
-            }
-        }
-    }
-}
-
-/// PRD #1497: a long-lived `subscribe-turn-replies` connection, opened by
-/// [`DaemonClient::subscribe_turn_replies`]. Yields one
-/// [`crate::daemon_protocol::TurnReply`] per `next_reply` call until the daemon
-/// ends the stream or the socket drops. Holds both transport halves for its
-/// lifetime, like [`EventSubscription`], so dropping it is what tells the daemon
-/// the subscriber went away.
-pub struct TurnReplySubscription {
-    rd: TransportReadHalf,
-    _wr: TransportWriteHalf,
-}
-
-impl TurnReplySubscription {
-    /// Read the next reply. `Ok(None)` on `KIND_STREAM_END`, peer EOF, or an
-    /// unexpected frame kind — the caller resubscribes if it still wants
-    /// replies. A daemon of this build ends the stream when the agent exits
-    /// ([`crate::daemon_protocol::TURN_REPLIES_END_AGENT_EXITED`]), after which
-    /// no reply of that agent can follow. A malformed payload is an `Err`. The text is re-bounded to
-    /// [`crate::daemon_protocol::MAX_TURN_REPLY_BYTES`], so a misbehaving peer
-    /// cannot hand the caller more than a daemon of this build would.
-    pub async fn next_reply(&mut self) -> io::Result<Option<crate::daemon_protocol::TurnReply>> {
-        match read_frame(&mut self.rd).await? {
-            None => Ok(None),
-            Some((KIND_EVENT, payload)) => {
-                let mut reply = serde_json::from_slice::<crate::daemon_protocol::TurnReply>(
-                    &payload,
-                )
-                .map_err(|e| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("malformed turn reply: {e}"),
-                    )
-                })?;
-                let bounded = crate::daemon_protocol::clamp_turn_reply(&reply.reply.text).len();
-                reply.reply.text.truncate(bounded);
-                Ok(Some(reply))
-            }
-            Some((KIND_STREAM_END, reason)) => {
-                if reason == crate::daemon_protocol::TURN_REPLIES_END_AGENT_EXITED {
-                    tracing::debug!("subscribe_turn_replies: the agent exited");
-                } else if !reason.is_empty() {
-                    tracing::warn!(
-                        reason = %String::from_utf8_lossy(&reason),
-                        "subscribe_turn_replies: daemon ended stream"
-                    );
-                }
-                Ok(None)
-            }
-            Some((kind, _)) => {
-                tracing::warn!(
-                    "unexpected frame kind 0x{kind:02x} on subscribe-turn-replies stream — ending"
-                );
-                Ok(None)
             }
         }
     }
@@ -12128,7 +11920,6 @@ start = true
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -12199,7 +11990,6 @@ start = true
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -12233,7 +12023,6 @@ start = true
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -12273,197 +12062,6 @@ start = true
             run_now_outcome_from_agents(&Some(vec![])),
             RunNowOutcome::Started
         );
-    }
-
-    /// Scenario: The answer verb is advertised on both platforms' capability
-    /// lists. Against an older daemon — one that advertises no capabilities,
-    /// and one that advertises up to `focus-gained` — the client withholds an
-    /// answer and sends nothing; against this build's daemon it sends it, and a
-    /// refusal comes back as an outcome naming its reason, not as an error.
-    #[cfg(unix)]
-    #[spec("question/answer/004")]
-    #[test]
-    fn question_answer_004_answer_question_is_capability_gated() {
-        let source = include_str!("daemon_protocol.rs");
-        let lists = source
-            .split("pub const DAEMON_CAPABILITIES: &[&str] = &[")
-            .skip(1)
-            .map(|rest| rest.split("];").next().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(lists.len(), 2, "one list per platform");
-        for list in lists {
-            assert!(list.contains("CAP_ANSWER_QUESTION"), "{list}");
-        }
-        assert!(DAEMON_CAPABILITIES.contains(&crate::daemon_protocol::CAP_ANSWER_QUESTION));
-
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build runtime");
-        runtime.block_on(async {
-            for advertised in [
-                None,
-                Some(&[CAP_LIST_PROJECTS, crate::daemon_protocol::CAP_FOCUS_GAINED][..]),
-            ] {
-                let (dir, path, listener) = {
-                    let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                    let dir = tempfile::tempdir().unwrap();
-                    let path = dir.path().join("older-daemon.sock");
-                    let listener = bind_attach_listener(&path).expect("bind older daemon");
-                    (dir, path, listener)
-                };
-                let other_requests = Arc::new(AtomicUsize::new(0));
-                let counted = other_requests.clone();
-                let server = tokio::spawn(async move {
-                    while let Ok(Ok(mut stream)) = tokio::time::timeout(
-                        std::time::Duration::from_millis(500),
-                        listener.accept(),
-                    )
-                    .await
-                    {
-                        let Some((KIND_REQ, payload)) = read_frame(&mut stream).await.unwrap()
-                        else {
-                            continue;
-                        };
-                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-                        let response = if request["op"] == "hello" {
-                            AttachResponse {
-                                capabilities: advertised
-                                    .map(|list| list.iter().map(|c| c.to_string()).collect()),
-                                ..AttachResponse::hello(PROTOCOL_VERSION)
-                            }
-                        } else {
-                            counted.fetch_add(1, Ordering::SeqCst);
-                            AttachResponse::err("malformed request: unknown variant")
-                        };
-                        crate::daemon_protocol::write_resp(&mut stream, &response)
-                            .await
-                            .unwrap();
-                    }
-                });
-                let client = DaemonClient::new(path);
-                let report = client
-                    .answer_question_while(|| true, "1", "q-1", None, Vec::new(), false)
-                    .await
-                    .expect("a withhold is not an error");
-                assert_eq!(report, AnswerReport::Withheld, "advertised {advertised:?}");
-                assert_eq!(other_requests.load(Ordering::SeqCst), 0, "nothing was sent");
-                drop(client);
-                server.await.unwrap();
-                drop(dir);
-            }
-
-            let (_dir, path, _registry) = spawn_test_server().await;
-            let client = DaemonClient::new(path);
-            assert_eq!(
-                client
-                    .answer_question_while(|| false, "1", "q-1", None, Vec::new(), false)
-                    .await
-                    .unwrap(),
-                AnswerReport::Superseded
-            );
-            assert_eq!(
-                client
-                    .answer_question_while(|| true, "no-such-agent", "q-1", None, Vec::new(), false)
-                    .await
-                    .unwrap(),
-                AnswerReport::Refused(crate::question::AnswerRefusal::AgentNotFound)
-            );
-        });
-    }
-
-    /// Scenario: the client answers a question naming the answer by token 42,
-    /// once against a daemon that advertises `answer-question` and
-    /// `answer-settlement` and once against one that advertises only
-    /// `answer-question`. The first daemon receives the request with
-    /// `client_token: 42`; the second receives the same request with no
-    /// `client_token` key at all, and both report the answer as answered.
-    #[cfg(unix)]
-    #[spec("question/answer/025")]
-    #[test]
-    fn question_answer_025_the_answer_token_is_sent_only_with_answer_settlement() {
-        use crate::daemon_protocol::{CAP_ANSWER_QUESTION, CAP_ANSWER_SETTLEMENT};
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build runtime");
-        runtime.block_on(async {
-            for (advertised, expected) in [
-                (
-                    &[CAP_ANSWER_QUESTION, CAP_ANSWER_SETTLEMENT][..],
-                    Some(serde_json::json!(42)),
-                ),
-                (&[CAP_ANSWER_QUESTION][..], None),
-            ] {
-                let (dir, path, listener) = {
-                    let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                    let dir = tempfile::tempdir().unwrap();
-                    let path = dir.path().join("answer-daemon.sock");
-                    let listener = bind_attach_listener(&path).expect("bind answer daemon");
-                    (dir, path, listener)
-                };
-                let answers = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
-                let recorded = answers.clone();
-                let server = tokio::spawn(async move {
-                    while let Ok(Ok(mut stream)) = tokio::time::timeout(
-                        std::time::Duration::from_millis(500),
-                        listener.accept(),
-                    )
-                    .await
-                    {
-                        let Some((KIND_REQ, payload)) = read_frame(&mut stream).await.unwrap()
-                        else {
-                            continue;
-                        };
-                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-                        let response = if request["op"] == "hello" {
-                            AttachResponse {
-                                capabilities: Some(
-                                    advertised.iter().map(|c| c.to_string()).collect(),
-                                ),
-                                ..AttachResponse::hello(PROTOCOL_VERSION)
-                            }
-                        } else {
-                            recorded.lock().unwrap().push(request);
-                            AttachResponse::ok()
-                        };
-                        crate::daemon_protocol::write_resp(&mut stream, &response)
-                            .await
-                            .unwrap();
-                    }
-                });
-                let client = DaemonClient::new(path);
-                let report = client
-                    .answer_question_with_token_while(
-                        || true,
-                        "1",
-                        "q-1",
-                        Some(7),
-                        Vec::new(),
-                        false,
-                        Some(42),
-                    )
-                    .await
-                    .expect("the answer reaches the daemon");
-                assert_eq!(report, AnswerReport::Answered, "advertised {advertised:?}");
-                drop(client);
-                server.await.unwrap();
-                let answers = answers.lock().unwrap();
-                assert_eq!(answers.len(), 1, "advertised {advertised:?}: {answers:?}");
-                let request = answers[0].as_object().expect("a request object");
-                assert_eq!(request["op"], "answer-question");
-                assert_eq!(request["question_id"], "q-1");
-                assert_eq!(request["revision"], 7);
-                assert_eq!(
-                    request.get("client_token").cloned(),
-                    expected,
-                    "advertised {advertised:?}"
-                );
-                drop(dir);
-            }
-        });
     }
 }
 
@@ -12744,10 +12342,6 @@ mod protocol_gate_tests {
                 "subscribe-snapshot",
                 client.subscribe_events_with_snapshot().await.map(drop),
             ),
-            (
-                "turn-replies",
-                client.subscribe_turn_replies("7").await.map(drop),
-            ),
             ("list-inbox", client.list_inbox(None).await.map(drop)),
             // PR #2431 round 4 (Qodo): the interrupted-work verbs, which
             // open their own `Hello`, go through the gate too.
@@ -12828,7 +12422,6 @@ mod protocol_gate_tests {
             "start-prepared-agent",
             "subscribe-events",
             "subscribe-events-with-snapshot",
-            "subscribe-turn-replies",
             "list-inbox",
             "list-interrupted-work",
             "show-interrupted",
@@ -12976,13 +12569,6 @@ mod protocol_gate_tests {
                 "inbox-cancel",
                 client
                     .inbox_action("pane", "7", "m-1", 1, false, "press-2")
-                    .await
-                    .map(drop),
-            ),
-            (
-                "answer-question",
-                client
-                    .answer_question_while(|| true, "7", "q-1", None, Vec::new(), false)
                     .await
                     .map(drop),
             ),
@@ -13484,13 +13070,6 @@ mod incarnation_binding_tests {
                     .map(drop),
             ),
             (
-                "answer-question",
-                client
-                    .answer_question_while(|| true, "1", "q-1", Some(1), Vec::new(), false)
-                    .await
-                    .map(drop),
-            ),
-            (
                 "record-orchestrator-context",
                 client
                     .record_orchestrator_context("pane-1", std::path::Path::new("/project/c.md"))
@@ -13565,7 +13144,6 @@ mod incarnation_binding_tests {
             "set-agent-label",
             "post-message",
             "inbox-retry",
-            "answer-question",
             "record-orchestrator-context",
             "resize",
             "attach-stream",

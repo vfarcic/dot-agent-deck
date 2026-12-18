@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 12;
+const PLUGIN_TEMPLATE_REVISION: u32 = 13;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -412,34 +412,15 @@ const sessionKey = (id) => {{
   return keepsOwnId(id) ? id : OVERSIZED_ID_PREFIX + id.length + ":" + digest(id);
 }};
 
-// PRD #1497: the assistant's reply, for the deck's voice "reading on". The text
-// parts of each assistant message are kept as they stream in (the full text
-// arrives on `message.part.updated`, and `message.part.delta` carries the
-// increments in between); when the session goes idle, the text of its LAST
-// assistant message is attached to that idle report as `reply`, once. Keyed by
-// OpenCode's own (raw) session id, never by the directory alias below: a
-// subagent's child session shares the root's directory, and its reply is not
-// the user's turn. A reply is only published for a session KNOWN to be a root
-// (no `parentID`) when it goes idle, learned from `session.created` /
+// Issue #1678: which sessions are subagents' children. Keyed by OpenCode's own
+// (raw) session id, never by the directory alias below: a subagent's child
+// session shares the root's directory. Learned from `session.created` /
 // `session.updated` or, when neither was seen, asked of OpenCode's client in
-// the background (lookUpAncestry); an unknown or child session's idle report
-// carries no reply, and never waits for an answer.
-//
-// Bounded: a message retains at most MAX_REPLY_BYTES of UTF-8 text across all
-// its parts (the daemon's own bound, so nothing kept here is cut there) and at
-// most MAX_REPLY_PARTS parts; at most MAX_REPLY_MESSAGES messages and
-// MAX_REPLY_SESSIONS sessions' reply state are tracked at once, the oldest
-// forgotten first, and a deleted or disposed session's state is dropped.
-const MAX_REPLY_BYTES = 8192;
-const MAX_REPLY_PARTS = 256;
-const MAX_REPLY_MESSAGES = 64;
-const MAX_REPLY_SESSIONS = 256;
+// the background (lookUpAncestry). At most MAX_TRACKED_SESSIONS sessions are
+// tracked at once, the oldest forgotten first.
+const MAX_TRACKED_SESSIONS = 256;
 const ANCESTRY_LOOKUP_MS = 2000;
 const MAX_ANCESTRY_LOOKUPS = 8;
-const replyMessages = new Map();
-const lastAssistantMessage = new Map();
-const failedTurns = new Set();
-const abortedTurns = new Set();
 // Raw session id -> its parent's id, or "" for a root session.
 const sessionParents = new Map();
 let sessionClient = undefined;
@@ -475,12 +456,13 @@ const sendEvent = (payload) => {{
   }} catch (_) {{}}
 }};
 
-// PRD #1631: questions the deck may answer. For `permission.asked` and
+// PRD #1631: questions the deck shows. For `permission.asked` and
 // `question.asked` the plugin starts `await-answer`, which reports the question
-// to the deck and waits for an answer, and replies through OpenCode's own API
-// when one comes. `heldAnswers` maps OpenCode's request id to that child, so
-// an answer given in OpenCode itself (`*.replied`, `question.rejected`) stops
-// it. Nothing here blocks the event loop: the child is spawned, not exec'd.
+// to the deck and holds it there for as long as OpenCode asks it; the question
+// is answered in OpenCode itself. `heldAnswers` maps OpenCode's request id to
+// that child, so an answer given in OpenCode (`*.replied`, `question.rejected`)
+// stops it. Nothing here blocks the event loop: the child is spawned, not
+// exec'd.
 const heldAnswers = new Map();
 
 const stopHeldAnswer = (requestId) => {{
@@ -493,105 +475,34 @@ const stopHeldAnswer = (requestId) => {{
   }}
 }};
 
-// Request ids OpenCode reported answered (`*.replied`, `question.rejected`),
-// so a failed reply is not raised again for a prompt that is already gone.
-// Bounded: only the most recent are kept.
-const resolvedRequests = new Set();
-const noteResolved = (requestId) => {{
-  if (typeof requestId !== "string" || !requestId) {{
-    return;
-  }}
-  resolvedRequests.add(requestId);
-  if (resolvedRequests.size > 256) {{
-    resolvedRequests.delete(resolvedRequests.values().next().value);
-  }}
-}};
-
-// `client._client` is the SDK's underlying HTTP client. The plugin's v1 client
-// has no question-reply method, and posting through it is what was measured to
-// dismiss OpenCode's dialog (PRD #1631 follow-up d). An SDK internal, so it is
-// used here and nowhere else. Resolves to what OpenCode made of the reply —
-// `{{ delivered: true }}`, or `{{ delivered: false, detail }}` when there is no
-// client to post through, the post throws, or OpenCode answers with an error
-// (the SDK reports one as `error`, or a response that is not ok, rather than
-// throwing) — which `await-answer --ack` passes to the deck.
-const replyThroughOpenCode = async (client, answer) => {{
-  // An answer `await-answer` could not turn into a reply (typed words for a
-  // number) comes back as a refusal: not taken, so the question is raised
-  // again and can be answered anew.
-  if (answer?.kind === "refused") {{
-    return {{ delivered: false, detail: String(answer.detail ?? "the answer was refused").slice(0, 200) }};
-  }}
-  // PRD #2050: on OpenCode 2.x the reply goes through its own API instead
-  // (`v2Replier`).
-  if (typeof client?.dadReply === "function") {{
-    return client.dadReply(answer);
-  }}
-  const refused = (detail) => ({{ delivered: false, detail: String(detail).slice(0, 200) }});
-  const http = client?._client;
-  if (!http || typeof http.post !== "function") {{
-    return refused("the plugin has no OpenCode client to reply through");
-  }}
-  const requestID = answer?.request_id;
-  if (typeof requestID !== "string" || !requestID) {{
-    return refused("the answer names no request");
-  }}
-  const url =
-    answer.kind === "permission"
-      ? "/permission/{{requestID}}/reply"
-      : answer.kind === "question"
-        ? "/question/{{requestID}}/reply"
-        : null;
-  if (!url) {{
-    return refused("the answer is not a permission or a question reply");
-  }}
-  try {{
-    const result = await http.post({{ url, path: {{ requestID }}, body: answer.body }});
-    const status = result?.response?.status;
-    if (result?.error !== undefined && result?.error !== null) {{
-      return refused(status ? `OpenCode answered ${{status}}` : "OpenCode refused the reply");
-    }}
-    if (result?.response && result.response.ok === false) {{
-      return refused(`OpenCode answered ${{status}}`);
-    }}
-    return {{ delivered: true }};
-  }} catch (error) {{
-    return refused(error?.message ?? "the reply could not be posted");
-  }}
-}};
-
-// One `await-answer --ack` child per question: the payload goes in as the
-// first line of its stdin, the reply OpenCode should get comes back as one
-// line of stdout, and what OpenCode made of it goes back as one more stdin
-// line, which the child passes to the deck — so the deck reports the answer
-// sent only once OpenCode took it. When OpenCode did not, the question is
-// raised again, so it is pending in the deck once more and can be answered.
+// One `await-answer` child per question: the payload goes in on its stdin,
+// which is then closed, and the child holds the question until OpenCode's
+// answer stops it or the deck lets the question go. It prints nothing.
 // `fallback` reports the question plainly, so the card still shows it: it runs
 // once when the question cannot be held — it names no request, or its child
 // cannot be spawned — and once when the child fails before it is done with the
 // question (it cannot be started, exits non-zero, or is killed by anything but
 // this plugin). `await-answer` exits 0 on every outcome it handles, a refusal
 // it reports plainly itself included, so a clean exit adds no second report.
-const awaitAnswer = (client, payload, fallback) => {{
+const awaitAnswer = (payload, fallback) => {{
   const requestId = payload?.properties?.id;
   if (typeof requestId !== "string" || !requestId) {{
     fallback?.();
     return;
   }}
   stopHeldAnswer(requestId);
-  resolvedRequests.delete(requestId);
   let child;
   try {{
-    child = spawn(hookBinary(), ["await-answer", "--agent", "opencode", "--ack"], {{
-      stdio: ["pipe", "pipe", "ignore"],
+    child = spawn(hookBinary(), ["await-answer", "--agent", "opencode"], {{
+      stdio: ["pipe", "ignore", "ignore"],
     }});
   }} catch (_) {{
     fallback?.();
     return;
   }}
   heldAnswers.set(requestId, child);
-  // A child this plugin stopped (`stopHeldAnswer`, shutdown) or that printed
-  // the deck's answer is no longer in `heldAnswers`, so its end is no failure.
+  // A child this plugin stopped (`stopHeldAnswer`, shutdown) is no longer in
+  // `heldAnswers`, so its end is no failure.
   let failed = false;
   const failedEarly = (code, signal) => {{
     if (failed || shuttingDown || heldAnswers.get(requestId) !== child) {{
@@ -608,39 +519,6 @@ const awaitAnswer = (client, payload, fallback) => {{
       heldAnswers.delete(requestId);
     }}
   }};
-  let out = "";
-  let answered = false;
-  const acknowledge = (ack) => {{
-    try {{
-      child.stdin?.end(JSON.stringify(ack) + "\n");
-    }} catch (_) {{}}
-  }};
-  child.stdout?.on("data", async (chunk) => {{
-    if (answered) {{
-      return;
-    }}
-    out += chunk;
-    const newline = out.indexOf("\n");
-    if (newline < 0) {{
-      return;
-    }}
-    answered = true;
-    // The deck has answered: OpenCode's own `*.replied` for this request must
-    // not stop the child while it waits to pass on the outcome.
-    forget();
-    let answer;
-    try {{
-      answer = JSON.parse(out.slice(0, newline));
-    }} catch (_) {{
-      acknowledge({{ delivered: false, detail: "the deck's answer could not be read" }});
-      return;
-    }}
-    const ack = await replyThroughOpenCode(client, answer);
-    acknowledge(ack);
-    if (!ack.delivered && !shuttingDown && !resolvedRequests.has(requestId)) {{
-      awaitAnswer(client, payload, fallback);
-    }}
-  }});
   child.on("error", () => {{
     failedEarly(null, "error");
     forget();
@@ -649,11 +527,11 @@ const awaitAnswer = (client, payload, fallback) => {{
     failedEarly(code, signal);
     forget();
   }});
-  // A child that exits first turns a later write into an EPIPE on the stream,
+  // A child that exits first turns the write into an EPIPE on the stream,
   // which must not surface as an unhandled error inside OpenCode.
   child.stdin?.on("error", () => {{}});
   try {{
-    child.stdin?.write(JSON.stringify(payload) + "\n");
+    child.stdin?.end(JSON.stringify(payload) + "\n");
   }} catch (_) {{}}
 }};
 
@@ -917,7 +795,7 @@ const flushSessions = () => {{
   for (const [sessionId, info] of knownSessions.entries()) {{
     closeSession(sessionId, info?.cwd, true, true);
   }}
-  forgetAllReplyState();
+  forgetAllSessionState();
 }};
 
 const handleShutdown = () => {{
@@ -933,32 +811,9 @@ for (const signal of ["SIGINT", "SIGTERM"]) {{
   process.once(signal, handleShutdown);
 }}
 
-// `text` cut to at most `budget` bytes of UTF-8 at a code point boundary, with
-// a lone surrogate replaced by U+FFFD (JSON would carry it as an escape the
-// deck cannot decode). The string is walked lazily and the walk stops at the
-// budget, so a huge input costs the budget, not its length.
-const clipBytes = (text, budget) => {{
-  let kept = "";
-  let bytes = 0;
-  if (typeof text !== "string" || budget <= 0) {{
-    return {{ text: kept, bytes }};
-  }}
-  for (const ch of text) {{
-    const cp = ch.codePointAt(0);
-    const lone = cp >= 0xd800 && cp <= 0xdfff;
-    const size = lone ? 3 : cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (bytes + size > budget) {{
-      break;
-    }}
-    kept += lone ? "�" : ch;
-    bytes += size;
-  }}
-  return {{ text: kept, bytes }};
-}};
-
 // Insert or refresh `key` in a Map (with `value`) or a Set, as its newest
-// entry, forgetting the oldest past `cap` (MAX_REPLY_SESSIONS unless given).
-const rememberBounded = (collection, key, value, cap = MAX_REPLY_SESSIONS) => {{
+// entry, forgetting the oldest past `cap` (MAX_TRACKED_SESSIONS unless given).
+const rememberBounded = (collection, key, value, cap = MAX_TRACKED_SESSIONS) => {{
   collection.delete(key);
   if (collection instanceof Map) {{
     collection.set(key, value);
@@ -970,26 +825,11 @@ const rememberBounded = (collection, key, value, cap = MAX_REPLY_SESSIONS) => {{
   }}
 }};
 
-const forgetReplyState = (sessionId) => {{
-  lastAssistantMessage.delete(sessionId);
-  failedTurns.delete(sessionId);
-  abortedTurns.delete(sessionId);
-  for (const [id, entry] of replyMessages.entries()) {{
-    if (entry.sessionId === sessionId) {{
-      replyMessages.delete(id);
-    }}
-  }}
-}};
-
-const forgetAllReplyState = () => {{
+const forgetAllSessionState = () => {{
   disposalGeneration += 1;
   for (const sessionId of Array.from(ancestryLookups.keys())) {{
     cancelAncestryLookup(sessionId);
   }}
-  replyMessages.clear();
-  lastAssistantMessage.clear();
-  failedTurns.clear();
-  abortedTurns.clear();
   sessionParents.clear();
 }};
 
@@ -1011,7 +851,7 @@ const forgetAllReplyState = () => {{
 // Where a child's reports go is kept apart from sessionParents, which forgets
 // its oldest entries as other sessions are created: an active child is held in
 // activeSubagents with the session its start was filed under until it stops,
-// and the MAX_REPLY_SESSIONS children seen most recently in childRoutes, so
+// and the MAX_TRACKED_SESSIONS children seen most recently in childRoutes, so
 // neither is taken for the main session because its ancestry was forgotten.
 // Both are keyed by sessionKey.
 //
@@ -1112,7 +952,6 @@ const handleChildSessionEvent = (event, childId, directory) => {{
     }});
   }}
   if (type === "session.deleted") {{
-    forgetReplyState(childId);
     sessionParents.delete(key);
     childRoutes.delete(key);
     cancelAncestryLookup(childId);
@@ -1131,8 +970,8 @@ const forgetChildPrompts = (key) => {{
   }}
 }};
 
-// Record a session's ancestry from its info; a child's reply state and pending
-// prompts are dropped, and where its reports go is recorded.
+// Record a session's ancestry from its info; a child's pending prompts are
+// dropped, and where its reports go is recorded.
 const noteSessionAncestry = (info) => {{
   const key = sessionKey(info?.id);
   if (key === undefined) {{
@@ -1141,7 +980,6 @@ const noteSessionAncestry = (info) => {{
   const parent = typeof info.parentID === "string" && info.parentID ? sessionKey(info.parentID) : "";
   rememberBounded(sessionParents, key, parent);
   if (parent) {{
-    forgetReplyState(info.id);
     forgetChildPrompts(key);
     if (!activeSubagents.has(key)) {{
       rememberBounded(childRoutes, key, rootKeyOf(key));
@@ -1225,122 +1063,15 @@ const lookUpAncestry = (sessionId) => {{
     }});
 }};
 
-const replyMessage = (messageId, sessionId) => {{
-  let message = replyMessages.get(messageId);
-  if (!message) {{
-    while (replyMessages.size >= MAX_REPLY_MESSAGES) {{
-      const [oldest, evicted] = replyMessages.entries().next().value;
-      replyMessages.delete(oldest);
-      if (lastAssistantMessage.get(evicted.sessionId) === oldest) {{
-        lastAssistantMessage.delete(evicted.sessionId);
-      }}
-    }}
-    message = {{ sessionId, parts: new Map(), bytes: 0 }};
-    replyMessages.set(messageId, message);
-  }}
-  return message;
-}};
-
+// A root session's assistant message: its ancestry is asked now, so it is
+// usually known by the time the session's next report needs it.
 const recordAssistantMessage = (info) => {{
   const sessionId = info?.sessionID;
   if (!idFits(sessionId) || !idFits(info.id) || isChildSession(sessionId)) {{
     return;
   }}
-  // Asked now, so the answer is usually in by the time the turn goes idle.
   lookUpAncestry(sessionId);
-  const previous = lastAssistantMessage.get(sessionId);
-  if (previous && previous !== info.id) {{
-    replyMessages.delete(previous);
-  }}
-  rememberBounded(lastAssistantMessage, sessionId, info.id);
-  replyMessage(info.id, sessionId);
 }};
-
-const recordReplyPart = (part) => {{
-  if (part?.type !== "text" || part.synthetic || part.ignored || !idFits(part.id) || !idFits(part.messageID)) {{
-    return;
-  }}
-  if ((part.sessionID !== undefined && !idFits(part.sessionID)) || isChildSession(part.sessionID)) {{
-    return;
-  }}
-  const message = replyMessage(part.messageID, part.sessionID);
-  const existing = message.parts.get(part.id);
-  if (!existing && message.parts.size >= MAX_REPLY_PARTS) {{
-    return;
-  }}
-  const others = message.bytes - (existing?.bytes ?? 0);
-  const kept = clipBytes(part.text, MAX_REPLY_BYTES - others);
-  message.parts.set(part.id, kept);
-  message.bytes = others + kept.bytes;
-}};
-
-const recordReplyDelta = (props) => {{
-  if (props?.field !== "text" || typeof props.delta !== "string") {{
-    return;
-  }}
-  const message = replyMessages.get(props.messageID);
-  const existing = message?.parts.get(props.partID);
-  if (!existing) {{
-    return;
-  }}
-  const added = clipBytes(props.delta, MAX_REPLY_BYTES - message.bytes);
-  if (added.bytes === 0) {{
-    return;
-  }}
-  message.parts.set(props.partID, {{
-    text: existing.text + added.text,
-    bytes: existing.bytes + added.bytes,
-  }});
-  message.bytes += added.bytes;
-}};
-
-const recordTurnError = (sessionId, error) => {{
-  if (!idFits(sessionId) || isChildSession(sessionId)) {{
-    return;
-  }}
-  rememberBounded(error?.name === "MessageAbortedError" ? abortedTurns : failedTurns, sessionId);
-}};
-
-// The reply owed for OpenCode session `sessionId`'s turn that just went idle,
-// as the fields to add to that idle report, consumed so it is sent once. Only
-// a session already known to be a root gets one; this never waits for a
-// lookup, so the idle report is sent at once. A subagent's child session gets
-// none. So does a session whose ancestry is not known yet, and that reply is
-// dropped rather than sent later: the deck takes a reply only on a turn-end
-// report, and a second idle report would end the turn twice. A session that
-// neither a session event nor the client ever names stays replyless on
-// purpose: an unknown session might be a subagent's, and its text is not the
-// user's turn, so privacy wins over completeness.
-//
-// A known root's turn whose last assistant message has no text (it ended on a
-// tool call, or said nothing) is still its turn end, and its idle report says
-// so with an empty `reply`, so the deck can say the turn ended with nothing to
-// read. Only the first idle report of a turn carries either: the state is
-// consumed here, so the second report finds no assistant message and carries
-// none.
-const takeReply = (sessionId) => {{
-  if (!sessionId) {{
-    return {{}};
-  }}
-  const messageId = lastAssistantMessage.get(sessionId);
-  const failed = failedTurns.has(sessionId);
-  const aborted = abortedTurns.has(sessionId);
-  const message = messageId ? replyMessages.get(messageId) : undefined;
-  forgetReplyState(sessionId);
-  if (!message || aborted) {{
-    return {{}};
-  }}
-  if (sessionParents.get(sessionKey(sessionId)) !== "") {{
-    lookUpAncestry(sessionId);
-    return {{}};
-  }}
-  const text = Array.from(message.parts.values(), (part) => part.text).join("").trim();
-  return failed ? {{ reply: text, reply_failed: true }} : {{ reply: text }};
-}};
-
-const isIdleReport = (payload) =>
-  payload.event === "session.idle" ||
-  (payload.event === "session.status" && payload.status === "idle");
 
 const recordUserMessage = (event, directory) => {{
   const info = event?.properties?.info;
@@ -1413,7 +1144,6 @@ const handleMessagePartUpdated = (event, directory) => {{
   }}
   const info = messageRoles.get(part.messageID);
   if (!info || info.role !== "user") {{
-    recordReplyPart(part);
     return;
   }}
   if (!part.text) {{
@@ -1454,9 +1184,8 @@ const handleMessagePartUpdated = (event, directory) => {{
 /// factory, whose behaviour is unchanged by PRD #2050. The module's default
 /// export, at the end of [`SERVER_V2_JS`], carries both generations.
 const SERVER_ENTRY_JS: &str = r#"// One OpenCode event, in OpenCode 1.x's shape (`{ type, properties }`), as
-// the deck reports it. `client` is what a held question's answer is replied
-// through (awaitAnswer).
-const handleEvent = async (event, directory, client) => {
+// the deck reports it.
+const handleEvent = async (event, directory) => {
   const eventType = event?.type ?? "";
   if (
     eventType === "message.created" ||
@@ -1475,15 +1204,13 @@ const handleEvent = async (event, directory, client) => {
     if (part?.type === "compaction" && part.sessionID) {
       await handleEvent(
         { type: "session.compacting", properties: { sessionID: part.sessionID } },
-        directory,
-        client
+        directory
       );
     }
     handleMessagePartUpdated(event, directory);
     return;
   }
   if (eventType === "message.part.delta") {
-    recordReplyDelta(event?.properties);
     return;
   }
   if (
@@ -1495,9 +1222,9 @@ const handleEvent = async (event, directory, client) => {
   ) {
     // Issue #1678: a child session's prompt is its subagent's, filed under
     // the root with the child's id, like its tool calls. PRD #1631: and,
-    // like the root's, the ask goes through `await-answer` so the deck can
-    // answer it, and the reply names the request it answers. A question
-    // form is the subagent's in the same way as a permission prompt.
+    // like the root's, the ask goes through `await-answer` so the deck shows
+    // it while it is asked, and the reply names the request it answers. A
+    // question form is the subagent's in the same way as a permission prompt.
     const props = event?.properties ?? {};
     const askingId = props.sessionID ?? props.sessionId;
     if (isChildSession(askingId)) {
@@ -1506,25 +1233,24 @@ const handleEvent = async (event, directory, client) => {
         prompt: permissionPrompt(props),
       });
       if (eventType === "permission.asked" || eventType === "question.asked") {
-        awaitAnswer(client, { ...payload, properties: props }, () => sendEvent(payload));
+        awaitAnswer({ ...payload, properties: props }, () => sendEvent(payload));
         return;
       }
       payload.request_id = props.requestID ?? props.id;
-      noteResolved(payload.request_id);
       stopHeldAnswer(payload.request_id);
       sendEvent(payload);
       return;
     }
   }
   if (eventType === "permission.asked" || eventType === "question.asked") {
-    // PRD #1631: reported through `await-answer`, which also waits for
-    // the deck's answer. A prompt that cannot be held, or whose child
-    // fails before it is done with it, is reported plainly, with no
-    // `properties`, so the card still shows it.
+    // PRD #1631: reported through `await-answer`, which holds it while
+    // OpenCode asks it. A prompt that cannot be held, or whose child fails
+    // before it is done with it, is reported plainly, with no `properties`,
+    // so the card still shows it.
     const payload = questionPayload(event, directory);
     ensureSessionRegistered(payload.session_id, payload.cwd);
     const plain = permissionPayload(event, directory);
-    awaitAnswer(client, payload, () => sendEvent(plain));
+    awaitAnswer(payload, () => sendEvent(plain));
     return;
   }
   if (
@@ -1533,7 +1259,6 @@ const handleEvent = async (event, directory, client) => {
     eventType === "question.rejected"
   ) {
     const payload = permissionPayload(event, directory);
-    noteResolved(payload.request_id);
     stopHeldAnswer(payload.request_id);
     ensureSessionRegistered(payload.session_id, payload.cwd);
     sendEvent(payload);
@@ -1558,7 +1283,6 @@ const handleEvent = async (event, directory, client) => {
   if (event?.type === "session.deleted") {
     const deletedId = event?.properties?.info?.id ?? event?.properties?.sessionID;
     if (deletedId) {
-      forgetReplyState(deletedId);
       sessionParents.delete(sessionKey(deletedId));
       cancelAncestryLookup(deletedId);
     }
@@ -1571,11 +1295,7 @@ const handleEvent = async (event, directory, client) => {
     payload.status,
     event?.type !== "session.created"
   );
-  const rawSessionId = event?.properties?.sessionID;
-  if (event?.type === "session.error") {
-    recordTurnError(rawSessionId, event?.properties?.error);
-  }
-  sendEvent(isIdleReport(payload) ? { ...payload, ...takeReply(rawSessionId) } : payload);
+  sendEvent(payload);
 };
 
 // A tool call's start or end (`tool.execute.before` / `tool.execute.after`),
@@ -1650,7 +1370,7 @@ export const DotAgentDeckPlugin = async (ctx) => {
       if (eventType === "message.part.updated") {
         recordUsageStep(event?.properties?.part);
       }
-      await handleEvent(event, directory, ctx?.client);
+      await handleEvent(event, directory);
     },
     "tool.execute.before": async (input, output) =>
       reportTool("tool.execute.before", input?.sessionID, input?.tool, output?.args, input?.callID, directory),
@@ -1796,7 +1516,7 @@ const v2ToolName = (tool) => (tool === "shell" ? "bash" : tool);
 // Issue #714 on 2.x: a failed provider response's allow-listed headers, by
 // session, from `session.hook("http.response")` — 2.x's error no longer
 // carries them. Only the headers errorFields forwards are kept, at most
-// MAX_REPLY_SESSIONS sessions' worth.
+// MAX_TRACKED_SESSIONS sessions' worth.
 const v2FailedHeaders = new Map();
 const v2NoteResponse = (input) => {
   const response = input?.response;
@@ -1814,31 +1534,6 @@ const v2NoteResponse = (input) => {
   } catch (_) {}
   rememberBounded(v2FailedHeaders, input.sessionID, kept);
 };
-
-// Permission requests' sessions, by request id: 2.x's reply names both.
-const v2PermissionSessions = new Map();
-
-// What a held question's answer is replied through on 2.x (awaitAnswer's
-// `client`): `permission.reply`, a public API, replaces 1.x's POST through
-// the SDK internal. 2.x's server context has no form reply, so a form is
-// never held (v2FormEvent) and never answered here.
-const v2Replier = (ctx) => ({
-  dadReply: async (answer) => {
-    const refused = (detail) => ({ delivered: false, detail: String(detail).slice(0, 200) });
-    if (answer?.kind !== "permission") return refused("only permission prompts are answered on OpenCode 2");
-    const requestID = answer.request_id;
-    const sessionID = v2PermissionSessions.get(requestID);
-    const decision = answer.body?.reply;
-    if (typeof requestID !== "string" || !sessionID) return refused("the answer names no known request");
-    if (decision !== "once" && decision !== "always" && decision !== "reject") return refused("the answer is not a permission reply");
-    try {
-      await ctx.permission.reply({ sessionID, requestID, decision });
-      return { delivered: true };
-    } catch (error) {
-      return refused(error?.message ?? "the reply could not be sent");
-    }
-  },
-});
 
 // Usage (PRD #1858) on 2.x: each step reports its own counts on
 // `session.step.ended`, and its model on `session.step.started`. A message's
@@ -2030,9 +1725,6 @@ const v2TranslateOne = (event, directory) => {
       // the deck reads as Idle, not Error.
       return { type: "session.error", properties: { sessionID, error: { name: "MessageAbortedError" } } };
     case "permission.asked":
-      if (typeof data.id === "string" && idFits(sessionID)) {
-        rememberBounded(v2PermissionSessions, data.id, sessionID);
-      }
       // 2.x renamed the properties the deck reads (`permission` → `action`,
       // `patterns` → `resources`, `always` → `save`, `tool.callID` →
       // `source.id`); they are given back their 1.x names, so the deck's
@@ -2051,16 +1743,15 @@ const v2TranslateOne = (event, directory) => {
         },
       };
     case "permission.replied":
-      v2PermissionSessions.delete(data.requestID);
       return { type: "permission.replied", properties: { sessionID, requestID: data.requestID, reply: data.reply } };
     default:
       return undefined;
   }
 };
 
-// A question form (`form.*`). 2.x's server context has no form reply. In the
-// full TUI the deck's TUI plugin holds a new form through `await-answer` and
-// answers it (PRD #2050), so `form.created` is left to it here. Anywhere else
+// A question form (`form.*`). 2.x's server context has no form API. In the
+// full TUI the deck's TUI plugin holds a new form through `await-answer`
+// (PRD #2050), so `form.created` is left to it here. Anywhere else
 // — `opencode mini` loads no TUI plugin — the form is reported plainly, the
 // card saying it is answered in OpenCode. Its reply or cancellation clears it
 // either way.
@@ -2088,23 +1779,9 @@ const v2FormEvent = (event, directory) => {
   sendEvent(payload);
 };
 
-// Assistant text (PRD #1497's reply) on 2.x: each text block's final text
-// arrives on `session.text.ended`, numbered within its message by `ordinal`.
-const v2RecordText = (data) => {
-  if (!idFits(data?.assistantMessageID) || !idFits(data?.sessionID)) return;
-  recordAssistantMessage({ id: data.assistantMessageID, sessionID: data.sessionID });
-  recordReplyPart({
-    type: "text",
-    id: `${data.assistantMessageID}:${data.ordinal}`,
-    messageID: data.assistantMessageID,
-    sessionID: data.sessionID,
-    text: data.text,
-  });
-};
-
-// One 2.x event: its usage, inbox and reply bookkeeping, then the deck's
-// report through the 1.x handler.
-const v2HandleEvent = async (event, ctx, replier) => {
+// One 2.x event: its usage and inbox bookkeeping, then the deck's report
+// through the 1.x handler.
+const v2HandleEvent = async (event, ctx) => {
   const type = event?.type ?? "";
   const data = event?.data ?? {};
   const directory = v2Directory(event, ctx);
@@ -2129,7 +1806,7 @@ const v2HandleEvent = async (event, ctx, replier) => {
   } else if (type === "session.step.failed") {
     v2RecordStepEnded(data, true);
   } else if (type === "session.text.ended") {
-    v2RecordText(data);
+    // Assistant text: nothing the deck reports.
     return;
   } else if (type === "form.created" || type === "form.replied" || type === "form.cancelled") {
     v2FormEvent(event, directory);
@@ -2142,7 +1819,7 @@ const v2HandleEvent = async (event, ctx, replier) => {
     const status = translated.type === "session.status" ? translated.properties.status?.type : undefined;
     if (status === "busy") rememberBounded(v2Busy, translated.properties.sessionID);
     else if (status === "idle") v2Busy.delete(translated.properties.sessionID);
-    await handleEvent(translated, directory, replier);
+    await handleEvent(translated, directory);
   }
 };
 
@@ -2165,7 +1842,6 @@ const setupV2 = async (ctx) => {
   // cleanup ran handleShutdown): the new instance reports again.
   shuttingDown = false;
   const directory = ctx?.location?.directory ?? process.cwd();
-  const replier = v2Replier(ctx);
   // The ancestry lookup's client (lookUpAncestry), in 1.x's call shape.
   sessionClient = {
     session: {
@@ -2209,7 +1885,7 @@ const setupV2 = async (ctx) => {
       for await (const event of stream) {
         if (stopped) break;
         try {
-          await v2HandleEvent(event, ctx, replier);
+          await v2HandleEvent(event, ctx);
         } catch (_) {}
       }
     } catch (_) {}
@@ -3514,13 +3190,13 @@ const setup = async (api) => {
       pending.delete(data.inboxID);
     });
     // PRD #2050: OpenCode 2's question forms. Only this plugin, in the
-    // process that draws the full TUI, can answer one (`data.session.form`;
-    // the server plugin's context has no form API), so it holds each through
-    // `await-answer`, as 1.x's server plugin holds a question, and replies
-    // with the deck's answer. The server plugin leaves `form.created` to it
-    // here, and still reports a form's reply or cancellation.
+    // process that draws the full TUI, sees a form with its fields (the
+    // server plugin's context has no form API), so it holds each through
+    // `await-answer`, as 1.x's server plugin holds a question, and the card
+    // shows it while OpenCode asks it. The server plugin leaves
+    // `form.created` to it here, and still reports a form's reply or
+    // cancellation.
     const heldForms = new Map();
-    const settledForms = new Set();
     // At most this many forms held at once, each an `await-answer` child
     // (audit I2): past it, a form is reported plainly, so the card says it is
     // answered in OpenCode, rather than starting a child per form.
@@ -3539,22 +3215,6 @@ const setup = async (api) => {
         child.stdin?.on("error", () => {});
         child.stdin?.end(JSON.stringify(payload));
       } catch (_) {}
-    };
-    const replyToForm = async (answer) => {
-      const refused = (detail) => ({ delivered: false, detail: String(detail).slice(0, 200) });
-      // An answer `await-answer` could not turn into the form's reply (typed
-      // words for a number field): not taken, so the form is held again.
-      if (answer?.kind === "refused") return refused(answer.detail ?? "the answer was refused");
-      if (answer?.kind !== "form" || typeof answer.request_id !== "string") return refused("the answer is not a form reply");
-      const input = { sessionID: answer.body?.sessionID, formID: answer.request_id, answer: answer.body?.answer ?? {} };
-      try {
-        const forms = api.data?.session?.form;
-        if (typeof forms?.reply === "function") await forms.reply(input);
-        else await api.client.session.form.reply(input);
-        return { delivered: true };
-      } catch (error) {
-        return refused(error?.message ?? "the reply could not be sent");
-      }
     };
     const holdForm = (form) => {
       const formID = form?.id;
@@ -3579,49 +3239,30 @@ const setup = async (api) => {
         properties: { id: formID, sessionID, title: form.title, form },
       };
       stopForm(formID);
-      settledForms.delete(formID);
       if (heldForms.size >= MAX_HELD_FORMS) {
         reportPlainly(plain);
         return;
       }
       let child;
       try {
-        child = spawn(hookBinary(), ["await-answer", "--agent", "opencode", "--ack"], { stdio: ["pipe", "pipe", "ignore"] });
+        child = spawn(hookBinary(), ["await-answer", "--agent", "opencode"], { stdio: ["pipe", "ignore", "ignore"] });
       } catch (_) {
         reportPlainly(plain);
         return;
       }
       heldForms.set(formID, child);
-      let out = "";
-      let answered = false;
+      // A child this plugin stopped (`stopForm`) is no longer in `heldForms`,
+      // so its end is no failure.
       const failedEarly = (code, signal) => {
-        if (answered || heldForms.get(formID) !== child) return;
+        if (heldForms.get(formID) !== child) return;
         heldForms.delete(formID);
         if (code !== 0 || signal) reportPlainly(plain);
       };
       child.stdin?.on("error", () => {});
-      child.stdout?.on("data", async (chunk) => {
-        if (answered) return;
-        out += chunk;
-        const newline = out.indexOf("\n");
-        if (newline < 0) return;
-        answered = true;
-        if (heldForms.get(formID) === child) heldForms.delete(formID);
-        let ack;
-        try {
-          ack = await replyToForm(JSON.parse(out.slice(0, newline)));
-        } catch (_) {
-          ack = { delivered: false, detail: "the deck's answer could not be read" };
-        }
-        try {
-          child.stdin?.end(JSON.stringify(ack) + "\n");
-        } catch (_) {}
-        if (!ack.delivered && instance.active && !settledForms.has(formID)) holdForm(form);
-      });
       child.on("error", () => failedEarly(null, "error"));
       child.on("close", (code, signal) => failedEarly(code, signal));
       try {
-        child.stdin?.write(JSON.stringify(payload) + "\n");
+        child.stdin?.end(JSON.stringify(payload) + "\n");
       } catch (_) {}
     };
     on("form.created", (data) => holdForm(data.form));
@@ -3629,8 +3270,6 @@ const setup = async (api) => {
       on(type, (data) => {
         const formID = data.id ?? data.formID ?? data.form?.id;
         if (typeof formID !== "string") return;
-        settledForms.add(formID);
-        if (settledForms.size > 256) settledForms.delete(settledForms.values().next().value);
         stopForm(formID);
       });
     }
@@ -8862,148 +8501,6 @@ await hooks.event({{ event: {{ type: "session.error", properties: {{ sessionID: 
         }
     }
 
-    /// PRD #1497: load the generated plugin under Node with its binary pinned to
-    /// a recorder, and play it a turn the way OpenCode 1.18 publishes one — the
-    /// user's message, a reasoning part, an assistant message streamed as an
-    /// empty text part plus deltas and then its full text, a second assistant
-    /// message after a tool step, then `session.status` idle and the deprecated
-    /// `session.idle`, for a session whose `session.created` named it a root.
-    /// The first idle report carries the LAST assistant
-    /// message's text as `reply`, the second none; a turn that hit a
-    /// `session.error` carries `reply_failed`; an interrupted turn carries none;
-    /// a turn whose last assistant message has no text carries an empty
-    /// `reply` on its first idle report only.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_plugin_attaches_the_last_assistant_reply_to_the_idle_report() {
-        if std::process::Command::new("node")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            eprintln!("SKIP: node is not available");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("payloads.jsonl");
-        let recorder = dir.path().join("recorder.sh");
-        crate::test_isolation::write_script(
-            &recorder,
-            format!("#!/bin/sh\n{}\n", record_hook_payload_sh(&out)),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            warm_stub(&recorder);
-        }
-        let plugin = dir.path().join("dot-agent-deck.mjs");
-        std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
-        let driver = dir.path().join("driver.mjs");
-        std::fs::write(
-            &driver,
-            format!(
-                r#"import pluginModule from "{}";
-const plugin = pluginModule.server;
-const hooks = await plugin({{ directory: "/work" }});
-const send = (type, properties) => hooks.event({{ event: {{ type, properties }} }});
-const part = (sessionID, messageID, id, type, text) =>
-  send("message.part.updated", {{ sessionID, time: 1, part: {{ id, sessionID, messageID, type, text, time: {{ start: 1 }} }} }});
-await send("session.created", {{ sessionID: "s1", info: {{ id: "s1", directory: "/work" }} }});
-const turn = async (s, prefix, finalText) => {{
-  await send("session.status", {{ sessionID: s, status: {{ type: "busy" }} }});
-  await send("message.updated", {{ sessionID: s, info: {{ id: prefix + "u", sessionID: s, role: "user" }} }});
-  await part(s, prefix + "u", prefix + "pu", "text", "list the files");
-  await send("message.updated", {{ sessionID: s, info: {{ id: prefix + "a1", sessionID: s, role: "assistant" }} }});
-  await part(s, prefix + "a1", prefix + "r", "reasoning", "thinking about it");
-  await part(s, prefix + "a1", prefix + "t1", "text", "");
-  await send("message.part.delta", {{ sessionID: s, messageID: prefix + "a1", partID: prefix + "t1", field: "text", delta: "Let me " }});
-  await send("message.part.delta", {{ sessionID: s, messageID: prefix + "a1", partID: prefix + "t1", field: "text", delta: "look." }});
-  await part(s, prefix + "a1", prefix + "t1", "text", "Let me look.");
-  await send("message.updated", {{ sessionID: s, info: {{ id: prefix + "a2", sessionID: s, role: "assistant" }} }});
-  await part(s, prefix + "a2", prefix + "t2", "text", "");
-  await send("message.part.delta", {{ sessionID: s, messageID: prefix + "a2", partID: prefix + "t2", field: "text", delta: finalText }});
-}};
-await turn("s1", "m1", "Final: two files changed. 🦀");
-await send("session.status", {{ sessionID: "s1", status: {{ type: "idle" }} }});
-await send("session.idle", {{ sessionID: "s1" }});
-await turn("s1", "m2", "I could not finish.");
-await send("session.error", {{ sessionID: "s1", error: {{ name: "APIError", data: {{ message: "boom" }} }} }});
-await send("session.status", {{ sessionID: "s1", status: {{ type: "idle" }} }});
-await turn("s1", "m3", "half a sentence");
-await send("session.error", {{ sessionID: "s1", error: {{ name: "MessageAbortedError", data: {{}} }} }});
-await send("session.status", {{ sessionID: "s1", status: {{ type: "idle" }} }});
-await turn("s1", "m4", "");
-await send("session.status", {{ sessionID: "s1", status: {{ type: "idle" }} }});
-await send("session.idle", {{ sessionID: "s1" }});
-"#,
-                plugin.display()
-            ),
-        )
-        .unwrap();
-        let status = std::process::Command::new("node")
-            .arg(&driver)
-            .status()
-            .expect("run node");
-        assert!(status.success(), "the plugin driver failed");
-        let payloads: Vec<serde_json::Value> = std::fs::read_to_string(&out)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let replies: Vec<Option<crate::daemon_protocol::FinalReply>> = payloads
-            .iter()
-            .filter(|p| {
-                p["event"] == "session.idle"
-                    || (p["event"] == "session.status" && p["status"] == "idle")
-            })
-            .map(crate::hook::extract_opencode_turn_reply)
-            .collect();
-        assert_eq!(
-            replies,
-            vec![
-                Some(crate::daemon_protocol::FinalReply {
-                    turn_id: None,
-                    text: "Final: two files changed. 🦀".into(),
-                    failed: false,
-                }),
-                None,
-                Some(crate::daemon_protocol::FinalReply {
-                    turn_id: None,
-                    text: "I could not finish.".into(),
-                    failed: true,
-                }),
-                None,
-                // Audit A2: a turn whose last assistant message says nothing
-                // is reported once, as ended with nothing to read.
-                Some(crate::daemon_protocol::FinalReply {
-                    turn_id: None,
-                    text: String::new(),
-                    failed: false,
-                }),
-                None,
-            ],
-            "{payloads:#?}"
-        );
-        assert!(
-            payloads
-                .iter()
-                .filter(|p| p["event"] != "session.idle" && p["event"] != "session.status")
-                .all(|p| p.get("reply").is_none()),
-            "only an idle report carries a reply: {payloads:#?}"
-        );
-        // Every payload still decodes and builds its event.
-        for payload in &payloads {
-            let input: crate::hook::OpenCodeHookInput =
-                serde_json::from_value(payload.clone()).unwrap();
-            assert!(
-                crate::hook::build_opencode_event(input).is_some(),
-                "{payload}"
-            );
-        }
-    }
-
     /// PRD #1666: `DOT_AGENT_DECK_INBOX_WATCHER_BACKOFF_MS` sets both OpenCode
     /// watchers' respawn delay, as it sets the Pi extension's
     /// (`pi_inbox_008_watcher_backoff_env_fixes_every_respawn_delay`); unset or
@@ -9468,27 +8965,6 @@ for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.role({ id: "y" + i, role: 
         Some((read(&out), read(&awaits)))
     }
 
-    /// The final replies the plugin attached to its idle reports, in order,
-    /// paired with the session the report names.
-    #[cfg(unix)]
-    fn idle_replies(
-        payloads: &[serde_json::Value],
-    ) -> Vec<(String, Option<crate::daemon_protocol::FinalReply>)> {
-        payloads
-            .iter()
-            .filter(|p| {
-                p["event"] == "session.idle"
-                    || (p["event"] == "session.status" && p["status"] == "idle")
-            })
-            .map(|p| {
-                (
-                    p["session_id"].as_str().unwrap_or_default().to_owned(),
-                    crate::hook::extract_opencode_turn_reply(p),
-                )
-            })
-            .collect()
-    }
-
     /// Issue #2495: the plugin files a later session in a folder under the
     /// folder's first one (`session_id`), but every root-session report also
     /// carries the session's own id as `agent_session`, which is what
@@ -9587,84 +9063,6 @@ await send("session.idle", { sessionID: "root" });
         assert!(
             !events.iter().any(|e| e == "session.prompt"),
             "a compaction part is not a typed prompt: {events:?}"
-        );
-    }
-
-    /// PRD #1497 audit AU-B1: a subagent's child session (`parentID` naming
-    /// the root, same directory) streams its own assistant text interleaved
-    /// with the root's turn and goes idle first. Its text never reaches any
-    /// report — its going idle is a `subagent.stop`, not an idle report of the
-    /// root's (issue #1678) — and the root's own final reply still arrives. A session
-    /// whose ancestry no session event named is asked of OpenCode's client:
-    /// a root's reply is sent, a child's or an unanswerable one's is not.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_plugin_never_attaches_a_subagent_reply_to_the_root() {
-        let Some(payloads) = run_plugin_driver(
-            r#"
-const client = { session: { get: async ({ path }) => {
-  if (path.id === "lookup-fails") throw new Error("offline");
-  return { data: path.id === "resumed" ? { id: "resumed" } : { id: path.id, parentID: "root" } };
-} } };
-const hooks = await plugin({ directory: "/work", client });
-const send = (type, properties) => hooks.event({ event: { type, properties } });
-const part = (sessionID, messageID, id, text) =>
-  send("message.part.updated", { sessionID, part: { id, sessionID, messageID, type: "text", text } });
-const delta = (sessionID, messageID, partID, d) =>
-  send("message.part.delta", { sessionID, messageID, partID, field: "text", delta: d });
-const assistant = (sessionID, id) =>
-  send("message.updated", { sessionID, info: { id, sessionID, role: "assistant" } });
-await send("session.created", { sessionID: "root", info: { id: "root", directory: "/work" } });
-await send("session.status", { sessionID: "root", status: { type: "busy" } });
-await send("message.updated", { sessionID: "root", info: { id: "ru", sessionID: "root", role: "user" } });
-await part("root", "ru", "rpu", "run the subagent");
-await assistant("root", "ra1");
-await part("root", "ra1", "rt1", "Delegating.");
-await send("session.created", { sessionID: "child", info: { id: "child", parentID: "root", directory: "/work" } });
-await send("session.status", { sessionID: "child", status: { type: "busy" } });
-await assistant("child", "ca1");
-await part("child", "ca1", "ct1", "");
-await delta("child", "ca1", "ct1", "SUBAGENT_PRIVATE_SENTINEL ");
-await assistant("root", "ra2");
-await part("root", "ra2", "rt2", "");
-await delta("child", "ca1", "ct1", "more SUBAGENT_PRIVATE_SENTINEL");
-await part("child", "ca1", "ct1", "SUBAGENT_PRIVATE_SENTINEL final");
-await send("session.status", { sessionID: "child", status: { type: "idle" } });
-await send("session.idle", { sessionID: "child" });
-await delta("root", "ra2", "rt2", "ROOT_FINAL_SENTINEL: done.");
-await send("session.status", { sessionID: "root", status: { type: "idle" } });
-for (const id of ["resumed", "lookup-child", "lookup-fails"]) {
-  await assistant(id, id + "-a");
-  await part(id, id + "-a", id + "-t", "LOOKUP_REPLY " + id);
-  await send("session.status", { sessionID: id, status: { type: "idle" } });
-}
-"#,
-            &[],
-        ) else {
-            return;
-        };
-        let all = serde_json::to_string(&payloads).unwrap();
-        assert!(
-            !all.contains("SUBAGENT_PRIVATE_SENTINEL"),
-            "a subagent's reply leaked into a report: {payloads:#?}"
-        );
-        let replies: Vec<(String, Option<String>)> = idle_replies(&payloads)
-            .into_iter()
-            .map(|(session, reply)| (session, reply.map(|r| r.text)))
-            .collect();
-        assert_eq!(
-            replies,
-            vec![
-                (
-                    "root".to_owned(),
-                    Some("ROOT_FINAL_SENTINEL: done.".to_owned())
-                ),
-                ("root".to_owned(), Some("LOOKUP_REPLY resumed".to_owned())),
-                ("root".to_owned(), None),
-            ],
-            "a child's going idle — the known child's, and the one the client confirmed a child \
-             before it went idle — is no idle report of the root's (issue #1678), the root's \
-             carries its own reply, and only the client-confirmed root is read: {payloads:#?}"
         );
     }
 
@@ -10190,8 +9588,8 @@ await send("server.instance.disposed", {});
     }
 
     /// PRD #1497 review: OpenCode's client never answers the ancestry lookup.
-    /// Each idle report of a session no event named is sent at once, without
-    /// a reply, instead of waiting on the lookup; the session is asked once
+    /// Each idle report of a session no event named is sent at once instead
+    /// of waiting on the lookup; the session is asked once
     /// however many turns it ends, at most `MAX_ANCESTRY_LOOKUPS` (8) lookups
     /// are outstanding across twenty such sessions, every one is aborted
     /// through its `signal` after `ANCESTRY_LOOKUP_MS`, and once they have
@@ -10261,23 +9659,18 @@ if (asked("hang") !== 2) throw new Error("hang not asked again: " + calls);
         ) else {
             return;
         };
-        let replies = idle_replies(&payloads);
-        assert_eq!(replies.len(), 3, "{payloads:#?}");
-        assert!(
-            replies.iter().all(|(_, reply)| reply.is_none()),
-            "{payloads:#?}"
-        );
+        let idle = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" && p["status"] == "idle")
+            .count();
+        assert_eq!(idle, 3, "{payloads:#?}");
     }
 
     /// PRD #1497 audit: OpenCode's client IGNORES the abort signal, so eight
     /// lookups stay unsettled past `ANCESTRY_LOOKUP_MS` although every signal
     /// fired. More assistant messages, idle reports, a delete and a recreated
     /// session under the same id start no ninth request until one original
-    /// promise settles, and every idle report is still sent at once. The
-    /// deleted session's stale "root" answer, settling while the recreated
-    /// session's own lookup is in flight, does not make the recreated session
-    /// read; that lookup's answer does. After a dispose, the remaining stale
-    /// answers mark nothing.
+    /// promise settles, and every idle report is still sent at once.
     #[cfg(unix)]
     #[test]
     fn opencode_plugin_ancestry_lookup_stays_bounded_when_the_client_ignores_abort() {
@@ -10371,221 +9764,25 @@ await turn("s2", "s2-a2", "AFTER_DISPOSE_UNKNOWN_REPLY");
         ) else {
             return;
         };
-        let all = serde_json::to_string(&payloads).unwrap();
-        assert!(
-            !all.contains("UNKNOWN_REPLY"),
-            "a session whose ancestry was never confirmed was read: {payloads:#?}"
-        );
-        let replies: Vec<Option<String>> = idle_replies(&payloads)
-            .into_iter()
-            .map(|(_, reply)| reply.map(|r| r.text))
-            .collect();
-        let mut expected = vec![None; 14];
-        expected.push(Some("S1_ROOT_REPLY".to_owned()));
-        expected.push(Some("RECREATED_ROOT_REPLY".to_owned()));
-        expected.push(None);
-        assert_eq!(
-            replies, expected,
-            "twelve turns of unknown sessions and two of the recreated one are sent replyless, \
-             the settled root and the recreated session's own confirmed lookup are read, and \
-             nothing is read after the dispose: {payloads:#?}"
-        );
-    }
-
-    /// PRD #1497 review: an ancestry answer that arrives after its session was
-    /// deleted, or after OpenCode disposed, is discarded — so a session later
-    /// reported under the same id is not read on the strength of it — while
-    /// the same answer for a live session still makes its next idle report
-    /// carry the reply.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_plugin_discards_an_ancestry_answer_after_delete_or_dispose() {
-        let Some(payloads) = run_plugin_driver(
-            r#"
-const pending = new Map();
-const client = { session: { get: ({ path }) =>
-  new Promise((resolve) => { pending.set(path.id, resolve); }) } };
-const hooks = await plugin({ directory: "/work", client });
-const send = (type, properties) => hooks.event({ event: { type, properties } });
-const assistant = (sessionID, id) =>
-  send("message.updated", { sessionID, info: { id, sessionID, role: "assistant" } });
-const part = (sessionID, messageID, id, text) =>
-  send("message.part.updated", { sessionID, part: { id, sessionID, messageID, type: "text", text } });
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-const answer = async (id) => { pending.get(id)({ data: { id } }); pending.delete(id); await settle(); };
-const turn = async (s, m, text) => {
-  await assistant(s, m);
-  await part(s, m, m + "t", text);
-  await send("session.status", { sessionID: s, status: { type: "idle" } });
-};
-
-await assistant("live", "live-a1");
-await answer("live");
-await turn("live", "live-a2", "LIVE_REPLY");
-
-await assistant("gone", "gone-a1");
-await send("session.deleted", { sessionID: "gone", info: { id: "gone", directory: "/work/gone" } });
-const staleGone = pending.get("gone");
-pending.delete("gone");
-staleGone({ data: { id: "gone" } });
-await settle();
-await turn("gone", "gone-a2", "STALE_DELETE_REPLY");
-
-await assistant("old", "old-a1");
-const staleOld = pending.get("old");
-pending.delete("old");
-await send("server.instance.disposed", {});
-staleOld({ data: { id: "old" } });
-await settle();
-await turn("old", "old-a2", "STALE_DISPOSE_REPLY");
-"#,
-            &[],
-        ) else {
-            return;
-        };
-        let replies: Vec<Option<String>> = idle_replies(&payloads)
-            .into_iter()
-            .map(|(_, reply)| reply.map(|r| r.text))
-            .collect();
-        assert_eq!(
-            replies,
-            vec![Some("LIVE_REPLY".to_owned()), None, None],
-            "{payloads:#?}"
-        );
-    }
-
-    /// PRD #1497 audit AU-B2 and review RV-S3: one assistant message streamed
-    /// as 10,000 distinct 8 KiB parts and 10,000 8 KiB deltas, under a 64 MiB
-    /// heap, retains at most the daemon's byte bound in total: the driver
-    /// completes (retaining every part, as the unbounded tracker did, exhausts
-    /// that heap), and the reply the plugin sends is the message's head, at most
-    /// `MAX_TURN_REPLY_BYTES` of UTF-8 bytes, with a lone surrogate replaced
-    /// rather than sent as an escape the deck cannot decode.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_plugin_bounds_a_huge_reply_by_bytes_and_parts() {
-        let Some(payloads) = run_plugin_driver(
-            r#"
-const hooks = await plugin({ directory: "/work" });
-const send = (type, properties) => hooks.event({ event: { type, properties } });
-await send("session.created", { sessionID: "big", info: { id: "big", directory: "/work" } });
-await send("message.updated", { sessionID: "big", info: { id: "ba", sessionID: "big", role: "assistant" } });
-await send("message.part.updated", { sessionID: "big", part: { id: "p-first", sessionID: "big",
-  messageID: "ba", type: "text", text: "\ud800HEAD " } });
-for (let i = 0; i < 10000; i++) {
-  await send("message.part.updated", { sessionID: "big", part: { id: "p" + i, sessionID: "big",
-    messageID: "ba", type: "text", text: Buffer.alloc(8192, i + "é🦀").toString() } });
-}
-for (let i = 0; i < 10000; i++) {
-  await send("message.part.delta", { sessionID: "big", messageID: "ba", partID: "p" + (i % 300),
-    field: "text", delta: Buffer.alloc(8192, "x" + i).toString() });
-}
-await send("session.status", { sessionID: "big", status: { type: "idle" } });
-"#,
-            &["--max-old-space-size=64"],
-        ) else {
-            return;
-        };
-        let raw: Vec<&str> = payloads
+        let idle = payloads
             .iter()
-            .filter_map(|p| p.get("reply").and_then(serde_json::Value::as_str))
-            .collect();
-        assert_eq!(raw.len(), 1);
-        assert!(
-            raw[0].len() <= crate::daemon_protocol::MAX_TURN_REPLY_BYTES,
-            "the plugin sends at most the daemon's bound, in bytes: {}",
-            raw[0].len()
-        );
-        let replies = idle_replies(&payloads);
-        assert_eq!(replies.len(), 1);
-        let reply = replies[0].1.clone().expect("the head of the reply is kept");
-        assert!(
-            reply.text.len() <= crate::daemon_protocol::MAX_TURN_REPLY_BYTES,
-            "{} bytes",
-            reply.text.len()
-        );
-        assert!(
-            reply.text.len() > crate::daemon_protocol::MAX_TURN_REPLY_BYTES - 8,
-            "the byte budget is used, not a code-point one: {} bytes",
-            reply.text.len()
-        );
-        assert!(
-            reply.text.starts_with("\u{fffd}HEAD 0é🦀"),
-            "{}",
-            &reply.text[..32]
-        );
-        // The deck bounds it identically, so nothing the plugin kept is cut.
-        assert_eq!(
-            crate::daemon_protocol::clamp_turn_reply(&reply.text),
-            reply.text
-        );
-    }
-
-    /// PRD #1497 audit AU-B2: a session deleted without going idle leaves no
-    /// reply state behind. A failed turn and an interrupted turn are each
-    /// followed by `session.deleted`; a session later reported under the same
-    /// id is read fresh — its reply is neither marked failed nor withheld as
-    /// interrupted, and the deleted turn's text is never sent.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_plugin_forgets_a_deleted_sessions_reply_state() {
-        let Some(payloads) = run_plugin_driver(
-            r#"
-const hooks = await plugin({ directory: "/work" });
-const send = (type, properties) => hooks.event({ event: { type, properties } });
-const reply = async (s, m, text) => {
-  await send("message.updated", { sessionID: s, info: { id: m, sessionID: s, role: "assistant" } });
-  await send("message.part.updated", { sessionID: s, part: { id: m + "t", sessionID: s, messageID: m, type: "text", text } });
-};
-for (const [s, error] of [["d1", "APIError"], ["d2", "MessageAbortedError"]]) {
-  await send("session.created", { sessionID: s, info: { id: s, directory: "/work" + s } });
-  await reply(s, s + "-old", "DELETED_TURN_SENTINEL");
-  await send("session.error", { sessionID: s, error: { name: error, data: { message: "boom" } } });
-  await send("session.deleted", { sessionID: s, info: { id: s, directory: "/work" + s } });
-  await send("session.created", { sessionID: s, info: { id: s, directory: "/work" + s } });
-  await reply(s, s + "-new", "FRESH " + s);
-  await send("session.status", { sessionID: s, status: { type: "idle" } });
-}
-"#,
-            &[],
-        ) else {
-            return;
-        };
-        let all = serde_json::to_string(&payloads).unwrap();
-        assert!(!all.contains("DELETED_TURN_SENTINEL"), "{payloads:#?}");
-        let replies: Vec<Option<crate::daemon_protocol::FinalReply>> = idle_replies(&payloads)
-            .into_iter()
-            .map(|(_, reply)| reply)
-            .collect();
-        assert_eq!(
-            replies,
-            ["d1", "d2"]
-                .iter()
-                .map(|s| Some(crate::daemon_protocol::FinalReply {
-                    turn_id: None,
-                    text: format!("FRESH {s}"),
-                    failed: false,
-                }))
-                .collect::<Vec<_>>(),
-            "{payloads:#?}"
-        );
+            .filter(|p| p["event"] == "session.status" && p["status"] == "idle")
+            .count();
+        assert_eq!(idle, 17, "every turn's idle report is sent: {payloads:#?}");
     }
 
     /// Scenario: Load the generated plugin under Node with its binary pinned
     /// to a recorder and a stand-in OpenCode client, and send it OpenCode's
     /// captured two-question `question.asked`. The plugin hands the question to
-    /// `await-answer` and posts the answer it prints to
-    /// `/question/{requestID}/reply`. A `permission.asked` whose answer is
-    /// still pending is then answered in OpenCode (`permission.replied`): the
-    /// plugin stops the waiting child, posts nothing for it, and forwards the
-    /// reply with its request id, as it does a `question.rejected`. Each child
-    /// is told what OpenCode made of the reply it printed; a reply OpenCode
-    /// refuses is reported as not taken and the question is raised again, and
-    /// the second reply, which OpenCode takes, is reported as delivered.
+    /// `await-answer` and posts nothing to OpenCode, even when the child
+    /// prints an answer, as an older deck's would. A `permission.asked` that is
+    /// still held is then answered in OpenCode (`permission.replied`): the
+    /// plugin stops the waiting child and forwards the reply with its request
+    /// id, as it does a `question.rejected`.
     #[cfg(unix)]
     #[spec("question/detect/007")]
     #[test]
-    fn question_detect_007_opencode_plugin_holds_and_replies_through_opencode() {
+    fn question_detect_007_opencode_plugin_holds_its_questions_with_the_deck() {
         if std::process::Command::new("node")
             .arg("--version")
             .output()
@@ -10606,7 +9803,7 @@ for (const [s, error] of [["d1", "APIError"], ["d2", "MessageAbortedError"]]) {
         let payloads = dir.path().join("payloads.jsonl");
         let awaits = dir.path().join("await.jsonl");
         let posts = dir.path().join("posts.json");
-        let acks = dir.path().join("acks.jsonl");
+        let survived = dir.path().join("survived");
         let release = dir.path().join("release");
         let recorder = dir.path().join("recorder.sh");
         crate::test_isolation::write_script(
@@ -10617,17 +9814,15 @@ if [ "$1" = "await-answer" ]; then
   IFS= read -r input
   printf '%s\n' "$*|$input" >> '{awaits}'
   case "$input" in
-    *per_hold*) while [ ! -e '{release}' ]; do sleep 0.05; done; echo '{{"kind":"permission","request_id":"per_hold","body":{{"reply":"once"}}}}' ;;
-    *per_fail*) echo '{{"kind":"permission","request_id":"per_fail","body":{{"reply":"once"}}}}' ;;
+    *per_hold*) while [ ! -e '{release}' ]; do sleep 0.05; done; echo per_hold >> '{survived}' ;;
     *) echo '{{"kind":"question","request_id":"que_1043ff915001MjL9vryfDO6HZX","body":{{"answers":[["Blue"],["Small","Large"]]}}}}' ;;
   esac
-  IFS= read -r ack && printf '%s\n' "$ack" >> '{acks}'
 else
   {record}
 fi
 "#,
                 awaits = awaits.display(),
-                acks = acks.display(),
+                survived = survived.display(),
                 record = record_hook_payload_sh(&payloads),
                 release = release.display(),
             ),
@@ -10644,9 +9839,10 @@ fi
         // Each step waits for the state it depends on rather than for a fixed
         // delay, which a loaded machine outran (issue #1846): the held child
         // must have read its question before OpenCode's own reply stops it.
-        // It answers only once `release` exists, after that reply, and the one
-        // fixed wait left, at the end, gives a child the plugin failed to stop
-        // time to post an answer the posts assertion would catch.
+        // It ends on its own only once `release` exists, after that reply, and
+        // the one fixed wait left, at the end, gives a child the plugin failed
+        // to stop time to say so, and a post the plugin should not make time
+        // to land.
         std::fs::write(
             &driver,
             format!(
@@ -10654,14 +9850,8 @@ fi
 const plugin = pluginModule.server;
 import {{ existsSync, readFileSync, writeFileSync }} from "fs";
 const posts = [];
-let refuseNext = false;
 const client = {{ _client: {{ post: async (req) => {{
   posts.push(req);
-  if (refuseNext) {{
-    refuseNext = false;
-    // The SDK reports an error response rather than throwing.
-    return {{ error: {{ name: "NotFoundError" }}, response: {{ ok: false, status: 500 }} }};
-  }}
   return {{ data: true, response: {{ ok: true, status: 200 }} }};
 }} }} }};
 const hooks = await plugin({{ directory: "/work", client }});
@@ -10676,17 +9866,13 @@ const until = async (what, done) => {{
   throw new Error("timed out waiting for " + what);
 }};
 await hooks.event({{ event: {{ type: "question.asked", properties: {question} }} }});
-await until("the question's reply", () => posts.length > 0);
+await until("the question to be handed over", () => lines("{awaits}") >= 1);
 const held = {{ ...{permission}, id: "per_hold" }};
 await hooks.event({{ event: {{ type: "permission.asked", properties: held }} }});
 await until("the held permission to be handed over", () => lines("{awaits}") >= 2);
 await hooks.event({{ event: {{ type: "permission.replied", properties: {{ sessionID: held.sessionID, requestID: "per_hold", reply: "once" }} }} }});
 await hooks.event({{ event: {{ type: "question.rejected", properties: {{ sessionID: held.sessionID, requestID: "que_rejected" }} }} }});
 writeFileSync("{release}", "");
-refuseNext = true;
-await hooks.event({{ event: {{ type: "permission.asked", properties: {{ ...held, id: "per_fail" }} }} }});
-await until("the refused reply to be posted again", () => posts.length >= 3);
-await until("every child's acknowledgement", () => lines("{acks}") >= 3);
 await wait(500);
 writeFileSync("{posts}", JSON.stringify(posts));
 "#,
@@ -10695,7 +9881,6 @@ writeFileSync("{posts}", JSON.stringify(posts));
                 permission = fixture("opencode-permission-asked.json"),
                 posts = posts.display(),
                 awaits = awaits.display(),
-                acks = acks.display(),
                 release = release.display(),
             ),
         )
@@ -10708,52 +9893,14 @@ writeFileSync("{posts}", JSON.stringify(posts));
 
         let posted: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&posts).unwrap()).unwrap();
-        let refused_then_taken = serde_json::json!({
-            "url": "/permission/{requestID}/reply",
-            "path": {"requestID": "per_fail"},
-            "body": {"reply": "once"}
-        });
         assert_eq!(
             posted,
-            serde_json::json!([
-                {
-                    "url": "/question/{requestID}/reply",
-                    "path": {"requestID": "que_1043ff915001MjL9vryfDO6HZX"},
-                    "body": {"answers": [["Blue"], ["Small", "Large"]]}
-                },
-                refused_then_taken,
-                refused_then_taken,
-            ]),
-            "the question's answer is posted, nothing for the permission OpenCode \
-             answered itself, and the refused reply is posted again once re-asked"
+            serde_json::json!([]),
+            "the plugin posts nothing to OpenCode: the question is answered there"
         );
-
-        // Each child appends its own line, so the file's order is whichever
-        // child's write ran first, not the plugin's: a loaded run measured the
-        // refused child's line after its successor's. The posts above pin the
-        // plugin's order; here, what each child heard.
-        let mut acked: Vec<String> = std::fs::read_to_string(&acks)
-            .unwrap()
-            .lines()
-            .map(|l| {
-                serde_json::from_str::<serde_json::Value>(l)
-                    .unwrap()
-                    .to_string()
-            })
-            .collect();
-        acked.sort();
-        let mut expected: Vec<String> = [
-            serde_json::json!({"delivered": true}),
-            serde_json::json!({"delivered": false, "detail": "OpenCode answered 500"}),
-            serde_json::json!({"delivered": true}),
-        ]
-        .iter()
-        .map(serde_json::Value::to_string)
-        .collect();
-        expected.sort();
-        assert_eq!(
-            acked, expected,
-            "each child hears what OpenCode made of its reply"
+        assert!(
+            !survived.exists(),
+            "the child holding the permission OpenCode answered was not stopped"
         );
 
         let awaited: Vec<String> = std::fs::read_to_string(&awaits)
@@ -10761,9 +9908,12 @@ writeFileSync("{posts}", JSON.stringify(posts));
             .lines()
             .map(str::to_string)
             .collect();
-        assert_eq!(awaited.len(), 4, "{awaited:?}");
-        assert!(awaited[0].starts_with("await-answer --agent opencode --ack|"));
-        assert!(awaited[2].contains("per_fail") && awaited[3].contains("per_fail"));
+        assert_eq!(awaited.len(), 2, "{awaited:?}");
+        assert!(
+            awaited[0].starts_with("await-answer --agent opencode|"),
+            "{awaited:?}"
+        );
+        assert!(awaited[1].contains("per_hold"), "{awaited:?}");
         let asked: serde_json::Value =
             serde_json::from_str(awaited[0].split_once('|').unwrap().1).unwrap();
         assert_eq!(asked["event"], "question.asked");
@@ -11502,8 +10652,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            12,
-            "493bbdd45a61f8530a9930fe0f4234992dc812adcc436ba93350f4dc26224d60",
+            13,
+            "fdb2a982ce53d4cb18d6225b17d74ebbcc0ed43e02bc7af7bbd5277b6a311305",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -12211,7 +11361,10 @@ await sleep(50);"#,
             .iter()
             .find(|p| p["event"] == "session.status" && p["status"] == "idle")
             .unwrap();
-        assert_eq!(idle["reply"], "Here are the files.", "{payloads:#?}");
+        assert!(
+            idle.get("reply").is_none(),
+            "the assistant's text is not reported: {payloads:#?}"
+        );
         let errors = find("session.error");
         assert_eq!(errors[0]["error_name"], "APIError");
         assert_eq!(errors[0]["error_message"], "You exceeded your quota");
@@ -12333,55 +11486,6 @@ await emit("form.cancelled", { id: "form-2", sessionID: "s1" });"#,
                 ("question.rejected", "form-2")
             ]
         );
-    }
-
-    /// The deck's answer to a 2.x permission prompt goes back through 2.x's
-    /// own `permission.reply`, with the session the prompt came from, and its
-    /// outcome is acknowledged to `await-answer`.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_v2_permission_answer_replies_through_the_permission_api() {
-        if !node_available() {
-            eprintln!("SKIP: node is not available");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let acks = dir.path().join("acks.jsonl");
-        let recorder = dir.path().join("recorder.sh");
-        crate::test_isolation::write_script(
-            &recorder,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  printf '%s\\n' '{{\"kind\":\"permission\",\"request_id\":\"per-1\",\"body\":{{\"reply\":\"always\"}}}}'\n  IFS= read -r ack\n  printf '%s\\n' \"$ack\" >> '{acks}'\nfi\ncat > /dev/null\nexit 0\n",
-                acks = acks.display(),
-            ),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let plugin = dir.path().join("dot-agent-deck.mjs");
-        std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
-        let driver = dir.path().join("driver.mjs");
-        std::fs::write(
-            &driver,
-            format!(
-                "import pluginModule from {plugin};\n{FAKE_V2_CTX_JS}\ndelete process.env.DOT_AGENT_DECK_PANE_ID;\nprocess.argv.push(\"serve\", \"--stdio\");\nawait pluginModule.setup(ctx);\nawait sleep(50);\nawait emit(\"permission.asked\", {{ id: \"per-1\", sessionID: \"s1\", action: \"bash\", resources: [\"ls\"], save: [\"ls\"] }});\nfor (let n = 0; n < 200 && !replies.length; n++) await sleep(20);\nawait sleep(200);\nconsole.log(JSON.stringify(replies));\nprocess.exit(0);\n",
-                plugin = serde_json::to_string(&plugin.display().to_string()).unwrap(),
-            ),
-        )
-        .unwrap();
-        let out = node_under_opencode(&driver).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let replies: serde_json::Value =
-            serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap();
-        assert_eq!(
-            replies,
-            serde_json::json!([{"sessionID": "s1", "requestID": "per-1", "decision": "always"}])
-        );
-        let ack = std::fs::read_to_string(&acks).unwrap_or_default();
-        assert!(ack.contains("\"delivered\":true"), "{ack}");
     }
 
     /// PRD #1858 on 2.x: each step's counts (`session.step.ended`) and model
@@ -13199,13 +12303,14 @@ process.exit(0);
 
     /// Scenario: OpenCode 2's TUI half, driven with a fake 2.x TUI context,
     /// sees a question form created in a subagent's session. It hands the form
-    /// to `await-answer --ack` under the root session, replies with the deck's
-    /// answer through `data.session.form.reply`, and acknowledges OpenCode's
-    /// outcome to the child; a second form that OpenCode reports answered
-    /// before the deck does stops its child (PRD #2050, rule 20).
+    /// to `await-answer` under the root session and replies nothing to
+    /// OpenCode, even when the child prints an answer, as an older deck's
+    /// would; a second form, in the root session, is held the same way. Once
+    /// OpenCode reports each form answered or cancelled, its child is stopped
+    /// (PRD #2050, rule 20).
     #[cfg(unix)]
     #[test]
-    fn opencode_v2_tui_holds_a_form_and_replies_with_the_decks_answer() {
+    fn opencode_v2_tui_holds_a_form_with_the_deck() {
         if !node_available() || !pgrep_available() {
             eprintln!("SKIP: node or pgrep is not available");
             return;
@@ -13213,7 +12318,6 @@ process.exit(0);
         let dir = tempfile::tempdir().unwrap();
         let hold = hold_duration(37);
         let awaits = dir.path().join("awaits.log");
-        let acks = dir.path().join("acks.log");
         let recorder = dir.path().join("recorder.sh");
         crate::test_isolation::write_script(
             &recorder,
@@ -13223,20 +12327,13 @@ echo "call $*" >> '{calls}'
 if [ "$1" = "await-answer" ]; then
   IFS= read -r input
   printf '%s\n' "$input" >> '{awaits}'
-  case "$input" in
-    *frm_1*)
-      printf '%s\n' '{{"kind":"form","request_id":"frm_1","body":{{"sessionID":"child","answer":{{"ok":true}}}}}}'
-      IFS= read -r ack
-      printf '%s\n' "$ack" >> '{acks}';;
-    *) exec sleep {hold};;
-  esac
-  exit 0
+  printf '%s\n' '{{"kind":"form","request_id":"frm_1","body":{{"sessionID":"child","answer":{{"ok":true}}}}}}'
+  exec sleep {hold}
 fi
 cat > /dev/null
 exit 0
 "#,
                 awaits = awaits.display(),
-                acks = acks.display(),
                 calls = dir.path().join("calls.log").display(),
                 hold = hold,
             ),
@@ -13253,9 +12350,12 @@ exit 0
             &driver,
             format!(
                 r#"import {{ execFileSync }} from "child_process";
+import {{ existsSync, readFileSync }} from "fs";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const replies = [];
 const handlers = new Map();
+const handed = () =>
+  existsSync("{awaits}") ? readFileSync("{awaits}", "utf8").split("\n").filter(Boolean).length : 0;
 const api = {{
   data: {{
     session: {{
@@ -13273,10 +12373,12 @@ const {{ default: mod }} = await import("{plugin}");
 const cleanup = await mod.setup(api);
 const emit = (type, data) => handlers.get(type)?.({{ type, data }});
 emit("form.created", {{ form: {{ id: "frm_1", sessionID: "child", title: "Go?", fields: [{{ key: "ok", type: "boolean" }}] }} }});
-for (let n = 0; n < 200 && !replies.length; n++) await sleep(20);
+for (let n = 0; n < 400 && handed() < 1; n++) await sleep(20);
 emit("form.created", {{ form: {{ id: "frm_2", sessionID: "rootA", title: "Later", fields: [{{ key: "x", type: "string" }}] }} }});
+for (let n = 0; n < 400 && handed() < 2; n++) await sleep(20);
 await sleep(400);
 emit("form.replied", {{ id: "frm_2", sessionID: "rootA", answer: {{ x: "typed" }} }});
+emit("form.cancelled", {{ id: "frm_1", sessionID: "child" }});
 await sleep(400);
 const sleepers = {count};
 cleanup?.();
@@ -13284,6 +12386,7 @@ console.log(JSON.stringify({{ replies, sleepers }}));
 process.exit(0);
 "#,
                 plugin = plugin.display(),
+                awaits = awaits.display(),
                 count = count_holds_js(&hold),
             ),
         )
@@ -13291,8 +12394,8 @@ process.exit(0);
         let result = run_inbox_driver(&driver);
         assert_eq!(
             result["replies"],
-            serde_json::json!([{"sessionID": "child", "formID": "frm_1", "answer": {"ok": true}}]),
-            "{result}; recorder calls: {:?}",
+            serde_json::json!([]),
+            "the plugin replies nothing to OpenCode: {result}; recorder calls: {:?}",
             std::fs::read_to_string(dir.path().join("calls.log")),
         );
         let awaited: Vec<serde_json::Value> = std::fs::read_to_string(&awaits)
@@ -13329,113 +12432,9 @@ process.exit(0);
             awaited[0]["properties"]["form"]["fields"][0]["type"],
             "boolean"
         );
-        let acked = std::fs::read_to_string(&acks).unwrap_or_default();
-        assert!(acked.contains("\"delivered\":true"), "{acked}");
         assert_eq!(
             result["sleepers"], 0,
-            "the answered form's child was stopped: {result}"
-        );
-    }
-
-    /// Scenario (review of PR #2060): OpenCode 2's TUI half holds a form
-    /// whose number field the user answered with words. `await-answer`
-    /// hands the plugin a refusal instead of a reply; the plugin sends
-    /// OpenCode nothing, acknowledges the answer as not taken with the
-    /// refusal's reason, and holds the form again, so it is pending on the
-    /// deck once more and can be answered anew.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_v2_tui_holds_a_form_again_when_its_answer_is_refused() {
-        if !node_available() {
-            eprintln!("SKIP: node is not available");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let awaits = dir.path().join("awaits.log");
-        let acks = dir.path().join("acks.log");
-        let recorder = dir.path().join("recorder.sh");
-        crate::test_isolation::write_script(
-            &recorder,
-            format!(
-                r#"#!/bin/sh
-if [ "$1" = "await-answer" ]; then
-  IFS= read -r input
-  printf '%s\n' "$input" >> '{awaits}'
-  if [ ! -e '{awaits}.refused' ]; then
-    : > '{awaits}.refused'
-    printf '%s\n' '{{"kind":"refused","detail":"the answer could not be turned into OpenCode'"'"'s reply"}}'
-    IFS= read -r ack
-    printf '%s\n' "$ack" >> '{acks}'
-    exit 0
-  fi
-  exec sleep 41
-fi
-cat > /dev/null
-exit 0
-"#,
-                awaits = awaits.display(),
-                acks = acks.display(),
-            ),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let plugin = dir.path().join("tui.mjs");
-        std::fs::write(&plugin, tui_v2_template(&recorder.to_string_lossy())).unwrap();
-        let driver = dir.path().join("driver.mjs");
-        std::fs::write(
-            &driver,
-            format!(
-                r#"import {{ readFileSync }} from "fs";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const replies = [];
-const handlers = new Map();
-const api = {{
-  data: {{
-    session: {{
-      get: (id) => ({{ id }}),
-      root: (id) => id,
-      form: {{ reply: async (input) => {{ replies.push(input); }} }},
-    }},
-    on: (type, fn) => {{ handlers.set(type, fn); return () => handlers.delete(type); }},
-  }},
-  keymap: {{ mode: {{ current: () => "base" }} }},
-  ui: {{ router: {{ current: () => ({{ type: "home" }}), navigate: () => {{}} }} }},
-  client: {{ session: {{ create: async () => ({{ id: "x" }}), prompt: async () => ({{}}) }} }},
-}};
-const {{ default: mod }} = await import("{plugin}");
-const cleanup = await mod.setup(api);
-const emit = (type, data) => handlers.get(type)?.({{ type, data }});
-emit("form.created", {{ form: {{ id: "frm_n", sessionID: "s1", title: "How many?", fields: [{{ key: "n", type: "number" }}] }} }});
-const held = () => {{ try {{ return readFileSync("{awaits}", "utf8").trim().split(String.fromCharCode(10)).length; }} catch (_) {{ return 0; }} }};
-for (let n = 0; n < 250 && held() < 2; n++) await sleep(20);
-cleanup?.();
-console.log(JSON.stringify({{ replies, held: held() }}));
-process.exit(0);
-"#,
-                plugin = plugin.display(),
-                awaits = awaits.display(),
-            ),
-        )
-        .unwrap();
-        let result = run_inbox_driver(&driver);
-        assert_eq!(
-            result["replies"],
-            serde_json::json!([]),
-            "nothing is sent to OpenCode: {result}"
-        );
-        assert_eq!(result["held"], 2, "the form is held again: {result}");
-        let acked = std::fs::read_to_string(&acks).unwrap_or_default();
-        let ack: crate::question::ReplyAck =
-            serde_json::from_str(acked.trim()).unwrap_or_else(|e| panic!("{e}: {acked:?}"));
-        assert_eq!(
-            ack,
-            crate::question::ReplyAck {
-                delivered: false,
-                detail: Some("the answer could not be turned into OpenCode's reply".into()),
-            }
+            "each settled form's child was stopped: {result}"
         );
     }
 
@@ -13716,7 +12715,7 @@ await emit("location.shutdown", {});"#
     /// run --standalone`): no `session.created`, no `session.status`, no
     /// `session.idle`; a turn is `session.execution.started` … `succeeded`.
     /// The deck still gets the session, the prompt, working, and the turn's
-    /// end with its reply; and a subagent's session, known only by asking
+    /// end; and a subagent's session, known only by asking
     /// `session.get`, is reported as the subagent's, its prompt not as the
     /// user's.
     #[cfg(unix)]
@@ -13780,13 +12779,10 @@ await emit("location.shutdown", {});"#,
                 p["session_id"] == "s1" && (p["status"] == "idle" || p["event"] == "session.idle")
             })
             .collect();
-        assert_eq!(
-            idles[0]["reply"], "PONG",
-            "the turn's end carries its reply: {events:?}"
-        );
+        assert!(!idles.is_empty(), "the turn's end is reported: {events:?}");
         assert!(
-            idles.iter().skip(1).all(|p| p.get("reply").is_none()),
-            "the reply is sent once: {events:?}"
+            idles.iter().all(|p| p.get("reply").is_none()),
+            "the assistant's text is not reported: {events:?}"
         );
         assert!(
             payloads.iter().any(|p| p["event"] == "session.status"

@@ -39,26 +39,6 @@ fn hold_typing(registry: &AgentPtyRegistry, id: &str, bytes: &[u8]) {
     hold(registry, id, UserFrame::new(bytes.to_vec(), None, None));
 }
 
-/// Have `id`'s gate hold a voice answer's keys, as `write_answer` offers
-/// them: the frame carries its answer gate.
-fn hold_answer(registry: &AgentPtyRegistry, id: &str, bytes: &[u8]) {
-    let (reply, _done) = oneshot::channel();
-    let mut frame = UserFrame::new(bytes.to_vec(), None, None);
-    frame.answer = Some(HeldAnswer {
-        gate: AnswerGate {
-            raised: Arc::new(Mutex::new(HashMap::new())),
-            pane_id: "p".into(),
-            question_id: "q".into(),
-            revision: None,
-            reservation: None,
-            screen: None,
-            pause: None,
-        },
-        reply,
-    });
-    hold(registry, id, frame);
-}
-
 fn hold(registry: &AgentPtyRegistry, id: &str, frame: UserFrame) {
     let gate = Arc::clone(&registry.inner.lock().agents[id].gate);
     assert!(gate.gate.fence(0), "{id}'s gate is not retired yet");
@@ -302,37 +282,6 @@ fn probe_082_the_bound_holds_retirement_order_within_one_millisecond() {
         kept.contains(&last),
         "the clock stepped back, the one just recorded stays: {kept:?}"
     );
-}
-
-/// Scenario: Generation A exits holding only a voice answer's keys, and B takes the pane: B's card reports no not-delivered typing. Then A2 exits holding the person's typed keys beside an answer, and B2 takes its pane: B2's card counts the typing alone (auditor U3-7).
-#[spec("inbox/probe/082")]
-#[tokio::test(flavor = "multi_thread")]
-async fn probe_082_a_held_answer_is_not_reported_as_held_typing() {
-    let registry = Arc::new(AgentPtyRegistry::new());
-    let pane = "probe-082-answer-only";
-    let a = spawn_exited(&registry, pane).await;
-    hold_answer(&registry, &a, b"1");
-    let b = spawn_exited(&registry, pane).await;
-    assert_eq!(
-        registry.input_discarded(&b),
-        None,
-        "an answer-only hold is no person's typing"
-    );
-    let pane = "probe-082-answer-and-typing";
-    let a2 = spawn_exited(&registry, pane).await;
-    hold_typing(&registry, &a2, b"TYPED");
-    hold_answer(&registry, &a2, b"2");
-    let b2 = registry
-        .spawn_agent(opts(pane, "/bin/sh"))
-        .expect("B2 takes the pane");
-    assert_eq!(
-        registry
-            .input_discarded(&b2)
-            .map(|d| (d.held_ops, d.held_bytes)),
-        Some((1, 5)),
-        "only the typed write is counted"
-    );
-    registry.shutdown_all();
 }
 
 /// Scenario: A person types on another pane, then generation A is stopped on this pane while holding typed keys, B is spawned onto the pane and exits holding nothing, and C takes the pane. C's card still reports A's typing: a keystroke elsewhere is not a keystroke on this pane, so the later retirements do not prune the notice (R-E-U3-02).

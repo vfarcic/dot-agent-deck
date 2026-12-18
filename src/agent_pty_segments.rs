@@ -337,7 +337,6 @@ impl UserFrame {
             notice: self.notice.clone(),
             cut: None,
             part: Some(part),
-            answer: None,
             framing: None,
         }
     }

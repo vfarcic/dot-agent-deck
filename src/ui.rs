@@ -6837,13 +6837,7 @@ fn question_reminders(
     let mut texts = Vec::new();
     for id in ids {
         let session = &sessions[id];
-        // A question whose answer the daemon accepted and is delivering is
-        // no longer waiting on the user (PR #2208 review).
-        let Some(question) = session
-            .pending_question
-            .as_ref()
-            .filter(|q| !q.answer_queued)
-        else {
+        let Some(question) = session.pending_question.as_ref() else {
             continue;
         };
         let raised = question_raised_at(question, now);
@@ -47171,18 +47165,6 @@ mod tests {
             "0 turns notifications off"
         );
 
-        // PR #2208 review: a question whose answer is queued for delivery is
-        // not waiting on the user.
-        let mut queued = sessions(Some(chrono::Duration::minutes(30)));
-        queued
-            .get_mut("s-1")
-            .unwrap()
-            .pending_question
-            .as_mut()
-            .unwrap()
-            .answer_queued = true;
-        assert!(question_reminders(&queued, &names, &mut HashSet::new(), after, now).is_empty());
-
         // PR #2208 review: past the limit, the records of questions no longer
         // waiting go, and the waiting one's stays, so it does not notify again.
         let mut full: HashSet<(String, String)> = (0..QUESTION_REMINDER_LEDGER_LIMIT)
@@ -56436,14 +56418,8 @@ mod tests {
         // deterministic in practice.
         let agents: [(&str, &str); 12] = [
             ("desktop-9ff5ffc73955d0fe-0", "dispatcher"),
-            (
-                "sched-dispatch-issue-1491-voice-all-daemons-12",
-                "unit-1491",
-            ),
-            (
-                "sched-dispatch-issue-1492-dashboard-voice-scroll-13",
-                "unit-1492",
-            ),
+            ("sched-dispatch-issue-1491-all-daemons-12", "unit-1491"),
+            ("sched-dispatch-issue-1492-dashboard-scroll-13", "unit-1492"),
             ("sched-dispatch-issue-1493-a-14", "unit-1493"),
             ("sched-dispatch-issue-1494-b-15", "unit-1494"),
             ("sched-dispatch-issue-1495-c-16", "unit-1495"),
@@ -56502,10 +56478,7 @@ mod tests {
             ("0", "tui-one"),
             ("desktop-9ff5ffc73955d0fe-0", "desktop-one"),
             ("1", "tui-two"),
-            (
-                "sched-dispatch-issue-1491-voice-all-daemons-12",
-                "unit-1491",
-            ),
+            ("sched-dispatch-issue-1491-all-daemons-12", "unit-1491"),
             ("desktop-9ff5ffc73955d0fe-1", "desktop-two"),
         ];
         let mut state = AppState::default();
@@ -56571,7 +56544,6 @@ mod tests {
             orchestrator_context_path: None,
             authoring_kind: None,
             inbox: None,
-            prompt_keys: None,
         };
         crate::spawn::surface_attach_started_agent(&tx, &record, Some("claude"), None);
         let crate::event::BroadcastMsg::Event(mut event) =
