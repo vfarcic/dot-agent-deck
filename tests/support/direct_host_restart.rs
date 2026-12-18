@@ -138,9 +138,12 @@ fn hosts(args: &[OsString], dir: &Path) -> bool {
 /// a new boot, so the deck, reconnecting, is told the host restarted and its
 /// agent with it.
 ///
-/// The host is held by a pidfd before anything about it is read, and every
-/// signal goes through that pidfd, so a pid reused after the host exits is
-/// never signalled.
+/// The candidate is found by its command line, then held by a pidfd. While
+/// the pidfd holds it, its command line, executable, directory and
+/// environment are read again; the restart goes on only if it is still
+/// running after those reads and its command line still names this host.
+/// Every signal goes through that pidfd, so a pid reused after the host exits
+/// is never signalled.
 pub fn restart(dir: &Path) -> RestartedHost {
     let addr_file = dir.join(dot_agent_deck::agent_host::LISTEN_ADDR_FILE);
     let addr = std::fs::read_to_string(&addr_file).unwrap();
