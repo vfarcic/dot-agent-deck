@@ -11233,7 +11233,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_antigravity_notice.rs`).
 - **Agent:** captured Antigravity stand-in, configured as `default_command`.
-- **Asserts:** clearing the prefilled Command field in New Agent's Schedule mode still starts Antigravity, advances the counter to one and shows its first experimental notice.
+- **Asserts:** clearing the prefilled field (labelled `Authoring agent:` in Schedule mode) in New Agent's Schedule mode still starts Antigravity, advances the counter to one and shows its first experimental notice.
 - **Does not assert:** ordinary empty Command starts, which launch a shell, or Schedule authoring with a real model.
 - **Platform coverage:** mac+linux.
 
