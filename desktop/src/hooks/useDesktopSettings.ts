@@ -182,7 +182,7 @@ function rebaseUnsavedEdit(disk: DesktopSettingsDto, base: DesktopSettingsDto, s
 }
 
 export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsState {
-  const { getSettings, saveSettings, subscribeDeckList } = runtime;
+  const { getSettings, saveSettings, subscribeDeckList, subscribeClusterDecks } = runtime;
   const [settings, setSettings] = useState<DesktopSettingsDto>(DEFAULT_DESKTOP_SETTINGS);
   // The document as last COMMITTED to the screen (issue #828). A save sends it
   // as the `base` its edit was made against, so the Rust side writes only what
@@ -485,6 +485,26 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
       stop?.();
     };
   }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList, recoveryFor]);
+
+  // PRD #2662 M9b: the decks in clusters, again whenever their file changes
+  // while the app is open.
+  useEffect(() => {
+    if (!subscribeClusterDecks) return;
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    subscribeClusterDecks((decks) => {
+      if (!cancelled) setClusterDecks(decks);
+    })
+      .then((unsubscribe) => {
+        if (cancelled) unsubscribe();
+        else stop = unsubscribe;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [subscribeClusterDecks]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change

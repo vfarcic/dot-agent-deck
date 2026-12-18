@@ -442,10 +442,15 @@ pub fn default_name(
     user: Option<&SshUser>,
 ) -> Result<String, RemoteConfigError> {
     let taken = RemotesFile::load(path)?.remotes;
+    // PRD #2662 M9b: a name a deck in a cluster has is taken too.
+    let in_clusters = dot_agent_deck::cluster_link::registry::cluster_deck_names(path)?;
     Ok(deck_list::derive_deck_name(
         host.as_str(),
         user.map(SshUser::as_str),
-        |name| taken.iter().any(|entry| entry.name == name),
+        |name| {
+            taken.iter().any(|entry| entry.name == name)
+                || in_clusters.iter().any(|held| held == name)
+        },
     ))
 }
 
@@ -468,7 +473,8 @@ pub fn check_name(
     let entries = RemotesFile::load(path)?.remotes;
     let clash = entries.iter().any(|entry| {
         entry.name == name && !id.is_some_and(|id| DeckRef::Id(id.as_str()).matches(entry))
-    });
+    }) || dot_agent_deck::cluster_link::registry::name_holder(path, name)?
+        == Some(dot_agent_deck::cluster_link::registry::NameHolder::ClusterDeck);
     Ok(clash.then(|| {
         RenameDeckError::DuplicateName {
             name: name.to_string(),

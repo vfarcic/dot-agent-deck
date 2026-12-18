@@ -681,6 +681,12 @@ impl DeckRef<'_> {
 pub enum AddDeckError {
     #[error("A remote named '{name}' already exists.")]
     DuplicateName { name: String },
+    /// PRD #2662 M9b: a deck in a cluster has the name; names are unique
+    /// across both lists ([`crate::cluster_link::registry::name_holder`]).
+    #[error(
+        "A deck in a cluster is already named '{name}'. Names are unique across remote decks and decks in clusters."
+    )]
+    NameHeldByClusterDeck { name: String },
     #[error("A remote with id '{id}' already exists.")]
     DuplicateId { id: String },
     #[error("Invalid remote name: {0}.")]
@@ -698,6 +704,9 @@ impl From<AddDeckError> for crate::remote::RemoteAddError {
         use crate::remote::RemoteAddError;
         match error {
             AddDeckError::DuplicateName { name } => RemoteAddError::DuplicateName { name },
+            AddDeckError::NameHeldByClusterDeck { name } => {
+                RemoteAddError::NameHeldByClusterDeck { name }
+            }
             AddDeckError::InvalidName(reason) => RemoteAddError::InvalidName(reason),
             AddDeckError::InvalidAddress(reason) => RemoteAddError::InvalidAddress(reason),
             AddDeckError::Config(error) => RemoteAddError::Registry(error),
@@ -1088,6 +1097,13 @@ pub fn add(path: &Path, mut entry: RemoteEntry) -> Result<RemoteEntry, AddDeckEr
                 name: entry.name.clone(),
             });
         }
+        if crate::cluster_link::registry::name_holder(path, &entry.name)?
+            == Some(crate::cluster_link::registry::NameHolder::ClusterDeck)
+        {
+            return Err(AddDeckError::NameHeldByClusterDeck {
+                name: entry.name.clone(),
+            });
+        }
         let id = deck_id(&entry);
         if existing.iter().any(|row| deck_id(row) == id) {
             if has_own_id(&entry) {
@@ -1228,7 +1244,10 @@ pub fn rename(
         if current.name == new_name {
             return Ok(current.clone());
         }
-        if entries.iter().any(|row| row.name == new_name) {
+        if entries.iter().any(|row| row.name == new_name)
+            || crate::cluster_link::registry::name_holder(path, new_name)?
+                == Some(crate::cluster_link::registry::NameHolder::ClusterDeck)
+        {
             return Err(RenameDeckError::DuplicateName {
                 name: new_name.to_string(),
             });

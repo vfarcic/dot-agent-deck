@@ -5,10 +5,10 @@
 //! `ssh -t` exec wrapper:
 //!
 //! 1. **lookup / picker** — `lookup_remote` / `pick_remote` resolve the
-//!    registry entry. A `kubernetes` row of `remotes.toml` is rejected: a deck
-//!    in a cluster is registered in `cluster-decks.toml` with `remote add
-//!    --kubernetes`, and `main.rs` opens it before reaching this module
-//!    (PRD #2662 M9b).
+//!    registry entry. A row of `remotes.toml` that is not an ssh row is
+//!    refused: a deck in a cluster is registered in `cluster-decks.toml` with
+//!    `remote add --kubernetes`, and `main.rs` opens it before reaching this
+//!    module (PRD #2662 M9b).
 //! 2. **version probe** — one short `ssh <target> dot-agent-deck --version`
 //!    classifies host-unreachable and missing-binary outcomes before we hand
 //!    the terminal over, and returns the remote's version for the upgrade
@@ -42,10 +42,10 @@ use crate::remote::{
 };
 use crate::version::parse_version_output;
 
-/// Marker `kind` for entries the user added with `--type=kubernetes`. M2.4
-/// rejects these explicitly so the message clearly points the user at PRD #81
-/// instead of surfacing a generic ssh failure deeper in the connect path.
-const KIND_KUBERNETES: &str = "kubernetes";
+/// The one `kind` of `remotes.toml` row `connect` opens. `remote add`
+/// writes no other; a row of another kind was written by hand, and is
+/// refused up front rather than failing as ssh deeper in the connect path.
+const KIND_SSH: &str = "ssh";
 
 /// Maximum invalid attempts on the picker prompt before bailing. Three is the
 /// usual ergonomic choice for a numeric prompt — the user gets two retries
@@ -141,9 +141,9 @@ pub enum RemoteConnectError {
     )]
     UnknownName { name: String },
     #[error(
-        "Remote '{name}' is a 'kubernetes' row of remotes.toml, which connect cannot open. Register the deck with `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>` and connect to that name."
+        "Remote '{name}' is not an ssh row of remotes.toml, so connect cannot open it. Remove it with `dot-agent-deck remote remove {name}`; a deck in a Kubernetes cluster is registered with `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>`."
     )]
-    KubernetesNotYetSupported { name: String },
+    NotAnSshRow { name: String },
     #[error("No remotes configured. Run `dot-agent-deck remote add <name> <host>` to add one.")]
     NoRemotesConfigured,
     #[error("Invalid selection after {attempts} attempts; aborting.")]
@@ -239,8 +239,8 @@ pub enum RemoteConnectError {
 }
 
 /// Resolve a remote by name from the registry at `path`. Errors with
-/// `UnknownName` if the name is missing or `KubernetesNotYetSupported` if
-/// the entry's kind is `kubernetes`.
+/// `UnknownName` if the name is missing or `NotAnSshRow` if the entry is
+/// not an ssh row.
 pub fn lookup_remote(name: &str, path: &Path) -> Result<RemoteEntry, RemoteConnectError> {
     let registry = RemotesFile::load(path)?;
     let entry = registry
@@ -250,18 +250,18 @@ pub fn lookup_remote(name: &str, path: &Path) -> Result<RemoteEntry, RemoteConne
         .ok_or_else(|| RemoteConnectError::UnknownName {
             name: name.to_string(),
         })?;
-    if entry.kind == KIND_KUBERNETES {
-        return Err(RemoteConnectError::KubernetesNotYetSupported { name: entry.name });
+    if entry.kind != KIND_SSH {
+        return Err(RemoteConnectError::NotAnSshRow { name: entry.name });
     }
     Ok(entry)
 }
 
-/// Render one picker row. Kubernetes entries are listed but tagged so the
-/// user knows they can't pick one yet.
+/// Render one picker row. A row that is not an ssh row is listed but tagged,
+/// so the user knows why picking it fails.
 fn format_picker_row(idx: usize, entry: &RemoteEntry) -> String {
-    if entry.kind == KIND_KUBERNETES {
+    if entry.kind != KIND_SSH {
         format!(
-            "  {idx}) {:<12} (kubernetes)   [PRD #81 — not yet connectable]\n",
+            "  {idx}) {:<12} (not an ssh row; connect cannot open it)\n",
             entry.name
         )
     } else {
@@ -274,8 +274,7 @@ fn format_picker_row(idx: usize, entry: &RemoteEntry) -> String {
 /// - 0 entries: error with the empty-state hint (this is a hard "can't
 ///   proceed" — distinct from `remote list`'s ambient empty state).
 /// - 1 entry: auto-pick. Print "Connecting to <name>..." and return without
-///   prompting. Kubernetes-only registry still routes through the PRD #81
-///   rejection.
+///   prompting. A registry whose one row is not an ssh row is refused.
 /// - 2+ entries: numbered prompt. Up to [`PICKER_MAX_RETRIES`] invalid
 ///   attempts before giving up.
 ///
@@ -291,8 +290,8 @@ pub fn pick_remote<R: BufRead, W: Write>(
     }
     if registry.remotes.len() == 1 {
         let entry = registry.remotes.into_iter().next().expect("len==1");
-        if entry.kind == KIND_KUBERNETES {
-            return Err(RemoteConnectError::KubernetesNotYetSupported { name: entry.name });
+        if entry.kind != KIND_SSH {
+            return Err(RemoteConnectError::NotAnSshRow { name: entry.name });
         }
         writeln!(output, "Connecting to {}...", entry.name)?;
         return Ok(entry);
@@ -324,8 +323,8 @@ pub fn pick_remote<R: BufRead, W: Write>(
                     .into_iter()
                     .nth(n - 1)
                     .expect("bounds checked");
-                if entry.kind == KIND_KUBERNETES {
-                    return Err(RemoteConnectError::KubernetesNotYetSupported { name: entry.name });
+                if entry.kind != KIND_SSH {
+                    return Err(RemoteConnectError::NotAnSshRow { name: entry.name });
                 }
                 return Ok(entry);
             }

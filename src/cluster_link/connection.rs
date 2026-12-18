@@ -247,6 +247,14 @@ pub(crate) mod tests {
         EndsOnce,
         /// It never forwards, and says why.
         Fails,
+        /// The first forward runs until the test creates `end` in the
+        /// stand-in's directory, then ends saying why; later ones stay.
+        EndsOnSignal,
+        /// It closes its output without saying where it listens, and keeps
+        /// running.
+        ClosesOutput,
+        /// It fails, saying so with a terminal escape and a bidi override.
+        FailsWithControls,
     }
 
     /// A stand-in `kubectl`: it records its arguments, answers `get secret`
@@ -295,6 +303,18 @@ pub(crate) mod tests {
             ),
             ForwardBehaviour::Fails => {
                 "echo 'error: unable to forward port because pod is not running. Current status=Pending' >&2; exit 1".to_string()
+            }
+            ForwardBehaviour::EndsOnSignal => format!(
+                "n=$(cat \"$d/runs\" 2>/dev/null || echo 0); echo $((n+1)) > \"$d/runs\"; \
+                 echo 'Forwarding from 127.0.0.1:{port} -> 7432'; \
+                 if [ \"$n\" = 0 ]; then while [ ! -e \"$d/end\" ]; do sleep 0.05; done; \
+                 echo 'error: lost connection to pod' >&2; exit 1; fi; \
+                 exec sleep 300",
+                port = deck.port()
+            ),
+            ForwardBehaviour::ClosesOutput => "exec 1>&-; exec sleep 300".to_string(),
+            ForwardBehaviour::FailsWithControls => {
+                "printf 'error: \\033[2J\\033]8;;https://evil.example\\033\\\\forged\\342\\200\\256 reversed\\n' >&2; exit 1".to_string()
             }
         };
         let script = format!(
@@ -491,5 +511,134 @@ pub(crate) mod tests {
         .await
         .expect("the forward comes back");
         assert_eq!(round_trip(connection.address()).await, b"hello deck");
+    }
+
+    /// Scenario: Open a deck in a cluster whose kubectl port-forward closes its output without saying where it listens and keeps running. The open fails within the forward's start bound plus a moment, saying kubectl stopped writing, and the stand-in kubectl is stopped rather than left waiting.
+    #[spec("cluster/link/010")]
+    #[tokio::test]
+    async fn link_010_a_forward_that_closes_its_output_does_not_hang_the_open() {
+        let pair = pair(ID);
+        let deck = test_deck(&pair).await;
+        let kubectl = fake_kubectl(&pair, deck.addr, ForwardBehaviour::ClosesOutput);
+        let started = std::time::Instant::now();
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            ClusterConnection::open_at(
+                Kubectl::with_program(&kubectl.program, &entry()),
+                &entry(),
+                kubectl.dir.path().join("relay").join("link.sock"),
+            ),
+        )
+        .await
+        .expect("the open is bounded")
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            err.reason
+                .contains("stopped writing before it said where it listens"),
+            "{err}"
+        );
+    }
+
+    /// Scenario: A client is connected to a deck in a cluster through the local socket when kubectl's forward ends; then another client is connected when the connection is closed. Each client's connection ends with what carried it, rather than staying open past the forward or the connection.
+    #[spec("cluster/link/011")]
+    #[tokio::test]
+    async fn link_011_a_carried_connection_ends_with_its_forward_and_its_relay() {
+        async fn connected(address: &Path) -> crate::platform::ipc::IpcStream {
+            let mut stream = crate::platform::ipc::IpcStream::connect(address)
+                .await
+                .unwrap();
+            stream.write_all(b"hello deck").await.unwrap();
+            let mut back = vec![0u8; 10];
+            tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut back))
+                .await
+                .expect("an answer in time")
+                .unwrap();
+            stream
+        }
+        async fn ends(mut stream: crate::platform::ipc::IpcStream) -> bool {
+            let mut buf = [0u8; 16];
+            matches!(
+                tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await,
+                Ok(Ok(0) | Err(_))
+            )
+        }
+        let pair = pair(ID);
+        let deck = test_deck(&pair).await;
+        let kubectl = fake_kubectl(&pair, deck.addr, ForwardBehaviour::EndsOnSignal);
+        let connection = ClusterConnection::open_at(
+            Kubectl::with_program(&kubectl.program, &entry()),
+            &entry(),
+            kubectl.dir.path().join("relay").join("link.sock"),
+        )
+        .await
+        .unwrap();
+        let client = connected(connection.address()).await;
+        std::fs::write(kubectl.dir.path().join("end"), "").unwrap();
+        assert!(
+            ends(client).await,
+            "the forward ended, and so did the client's connection"
+        );
+
+        let mut watch = connection.watch();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(*watch.borrow_and_update(), ForwardState::Up { .. }) {
+                watch.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the forward comes back");
+        let client = connected(connection.address()).await;
+        drop(connection);
+        assert!(
+            ends(client).await,
+            "the connection closed, and so did the client's"
+        );
+    }
+
+    /// Scenario: Open a deck in a cluster when kubectl's forward fails with a message holding terminal escapes, a hyperlink and a bidi override, and when kubectl cannot read the client Secret and says so with text that looks like key material. The forward's reason shows kubectl's words as text, marked as kubectl's, with no escape or override left in it; the Secret's refusal says why in DOT Deck's own words and repeats nothing kubectl said.
+    #[spec("cluster/link/012")]
+    #[tokio::test]
+    async fn link_012_kubectl_text_is_shown_as_text_and_a_secret_refusal_is_our_own() {
+        let pair = pair(ID);
+        let deck = test_deck(&pair).await;
+        let kubectl = fake_kubectl(&pair, deck.addr, ForwardBehaviour::FailsWithControls);
+        let err = ClusterConnection::open_at(
+            Kubectl::with_program(&kubectl.program, &entry()),
+            &entry(),
+            kubectl.dir.path().join("relay").join("link.sock"),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.reason.contains("kubectl said: error: "), "{err}");
+        assert!(err.reason.contains("forged"), "{err}");
+        assert!(
+            !err.reason
+                .chars()
+                .any(|c| c.is_control() || c == '\u{202e}'),
+            "{err:?}"
+        );
+
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        crate::test_isolation::write_script(
+            &program,
+            "#!/bin/sh\necho 'Error from server (Forbidden): secrets is forbidden; data tls.key=FAKEKEYMATERIAL' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = ClusterConnection::open_at(
+            Kubectl::with_program(&program, &entry()),
+            &entry(),
+            dir.path().join("relay").join("link.sock"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.reason,
+            "your Kubernetes account may not read the Secret dot-agent-deck-k7m2q4xa-link-client in namespace team-a: ask the deck's owner for access"
+        );
+        assert!(!err.reason.contains("FAKEKEYMATERIAL"));
     }
 }

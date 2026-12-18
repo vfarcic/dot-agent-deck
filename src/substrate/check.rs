@@ -157,9 +157,14 @@ pub enum PieceState {
     /// A statement, not a test: it neither passes nor fails.
     Info,
     /// PRD #2662 M9b: it works, but something about it needs a person: the
-    /// message says what. Agents still start. A client that predates it
-    /// reads it as an unknown state.
+    /// message says what. Agents still start. A client from before this
+    /// state cannot read a report that carries it; no release has such a
+    /// client, since the Substrate surface is not released yet.
     Warn,
+    /// A state this build does not know, from a newer deck: read as a note
+    /// ([`PieceState::Info`]), so a report that carries one is still read.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One piece's result.
@@ -226,7 +231,7 @@ impl SubstrateTestReport {
         let ok = pieces.iter().all(|p| {
             matches!(
                 p.state,
-                PieceState::Pass | PieceState::Info | PieceState::Warn
+                PieceState::Pass | PieceState::Info | PieceState::Warn | PieceState::Unknown
             )
         });
         Self {
@@ -770,6 +775,56 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
+/// PRD #2662 M9b review P2-6: the certificate-request line the deck found
+/// last, at its start or on a readiness check since. Its warning is listed
+/// with the Substrate settings' problems ([`certificate_warning`]), which
+/// both clients show, so nobody has to run the check to see it.
+static LATEST_CERTIFICATES: std::sync::Mutex<Option<CheckPiece>> = std::sync::Mutex::new(None);
+
+fn record_certificates(piece: &CheckPiece) {
+    *LATEST_CERTIFICATES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(piece.clone());
+}
+
+/// The certificate-request warning the deck found last, as the Substrate
+/// settings list it: `None` when its last finding was not a warning, or it
+/// has not checked yet.
+pub fn certificate_warning() -> Option<String> {
+    LATEST_CERTIFICATES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .filter(|piece| piece.state == PieceState::Warn)
+        .map(|piece| format!("{}: {}", piece.id.label(), piece.message))
+}
+
+/// PRD #2662 M9b review P2-6: the check a deck in a cluster runs when it
+/// starts, as the design asks, without waiting for a readiness check. Its
+/// finding is kept for [`certificate_warning`] and a warning is logged. It
+/// stops nothing: agents start whatever it finds.
+pub async fn check_certificate_requests_at_start(deck: Arc<ClusterDeck>) {
+    let finding = match deck.kubernetes().await {
+        Ok(kube) => {
+            read_certificate_grants(&kube, kube.service_account_namespace().as_deref()).await
+        }
+        Err(why) => {
+            CertificateFinding::Unknown(format!("the deck cannot reach the Kubernetes API: {why}"))
+        }
+    };
+    record_certificate_finding(&finding);
+}
+
+/// Keep `finding` as the latest, and log it when it is a warning.
+fn record_certificate_finding(finding: &CertificateFinding) -> CheckPiece {
+    let piece = certificate_piece(finding);
+    if piece.state == PieceState::Warn {
+        tracing::warn!(message = %piece.message, "Certificate requests");
+    }
+    record_certificates(&piece);
+    piece
+}
+
 /// Ask the Kubernetes API, as the deck's own account, whether it may create
 /// certificate requests cluster-wide, in `namespace` and in `ate-system`.
 pub async fn read_certificate_grants(
@@ -816,15 +871,30 @@ pub async fn read_certificate_grants(
                 )
                 .await;
             match answer {
-                Ok(answer) => match answer["status"]["allowed"].as_bool() {
-                    Some(true) => kinds.push(kind),
-                    Some(false) => {}
-                    None => {
-                        return CertificateFinding::Unknown(format!(
-                            "the Kubernetes API's answer to whether the deck may create {kind} {place} says neither yes nor no"
-                        ));
+                Ok(answer) => {
+                    let status = &answer["status"];
+                    // PRD #2662 M9b audit L3: a "no" that comes with an
+                    // evaluation error is not a no: an authorizer could not
+                    // answer, and may say yes once it can.
+                    let evaluation_error = status["evaluationError"]
+                        .as_str()
+                        .filter(|error| !error.trim().is_empty());
+                    match (status["allowed"].as_bool(), evaluation_error) {
+                        (Some(true), _) => kinds.push(kind),
+                        (Some(false), None) => {}
+                        (Some(false), Some(error)) => {
+                            return CertificateFinding::Unknown(format!(
+                                "the Kubernetes API could not decide whether the deck may create {kind} {place}; Kubernetes said: {}",
+                                crate::untrusted_text::escape_control_and_bidi(error.trim())
+                            ));
+                        }
+                        (None, _) => {
+                            return CertificateFinding::Unknown(format!(
+                                "the Kubernetes API's answer to whether the deck may create {kind} {place} says neither yes nor no"
+                            ));
+                        }
                     }
-                },
+                }
                 Err(e) => return CertificateFinding::Unknown(e.to_string()),
             }
         }
@@ -889,7 +959,7 @@ pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> Subst
     let learned = learned.into_inner().unwrap_or_else(|e| e.into_inner());
     pieces.push(scope_piece(&atespace, learned.spiffe_id.as_deref()));
     pieces.push(credentials_piece(settings, &atespace, &learned.grant));
-    pieces.push(certificate_piece(&learned.certificates));
+    pieces.push(record_certificate_finding(&learned.certificates));
     SubstrateTestReport::from_pieces(atespace, pieces)
 }
 
@@ -1156,6 +1226,16 @@ mod tests {
     async fn access_reviews(
         allowed: impl Fn(&str, &str) -> Option<bool> + Send + Sync + 'static,
     ) -> KubeClient {
+        access_review_statuses(move |resource, namespace| {
+            allowed(resource, namespace).map(|yes| serde_json::json!({"allowed": yes}))
+        })
+        .await
+    }
+
+    /// [`access_reviews`], answering each review's whole `status`.
+    async fn access_review_statuses(
+        allowed: impl Fn(&str, &str) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> KubeClient {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1195,8 +1275,8 @@ mod tests {
                         attributes["resource"].as_str().unwrap(),
                         attributes["namespace"].as_str().unwrap(),
                     ) {
-                        Some(yes) => {
-                            let body = serde_json::json!({"status": {"allowed": yes}}).to_string();
+                        Some(status) => {
+                            let body = serde_json::json!({"status": status}).to_string();
                             format!(
                                 "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                                 body.len()
@@ -1285,6 +1365,95 @@ mod tests {
             PieceId::CertificateRequests.as_str(),
             "certificate_requests"
         );
+    }
+
+    /// Scenario: The deck asks whether its account may request certificates, against a Kubernetes API that answers not allowed but with an evaluation error (a webhook authorizer that was down, a role that could not be resolved), and with text holding a terminal escape. The line is a warning that the question could not be checked, quoting Kubernetes' error as text and never as an ok line saying it is not allowed.
+    #[spec("substrate/check/008")]
+    #[tokio::test]
+    async fn check_008_an_access_review_that_could_not_be_evaluated_is_not_a_no() {
+        let failing = access_review_statuses(|resource, namespace| {
+            Some(
+                if resource == "podcertificaterequests" && namespace == "ate-system" {
+                    serde_json::json!({
+                        "allowed": false,
+                        "evaluationError": "webhook authorizer unavailable\u{1b}[2J",
+                    })
+                } else {
+                    serde_json::json!({"allowed": false})
+                },
+            )
+        })
+        .await;
+        let finding = read_certificate_grants(&failing, Some("team-a")).await;
+        let piece = certificate_piece(&finding);
+        assert_eq!(piece.state, PieceState::Warn, "{}", piece.message);
+        assert!(
+            piece.message.starts_with("could not be checked: "),
+            "{}",
+            piece.message
+        );
+        assert!(
+            piece.message.contains("webhook authorizer unavailable"),
+            "{}",
+            piece.message
+        );
+        assert!(!piece.message.contains('\u{1b}'), "{}", piece.message);
+
+        // An evaluation error beside a yes is still a yes.
+        let allowed_anyway = access_review_statuses(|resource, namespace| {
+            let csr = resource == "certificatesigningrequests" && namespace.is_empty();
+            Some(if csr {
+                serde_json::json!({"allowed": true, "evaluationError": "one authorizer failed"})
+            } else {
+                serde_json::json!({"allowed": false})
+            })
+        })
+        .await;
+        let piece =
+            certificate_piece(&read_certificate_grants(&allowed_anyway, Some("team-a")).await);
+        assert_eq!(piece.state, PieceState::Warn);
+        assert!(
+            piece
+                .message
+                .contains("cluster-wide (CertificateSigningRequests)"),
+            "{}",
+            piece.message
+        );
+    }
+
+    /// Scenario: The deck checks its certificate permissions as it starts, against a Kubernetes API that allows certificate signing requests cluster-wide, and again against one that allows nothing. After the first, the warning is what the Substrate settings list for both clients to show, with nobody running the connection check; after the second, nothing is listed.
+    #[spec("substrate/check/009")]
+    #[tokio::test]
+    async fn check_009_the_certificate_warning_is_found_at_start_and_listed() {
+        let allowed = access_reviews(|resource, namespace| {
+            Some(resource == "certificatesigningrequests" && namespace.is_empty())
+        })
+        .await;
+        record_certificate_finding(&read_certificate_grants(&allowed, Some("team-a")).await);
+        let warning = certificate_warning().expect("a warning is listed");
+        assert!(
+            warning.starts_with(
+                "Certificate requests: this deck's account may request certificates cluster-wide"
+            ),
+            "{warning}"
+        );
+        let none = access_reviews(|_, _| Some(false)).await;
+        record_certificate_finding(&read_certificate_grants(&none, Some("team-a")).await);
+        assert_eq!(certificate_warning(), None);
+    }
+
+    /// A piece state this build does not know, from a newer deck, is read as
+    /// a note, so the report that carries it is still read.
+    #[test]
+    fn a_state_from_a_newer_deck_is_read_as_a_note() {
+        let piece: CheckPiece = serde_json::from_value(serde_json::json!({
+            "id": "credentials",
+            "state": "brand_new_state",
+            "message": "m",
+        }))
+        .unwrap();
+        assert_eq!(piece.state, PieceState::Unknown);
+        assert_eq!(crate::substrate::piece_mark(piece.state), "note");
     }
 
     /// Scenario: The check runs on a deck whose mounted router certificate carries its own pod's namespace and service account, with nothing answering at any address. The line on what the router identity reaches names that identity; with a certificate that carries no SPIFFE ID, it names none.

@@ -166,7 +166,7 @@ pub fn piece_mark(state: check::PieceState) -> &'static str {
         check::PieceState::Pass => "ok  ",
         check::PieceState::Fail => "FAIL",
         check::PieceState::Skipped => "skip",
-        check::PieceState::Info => "note",
+        check::PieceState::Info | check::PieceState::Unknown => "note",
         check::PieceState::Warn => "warn",
     }
 }

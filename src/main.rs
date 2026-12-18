@@ -930,7 +930,6 @@ enum DaemonCmd {
 enum CliRemoteType {
     #[default]
     Ssh,
-    Kubernetes,
 }
 
 #[derive(Subcommand)]
@@ -964,7 +963,7 @@ enum RemoteCmd {
         /// namespace has its name.
         #[arg(long, requires = "kubernetes")]
         id: Option<String>,
-        /// Remote type. Only `ssh` registers a remote here; a deck in a
+        /// Remote type: `ssh`, the one kind of remote. A deck in a
         /// Kubernetes cluster is registered with `--kubernetes`.
         #[arg(long = "type", value_enum, default_value_t = CliRemoteType::Ssh)]
         kind: CliRemoteType,
@@ -4044,7 +4043,6 @@ fn main() -> ExitCode {
                     name,
                     remote_type: match kind {
                         CliRemoteType::Ssh => "ssh".to_string(),
-                        CliRemoteType::Kubernetes => "kubernetes".to_string(),
                     },
                     target,
                     port,
@@ -5004,7 +5002,6 @@ async fn run_remote_add_cluster(
     }
     drop(connection);
     match registry::add(
-        &registry::default_path(),
         &dot_agent_deck::remote::default_remotes_path(),
         entry.clone(),
     ) {
@@ -6553,6 +6550,12 @@ async fn run_daemon_serve_cli(
     // older daemon still running after an upgrade from a rolled-back deck.
     dot_agent_deck::opencode_manage::note_own_executable();
     let refresh_state = state.clone();
+    // PRD #2662 M9b review P2-6: a deck in a cluster asks, as it starts,
+    // whether its account may request certificates, and lists a warning with
+    // its Substrate settings' problems. It stops nothing.
+    let certificate_check = deck_kind.cluster().cloned().map(|deck| {
+        tokio::spawn(dot_agent_deck::substrate::check::check_certificate_requests_at_start(deck))
+    });
     let daemon = Daemon::with_attach(state, attach_path.clone())
         .with_deck_kind(deck_kind)
         .with_cluster_state(cluster_state)
@@ -6609,6 +6612,9 @@ async fn run_daemon_serve_cli(
     trust_sweep.abort();
     if let Some(link_task) = link_task {
         link_task.abort();
+    }
+    if let Some(certificate_check) = certificate_check {
+        certificate_check.abort();
     }
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");

@@ -8863,6 +8863,9 @@ fn substrate_settings_view(
     if let Some(state) = registry.cluster_state() {
         problems.extend(state.not_deleted());
     }
+    // PRD #2662 M9b review P2-6: the certificate-request warning the deck
+    // found at its start or on its last readiness check.
+    problems.extend(crate::substrate::check::certificate_warning());
     Ok(settings::view(&stored, &path, install, problems))
 }
 

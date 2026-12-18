@@ -40,7 +40,8 @@
 //!
 //! The deck's certificate names [`deck_server_name`] as a DNS name, so a
 //! client that reaches another deck refuses it. The pod mounts the server
-//! Secret at [`LINK_DIR`] (mode `0400`, the deck's container only) and runs
+//! Secret at [`LINK_DIR`] (the deck's container only; mode `0440`, owner root,
+//! group the pod's `fsGroup`, which the deck's user reads it through) and runs
 //! `daemon serve --cluster --link-listen 127.0.0.1:`[`LINK_PORT`]. The client
 //! Secret is mounted nowhere: a client reads it with `kubectl get secret` into
 //! memory on each connect, and never writes it to a file or an argument.

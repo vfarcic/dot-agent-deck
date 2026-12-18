@@ -14,6 +14,20 @@
 //!
 //! Every value reaches `kubectl` as `--flag=value`, and each was validated
 //! when the deck was registered, so none is read as another flag.
+//!
+//! What `kubectl` writes is outside text: a cluster, a kubeconfig `exec`
+//! plugin or `kubectl` itself chooses it. A reason quoting it is marked as
+//! `kubectl`'s ([`kubectl_said`]) and passed through
+//! [`crate::untrusted_text::escape_control_and_bidi`], so a control sequence
+//! or a bidi override shows as text in a terminal, a log or the desktop
+//! instead of acting there. The Secret read's failure quotes nothing at all:
+//! it is mapped to a sentence of DOT Deck's own per cause ([`secret_refusal`]),
+//! since what `kubectl` says about a Secret is the one place it might repeat
+//! part of one.
+//!
+//! The client's key is held in [`Zeroizing`] buffers from `kubectl`'s output
+//! to the PEM [`LinkIdentity`] reads, so each copy is erased when it is
+//! dropped rather than left in freed memory.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -24,6 +38,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
+use zeroize::Zeroizing;
 
 use super::registry::ClusterDeckEntry;
 use super::tls::LinkIdentity;
@@ -38,8 +53,14 @@ pub const KUBECTL_MISSING: &str = "kubectl was not found. DOT Deck reaches a dec
      through kubectl, so install kubectl and make sure it is on your PATH, or set \
      DOT_AGENT_DECK_KUBECTL to its path.";
 
-/// How long `kubectl port-forward` has to say where it listens.
+/// How long `kubectl port-forward` has to say where it listens. It bounds
+/// the whole start: a `kubectl` that closes its output without saying so and
+/// keeps running is stopped within it too.
 pub const FORWARD_START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a `kubectl port-forward` that closed its output before it said
+/// where it listens has to exit on its own before it is stopped.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// How long `kubectl get secret` may take.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -115,6 +136,7 @@ impl Kubectl {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let child = command.spawn().map_err(spawn_error)?;
+        // Dropping the child on the timeout stops it (`kill_on_drop`).
         let output = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
             .await
             .map_err(|_| {
@@ -124,13 +146,18 @@ impl Kubectl {
                 ))
             })?
             .map_err(|e| KubectlError::Failed(format!("kubectl could not be run: {e}")))?;
+        let stdout = Zeroizing::new(output.stdout);
+        let stderr = Zeroizing::new(output.stderr);
         if !output.status.success() {
-            return Err(KubectlError::Failed(format!(
-                "kubectl could not read the Secret {secret}: {}",
-                reason_of(&output.stderr, output.status)
+            return Err(KubectlError::Failed(secret_refusal(
+                &stderr,
+                output.status,
+                &secret,
+                &self.context,
+                &self.namespace,
             )));
         }
-        identity_from_secret_json(&output.stdout, &secret).map_err(KubectlError::Failed)
+        identity_from_secret_json(&stdout, &secret).map_err(KubectlError::Failed)
     }
 
     /// PRD #2662 M9b: the id of the deck named `name` in this namespace, from
@@ -171,8 +198,9 @@ impl Kubectl {
         ids.dedup();
         match ids.as_slice() {
             [id] if super::is_deck_id(id) => Ok(id.clone()),
-            [id] => Err(KubectlError::Failed(format!(
-                "the deck {name}'s pod names {id:?} as its id, which is not a deck id"
+            [_] => Err(KubectlError::Failed(format!(
+                "the deck {name}'s pod does not carry a deck id in its {} label",
+                super::LABEL_ID
             ))),
             [] => Err(KubectlError::Failed(format!(
                 "no deck named {name} runs in namespace {} of context {}",
@@ -207,14 +235,60 @@ fn spawn_error(error: std::io::Error) -> KubectlError {
     }
 }
 
-/// What `kubectl` said on standard error, trimmed to its last lines.
+/// What `kubectl` said on standard error, trimmed to its last lines and
+/// marked as its ([`kubectl_said`]).
 fn reason_of(stderr: &[u8], status: std::process::ExitStatus) -> String {
     let text = String::from_utf8_lossy(stderr);
     let text = text.trim();
     if text.is_empty() {
         return format!("kubectl exited with {status} and said nothing");
     }
-    tail(text)
+    kubectl_said(text)
+}
+
+/// `text`, which `kubectl` wrote, as a reason may quote it: its tail, with
+/// every control and bidi character escaped so it shows as text, after
+/// `kubectl said:` so a reader knows whose words they are.
+pub fn kubectl_said(text: &str) -> String {
+    format!(
+        "kubectl said: {}",
+        crate::untrusted_text::escape_control_and_bidi(&tail(text))
+    )
+}
+
+/// Why `kubectl get secret` failed, in DOT Deck's own words. `kubectl`'s
+/// output is read to tell the causes apart and never repeated: an error
+/// about a Secret is the one place it could quote part of one.
+fn secret_refusal(
+    stderr: &[u8],
+    status: std::process::ExitStatus,
+    secret: &str,
+    context: &str,
+    namespace: &str,
+) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let has = |needle: &str| said.contains(needle);
+    if has("(NotFound)") {
+        format!(
+            "the Secret {secret} is not in namespace {namespace}: the deck is not installed there, or its link Secrets were not created"
+        )
+    } else if has("(Forbidden)") {
+        format!(
+            "your Kubernetes account may not read the Secret {secret} in namespace {namespace}: ask the deck's owner for access"
+        )
+    } else if has("(Unauthorized)") || has("You must be logged in") {
+        format!("the cluster of context {context} did not accept your credentials: sign in again")
+    } else if has("context was not found") || has("no context exists") {
+        format!("your kubeconfig has no context named {context}")
+    } else if has("Unable to connect to the server")
+        || has("connection refused")
+        || has("no such host")
+        || has("i/o timeout")
+    {
+        format!("kubectl could not reach the cluster of context {context}")
+    } else {
+        format!("kubectl could not read the Secret {secret} (it exited with {status})")
+    }
 }
 
 fn tail(text: &str) -> String {
@@ -229,18 +303,28 @@ fn tail(text: &str) -> String {
     format!("…{}", &text[start..])
 }
 
+/// The fields of a Secret the link reads, each erased when dropped.
+#[derive(serde::Deserialize)]
+struct SecretJson {
+    #[serde(default)]
+    data: std::collections::HashMap<String, Zeroizing<String>>,
+}
+
 /// The client's half from `kubectl get secret -o json`'s output. An error
-/// names the Secret and the missing key, never a value.
+/// names the Secret and the missing key, never a value. Every copy of the
+/// key it makes (the JSON field, the decoded PEM) is erased when dropped.
 fn identity_from_secret_json(json: &[u8], secret: &str) -> Result<LinkIdentity, String> {
     use base64::Engine as _;
-    let value: serde_json::Value = serde_json::from_slice(json)
+    let value: SecretJson = serde_json::from_slice(json)
         .map_err(|_| format!("kubectl's answer for the Secret {secret} is not JSON"))?;
-    let field = |key: &str| -> Result<Vec<u8>, String> {
-        let encoded = value["data"][key]
-            .as_str()
+    let field = |key: &str| -> Result<Zeroizing<Vec<u8>>, String> {
+        let encoded = value
+            .data
+            .get(key)
             .ok_or_else(|| format!("the Secret {secret} has no {key}"))?;
         base64::engine::general_purpose::STANDARD
-            .decode(encoded)
+            .decode(encoded.as_bytes())
+            .map(Zeroizing::new)
             .map_err(|_| format!("the Secret {secret}'s {key} is not base64"))
     };
     LinkIdentity::from_pem(
@@ -356,33 +440,53 @@ async fn run_once(
         });
     }
     let stdout = child.stdout.take().expect("stdout is piped");
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = BufReader::new(stdout);
     let said = |stderr: &Arc<std::sync::Mutex<String>>| {
-        tail(&stderr.lock().unwrap_or_else(|p| p.into_inner()))
+        let kept = stderr.lock().unwrap_or_else(|p| p.into_inner());
+        (!kept.trim().is_empty()).then(|| kubectl_said(&kept))
     };
-    let port = tokio::time::timeout(FORWARD_START_TIMEOUT, async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(port) = forwarding_port(&line) {
-                return Some(port);
+    // ONE deadline for the whole start, the wait for an exit included, so no
+    // step of it can outlast FORWARD_START_TIMEOUT.
+    let deadline = tokio::time::Instant::now() + FORWARD_START_TIMEOUT;
+    let port = tokio::time::timeout_at(deadline, async {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // Bytes, decoded lossily: a line that is not UTF-8 is skipped
+            // rather than ending the read.
+            match lines.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => {
+                    if let Some(port) = forwarding_port(&String::from_utf8_lossy(&line)) {
+                        return Some(port);
+                    }
+                }
             }
         }
-        None
     })
     .await;
     let port = match port {
         Ok(Some(port)) => port,
         Ok(None) => {
-            let status = child.wait().await.ok();
+            // Its output ended before it said where it listens: it will not
+            // say so now. Wait a moment for it to exit and say why, within
+            // the deadline, and stop it if it does not.
+            let grace = deadline.min(tokio::time::Instant::now() + EXIT_GRACE);
+            let status = match tokio::time::timeout_at(grace, child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    let _ = child.kill().await;
+                    None
+                }
+            };
             // Let the reader take the last of standard error.
             tokio::time::sleep(Duration::from_millis(50)).await;
-            let reason = said(&stderr);
-            return Err(Outcome::Failed(if reason.is_empty() {
-                format!(
-                    "kubectl port-forward exited{} and said nothing",
-                    status.map(|s| format!(" with {s}")).unwrap_or_default()
-                )
-            } else {
-                format!("kubectl port-forward failed: {reason}")
+            return Err(Outcome::Failed(match (said(&stderr), status) {
+                (Some(reason), _) => format!("kubectl port-forward failed; {reason}"),
+                (None, Some(status)) => {
+                    format!("kubectl port-forward exited with {status} and said nothing")
+                }
+                (None, None) => "kubectl port-forward stopped writing before it said where it listens, so it was stopped".to_string(),
             }));
         }
         Err(_) => {
@@ -390,15 +494,20 @@ async fn run_once(
             return Err(Outcome::Failed(format!(
                 "kubectl port-forward did not start within {} seconds{}",
                 FORWARD_START_TIMEOUT.as_secs(),
-                Some(said(&stderr))
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!(": {s}"))
-                    .unwrap_or_default()
+                said(&stderr).map(|s| format!("; {s}")).unwrap_or_default()
             )));
         }
     };
     // Keep reading what it prints, so it never blocks on a full pipe.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    tokio::spawn(async move {
+        let mut sink = Vec::new();
+        while let Ok(n) = lines.read_until(b'\n', &mut sink).await {
+            if n == 0 {
+                break;
+            }
+            sink.clear();
+        }
+    });
     let _ = state.send(ForwardState::Up { port });
     Ok(Running { child, stderr })
 }
@@ -424,11 +533,14 @@ async fn supervise(
         let started = tokio::time::Instant::now();
         let status = running.child.wait().await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let said = tail(&running.stderr.lock().unwrap_or_else(|p| p.into_inner()));
-        let mut reason = match (said.is_empty(), status) {
-            (false, _) => format!("kubectl port-forward exited: {said}"),
-            (true, Ok(status)) => format!("kubectl port-forward exited with {status}"),
-            (true, Err(e)) => format!("kubectl port-forward could not be waited for: {e}"),
+        let said = {
+            let kept = running.stderr.lock().unwrap_or_else(|p| p.into_inner());
+            (!kept.trim().is_empty()).then(|| kubectl_said(&kept))
+        };
+        let mut reason = match (said, status) {
+            (Some(said), _) => format!("kubectl port-forward exited; {said}"),
+            (None, Ok(status)) => format!("kubectl port-forward exited with {status}"),
+            (None, Err(e)) => format!("kubectl port-forward could not be waited for: {e}"),
         };
         tracing::warn!(%reason, deck = %id, "the forward to a deck in a cluster ended; starting it again");
         if started.elapsed() > Duration::from_secs(60) {

@@ -2398,6 +2398,14 @@ export interface DeckRuntimeState {
     listener: (settings: import("./lib/bridge").DesktopSettingsDto) => void,
   ) => Promise<() => void>;
   /**
+   * PRD #2662 M9b — the decks in clusters each time `cluster-decks.toml`
+   * changes outside this app, already in force on the backend. Optional: a
+   * runtime without it lists the decks it loaded with the settings.
+   */
+  subscribeClusterDecks?: (
+    listener: (decks: import("./lib/bridge").ClusterDeckDto[]) => void,
+  ) => Promise<() => void>;
+  /**
    * Test one deck end to end and resolve with a named state (PRD #741 M10).
    *
    * Rejects only when the call itself could not be made: a deck that failed is

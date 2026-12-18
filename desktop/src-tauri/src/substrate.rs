@@ -96,7 +96,7 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
                     PieceState::Pass => "pass",
                     PieceState::Fail => "fail",
                     PieceState::Skipped => "skipped",
-                    PieceState::Info => "info",
+                    PieceState::Info | PieceState::Unknown => "info",
                     PieceState::Warn => "warn",
                 }
                 .to_string(),

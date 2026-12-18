@@ -9,7 +9,10 @@
 //! owner-only, in a private directory, and is removed when the relay stops.
 //!
 //! A connection made while the forward is down is closed at once: the client
-//! sees a connection that ended, and asks the [`super::connection`] why.
+//! sees a connection that ended, and asks the [`super::connection`] why. A
+//! connection carried through a forward ends when that forward does (it
+//! exits, or is started again) and when the relay is dropped, so no carried
+//! connection outlives the forward or the relay it went through.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +35,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Relay {
     address: PathBuf,
     task: tokio::task::JoinHandle<()>,
+    /// Never sent on: dropping it with the relay ends every carried
+    /// connection.
+    _stop: watch::Sender<()>,
 }
 
 impl Drop for Relay {
@@ -85,6 +91,7 @@ impl Relay {
         #[cfg(windows)]
         let listener = IpcListener::bind(&address)?;
         let connector = TlsConnector::from(tls);
+        let (stop, stopped) = watch::channel(());
         let task = tokio::spawn(async move {
             loop {
                 let local = match listener.accept().await {
@@ -105,10 +112,25 @@ impl Relay {
                 };
                 let connector = connector.clone();
                 let name = name.clone();
-                tokio::spawn(carry(local, port, connector, name));
+                let mut ended = forward.clone();
+                ended.mark_unchanged();
+                let mut stopped = stopped.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = carry(local, port, connector, name) => {}
+                        // Any change of the forward is its end: an Up
+                        // forward changes only when it exits or restarts.
+                        _ = ended.changed() => {}
+                        _ = stopped.changed() => {}
+                    }
+                });
             }
         });
-        Ok(Self { address, task })
+        Ok(Self {
+            address,
+            task,
+            _stop: stop,
+        })
     }
 
     /// The address a client connects to.

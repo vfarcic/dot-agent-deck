@@ -20,13 +20,62 @@ use crate::remote::RemoteConfigError;
 /// The file's name, beside `remotes.toml`.
 pub const FILE_NAME: &str = "cluster-decks.toml";
 
-/// Where the file is: `$DOT_AGENT_DECK_CLUSTER_DECKS` when set, else beside
-/// the remotes file in the configuration directory.
+/// Where the file is: [`path_beside`] the remotes file
+/// ([`crate::remote::default_remotes_path`]).
 pub fn default_path() -> PathBuf {
+    path_beside(&crate::remote::default_remotes_path())
+}
+
+/// Where the file is for the remotes file at `remotes`:
+/// `$DOT_AGENT_DECK_CLUSTER_DECKS` when set, else beside it. Every writer of
+/// either file finds the other through this, so the name check
+/// ([`name_holder`]) reads the pair that belongs together.
+pub fn path_beside(remotes: &Path) -> PathBuf {
     if let Some(path) = std::env::var_os("DOT_AGENT_DECK_CLUSTER_DECKS").filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
-    crate::config::config_dir().join(FILE_NAME)
+    remotes
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(FILE_NAME)
+}
+
+/// Which of the two lists holds a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameHolder {
+    /// A remote (ssh) deck in `remotes.toml`.
+    Remote,
+    /// A deck in a cluster in `cluster-decks.toml`.
+    ClusterDeck,
+}
+
+/// PRD #2662 M9b review P2-3: THE name check, which every write that gives a
+/// deck a name runs, in both lists: `remote add` and `remote add
+/// --kubernetes`, the desktop's add and rename, and the desktop's check while
+/// a name is typed. A name is unique across `remotes` and the cluster decks
+/// file beside it ([`path_beside`]), so `connect <name>` and the deck lists
+/// each mean one deck by it. Answers the list that holds `name`, if one does.
+pub fn name_holder(remotes: &Path, name: &str) -> Result<Option<NameHolder>, RemoteConfigError> {
+    if crate::remote::RemotesFile::load(remotes)?
+        .remotes
+        .iter()
+        .any(|remote| remote.name == name)
+    {
+        return Ok(Some(NameHolder::Remote));
+    }
+    Ok(ClusterDecksFile::load(&path_beside(remotes))?
+        .find(name)
+        .map(|_| NameHolder::ClusterDeck))
+}
+
+/// The names the cluster decks beside `remotes` hold, for a caller that
+/// derives a free name rather than checking one.
+pub fn cluster_deck_names(remotes: &Path) -> Result<Vec<String>, RemoteConfigError> {
+    Ok(ClusterDecksFile::load(&path_beside(remotes))?
+        .decks
+        .into_iter()
+        .map(|deck| deck.name)
+        .collect())
 }
 
 /// One deck in a cluster.
@@ -46,40 +95,60 @@ pub struct ClusterDeckEntry {
 }
 
 impl ClusterDeckEntry {
-    /// Refuse a row that could not name a deck, or whose values would reach
-    /// `kubectl` as something other than the value they are.
+    /// Refuse a row that could not name a deck, whose values would reach
+    /// `kubectl` as something other than the value they are, or one of whose
+    /// values is shaped like a credential pasted into the wrong field
+    /// ([`crate::substrate::settings::looks_like_credential`], the detector
+    /// every deck setting uses). A refusal names the field, never its value:
+    /// the value may be that credential (PRD #2662 M9b audit L2).
     pub fn validate(&self) -> Result<(), String> {
-        if !super::is_deck_id(&self.id) {
+        let mut fields = vec![
+            ("deck name", self.name.as_str()),
+            ("deck id", self.id.as_str()),
+            ("namespace", self.namespace.as_str()),
+            ("context", self.context.as_str()),
+        ];
+        let kubeconfig = self
+            .kubeconfig
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        if let Some(path) = &kubeconfig {
+            fields.push(("kubeconfig path", path.as_str()));
+        }
+        if let Some((field, _)) = fields
+            .iter()
+            .find(|(_, value)| crate::substrate::settings::looks_like_credential(value))
+        {
             return Err(format!(
-                "deck {:?} has the id {:?}, which is not a deck id (eight characters, a-z and 2-7)",
-                self.name, self.id
+                "the {field} looks like a credential (a token or a key), which no deck setting holds: give the {field} itself"
             ));
         }
         if !is_valid_name(&self.name) {
+            return Err(
+                "the deck name is not a deck name: use letters, digits, '-', '_' and '.', starting with a letter or digit, at most 63 characters"
+                    .into(),
+            );
+        }
+        if !super::is_deck_id(&self.id) {
             return Err(format!(
-                "{:?} is not a deck name: use letters, digits, '-', '_' and '.', starting with a letter or digit",
+                "deck {}: the deck id is not a deck id (eight characters, a-z and 2-7)",
                 self.name
             ));
         }
         if !is_dns_label(&self.namespace) {
             return Err(format!(
-                "deck {:?}: {:?} is not a Kubernetes namespace name",
-                self.name, self.namespace
+                "deck {}: the namespace is not a Kubernetes namespace name",
+                self.name
             ));
         }
         if self.context.is_empty() || self.context.chars().any(char::is_control) {
             return Err(format!(
-                "deck {:?}: the context is empty or holds a control character",
+                "deck {}: the context is empty or holds a control character",
                 self.name
             ));
         }
-        if let Some(kubeconfig) = &self.kubeconfig
-            && kubeconfig.as_os_str().is_empty()
-        {
-            return Err(format!(
-                "deck {:?}: the kubeconfig path is empty",
-                self.name
-            ));
+        if kubeconfig.is_some_and(|path| path.is_empty()) {
+            return Err(format!("deck {}: the kubeconfig path is empty", self.name));
         }
         Ok(())
     }
@@ -127,11 +196,11 @@ impl ClusterDecksFile {
             path: path.display().to_string(),
             source,
         })?;
-        for deck in &file.decks {
+        for (row, deck) in file.decks.iter().enumerate() {
             deck.validate()
                 .map_err(|reason| RemoteConfigError::Unwritable {
                     path: path.display().to_string(),
-                    reason,
+                    reason: format!("row {}: {reason}", row + 1),
                 })?;
         }
         Ok(file)
@@ -149,25 +218,27 @@ impl ClusterDecksFile {
     }
 }
 
-/// Add `entry` to the file at `path`, refusing a name either file already
-/// holds (`remotes` is the remotes file's path).
-pub fn add(path: &Path, remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
+/// Add `entry` to the cluster decks file beside `remotes` ([`path_beside`]),
+/// refusing a name either list already holds ([`name_holder`]).
+pub fn add(remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
     entry.validate()?;
-    let remote_names = crate::remote::RemotesFile::load(remotes).map_err(|e| e.to_string())?;
-    if remote_names.remotes.iter().any(|r| r.name == entry.name) {
-        return Err(format!(
-            "a remote named {:?} already exists in {}; names are unique across remotes and cluster decks",
-            entry.name,
-            remotes.display()
-        ));
+    match name_holder(remotes, &entry.name).map_err(|e| e.to_string())? {
+        Some(NameHolder::Remote) => {
+            return Err(format!(
+                "a remote deck is already named {}: names are unique across remote decks and decks in clusters",
+                entry.name
+            ));
+        }
+        Some(NameHolder::ClusterDeck) => {
+            return Err(format!(
+                "a deck in a cluster is already named {}",
+                entry.name
+            ));
+        }
+        None => {}
     }
-    let mut file = ClusterDecksFile::load(path).map_err(|e| e.to_string())?;
-    if file.find(&entry.name).is_some() {
-        return Err(format!(
-            "a cluster deck named {:?} already exists",
-            entry.name
-        ));
-    }
+    let path = path_beside(remotes);
+    let mut file = ClusterDecksFile::load(&path).map_err(|e| e.to_string())?;
     if let Some(same) = file.decks.iter().find(|deck| deck.id == entry.id) {
         return Err(format!(
             "deck {} is already registered, as {:?}",
@@ -175,7 +246,7 @@ pub fn add(path: &Path, remotes: &Path, entry: ClusterDeckEntry) -> Result<(), S
         ));
     }
     file.decks.push(entry);
-    file.save(path).map_err(|e| e.to_string())
+    file.save(&path).map_err(|e| e.to_string())
 }
 
 /// Remove the deck named `name` from the file at `path`. Whether it was
@@ -206,20 +277,26 @@ mod tests {
         }
     }
 
-    /// Scenario: Register a cluster deck, read the file back, and remove it; then try to register a deck whose name a remote already uses, a second deck with the same id, and rows with a bad id, namespace or name. The first round trips; each of the others is refused with the reason and leaves the file as it was.
-    #[spec("cluster/registry/001")]
-    #[test]
-    fn registry_001_cluster_decks_are_registered_by_unique_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        let remotes = dir.path().join("remotes.toml");
+    fn remotes_with_box(dir: &Path) -> PathBuf {
+        let remotes = dir.join("remotes.toml");
         std::fs::write(
             &remotes,
             "[[remotes]]\nname = \"box\"\ntype = \"ssh\"\nhost = \"box.example\"\nport = 22\nversion = \"0.1.0\"\nadded_at = \"2026-01-01T00:00:00Z\"\n",
         )
         .unwrap();
+        remotes
+    }
 
-        add(&path, &remotes, entry("team-deck", "k7m2q4xa")).unwrap();
+    /// Scenario: Register a cluster deck, read the file back, and remove it; then try to register a deck whose name a remote already uses, a second deck with the same id, and rows with a bad id, namespace or name. The first round trips; each of the others is refused with the reason and leaves the file as it was.
+    #[spec("cluster/registry/001")]
+    #[test]
+    fn registry_001_cluster_decks_are_registered_by_unique_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = remotes_with_box(dir.path());
+        let path = path_beside(&remotes);
+        assert_eq!(path, dir.path().join(FILE_NAME));
+
+        add(&remotes, entry("team-deck", "k7m2q4xa")).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("[[deck]]"), "{text}");
         let file = ClusterDecksFile::load(&path).unwrap();
@@ -228,25 +305,25 @@ mod tests {
             Some(&entry("team-deck", "k7m2q4xa"))
         );
 
-        let err = add(&path, &remotes, entry("box", "abcdefgh")).unwrap_err();
+        let err = add(&remotes, entry("box", "abcdefgh")).unwrap_err();
         assert!(
-            err.contains("unique across remotes and cluster decks"),
+            err.contains("unique across remote decks and decks in clusters"),
             "{err}"
         );
-        let err = add(&path, &remotes, entry("team-deck", "abcdefgh")).unwrap_err();
-        assert!(err.contains("already exists"), "{err}");
-        let err = add(&path, &remotes, entry("other", "k7m2q4xa")).unwrap_err();
+        let err = add(&remotes, entry("team-deck", "abcdefgh")).unwrap_err();
+        assert!(err.contains("already named team-deck"), "{err}");
+        let err = add(&remotes, entry("other", "k7m2q4xa")).unwrap_err();
         assert!(
             err.contains("already registered, as \"team-deck\""),
             "{err}"
         );
-        let err = add(&path, &remotes, entry("other", "K7M2Q4XA")).unwrap_err();
+        let err = add(&remotes, entry("other", "K7M2Q4XA")).unwrap_err();
         assert!(err.contains("not a deck id"), "{err}");
         let mut bad = entry("other", "abcdefgh");
         bad.namespace = "--all-namespaces".into();
-        assert!(add(&path, &remotes, bad).unwrap_err().contains("namespace"));
+        assert!(add(&remotes, bad).unwrap_err().contains("namespace"));
         assert!(
-            add(&path, &remotes, entry("-x", "abcdefgh"))
+            add(&remotes, entry("-x", "abcdefgh"))
                 .unwrap_err()
                 .contains("deck name")
         );
@@ -255,5 +332,90 @@ mod tests {
         assert!(remove(&path, "team-deck").unwrap());
         assert!(!remove(&path, "team-deck").unwrap());
         assert!(ClusterDecksFile::load(&path).unwrap().decks.is_empty());
+    }
+
+    /// Scenario: Register a cluster deck named team, then add a remote deck named team through the shared deck-list writer, rename a remote deck to team, and ask the desktop's name check about team. Each is refused, saying a deck in a cluster already has the name, and remotes.toml keeps no row named team.
+    #[spec("cluster/registry/002")]
+    #[test]
+    fn registry_002_a_remote_deck_cannot_take_a_cluster_decks_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = remotes_with_box(dir.path());
+        add(&remotes, entry("team", "k7m2q4xa")).unwrap();
+        assert_eq!(
+            name_holder(&remotes, "team").unwrap(),
+            Some(NameHolder::ClusterDeck)
+        );
+        assert_eq!(
+            name_holder(&remotes, "box").unwrap(),
+            Some(NameHolder::Remote)
+        );
+        assert_eq!(name_holder(&remotes, "free").unwrap(), None);
+
+        let row = crate::remote::RemoteEntry {
+            name: "team".into(),
+            ..crate::remote::RemotesFile::load(&remotes).unwrap().remotes[0].clone()
+        };
+        let err = crate::deck_list::add(&remotes, row).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("deck in a cluster is already named 'team'"),
+            "{err}"
+        );
+        let err = crate::deck_list::rename(
+            &remotes,
+            crate::deck_list::DeckRef::Name("box"),
+            "team",
+            |_| true,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("named 'team' already exists"),
+            "{err}"
+        );
+        let names: Vec<String> = crate::remote::RemotesFile::load(&remotes)
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, vec!["box".to_string()]);
+    }
+
+    /// Scenario: Try to register cluster decks whose name, id, namespace, context or kubeconfig path is an API token pasted into the wrong field, including tokens the name and namespace rules would otherwise accept. Each is refused naming the field, and no refusal repeats the token.
+    #[spec("cluster/registry/003")]
+    #[test]
+    fn registry_003_a_credential_in_any_field_is_refused_and_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = remotes_with_box(dir.path());
+        // Fabricated, token-shaped values only.
+        let github = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let gitlab = format!("glpat-{}", "x1y2z3w4v5".repeat(3));
+        let anthropic = format!("sk-ant-api03-{}", "q".repeat(80));
+        let mut cases: Vec<(&str, ClusterDeckEntry)> = Vec::new();
+        cases.push(("deck name", entry(&github, "abcdefgh")));
+        cases.push(("deck id", entry("team", &anthropic)));
+        let mut namespace = entry("team", "abcdefgh");
+        namespace.namespace = gitlab.clone();
+        cases.push(("namespace", namespace));
+        let mut context = entry("team", "abcdefgh");
+        context.context = anthropic.clone();
+        cases.push(("context", context));
+        let mut kubeconfig = entry("team", "abcdefgh");
+        kubeconfig.kubeconfig = Some(PathBuf::from(format!("/home/dev/{github}")));
+        cases.push(("kubeconfig path", kubeconfig));
+        let overlong = entry(&format!("x{anthropic}"), "abcdefgh");
+        for (field, case) in cases {
+            let err = add(&remotes, case).unwrap_err();
+            assert!(
+                err.contains(&format!("the {field} looks like a credential")),
+                "{err}"
+            );
+            for token in [&github, &gitlab, &anthropic] {
+                assert!(!err.contains(token.as_str()), "{field}: {err}");
+            }
+        }
+        let err = add(&remotes, overlong).unwrap_err();
+        assert!(!err.contains(&anthropic), "{err}");
+        assert!(!path_beside(&remotes).exists());
     }
 }

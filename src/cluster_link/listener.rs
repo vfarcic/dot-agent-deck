@@ -54,6 +54,7 @@ impl LinkListener {
         }
         let read = |file: &str| {
             std::fs::read(dir.join(file))
+                .map(zeroize::Zeroizing::new)
                 .map_err(|e| format!("cannot read {}: {e}", dir.join(file).display()))
         };
         let identity = LinkIdentity::from_pem(

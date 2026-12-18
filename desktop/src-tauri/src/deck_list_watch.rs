@@ -123,6 +123,48 @@ pub(crate) trait DeckListIo<'a> {
     async fn publish(&'a self, order: Self::Order, settings: DesktopSettings);
 }
 
+/// PRD #2662 M9b review P3: the poll of `cluster-decks.toml`, beside the deck
+/// list's. A deck `remote add --kubernetes` registered or `remote remove`
+/// removed while the app is open is listed, or dropped, within a poll.
+///
+/// It keeps the stamp it last read, as [`DeckListPoll`] does, and reads the
+/// file only when that moved. A file that cannot be read changes nothing and
+/// is read again on the next tick.
+#[derive(Debug, Default)]
+pub(crate) struct ClusterDecksPoll {
+    acknowledged: Option<Stamp>,
+}
+
+impl ClusterDecksPoll {
+    /// One poll of the file at `path`. When its decks differ from the ones
+    /// the app lists ([`crate::cluster_decks::current`]), they become the
+    /// list and the list is answered as the webview shows it; otherwise
+    /// `None`.
+    pub(crate) fn tick(
+        &mut self,
+        path: &Path,
+    ) -> Option<Vec<crate::cluster_decks::ClusterDeckDto>> {
+        let now = stamp(path);
+        if self.acknowledged == Some(now) {
+            return None;
+        }
+        let decks = match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(path) {
+            Ok(file) => file.decks,
+            Err(error) => {
+                eprintln!(
+                    "desktop decks: the list of decks in clusters could not be read, so it was not re-applied: {error}"
+                );
+                return None;
+            }
+        };
+        self.acknowledged = Some(now);
+        if crate::cluster_decks::current() == decks {
+            return None;
+        }
+        Some(crate::cluster_decks::set(decks))
+    }
+}
+
 /// What a tick did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tick {
@@ -249,6 +291,24 @@ impl<'a> DeckListIo<'a> for AppDeckList {
     }
 }
 
+impl AppDeckList {
+    /// Put a changed list of cluster decks into force: the settings in force
+    /// applied again, so the fleet and the selection see the new list, and
+    /// the list sent to the window.
+    async fn publish_cluster_decks(&self, rows: Vec<crate::cluster_decks::ClusterDeckDto>) {
+        let order = DeckListIo::order(self).await;
+        match DeckListIo::load_snapshot(self).await {
+            Ok(disk) => DeckListIo::publish(self, order, disk).await,
+            Err(error) => eprintln!(
+                "desktop decks: the settings could not be read, so the decks in clusters were not re-applied: {error}"
+            ),
+        }
+        let _ = self
+            .app
+            .emit(crate::cluster_decks::CLUSTER_DECKS_CHANGED_EVENT, &rows);
+    }
+}
+
 /// Start [`run`] on a thread of its own, for the life of the app.
 ///
 /// A thread that blocks on the app's runtime rather than a task spawned on
@@ -277,9 +337,16 @@ async fn run(app: AppHandle, started_with: Vec<RemoteEndpointSettings>) {
         settings: crate::settings::settings_path(),
         started_with,
     };
+    let clusters_path = dot_agent_deck::cluster_link::registry::path_beside(&io.remotes);
     let mut poll = DeckListPoll::default();
+    // Starts unacknowledged, as the deck list's poll does: the first tick
+    // reads and compares with the list the app loaded at startup.
+    let mut clusters = ClusterDecksPoll::default();
     loop {
         poll.tick(&io).await;
+        if let Some(rows) = clusters.tick(&clusters_path) {
+            io.publish_cluster_decks(rows).await;
+        }
         tokio::time::sleep(DECK_LIST_POLL).await;
     }
 }
@@ -618,6 +685,56 @@ mode = ",
     }
 
     /// The decks a document holds, and none for a document without endpoints.
+    /// Scenario: With the desktop app open, a deck in a cluster is registered from a terminal, then a second one, then the file is broken. The app's list of cluster decks picks up each registration within a poll, reads nothing while the file is unchanged, and keeps the last list it read while the file cannot be read.
+    #[spec::spec("cluster/registry/004")]
+    #[test]
+    fn registry_004_the_app_lists_a_cluster_deck_registered_while_it_is_open() {
+        use dot_agent_deck::cluster_link::registry::{ClusterDeckEntry, ClusterDecksFile};
+        let _held = crate::cluster_decks::tests::LIST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::cluster_decks::set(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cluster-decks.toml");
+        let deck = |name: &str, id: &str| ClusterDeckEntry {
+            name: name.into(),
+            id: id.into(),
+            kubeconfig: None,
+            context: "kind-deck".into(),
+            namespace: "decks".into(),
+        };
+        let mut poll = ClusterDecksPoll::default();
+        assert_eq!(poll.tick(&path), None, "no file is no cluster deck");
+
+        let mut file = ClusterDecksFile::default();
+        file.decks.push(deck("team", "abcdefgh"));
+        file.save(&path).unwrap();
+        let rows = poll.tick(&path).expect("the new deck is listed");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "team");
+        assert_eq!(
+            poll.tick(&path),
+            None,
+            "an unchanged file is not read again"
+        );
+
+        file.decks.push(deck("other", "bcdefghi"));
+        file.save(&path).unwrap();
+        // A save within the same second as the last can keep the stamp's time
+        // but not its length.
+        assert_eq!(poll.tick(&path).map(|rows| rows.len()), Some(2));
+        assert_eq!(crate::cluster_decks::current().len(), 2);
+
+        std::fs::write(&path, "not toml [[").unwrap();
+        assert_eq!(poll.tick(&path), None);
+        assert_eq!(
+            crate::cluster_decks::current().len(),
+            2,
+            "a broken file keeps the list"
+        );
+        crate::cluster_decks::set(Vec::new());
+    }
+
     #[test]
     fn rows_of_reads_the_documents_remote_decks() {
         let mut settings = DesktopSettings::default();

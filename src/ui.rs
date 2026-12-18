@@ -24777,6 +24777,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
     sources: &FrameSources,
 ) -> Result<(), B::Error> {
     let protocol_refusal = sources.snapshot.protocol_refusal;
+    // PRD #2662 M9b: why the link to a deck in a cluster is down, if it is.
+    let link_problem = crate::cluster_link::connection::current_problem();
     let embedded_panes = sources
         .pane
         .as_any()
@@ -24789,6 +24791,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
             sources.features.experimental,
             sources.show_hook_notice,
             protocol_refusal.is_some(),
+            link_problem.as_deref(),
         );
         // PRD #144: the bottom bar wraps to more rows when its buttons do not
         // fit one, so its actual height is reserved before the layout pass.
@@ -24824,6 +24827,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
             &sources.features,
             &sources.snapshot.hook_binary_notices,
             protocol_refusal,
+            link_problem.as_deref(),
         );
     })?;
     record_flushed_confirmation(ui, completed.buffer);
@@ -25153,12 +25157,7 @@ fn render_frame(
             .split(vertical[1]);
             frame.render_widget(msg, inner[1]);
 
-            render_stats_bar(
-                frame,
-                &state.aggregate_stats(),
-                crate::cluster_link::connection::current_problem().as_deref(),
-                vertical[2],
-            );
+            render_stats_bar(frame, &state.aggregate_stats(), vertical[2]);
         }
         let ctx_buttons = dashboard_context_buttons(
             &ui.keybindings,
@@ -25203,12 +25202,7 @@ fn render_frame(
             Some(&state.orchestrator_pane_ids),
             Some(state),
         );
-        render_stats_bar(
-            frame,
-            &state.aggregate_stats(),
-            crate::cluster_link::connection::current_problem().as_deref(),
-            stats_area,
-        );
+        render_stats_bar(frame, &state.aggregate_stats(), stats_area);
     }
 
     // Full-width hints bar
@@ -26672,14 +26666,7 @@ fn render_copy_mode_marks(buf: &mut Buffer, copy: &crate::copy_mode::CopyMode, r
     }
 }
 
-/// `link_problem` is PRD #2662 M9b's: why the link to a deck in a cluster is
-/// down, shown after the counts until the forward is back.
-fn render_stats_bar(
-    frame: &mut Frame,
-    stats: &DashboardStats,
-    link_problem: Option<&str>,
-    area: Rect,
-) {
+fn render_stats_bar(frame: &mut Frame, stats: &DashboardStats, area: Rect) {
     let mut spans: Vec<Span> = Vec::new();
 
     // Always show active count
@@ -26763,16 +26750,6 @@ fn render_stats_bar(
         format!("{} tools", stats.total_tools),
         text_primary(),
     ));
-    if let Some(problem) = link_problem {
-        spans.push(Span::styled("  \u{2502}  ", text_dim()));
-        spans.push(Span::styled(
-            problem.to_string(),
-            Style::default()
-                .fg(palette::status_color(&SessionStatus::Error))
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
@@ -33105,22 +33082,7 @@ pub fn render_stats_bar_to_buffer(
         // are the caller's raw arguments, and `draw_to_buffer` bounds them
         // (issue #748), so the frame is the only thing that knows the real size.
         let area = frame.area();
-        render_stats_bar(frame, stats, None, area);
-    })
-}
-
-/// PRD #2662 M9b: [`render_stats_bar_to_buffer`] while the link to a deck
-/// in a cluster is down for `problem`.
-#[doc(hidden)]
-pub fn render_stats_bar_with_link_problem_to_buffer(
-    stats: &DashboardStats,
-    problem: &str,
-    width: u16,
-    height: u16,
-) -> ratatui::buffer::Buffer {
-    draw_to_buffer(width, height, |frame| {
-        let area = frame.area();
-        render_stats_bar(frame, stats, Some(problem), area);
+        render_stats_bar(frame, stats, area);
     })
 }
 
@@ -33132,6 +33094,24 @@ struct FooterRows {
     experimental: Option<Rect>,
     hook_notice: Option<Rect>,
     protocol_refusal: Option<Rect>,
+    /// PRD #2662 M9b review P2-4: why the link to a deck in a cluster is
+    /// down, on rows of its own across the whole width, as the other
+    /// connection problems here are, so a busy deck's counts cannot push it
+    /// off screen.
+    link_problem: Option<Rect>,
+}
+
+/// The most rows a link problem takes ([`FooterRows::link_problem`]).
+const LINK_PROBLEM_ROWS: usize = 3;
+
+/// The lines a link problem is shown in at `width` columns, at most
+/// [`LINK_PROBLEM_ROWS`]. Escaped again at the seam that writes to the
+/// terminal, whatever path the text took to get here.
+fn link_problem_lines(problem: &str, width: u16) -> Vec<String> {
+    let text = crate::untrusted_text::escape_control_and_bidi(problem);
+    let mut lines = substrate_view::wrapped("⚠ ", "  ", &text, width as usize);
+    lines.truncate(LINK_PROBLEM_ROWS);
+    lines
 }
 
 impl FooterRows {
@@ -33148,20 +33128,24 @@ impl FooterRows {
         experimental: bool,
         hook_notice: bool,
         protocol_refusal: bool,
+        link_problem: Option<&str>,
     ) -> (Rect, Self) {
         let mut area = full;
-        let mut take = |wanted: bool| {
-            wanted.then(|| {
+        let mut take = |rows: u16| {
+            (rows > 0).then(|| {
                 let chunks =
-                    Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).split(area);
+                    Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).split(area);
                 area = chunks[0];
                 chunks[1]
             })
         };
+        let link_rows =
+            link_problem.map_or(0, |problem| link_problem_lines(problem, full.width).len());
         let rows = FooterRows {
-            experimental: take(experimental),
-            hook_notice: take(hook_notice),
-            protocol_refusal: take(protocol_refusal),
+            experimental: take(u16::from(experimental)),
+            hook_notice: take(u16::from(hook_notice)),
+            protocol_refusal: take(u16::from(protocol_refusal)),
+            link_problem: take(link_rows as u16),
         };
         (area, rows)
     }
@@ -33174,7 +33158,22 @@ impl FooterRows {
         features: &Features,
         hook_notices: &[crate::hook_binary::HookBinaryNotice],
         protocol_refusal: Option<crate::state::ProtocolRefusal>,
+        link_problem: Option<&str>,
     ) {
+        if let (Some(problem), Some(area)) = (link_problem, self.link_problem) {
+            let lines: Vec<Line> = link_problem_lines(problem, area.width)
+                .into_iter()
+                .map(|line| {
+                    Line::styled(
+                        line,
+                        Style::default()
+                            .fg(palette::status_color(&SessionStatus::Error))
+                            .add_modifier(Modifier::BOLD),
+                    )
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), area);
+        }
         if let Some(area) = self.experimental {
             render_experimental_footer(frame, features, area);
         }
@@ -52930,44 +52929,112 @@ mod tests {
         assert_eq!(ui.mode, UiMode::Normal);
     }
 
-    /// Scenario: A TUI opened on a deck in a cluster with `connect`, whose kubectl port-forward has just ended. The status bar keeps its counts and adds, after them, that the connection through kubectl port-forward ended, why, and that DOT Deck is starting it again, in the words the desktop's deck banner uses; with the forward up, nothing is added.
+    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Above the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
     #[spec("cluster/link/008")]
     #[test]
-    fn link_008_the_tui_states_an_ended_forward_in_its_status_bar() {
+    fn link_008_the_tui_states_an_ended_forward_at_any_width() {
         use crate::cluster_link::{connection::problem_of, kubectl::ForwardState};
-        let rows = |buffer: ratatui::buffer::Buffer| {
-            let area = *buffer.area();
-            (0..area.height)
+        let ended = problem_of(
+            "team-deck",
+            &ForwardState::Down {
+                reason: "kubectl port-forward exited; kubectl said: error: lost connection to pod"
+                    .into(),
+            },
+        )
+        .expect("an ended forward is a problem");
+        let mut state = AppState::default();
+        for (i, status) in [
+            SessionStatus::Working,
+            SessionStatus::Thinking,
+            SessionStatus::Compacting,
+            SessionStatus::WaitingForInput,
+            SessionStatus::Error,
+            SessionStatus::Waiting,
+            SessionStatus::Idle,
+            SessionStatus::Working,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut session = make_session(status);
+            session.session_id = format!("agent-{i}");
+            session.tool_count = 6;
+            state.sessions.insert(session.session_id.clone(), session);
+        }
+        let draw = |width: u16, problem: Option<&str>| -> String {
+            let mut ui = UiState::default();
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            let filtered = filter_sessions(&state, &ui);
+            let features = Features::test_with(false);
+            let (area, footer) =
+                FooterRows::reserve(Rect::new(0, 0, width, 24), false, false, false, problem);
+            let bar_rows = bottom_bar_rows(&ui, area.width, area.height);
+            terminal
+                .draw(|frame| {
+                    let noop =
+                        crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                    let tab_view = ActiveTabView::Dashboard {
+                        exclude_pane_ids: vec![],
+                        zoomed: false,
+                    };
+                    let tab_bar = TabBarInfo {
+                        show: false,
+                        labels: vec!["Dashboard".into()],
+                        active_index: 0,
+                        orchestration_statuses: vec![],
+                    };
+                    let layout =
+                        compute_frame_layout(area, &tab_view, &tab_bar, &[], None, bar_rows);
+                    render_frame(
+                        frame,
+                        &state,
+                        &mut ui,
+                        &filtered,
+                        0,
+                        false,
+                        &noop,
+                        &tab_view,
+                        &tab_bar,
+                        &layout,
+                        Utc::now(),
+                    );
+                    footer.render(frame, &features, &[], None, problem);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..24)
                 .map(|y| {
-                    (0..area.width)
-                        .map(|x| buffer[(x, y)].symbol().to_string())
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
                         .collect::<String>()
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let stats = DashboardStats {
-            active: 2,
-            ..DashboardStats::default()
-        };
-        let ended = problem_of(
-            "team",
-            &ForwardState::Down {
-                reason: "error: lost connection to pod".into(),
-            },
-        )
-        .expect("an ended forward is a problem");
-        let shown = rows(render_stats_bar_with_link_problem_to_buffer(
-            &stats, &ended, 240, 1,
-        ));
-        assert!(shown.contains("2 active"), "{shown}");
-        assert!(
-            shown.contains("The connection to team through kubectl port-forward ended: error: lost connection to pod. DOT Deck is starting it again."),
-            "{shown}"
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for width in [80, 120] {
+            let shown = draw(width, Some(&ended));
+            assert!(shown.contains("8 active"), "{shown}");
+            let flat = words(&shown);
+            assert!(
+                flat.contains("⚠ The connection to team-deck through kubectl port-forward ended"),
+                "{width} columns:\n{shown}"
+            );
+            assert!(
+                flat.contains("kubectl said: error: lost connection to pod"),
+                "{width} columns:\n{shown}"
+            );
+            assert!(
+                flat.contains("DOT Deck is starting it again."),
+                "{width} columns:\n{shown}"
+            );
+            let up = draw(width, None);
+            assert!(!up.contains("kubectl"), "{up}");
+        }
+        assert_eq!(
+            problem_of("team-deck", &ForwardState::Up { port: 41000 }),
+            None
         );
-        assert_eq!(problem_of("team", &ForwardState::Up { port: 41000 }), None);
-        let up = rows(render_stats_bar_to_buffer(&stats, 240, 1));
-        assert!(!up.contains("kubectl"), "{up}");
     }
 
     // -----------------------------------------------------------------------
@@ -59971,6 +60038,7 @@ mod tests {
             experimental,
             !hook_notices.is_empty(),
             false,
+            None,
         );
         let bar_rows = bottom_bar_rows(ui, area.width, area.height);
         let completed = terminal
@@ -60000,7 +60068,7 @@ mod tests {
                     &layout,
                     Utc::now(),
                 );
-                footer.render(frame, &features, hook_notices, None);
+                footer.render(frame, &features, hook_notices, None, None);
                 late(frame);
             })
             .unwrap();

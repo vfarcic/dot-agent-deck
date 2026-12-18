@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import type { ConnectionView } from "../types";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { useDesktopSettings } from "../hooks/useDesktopSettings";
+import type { ConnectionView, DeckRuntimeState } from "../types";
+import { DEFAULT_DESKTOP_SETTINGS, clusterDeckList, type ClusterDeckDto } from "./bridge";
 import { deckChoices } from "./endpoints";
 import { stopDaemonOffer } from "./stopDaemon";
 import { tauriSubstrateApi } from "./substrate";
@@ -40,5 +43,24 @@ describe("a deck in a cluster in the desktop app", () => {
     expect(reply.state).toBe("answered");
     if (reply.state !== "answered") return;
     expect(reply.answer.pieces).toEqual([expect.objectContaining({ id: "certificate_requests", label: "Certificate requests", state: "warn", mark: "warn", message })]);
+  });
+
+  /** Scenario: cluster/registry/004 — the app is open when a deck in a cluster is registered from a terminal; the backend's change event carries the new list, and the Daemon selector's list of cluster decks takes it without a restart or a settings save; a malformed row in the event is dropped. */
+  it("lists a cluster deck registered while the app is open", async () => {
+    const listeners: ((decks: ClusterDeckDto[]) => void)[] = [];
+    const runtime = {
+      getSettings: vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: "/tmp/desktop.toml", clusterDecks: [] })),
+      saveSettings: vi.fn(async (settings) => settings),
+      subscribeClusterDecks: vi.fn(async (listener: (decks: ClusterDeckDto[]) => void) => {
+        listeners.push(listener);
+        return () => undefined;
+      }),
+    } as unknown as DeckRuntimeState;
+    const { result } = renderHook(() => useDesktopSettings(runtime));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    await waitFor(() => expect(listeners).toHaveLength(1));
+    const payload = [{ id: "cluster-abcdefgh", name: "team", context: "kind-deck", namespace: "decks" }, { id: 7 }];
+    act(() => listeners[0](clusterDeckList(payload)));
+    expect(result.current.clusterDecks).toEqual([payload[0]]);
   });
 });

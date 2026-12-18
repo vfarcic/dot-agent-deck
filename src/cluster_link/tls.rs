@@ -35,6 +35,16 @@ impl std::fmt::Debug for LinkIdentity {
     }
 }
 
+/// The key is erased when the identity is dropped (PRD #2662 M9b audit L4):
+/// the TLS configuration built from it holds its own copy, which the crypto
+/// provider erases in turn.
+impl Drop for LinkIdentity {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.key.zeroize();
+    }
+}
+
 impl LinkIdentity {
     /// Read one side's half from its PEM: `cert` and `key` its own, and
     /// `accepted` the other side's certificate. An error names which part is

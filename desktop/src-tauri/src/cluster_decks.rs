@@ -5,7 +5,9 @@
 //! --kubernetes …`) in `cluster-decks.toml`
 //! ([`dot_agent_deck::cluster_link::registry`]), a file of their own beside
 //! `remotes.toml`, so the ssh rows the desktop edits stay as they are. The app
-//! reads the file when it loads its settings and keeps the list here, so
+//! reads the file when it loads its settings, and again whenever it changes
+//! while the app is open ([`crate::deck_list_watch::ClusterDecksPoll`], beside
+//! the `remotes.toml` poll), and keeps the list here, so
 //! [`crate::settings::EndpointSettings::resolve`] can name a cluster deck
 //! without reading a file. The app does not edit the file.
 //!
@@ -23,6 +25,11 @@ use crate::settings::EndpointId;
 
 /// The prefix of a cluster deck's [`EndpointId`].
 const ID_PREFIX: &str = "cluster-";
+
+/// The event the webview's settings hook takes the cluster decks from when
+/// the file changed while the app is open; its payload is the list as
+/// [`set`] answers it.
+pub(crate) const CLUSTER_DECKS_CHANGED_EVENT: &str = "desktop://cluster-decks-changed";
 
 /// The list the app loaded last.
 static DECKS: RwLock<Vec<ClusterDeckEntry>> = RwLock::new(Vec::new());
@@ -74,6 +81,11 @@ fn dto(deck: &ClusterDeckEntry) -> Option<ClusterDeckDto> {
         context: deck.context.clone(),
         namespace: deck.namespace.clone(),
     })
+}
+
+/// The list kept now.
+pub fn current() -> Vec<ClusterDeckEntry> {
+    DECKS.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// The endpoint of the listed cluster deck `id` names, if one does.
