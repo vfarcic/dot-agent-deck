@@ -1115,7 +1115,8 @@ fn noted(result: Result<(), String>) -> Result<(), String> {
 
 /// PRD #2662 M9b: the problem a cluster deck's settings name while its last
 /// try to save its default size failed: no new agent starts until it is
-/// saved. `None` once a save succeeded, or before any was tried.
+/// saved. `None` once a seed succeeded or any save left both sizes stored,
+/// and before any seed was tried.
 pub fn size_not_saved() -> Option<String> {
     SIZE_NOT_SAVED
         .lock()
@@ -1294,6 +1295,11 @@ fn edit_at_with(
     check(&parse(&text).unwrap_or_default(), &settings)?;
     write(path, updated.as_bytes())
         .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
+    // A save that leaves both sizes stored, a person's included, means the
+    // deck's default size is saved now, whatever an earlier seed met.
+    if settings.get("size.cpu").is_some() && settings.get("size.memory").is_some() {
+        noted(Ok(())).ok();
+    }
     Ok(settings)
 }
 
@@ -2183,5 +2189,33 @@ mod seed_tests {
         let why = size_saved_for_start(&path, &install).unwrap_err();
         assert!(why.contains("Nothing was started"), "{why}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// Scenario: make the seed fail on a hard-linked settings file, so the deck names the size as not saved, then save the CPU and afterwards the memory through the same edit a person's save makes. The problem stays while only the CPU is stored and is gone once both are.
+    #[cfg(unix)]
+    #[spec("substrate/settings/010")]
+    #[test]
+    fn settings_010_a_save_that_stores_both_sizes_clears_the_unsaved_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("substrate.toml");
+        std::fs::write(&path, "sleep_after = \"10m\"\n").unwrap();
+        std::fs::hard_link(&path, dir.path().join("second-name.toml")).unwrap();
+        seed_default_size(&path, &install_sized("2", "8Gi")).unwrap_err();
+        assert!(size_not_saved().is_some());
+        let set = |key: &str, value: &str| {
+            edit_at_checked(
+                &path,
+                &SubstrateSettingEdit {
+                    key: key.into(),
+                    value: value.into(),
+                },
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        };
+        set("size.cpu", "4");
+        assert!(size_not_saved().is_some(), "only the CPU is stored");
+        set("size.memory", "16Gi");
+        assert_eq!(size_not_saved(), None, "both sizes are stored");
     }
 }

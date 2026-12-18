@@ -21284,13 +21284,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
 - **Asserts:** seeding 2 CPU and 8Gi into an empty settings file while the first write fails, and again while the second write fails, saves neither number or both, never one; a failed seed leaves the file without either, and the check a new agent start makes refuses the start saying the size is not saved and that nothing was started; seeding again after the installation moved to 4 CPU and 16Gi leaves both numbers from one installation.
-- **Does not assert:** an agent start on a real cluster deck reaching the refusal (`substrate::launch::build` calls the same check before it reads the settings), a failure inside the real writer (`substrate/settings/008`), or an amount past any number (`substrate/settings/007`).
+- **Does not assert:** an agent start on a real cluster deck reaching the refusal (`substrate::launch::build` calls the same check before it reads the settings), a failure inside the real writer (`substrate/settings/008`), or an amount more than the deck can count (`substrate/settings/007`).
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/settings/007 — An amount past any number the deck can use is refused as too large.
+##### substrate/settings/007 — An amount more than the deck can count, overflow on the way included, is refused as too large.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** CPU and memory amounts whose whole part is 30 nines, 40 nines or 1 followed by 29 zeros, with and without three decimals, in every memory unit, in cores and in millicores, are each refused with the deck's "too large" reason, with no overflow panic and none accepted.
+- **Asserts:** CPU and memory amounts whose whole part is 30 nines, 40 nines or 1 followed by 29 zeros, with and without three decimals, in every memory unit, in cores and in millicores, are each more than the deck can count, some overflowing its arithmetic on the way, and each is refused with the deck's "too large" reason, with no overflow panic and none accepted.
 - **Does not assert:** a release build's behaviour separately: the arithmetic is checked, so it does not depend on the build's overflow setting.
 - **Platform coverage:** mac+linux+windows.
 
@@ -21305,8 +21305,15 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_repository.rs`): the real daemon binary as a cluster deck whose sandboxes the e2e direct host stands in for.
 - **Agent:** none (the start is refused before any agent runs).
 - **Asserts:** with the settings file holding another setting and a second hard link, the daemon starts and stays up; `substrate show --json` names that file and a problem saying the default size is not saved and why (not saved whole); a new agent's repository start is refused saying the size is not saved and nothing was started, no agent is listed, and the file keeps its bytes.
-- **Does not assert:** a deck in a real cluster, whose start reaches the same check in `substrate::launch::build` before its deck-kind branch.
+- **Does not assert:** a deck in a real cluster, whose start reaches the same check in `substrate::launch::build` before its deck-kind branch, or the problem clearing after a person's save (`substrate/settings/010`).
 - **Platform coverage:** linux, mac.
+
+##### substrate/settings/010 — A save that stores both sizes clears the unsaved-size problem.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** after a seed refused on a hard-linked settings file, the deck names the size as not saved; a save of the CPU alone, through the edit a person's save makes, keeps that problem, and a save of the memory that leaves both sizes stored clears it.
+- **Does not assert:** a client showing the cleared view (the daemon's settings view reads the same note, `substrate/settings/009`).
+- **Platform coverage:** mac+linux.
 
 #### substrate/check
 

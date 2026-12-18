@@ -1140,8 +1140,9 @@ pub(crate) fn write_file_replacing_entry(path: &Path, bytes: &[u8]) -> std::io::
         Ok(meta) => {
             // As [`write_config_atomically`] does: a file the user cannot
             // write is refused rather than replaced. Whatever is at the path
-            // now may not be what was checked above (re-audit S2): the probe
-            // follows no link and does not wait on a FIFO (`O_NONBLOCK`), and
+            // now may not be what was checked above (re-audit S2): on Unix the
+            // probe refuses a symlink at the path's last component
+            // (`O_NOFOLLOW`) and does not wait on a FIFO (`O_NONBLOCK`), and
             // what it opened must itself be a regular file.
             let not_regular = || {
                 std::io::Error::new(
