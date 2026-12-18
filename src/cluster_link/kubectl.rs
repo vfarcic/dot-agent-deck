@@ -25,9 +25,13 @@
 //! since what `kubectl` says about a Secret is the one place it might repeat
 //! part of one.
 //!
-//! The client's key is held in [`Zeroizing`] buffers from `kubectl`'s output
-//! to the PEM [`LinkIdentity`] reads, so each copy is erased when it is
-//! dropped rather than left in freed memory.
+//! The client's key is read from `kubectl`'s output straight into
+//! [`Zeroizing`] buffers of a fixed capacity ([`read_erasing`]), and held in
+//! such buffers to the PEM [`LinkIdentity`] reads, so each copy this module
+//! makes is erased when it is dropped, a timed-out or failed read included,
+//! rather than left in freed memory. What it cannot reach: the pipe's kernel
+//! buffer, and the copies the JSON and PEM parsers and rustls make inside
+//! themselves (see [`LinkIdentity`]).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -53,9 +57,9 @@ pub const KUBECTL_MISSING: &str = "kubectl was not found. DOT Deck reaches a dec
      through kubectl, so install kubectl and make sure it is on your PATH, or set \
      DOT_AGENT_DECK_KUBECTL to its path.";
 
-/// How long `kubectl port-forward` has to say where it listens. It bounds
-/// the whole start: a `kubectl` that closes its output without saying so and
-/// keeps running is stopped within it too.
+/// How long `kubectl port-forward` has to say where it listens. A `kubectl`
+/// that closes its output without saying so and keeps running is given up on
+/// within it too; stopping it comes after.
 pub const FORWARD_START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a `kubectl port-forward` that closed its output before it said
@@ -64,6 +68,38 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// How long `kubectl get secret` may take.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most a Secret read's output may hold: a link Secret is a few
+/// kilobytes, and a fixed capacity is what keeps [`read_erasing`] from ever
+/// reallocating, which would leave the old buffer unerased.
+const MAX_SECRET_OUTPUT: usize = 256 * 1024;
+
+/// The most of a Secret read's error output that is kept; the rest is read
+/// and dropped.
+const MAX_SECRET_ERRORS: usize = 16 * 1024;
+
+/// Everything `from` writes, read into a [`Zeroizing`] buffer allocated once
+/// with `capacity`, through an erasing chunk: no copy of it is left
+/// unerased by this read, whether it completes, fails or is dropped part
+/// way. Past `capacity` the rest is read and dropped, and `overflowed` says
+/// so.
+async fn read_erasing(
+    mut from: impl tokio::io::AsyncRead + Unpin,
+    capacity: usize,
+) -> std::io::Result<(Zeroizing<Vec<u8>>, bool)> {
+    let mut all = Zeroizing::new(Vec::with_capacity(capacity));
+    let mut chunk = Zeroizing::new([0u8; 8192]);
+    let mut overflowed = false;
+    loop {
+        let n = from.read(&mut chunk[..]).await?;
+        if n == 0 {
+            return Ok((all, overflowed));
+        }
+        let room = capacity - all.len();
+        overflowed |= n > room;
+        all.extend_from_slice(&chunk[..n.min(room)]);
+    }
+}
 
 /// The longest wait between two restarts of a forward that keeps failing.
 pub const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
@@ -135,9 +171,25 @@ impl Kubectl {
             .args(["get", "secret", &secret, "--output=json"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let child = command.spawn().map_err(spawn_error)?;
-        // Dropping the child on the timeout stops it (`kill_on_drop`).
-        let output = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
+        let mut child = command.spawn().map_err(spawn_error)?;
+        let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+            return Err(KubectlError::Failed(
+                "kubectl could not be run: its output was not captured".into(),
+            ));
+        };
+        // PRD #2662 M9b re-audit R2: read here rather than through
+        // `wait_with_output`, whose own buffers would be dropped unerased on
+        // the timeout. Dropping the child on the timeout stops it
+        // (`kill_on_drop`), and the partial buffers are erased.
+        let read = async {
+            let (out, err, status) = tokio::join!(
+                read_erasing(out, MAX_SECRET_OUTPUT),
+                read_erasing(err, MAX_SECRET_ERRORS),
+                child.wait(),
+            );
+            Ok::<_, std::io::Error>((out?, err?.0, status?))
+        };
+        let ((stdout, overflowed), stderr, status) = tokio::time::timeout(COMMAND_TIMEOUT, read)
             .await
             .map_err(|_| {
                 KubectlError::Failed(format!(
@@ -146,15 +198,18 @@ impl Kubectl {
                 ))
             })?
             .map_err(|e| KubectlError::Failed(format!("kubectl could not be run: {e}")))?;
-        let stdout = Zeroizing::new(output.stdout);
-        let stderr = Zeroizing::new(output.stderr);
-        if !output.status.success() {
+        if !status.success() {
             return Err(KubectlError::Failed(secret_refusal(
                 &stderr,
-                output.status,
+                status,
                 &secret,
                 &self.context,
                 &self.namespace,
+            )));
+        }
+        if overflowed {
+            return Err(KubectlError::Failed(format!(
+                "the Secret {secret} is larger than a link Secret can be"
             )));
         }
         identity_from_secret_json(&stdout, &secret).map_err(KubectlError::Failed)
@@ -445,8 +500,10 @@ async fn run_once(
         let kept = stderr.lock().unwrap_or_else(|p| p.into_inner());
         (!kept.trim().is_empty()).then(|| kubectl_said(&kept))
     };
-    // ONE deadline for the whole start, the wait for an exit included, so no
-    // step of it can outlast FORWARD_START_TIMEOUT.
+    // ONE deadline for reading where it listens and for the wait for an exit
+    // after its output ends. Stopping a child that missed it (the kill and its
+    // reap) and the moment given to its error output come after the deadline,
+    // so the start can run slightly past FORWARD_START_TIMEOUT.
     let deadline = tokio::time::Instant::now() + FORWARD_START_TIMEOUT;
     let port = tokio::time::timeout_at(deadline, async {
         let mut line = Vec::new();
@@ -567,6 +624,23 @@ async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Secret's output lands in one buffer that is never reallocated, so
+    /// no earlier, unerased copy of it is left behind; past the capacity the
+    /// rest is read, dropped and reported.
+    #[tokio::test]
+    async fn a_secret_read_keeps_one_buffer_and_never_grows_it() {
+        let written: Vec<u8> = (0..20_000u32).map(|n| (n % 251) as u8).collect();
+        let (all, overflowed) = read_erasing(&written[..], 32 * 1024).await.unwrap();
+        assert_eq!(&all[..], &written[..]);
+        assert!(!overflowed);
+        assert_eq!(all.capacity(), 32 * 1024, "allocated once, never grown");
+
+        let (kept, overflowed) = read_erasing(&written[..], 1000).await.unwrap();
+        assert_eq!(&kept[..], &written[..1000]);
+        assert!(overflowed);
+        assert_eq!(kept.capacity(), 1000);
+    }
 
     #[test]
     fn the_forwarding_line_names_the_local_port() {

@@ -21324,11 +21324,25 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real authorizer's failure.
 - **Platform coverage:** mac+linux.
 
-##### substrate/check/009 — The certificate warning found at start is listed for both clients.
-- **Layer:** L1/fast unit (`src/substrate/check.rs`), against a stub Kubernetes API answering SelfSubjectAccessReviews.
+##### substrate/check/009 — The certificate warning found at start reaches the settings.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), against a deck in a cluster served on an attach socket.
 - **Agent:** none.
-- **Asserts:** after a certificate check finds a grant, the warning the Substrate settings list as a problem reads `Certificate requests: this deck's account may request certificates cluster-wide…`; after one that finds none, nothing is listed.
-- **Does not assert:** the daemon starting the check (`check_certificate_requests_at_start`, spawned by `daemon serve` on a deck in a cluster), or either client's rendering of the settings' problems, which every problem shares.
+- **Asserts:** after the deck's startup check (`check_certificate_requests_at_start`) runs with its Kubernetes token missing, a client's `get-substrate-settings` reply lists, among its problems, that the certificate requests could not be checked and why, with nobody running the connection check.
+- **Does not assert:** `daemon serve` spawning the check (one line in `main.rs`), or either client's rendering of the settings' problems, which every problem shares.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/010 — An older survey does not replace a newer one's finding.
+- **Layer:** L1/fast unit (`src/substrate/check.rs`), against stub Kubernetes APIs answering SelfSubjectAccessReviews.
+- **Agent:** none.
+- **Asserts:** a startup survey begun before a permission change and finished after a later check found the grant leaves that check's warning listed; a survey begun after both replaces it.
+- **Does not assert:** the order two real surveys' HTTP answers arrive in, which the test sets by hand.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/011 — A stalled mounted-file read is bounded and holds no shutdown.
+- **Layer:** L1/fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a read of the deck's mounted files that never returns is given up on at its limit, and the runtime that waited for it then shuts down within five seconds instead of waiting for the read.
+- **Does not assert:** a real stalled mount; the read is a closure that blocks.
 - **Platform coverage:** mac+linux.
 
 #### substrate/deck
@@ -22803,11 +22817,18 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a client's rendering (`cluster/link/007`, `cluster/link/008`).
 - **Platform coverage:** linux, macOS.
 
-##### cluster/link/008 — The TUI states an ended forward at any width.
+##### cluster/link/008 — The TUI states an ended forward at 80 and 120 columns.
 - **Layer:** L1/TestBackend (`src/ui.rs`).
 - **Agent:** none.
 - **Asserts:** at 80 and at 120 columns, with eight agents in every status, the whole frame shows, on full-width rows above the button bar, the sentence the desktop's banner shows: that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again; the counts keep their own bar; with the forward up nothing is added.
 - **Does not assert:** `connect` itself, which prints a failed open, a missing `kubectl` included, before the TUI starts (`cluster/link/005`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/013 — The link problem fits a tiny frame.
+- **Layer:** L1/TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** the whole frame with a long link problem draws without panicking at every size from 1×1 to 40×10; the problem takes at most half of the rows; a problem cut short ends its last line in `…` within the width.
+- **Does not assert:** which other rows a very small frame drops, which is the layout's own.
 - **Platform coverage:** mac+linux.
 
 ##### cluster/link/010 — A forward that closes its output does not hang the open.
@@ -22838,6 +22859,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** an entry is written to `cluster-decks.toml`, read back and removed; a name an ssh deck in `remotes.toml` already uses, a second entry for one deck id, and an id, namespace or name that is not valid are each refused with the reason, leaving the file as it was.
 - **Does not assert:** `remote add --kubernetes` finding the deck through `kubectl`.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/005 — Two writers cannot both take one name.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** over twenty rounds, an ssh add through the shared deck-list writer and a cluster-deck registration racing for the name `team`, beside 2,500 other cluster decks, end with exactly one success, and only that writer's list holds `team`.
+- **Does not assert:** two processes racing; the lock is a file lock as well as a process lock, and the test races threads.
 - **Platform coverage:** mac+linux.
 
 ##### cluster/registry/002 — A remote deck cannot take a cluster deck's name.
@@ -22883,12 +22911,26 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L1/fast unit (`desktop/src-tauri/src/daemon_bridge.rs`), through the backend's Reconnect path.
 - **Agent:** none.
 - **Asserts:** a routine request for a deck in a cluster reuses the held connection; the person's Reconnect lets it go, so the next open reads the client Secret again and starts a new forward.
-- **Does not assert:** a real key rotation against a cluster.
+- **Does not assert:** that the reopened connection uses the new Secret's certificates: the test's `kubectl` does not exist, so it proves the held connection is released and a new open attempted, not a rotation end to end.
 - **Platform coverage:** linux, macOS.
 
 ##### cluster/registry/004 — The app lists a cluster deck registered while it is open.
 - **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`); Vitest (`desktop/src/lib/clusterDecks.test.ts`).
 - **Agent:** none.
-- **Asserts:** the app's poll of `cluster-decks.toml` lists a deck registered from a terminal, then a second, reads nothing while the file is unchanged and keeps its list while the file cannot be read; the settings hook takes the list the change event carries, dropping a malformed row.
-- **Does not assert:** the selection being applied again, which the deck list's own poll covers.
+- **Asserts:** the app's poll of `cluster-decks.toml` lists a deck registered from a terminal, then a second, each time putting the settings into force again and telling the window; reads nothing while the file is unchanged and keeps its list while the file cannot be read; the settings hook takes the list the change event carries, dropping a malformed row.
+- **Does not assert:** the fleet's own reaction to the settings put into force, which the deck list's poll shares.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/007 — The window keeps the newest cluster-deck list.
+- **Layer:** Vitest (`desktop/src/lib/clusterDecks.test.ts`).
+- **Agent:** none.
+- **Asserts:** a cluster-deck event is kept over replies to settings reads sent before it; a window whose cluster-deck listener is installed late reads the list again, so a deck registered before the listener existed is shown.
+- **Does not assert:** the backend's event, which `cluster/registry/004` covers.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/006 — A cluster-deck change the settings could not take is tried again.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** while the settings cannot be read, a registered deck is not listed, nothing is put into force and the window is told nothing; once they read again, the next poll applies the change whole though the cluster file did not change again.
+- **Does not assert:** a real unreadable `desktop.toml`; the settings read is scripted.
 - **Platform coverage:** linux, macOS.

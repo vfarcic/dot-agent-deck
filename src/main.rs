@@ -4076,7 +4076,7 @@ fn main() -> ExitCode {
             RemoteCmd::Remove { name } => {
                 // PRD #2662 M9b: a cluster deck's entry, by the same name.
                 match dot_agent_deck::cluster_link::registry::remove(
-                    &dot_agent_deck::cluster_link::registry::default_path(),
+                    &dot_agent_deck::remote::default_remotes_path(),
                     &name,
                 ) {
                     Ok(true) => {

@@ -219,9 +219,17 @@ impl ClusterDecksFile {
 }
 
 /// Add `entry` to the cluster decks file beside `remotes` ([`path_beside`]),
-/// refusing a name either list already holds ([`name_holder`]).
+/// refusing a name either list already holds ([`name_holder`]). The check
+/// and the write hold the deck list's edit lock
+/// ([`crate::deck_list::while_locked`]), which the remote decks' writers
+/// hold for theirs.
 pub fn add(remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
     entry.validate()?;
+    crate::deck_list::while_locked(remotes, || add_locked(remotes, entry))
+        .map_err(|e| e.to_string())?
+}
+
+fn add_locked(remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
     match name_holder(remotes, &entry.name).map_err(|e| e.to_string())? {
         Some(NameHolder::Remote) => {
             return Err(format!(
@@ -249,17 +257,22 @@ pub fn add(remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
     file.save(&path).map_err(|e| e.to_string())
 }
 
-/// Remove the deck named `name` from the file at `path`. Whether it was
+/// Remove the deck named `name` from the cluster decks file beside
+/// `remotes`, under the deck list's edit lock, as [`add`]. Whether it was
 /// there.
-pub fn remove(path: &Path, name: &str) -> Result<bool, String> {
-    let mut file = ClusterDecksFile::load(path).map_err(|e| e.to_string())?;
-    let before = file.decks.len();
-    file.decks.retain(|deck| deck.name != name);
-    if file.decks.len() == before {
-        return Ok(false);
-    }
-    file.save(path).map_err(|e| e.to_string())?;
-    Ok(true)
+pub fn remove(remotes: &Path, name: &str) -> Result<bool, String> {
+    crate::deck_list::while_locked(remotes, || {
+        let path = path_beside(remotes);
+        let mut file = ClusterDecksFile::load(&path).map_err(|e| e.to_string())?;
+        let before = file.decks.len();
+        file.decks.retain(|deck| deck.name != name);
+        if file.decks.len() == before {
+            return Ok(false);
+        }
+        file.save(&path).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -329,12 +342,68 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
-        assert!(remove(&path, "team-deck").unwrap());
-        assert!(!remove(&path, "team-deck").unwrap());
+        assert!(remove(&remotes, "team-deck").unwrap());
+        assert!(!remove(&remotes, "team-deck").unwrap());
         assert!(ClusterDecksFile::load(&path).unwrap().decks.is_empty());
     }
 
-    /// Scenario: Register a cluster deck named team, then add a remote deck named team through the shared deck-list writer, rename a remote deck to team, and ask the desktop's name check about team. Each is refused, saying a deck in a cluster already has the name, and remotes.toml keeps no row named team.
+    /// Scenario: Two writers race to give the name team to a deck: one adds a remote deck named team through the shared deck-list writer while the other registers a deck in a cluster named team, beside a long list of other cluster decks. Exactly one of them succeeds, the other is refused for the name, and only one of the two lists holds team; repeated many times.
+    #[spec("cluster/registry/005")]
+    #[test]
+    fn registry_005_two_writers_cannot_both_take_one_name() {
+        for round in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let remotes = remotes_with_box(dir.path());
+            let mut file = ClusterDecksFile::default();
+            for n in 0..2500usize {
+                // `z` and seven base-32 digits of n: a deck id none of the
+                // writers' own decks has.
+                let id: String = std::iter::once('z')
+                    .chain((0..7).rev().map(|place| {
+                        b"abcdefghijklmnopqrstuvwxyz234567"[(n >> (5 * place)) & 31] as char
+                    }))
+                    .collect();
+                file.decks.push(entry(&format!("deck-{n}"), &id));
+            }
+            file.save(&path_beside(&remotes)).unwrap();
+            let row = crate::remote::RemoteEntry {
+                name: "team".into(),
+                ..crate::remote::RemotesFile::load(&remotes).unwrap().remotes[0].clone()
+            };
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let ssh = std::thread::spawn({
+                let (remotes, start) = (remotes.clone(), std::sync::Arc::clone(&start));
+                move || {
+                    start.wait();
+                    crate::deck_list::add(&remotes, row).is_ok()
+                }
+            });
+            let cluster = std::thread::spawn({
+                let (remotes, start) = (remotes.clone(), std::sync::Arc::clone(&start));
+                move || {
+                    start.wait();
+                    add(&remotes, entry("team", "abcdefgh")).is_ok()
+                }
+            });
+            let (ssh, cluster) = (ssh.join().unwrap(), cluster.join().unwrap());
+            assert!(
+                ssh != cluster,
+                "round {round}: exactly one writer took the name"
+            );
+            let in_remotes = crate::remote::RemotesFile::load(&remotes)
+                .unwrap()
+                .remotes
+                .iter()
+                .any(|r| r.name == "team");
+            let in_clusters = ClusterDecksFile::load(&path_beside(&remotes))
+                .unwrap()
+                .find("team")
+                .is_some();
+            assert_eq!((in_remotes, in_clusters), (ssh, cluster), "round {round}");
+        }
+    }
+
+    /// Scenario: Register a cluster deck named team, then add a remote deck named team through the shared deck-list writer and rename a remote deck to team. Each is refused, saying a deck in a cluster already has the name, the one name check says which list holds each name, and remotes.toml keeps no row named team.
     #[spec("cluster/registry/002")]
     #[test]
     fn registry_002_a_remote_deck_cannot_take_a_cluster_decks_name() {

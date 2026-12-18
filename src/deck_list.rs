@@ -1076,6 +1076,31 @@ where
     Ok(value)
 }
 
+/// Run `f` holding the lock every [`edit`] of the registry at `remotes`
+/// holds, in this process and across processes.
+///
+/// PRD #2662 M9b recheck P2-4: the list of decks in clusters beside the
+/// registry (`crate::cluster_link::registry`) is checked and written under
+/// it, as [`add`] and [`rename`] check that list under it, so a remote deck
+/// and a deck in a cluster cannot both take one name, however their writers
+/// interleave. `f` must not call [`edit`]: the in-process lock is not
+/// reentrant.
+pub fn while_locked<T>(remotes: &Path, f: impl FnOnce() -> T) -> Result<T, RemoteConfigError> {
+    let _guard = EDIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = &publish_path(remotes)?;
+    let dir = registry_dir(path);
+    crate::platform::fsperm::create_owner_only_dir(dir).map_err(|source| {
+        RemoteConfigError::Io {
+            path: dir.display().to_string(),
+            source,
+        }
+    })?;
+    let _lock = acquire_edit_lock(path)?;
+    Ok(f())
+}
+
 /// Append `entry`, refusing a name or [`deck_id`] already in the file.
 ///
 /// The name is checked with [`validate_deck_name`] and the address with

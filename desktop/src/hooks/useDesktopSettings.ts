@@ -391,6 +391,11 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     let answered = 0;
     // Whether a read's path has been taken.
     let pathTaken = false;
+    // PRD #2662 M9b: the decks in clusters are ordered on their own, by send
+    // order. A read's list is taken only when the read was sent after the
+    // last list taken; a change event outranks every read sent before it, so
+    // a reply to an older read never puts back a list the event replaced.
+    let clusterOrder = 0;
     const load = () => {
       const order = ++readsSent.current;
       // Taken when the read is sent, as it always was: a save accepted before
@@ -410,7 +415,10 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           if (newerFile || !pathTaken) {
             pathTaken = true;
             setPath(snapshot.path);
-            if (snapshot.path !== undefined) setClusterDecks(snapshot.clusterDecks);
+          }
+          if (snapshot.path !== undefined && order > clusterOrder) {
+            clusterOrder = order;
+            setClusterDecks(snapshot.clusterDecks);
           }
           if (newerFile) {
             fileRevision.current = stamped ?? fileRevision.current;
@@ -480,31 +488,33 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
         })
         .catch(() => undefined);
     }
-    return () => {
-      cancelled = true;
-      stop?.();
-    };
-  }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList, recoveryFor]);
-
-  // PRD #2662 M9b: the decks in clusters, again whenever their file changes
-  // while the app is open.
-  useEffect(() => {
-    if (!subscribeClusterDecks) return;
-    let cancelled = false;
-    let stop: (() => void) | undefined;
-    subscribeClusterDecks((decks) => {
-      if (!cancelled) setClusterDecks(decks);
-    })
-      .then((unsubscribe) => {
-        if (cancelled) unsubscribe();
-        else stop = unsubscribe;
+    // PRD #2662 M9b: the decks in clusters, again whenever their file changes
+    // while the app is open. Once the listener is in place the settings are
+    // read again, as for the deck list: a change announced before it was
+    // installed reached no one, and the backend announces each change once.
+    let stopClusters: (() => void) | undefined;
+    if (subscribeClusterDecks) {
+      subscribeClusterDecks((decks) => {
+        if (cancelled) return;
+        clusterOrder = readsSent.current;
+        setClusterDecks(decks);
       })
-      .catch(() => undefined);
+        .then((unsubscribe) => {
+          if (cancelled) {
+            unsubscribe();
+            return;
+          }
+          stopClusters = unsubscribe;
+          load();
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
       stop?.();
+      stopClusters?.();
     };
-  }, [subscribeClusterDecks]);
+  }, [getSettings, subscribeDeckList, subscribeClusterDecks, takeNewer, adoptDeckList, recoveryFor]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change

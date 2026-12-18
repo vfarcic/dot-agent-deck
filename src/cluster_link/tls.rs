@@ -35,9 +35,11 @@ impl std::fmt::Debug for LinkIdentity {
     }
 }
 
-/// The key is erased when the identity is dropped (PRD #2662 M9b audit L4):
-/// the TLS configuration built from it holds its own copy, which the crypto
-/// provider erases in turn.
+/// The key is erased when the identity is dropped (PRD #2662 M9b audit L4).
+/// That covers the identity's own copy only: a TLS configuration built from
+/// it ([`server_config`], [`client_config`]) is handed a copy of the key,
+/// which rustls drops once it has loaded it, without erasing it, and the
+/// PEM parser's working copies are its own.
 impl Drop for LinkIdentity {
     fn drop(&mut self) {
         use zeroize::Zeroize as _;
@@ -49,12 +51,18 @@ impl LinkIdentity {
     /// Read one side's half from its PEM: `cert` and `key` its own, and
     /// `accepted` the other side's certificate. An error names which part is
     /// unusable, never its content.
+    ///
+    /// The key is parsed last (PRD #2662 M9b re-audit R2), so a parsed key
+    /// exists only inside a constructed identity, whose [`Drop`] erases it:
+    /// a certificate that fails to parse leaves no parsed key behind.
     pub fn from_pem(cert: &[u8], key: &[u8], accepted: &[u8]) -> Result<Self, String> {
+        let cert = one_certificate(cert, "its certificate")?;
+        let accepted = one_certificate(accepted, "the certificate it accepts")?;
         Ok(Self {
-            cert: one_certificate(cert, "its certificate")?,
+            cert,
             key: PrivateKeyDer::from_pem_slice(key)
                 .map_err(|_| "its private key is not a PEM private key".to_string())?,
-            accepted: one_certificate(accepted, "the certificate it accepts")?,
+            accepted,
         })
     }
 }

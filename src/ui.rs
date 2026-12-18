@@ -33105,13 +33105,36 @@ struct FooterRows {
 const LINK_PROBLEM_ROWS: usize = 3;
 
 /// The lines a link problem is shown in at `width` columns, at most
-/// [`LINK_PROBLEM_ROWS`]. Escaped again at the seam that writes to the
-/// terminal, whatever path the text took to get here.
-fn link_problem_lines(problem: &str, width: u16) -> Vec<String> {
+/// `rows`. Escaped again at the seam that writes to the terminal, whatever
+/// path the text took to get here. A problem cut short ends its last line in
+/// `…`, so a reader can tell there was more.
+fn link_problem_lines(problem: &str, width: u16, rows: usize) -> Vec<String> {
     let text = crate::untrusted_text::escape_control_and_bidi(problem);
     let mut lines = substrate_view::wrapped("⚠ ", "  ", &text, width as usize);
-    lines.truncate(LINK_PROBLEM_ROWS);
+    if lines.len() > rows {
+        lines.truncate(rows);
+        if let Some(last) = lines.last_mut() {
+            let keep = usize::from(width).saturating_sub(1);
+            *last = format!("{}…", last.chars().take(keep).collect::<String>());
+        }
+    }
     lines
+}
+
+/// The rows a link problem may take of `height` rows left: at most
+/// [`LINK_PROBLEM_ROWS`], and at most half of them, so a small terminal
+/// keeps room for its layout and its button bar.
+fn link_problem_room(height: u16) -> usize {
+    LINK_PROBLEM_ROWS.min(usize::from(height) / 2)
+}
+
+/// The bottom `rows` of `area`, taken from it; `None` for no rows.
+fn take_footer_rows(area: &mut Rect, rows: u16) -> Option<Rect> {
+    (rows > 0).then(|| {
+        let chunks = Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).split(*area);
+        *area = chunks[0];
+        chunks[1]
+    })
 }
 
 impl FooterRows {
@@ -33131,21 +33154,18 @@ impl FooterRows {
         link_problem: Option<&str>,
     ) -> (Rect, Self) {
         let mut area = full;
-        let mut take = |rows: u16| {
-            (rows > 0).then(|| {
-                let chunks =
-                    Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).split(area);
-                area = chunks[0];
-                chunks[1]
-            })
-        };
-        let link_rows =
-            link_problem.map_or(0, |problem| link_problem_lines(problem, full.width).len());
+        let experimental = take_footer_rows(&mut area, u16::from(experimental));
+        let hook_notice = take_footer_rows(&mut area, u16::from(hook_notice));
+        let protocol_refusal = take_footer_rows(&mut area, u16::from(protocol_refusal));
+        let link_rows = link_problem.map_or(0, |problem| {
+            link_problem_lines(problem, full.width, link_problem_room(area.height)).len()
+        });
+        let link_problem = take_footer_rows(&mut area, link_rows as u16);
         let rows = FooterRows {
-            experimental: take(u16::from(experimental)),
-            hook_notice: take(u16::from(hook_notice)),
-            protocol_refusal: take(u16::from(protocol_refusal)),
-            link_problem: take(link_rows as u16),
+            experimental,
+            hook_notice,
+            protocol_refusal,
+            link_problem,
         };
         (area, rows)
     }
@@ -33161,7 +33181,7 @@ impl FooterRows {
         link_problem: Option<&str>,
     ) {
         if let (Some(problem), Some(area)) = (link_problem, self.link_problem) {
-            let lines: Vec<Line> = link_problem_lines(problem, area.width)
+            let lines: Vec<Line> = link_problem_lines(problem, area.width, area.height.into())
                 .into_iter()
                 .map(|line| {
                     Line::styled(
@@ -52929,19 +52949,9 @@ mod tests {
         assert_eq!(ui.mode, UiMode::Normal);
     }
 
-    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Above the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
-    #[spec("cluster/link/008")]
-    #[test]
-    fn link_008_the_tui_states_an_ended_forward_at_any_width() {
-        use crate::cluster_link::{connection::problem_of, kubectl::ForwardState};
-        let ended = problem_of(
-            "team-deck",
-            &ForwardState::Down {
-                reason: "kubectl port-forward exited; kubectl said: error: lost connection to pod"
-                    .into(),
-            },
-        )
-        .expect("an ended forward is a problem");
+    /// The dashboard with eight agents, one in each status, as link_008 and
+    /// link_013 draw it.
+    fn eight_agents() -> AppState {
         let mut state = AppState::default();
         for (i, status) in [
             SessionStatus::Working,
@@ -52961,59 +52971,84 @@ mod tests {
             session.tool_count = 6;
             state.sessions.insert(session.session_id.clone(), session);
         }
-        let draw = |width: u16, problem: Option<&str>| -> String {
-            let mut ui = UiState::default();
-            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
-            let filtered = filter_sessions(&state, &ui);
-            let features = Features::test_with(false);
-            let (area, footer) =
-                FooterRows::reserve(Rect::new(0, 0, width, 24), false, false, false, problem);
-            let bar_rows = bottom_bar_rows(&ui, area.width, area.height);
-            terminal
-                .draw(|frame| {
-                    let noop =
-                        crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
-                    let tab_view = ActiveTabView::Dashboard {
-                        exclude_pane_ids: vec![],
-                        zoomed: false,
-                    };
-                    let tab_bar = TabBarInfo {
-                        show: false,
-                        labels: vec!["Dashboard".into()],
-                        active_index: 0,
-                        orchestration_statuses: vec![],
-                    };
-                    let layout =
-                        compute_frame_layout(area, &tab_view, &tab_bar, &[], None, bar_rows);
-                    render_frame(
-                        frame,
-                        &state,
-                        &mut ui,
-                        &filtered,
-                        0,
-                        false,
-                        &noop,
-                        &tab_view,
-                        &tab_bar,
-                        &layout,
-                        Utc::now(),
-                    );
-                    footer.render(frame, &features, &[], None, problem);
-                })
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            (0..24)
-                .map(|y| {
-                    (0..width)
-                        .map(|x| buffer[(x, y)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        state
+    }
+
+    /// The whole frame, footer rows included, at `width` × `height`, as its
+    /// rows of text, and the link problem's reserved area.
+    fn draw_with_link_problem(
+        state: &AppState,
+        width: u16,
+        height: u16,
+        problem: Option<&str>,
+    ) -> (Vec<String>, Option<Rect>) {
+        let mut ui = UiState::default();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let filtered = filter_sessions(state, &ui);
+        let features = Features::test_with(false);
+        let (area, footer) =
+            FooterRows::reserve(Rect::new(0, 0, width, height), false, false, false, problem);
+        let bar_rows = bottom_bar_rows(&ui, area.width, area.height);
+        terminal
+            .draw(|frame| {
+                let noop = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                let tab_view = ActiveTabView::Dashboard {
+                    exclude_pane_ids: vec![],
+                    zoomed: false,
+                };
+                let tab_bar = TabBarInfo {
+                    show: false,
+                    labels: vec!["Dashboard".into()],
+                    active_index: 0,
+                    orchestration_statuses: vec![],
+                };
+                let layout = compute_frame_layout(area, &tab_view, &tab_bar, &[], None, bar_rows);
+                render_frame(
+                    frame,
+                    state,
+                    &mut ui,
+                    &filtered,
+                    0,
+                    false,
+                    &noop,
+                    &tab_view,
+                    &tab_bar,
+                    &layout,
+                    Utc::now(),
+                );
+                footer.render(frame, &features, &[], None, problem);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        (rows, footer.link_problem)
+    }
+
+    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Above the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
+    #[spec("cluster/link/008")]
+    #[test]
+    fn link_008_the_tui_states_an_ended_forward_at_80_and_120_columns() {
+        use crate::cluster_link::{connection::problem_of, kubectl::ForwardState};
+        let ended = problem_of(
+            "team-deck",
+            &ForwardState::Down {
+                reason: "kubectl port-forward exited; kubectl said: error: lost connection to pod"
+                    .into(),
+            },
+        )
+        .expect("an ended forward is a problem");
+        let state = eight_agents();
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         for width in [80, 120] {
-            let shown = draw(width, Some(&ended));
+            let shown = draw_with_link_problem(&state, width, 24, Some(&ended))
+                .0
+                .join("\n");
             assert!(shown.contains("8 active"), "{shown}");
             let flat = words(&shown);
             assert!(
@@ -53028,13 +53063,40 @@ mod tests {
                 flat.contains("DOT Deck is starting it again."),
                 "{width} columns:\n{shown}"
             );
-            let up = draw(width, None);
+            let up = draw_with_link_problem(&state, width, 24, None).0.join("\n");
             assert!(!up.contains("kubectl"), "{up}");
         }
         assert_eq!(
             problem_of("team-deck", &ForwardState::Up { port: 41000 }),
             None
         );
+    }
+
+    /// Scenario: The TUI on a deck in a cluster whose forward ended with a long reason is drawn in terminals from one column by one row up to forty by ten. Nothing panics, the problem takes at most half of the rows so the rest of the frame keeps its room, and a problem cut short ends in an ellipsis.
+    #[spec("cluster/link/013")]
+    #[test]
+    fn link_013_the_link_problem_fits_a_tiny_frame() {
+        let problem = format!(
+            "The connection to team-deck through kubectl port-forward ended: kubectl port-forward exited; kubectl said: {}. DOT Deck is starting it again.",
+            "error: lost connection to pod ".repeat(8)
+        );
+        let state = eight_agents();
+        for width in [1u16, 2, 3, 5, 10, 20, 40] {
+            for height in [1u16, 2, 3, 4, 6, 10] {
+                let (rows, reserved) =
+                    draw_with_link_problem(&state, width, height, Some(&problem));
+                assert_eq!(rows.len(), usize::from(height));
+                let taken = reserved.map_or(0, |area| area.height);
+                assert!(
+                    taken <= height / 2,
+                    "{width}x{height}: the problem took {taken} rows"
+                );
+            }
+        }
+        let lines = link_problem_lines(&problem, 40, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].ends_with('…'), "{lines:?}");
+        assert!(lines[2].chars().count() <= 40, "{lines:?}");
     }
 
     // -----------------------------------------------------------------------

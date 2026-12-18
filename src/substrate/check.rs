@@ -775,16 +775,40 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
-/// PRD #2662 M9b review P2-6: the certificate-request line the deck found
-/// last, at its start or on a readiness check since. Its warning is listed
-/// with the Substrate settings' problems ([`certificate_warning`]), which
-/// both clients show, so nobody has to run the check to see it.
-static LATEST_CERTIFICATES: std::sync::Mutex<Option<CheckPiece>> = std::sync::Mutex::new(None);
+/// PRD #2662 M9b review P2-6: the certificate-request line of the newest
+/// survey that finished, at the deck's start or on a readiness check since,
+/// with that survey's number. Its warning is listed with the Substrate
+/// settings' problems ([`certificate_warning`]), which both clients show, so
+/// nobody has to run the check to see it.
+static LATEST_CERTIFICATES: std::sync::Mutex<Option<(u64, CheckPiece)>> =
+    std::sync::Mutex::new(None);
 
-fn record_certificates(piece: &CheckPiece) {
-    *LATEST_CERTIFICATES
+/// The number the next certificate survey takes.
+static NEXT_SURVEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A certificate survey, numbered in the order surveys began (M9b recheck
+/// P2-3): its finding is kept only if no survey that began after it has
+/// already been kept, so a survey that started before the cluster's
+/// permissions changed cannot replace what a later one found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Survey(u64);
+
+impl Survey {
+    /// Number a survey that begins now.
+    pub fn begin() -> Self {
+        Self(NEXT_SURVEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Keep `piece` as `survey`'s finding, unless a later survey's is kept.
+fn record_certificates(survey: Survey, piece: &CheckPiece) {
+    let mut latest = LATEST_CERTIFICATES
         .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(piece.clone());
+        .unwrap_or_else(|p| p.into_inner());
+    if latest.as_ref().is_some_and(|(kept, _)| *kept > survey.0) {
+        return;
+    }
+    *latest = Some((survey.0, piece.clone()));
 }
 
 /// The certificate-request warning the deck found last, as the Substrate
@@ -795,6 +819,7 @@ pub fn certificate_warning() -> Option<String> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
+        .map(|(_, piece)| piece)
         .filter(|piece| piece.state == PieceState::Warn)
         .map(|piece| format!("{}: {}", piece.id.label(), piece.message))
 }
@@ -803,7 +828,14 @@ pub fn certificate_warning() -> Option<String> {
 /// starts, as the design asks, without waiting for a readiness check. Its
 /// finding is kept for [`certificate_warning`] and a warning is logged. It
 /// stops nothing: agents start whatever it finds.
+///
+/// Every step is bounded: the mounted CA and token are read within
+/// [`super::cluster_deck::KUBERNETES_FILES_TIMEOUT`] on a thread that holds
+/// nothing when the daemon exits, and each request to the Kubernetes API has
+/// the client's own timeout. A read that does not finish is a warning that
+/// the permissions could not be checked.
 pub async fn check_certificate_requests_at_start(deck: Arc<ClusterDeck>) {
+    let survey = Survey::begin();
     let finding = match deck.kubernetes().await {
         Ok(kube) => {
             read_certificate_grants(&kube, kube.service_account_namespace().as_deref()).await
@@ -812,16 +844,17 @@ pub async fn check_certificate_requests_at_start(deck: Arc<ClusterDeck>) {
             CertificateFinding::Unknown(format!("the deck cannot reach the Kubernetes API: {why}"))
         }
     };
-    record_certificate_finding(&finding);
+    record_certificate_finding(survey, &finding);
 }
 
-/// Keep `finding` as the latest, and log it when it is a warning.
-fn record_certificate_finding(finding: &CertificateFinding) -> CheckPiece {
+/// Keep `finding` as `survey`'s ([`record_certificates`]), and log it when
+/// it is a warning.
+fn record_certificate_finding(survey: Survey, finding: &CertificateFinding) -> CheckPiece {
     let piece = certificate_piece(finding);
     if piece.state == PieceState::Warn {
         tracing::warn!(message = %piece.message, "Certificate requests");
     }
-    record_certificates(&piece);
+    record_certificates(survey, &piece);
     piece
 }
 
@@ -947,6 +980,7 @@ struct Learned {
 
 /// Run the whole check for `settings` on `deck`.
 pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> SubstrateTestReport {
+    let survey = Survey::begin();
     let resolved = super::settings::resolve(settings, deck.install());
     let atespace = resolved.atespace.clone();
     let mut pieces = vec![settings_piece(settings), snapshots_piece()];
@@ -959,7 +993,7 @@ pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> Subst
     let learned = learned.into_inner().unwrap_or_else(|e| e.into_inner());
     pieces.push(scope_piece(&atespace, learned.spiffe_id.as_deref()));
     pieces.push(credentials_piece(settings, &atespace, &learned.grant));
-    pieces.push(record_certificate_finding(&learned.certificates));
+    pieces.push(record_certificate_finding(survey, &learned.certificates));
     SubstrateTestReport::from_pieces(atespace, pieces)
 }
 
@@ -1421,25 +1455,45 @@ mod tests {
         );
     }
 
-    /// Scenario: The deck checks its certificate permissions as it starts, against a Kubernetes API that allows certificate signing requests cluster-wide, and again against one that allows nothing. After the first, the warning is what the Substrate settings list for both clients to show, with nobody running the connection check; after the second, nothing is listed.
-    #[spec("substrate/check/009")]
+    /// Scenario: The deck's startup survey of its certificate permissions begins, then the cluster's administrator grants it CertificateSigningRequests cluster-wide and a connection check runs, finding the grant. The startup survey, which read the cluster before the change, finishes last with nothing found. The warning stays listed, because the newer check's finding is kept; a survey begun after both replaces it.
+    #[spec("substrate/check/010")]
     #[tokio::test]
-    async fn check_009_the_certificate_warning_is_found_at_start_and_listed() {
-        let allowed = access_reviews(|resource, namespace| {
+    async fn check_010_an_older_survey_does_not_replace_a_newer_ones_finding() {
+        let before = access_reviews(|_, _| Some(false)).await;
+        let after = access_reviews(|resource, namespace| {
             Some(resource == "certificatesigningrequests" && namespace.is_empty())
         })
         .await;
-        record_certificate_finding(&read_certificate_grants(&allowed, Some("team-a")).await);
-        let warning = certificate_warning().expect("a warning is listed");
+        let startup = Survey::begin();
+        let found_at_start = read_certificate_grants(&before, Some("team-a")).await;
+        let manual = Survey::begin();
+        record_certificate_finding(
+            manual,
+            &read_certificate_grants(&after, Some("team-a")).await,
+        );
+        let warning = certificate_warning().expect("the newer check's warning is listed");
         assert!(
             warning.starts_with(
                 "Certificate requests: this deck's account may request certificates cluster-wide"
             ),
             "{warning}"
         );
-        let none = access_reviews(|_, _| Some(false)).await;
-        record_certificate_finding(&read_certificate_grants(&none, Some("team-a")).await);
-        assert_eq!(certificate_warning(), None);
+        record_certificate_finding(startup, &found_at_start);
+        assert_eq!(
+            certificate_warning(),
+            Some(warning),
+            "the older survey's finding was not kept"
+        );
+        let later = Survey::begin();
+        record_certificate_finding(
+            later,
+            &read_certificate_grants(&before, Some("team-a")).await,
+        );
+        assert_eq!(
+            certificate_warning(),
+            None,
+            "a later survey's finding is kept"
+        );
     }
 
     /// A piece state this build does not know, from a newer deck, is read as
