@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -3789,6 +3789,19 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
 const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "docs-added", "voice-pages", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
 
 /** The Substrate fixture's options from the preview's URL. */
+/**
+ * PRD #2662 M9a — the problems a preview deck's Substrate settings list under
+ * `substrate-problem=<scene>`, in the daemon's words (`not_deleted` in
+ * `src/substrate/cluster_state.rs`): `kept` is the sandbox the TUI's
+ * `substrate-kept-sandbox` capture stages on the direct test host, which the
+ * daemon calls "the host", and `not-deleted` a closed agent's sandbox whose
+ * deletion the cluster never confirmed.
+ */
+const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
+  kept: ["agent 1 ended, but the host was kept: the deck could not record that it is closing (Permission denied (os error 13)). Close the agent to delete it."],
+  "not-deleted": ["agent 2 was closed, but the sandbox d4f2a9c1b7e3-p2-7c41e0a9 could not be deleted: its deletion was not confirmed. DOT Deck tries again each time it starts."],
+};
+
 function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubstrateApi>[0] {
   const params = new URLSearchParams(search);
   const check = params.get("substrate-check");
@@ -3801,6 +3814,7 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
     unansweredSaves: unanswered ? new Set([unanswered]) : undefined,
     unsentSaves: unsent ? new Set([unsent]) : undefined,
     unreadableAfterUnconfirmed: params.get("substrate-unreadable") === "1",
+    problems: FIXTURE_SUBSTRATE_PROBLEMS[params.get("substrate-problem") ?? ""],
   };
 }
 
@@ -3813,6 +3827,8 @@ class FixtureDeckBridge implements DeckBridge {
    * key and answers it as unconfirmed, as a lost reply leaves it;
    * `substrate-unsent=<key>` refuses a save of that key as never sent; and
    * `substrate-unreadable=1` fails every reading after an unconfirmed save.
+   * PRD #2662 M9a: `substrate-problem=kept` or `not-deleted` lists that
+   * problem with the settings (`FIXTURE_SUBSTRATE_PROBLEMS`).
    */
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**
@@ -4343,7 +4359,10 @@ class FixtureDeckBridge implements DeckBridge {
     ];
     // PRD #2662: on a deck installed in a cluster every agent wears the badge.
     const badge = fixtureSubstrateBadge();
-    if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, placement: badge } : agent));
+    // PRD #2662 M9a: `substrate=start-failed` or `restarted` shows what the
+    // daemon writes for that agent (fixtureSubstrateStart).
+    const shown = fixtureSubstrateStart();
+    if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, placement: badge, ...shown } : agent));
     // PRD #1223 M4: the live crate's rule — recorded once the deck accepted the
     // start, and a blank command (the default shell) never overwrites one. An
     // authoring start records its (resolved) command too.

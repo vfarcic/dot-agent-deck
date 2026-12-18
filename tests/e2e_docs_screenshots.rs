@@ -26,8 +26,16 @@ mod fake_releases;
 mod inbox;
 #[path = "support/work_journal.rs"]
 mod journal;
+#[cfg(target_os = "linux")]
+#[path = "support/repository_start.rs"]
+#[allow(dead_code)]
+mod repository;
 #[path = "support/inbox_route.rs"]
 mod route;
+#[cfg(target_os = "linux")]
+#[path = "support/substrate_restart.rs"]
+#[allow(dead_code)]
+mod substrate_restart;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -4002,13 +4010,21 @@ fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> boo
         if !ready(&grid) || STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)) {
             return None;
         }
+        // The path's run on its line, wherever the form sits: a card beside
+        // the form (PRD #2662 M9a's `substrate-kept-sandbox`) puts its border
+        // before the form's.
         let file = grid
             .lines()
-            .map(str::trim)
-            .map(|line| line.trim_start_matches('│').trim_end_matches('│').trim())
-            .map(|line| line.trim_start_matches("Settings file:").trim())
-            .find(|line| line.starts_with('/') && line.ends_with("substrate.toml"))
-            .map(str::to_string);
+            .filter_map(|line| {
+                let end = line.find("substrate.toml")? + "substrate.toml".len();
+                let start = line[..end]
+                    .rfind(char::is_whitespace)
+                    .map_or(0, |at| at + 1);
+                line[start..end]
+                    .starts_with('/')
+                    .then(|| line[start..end].to_string())
+            })
+            .next();
         let page = render_page(
             screen,
             &format!("{scenario} (TUI)"),
@@ -5781,4 +5797,198 @@ fn docs_screenshot_on_demand_closed() {
             && on_demand_card(grid, "orchestrator")
             && on_demand_card(grid, "reviewer-2")
     });
+}
+
+/// PRD #2662 M9a: a deck whose agents run on the direct stand-in for Substrate,
+/// its daemon given `env` as well, with an agent started in it from a
+/// repository through New agent, running `script` (as
+/// `tests/support/substrate_tui.rs` does, at the captures' size and through
+/// [`launch_with`], which keeps every agent credential out).
+#[cfg(target_os = "linux")]
+fn substrate_repository_agent(
+    env: &'static [(&'static str, &'static str)],
+    script: &str,
+) -> (tempfile::TempDir, TuiDeck) {
+    substrate_repository_agent_sized(env, script, (COLS, ROWS))
+}
+
+/// [`substrate_repository_agent`] in a terminal of `size` (columns, rows).
+#[cfg(target_os = "linux")]
+fn substrate_repository_agent_sized(
+    env: &'static [(&'static str, &'static str)],
+    script: &str,
+    (cols, rows): (u16, u16),
+) -> (tempfile::TempDir, TuiDeck) {
+    use repository::{URL, executable, transport_shim};
+    let fixture = common::harness_tempdir().unwrap();
+    let widgets = fixture.path().join("widgets");
+    std::fs::create_dir(&widgets).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        let out = common::fixture_git(&widgets, fixture.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+    let bin = fixture.path().join("bin");
+    transport_shim(&bin, &widgets, URL);
+    let stand_in = fixture.path().join("pi");
+    executable(&stand_in, script);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let deck = launch_with(move |builder| {
+        env.iter().fold(
+            builder
+                .with_env(DIRECT_ENV, "1")
+                .with_env("PATH", path)
+                .with_pty_size(cols, rows),
+            |builder, (key, value)| builder.with_env(*key, *value),
+        )
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository:");
+    // Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
+    deck.send_keys(format!("{URL}\t\t\t\t\t\t").as_bytes());
+    deck.send_keys(stand_in.to_string_lossy().as_bytes());
+    deck.send_keys(b"\r");
+    (fixture, deck)
+}
+
+/// The screen as one line of words, so a check is not split by where a long
+/// line wrapped.
+#[cfg(target_os = "linux")]
+fn words(grid: &str) -> String {
+    grid.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Scenario: On a deck in a cluster whose cluster has no room, start an agent
+/// from a repository in New agent. Capture its pane and card reading
+/// `Substrate · start failed`, the card with `Did not start:` and the reason.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_start_failed() {
+    html_dir();
+    let (_fixture, deck) = substrate_repository_agent(
+        &[(
+            "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL",
+            "the cluster has no room for the agent: no worker has room for the actor",
+        )],
+        "#!/bin/sh\nexec cat\n",
+    );
+    capture(&deck, "substrate-start-failed", |grid| {
+        let words = words(grid);
+        words.contains("Did not start:")
+            && words.contains("start failed — disconnected")
+            && words.contains("no worker has room")
+    });
+}
+
+/// Scenario: Start an agent in Substrate from a repository and post it a deck
+/// message it never fetches, then replace the deck's daemon while the TUI stays
+/// open. Capture its pane saying DOT Deck restarted and naming the message.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_restart_unconfirmed() {
+    html_dir();
+    // At 160×45, the size `tests/support/substrate_tui.rs` gives the restart
+    // tests: at this file's 180×40 the pane never showed the restart notice in
+    // this harness (three runs out of three, 2026-12-18), while restart_025
+    // shows it at 180×40 in its own; the cause is not known.
+    let (_fixture, deck) = substrate_repository_agent_sized(
+        &[],
+        "#!/bin/sh\nstty -echo\necho 'Ready for a task.'\nexec cat >/dev/null\n",
+        (160, 45),
+    );
+    deck.wait_for_string("Ready for a task.");
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records[0].pane_id_env.clone().expect("pane id");
+    let posted = repository::request(
+        deck.attach_socket_path(),
+        serde_json::json!({"op":"post-message", "pane_id":pane,
+            "expected_agent_id":records[0].id, "subject":"task",
+            "body":"Rebase on main and rerun the checkout tests", "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    let id = posted["id"].as_str().expect("the message id").to_string();
+    let map = deck.workdir().join("state/actor-map.json");
+    assert!(
+        common::wait_until(Duration::from_secs(10), || {
+            std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id))
+        }),
+        "the actor map keeps the unconfirmed message"
+    );
+    substrate_restart::replace_tui_daemon(&deck);
+    capture(&deck, "substrate-restart-unconfirmed", |grid| {
+        let words = words(grid);
+        words.contains("DOT Deck restarted.")
+            && words.contains("may not have reached it")
+            && words.contains(&id)
+    });
+}
+
+/// Scenario: Start an agent in Substrate, then replace the deck's daemon while
+/// its state directory is read-only and the agent's host refuses to be taken
+/// back, so the agent ends and its sandbox is kept. Press `,` and capture the
+/// Substrate connection settings naming the kept sandbox and what to do.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_kept_sandbox() {
+    use std::os::unix::fs::PermissionsExt;
+    use substrate_restart::{Frozen, Writable, agent_host_pids, host_dirs, replace_tui_daemon};
+    html_dir();
+    let (_fixture, deck) =
+        substrate_repository_agent(&[], "#!/bin/sh\necho 'Ready for a task.'\nexec cat\n");
+    deck.wait_for_string("Ready for a task.");
+    let state_dir = deck.workdir().join("state");
+    let frozen = Frozen::new(agent_host_pids(&deck));
+    replace_tui_daemon(&deck);
+    assert!(
+        common::wait_until(Duration::from_secs(10), || {
+            common::agent_records_on(deck.attach_socket_path()).len() == 1
+        }),
+        "the new daemon took the agent back"
+    );
+    for dir in host_dirs(&state_dir) {
+        std::fs::write(
+            dir.join(dot_agent_deck::agent_host::E2E_BEFORE_ADOPTION_FILE),
+            "",
+        )
+        .unwrap();
+    }
+    let writable = Writable(state_dir.clone());
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    drop(frozen);
+    let problems = || {
+        repository::request(
+            deck.attach_socket_path(),
+            serde_json::json!({"op":"get-substrate-settings"}),
+        )
+        .to_string()
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(60), || problems().contains("was kept")),
+        "the deck lists the kept sandbox: {}",
+        problems()
+    );
+    deck.send_keys(b"\x04");
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    capture_substrate(&deck, "substrate-kept-sandbox", |grid| {
+        let words = words(grid);
+        words.contains("was kept") && words.contains("Close the agent to delete it")
+    });
+    // Close the agent, which ends its host, rather than leave it running.
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("Substrate connection");
+    drop(writable);
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
 }

@@ -435,6 +435,8 @@ function bridged(report: DaemonReport): SubstrateReport {
  * reply was lost, and a save of a key in `unsentSaves` is refused as never
  * sent (`FIXTURE_NOT_SENT`), storing nothing. With `unreadableAfterUnconfirmed`,
  * every reading after an unconfirmed save fails (`FIXTURE_UNREADABLE`).
+ * `problems` are listed with every reading, as the daemon lists the sandboxes
+ * it could not delete or kept (PRD #2662 M9a).
  */
 export function fixtureSubstrateApi(
   options: {
@@ -444,6 +446,7 @@ export function fixtureSubstrateApi(
     unansweredSaves?: ReadonlySet<string>;
     unsentSaves?: ReadonlySet<string>;
     unreadableAfterUnconfirmed?: boolean;
+    problems?: readonly string[];
   } = {},
 ): SubstrateApi {
   const stored = new Map<string, Map<string, string>>();
@@ -455,7 +458,7 @@ export function fixtureSubstrateApi(
   };
   const view = (deckId: string): SubstrateSettingsView => ({
     file,
-    problems: [],
+    problems: [...(options.problems ?? [])],
     entries: [...FIXTURE_INSTALL.map(([key, value, description]): SubstrateEntry => ({ key, value, source: "installed", required: false, description })), ...FIXTURE_KEYS.map(([key, required, fallback, description]): SubstrateEntry => {
       const value = of(deckId).get(key);
       if (value !== undefined) return { key, value, source: "set", required, description };

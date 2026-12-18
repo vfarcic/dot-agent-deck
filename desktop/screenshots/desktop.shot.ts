@@ -2043,6 +2043,44 @@ desktopScenario("substrate-reconnecting", async (page) => {
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · reconnecting");
 });
 
+// PRD #2662 M9a — a start the cluster had no room for, which ended for good:
+// the pane's tile wears `Substrate · start failed`, says `Did not start:` and
+// why, and its terminal takes no input.
+desktopScenario("substrate-start-failed", async (page) => {
+  await useDomTerminal(page);
+  await repositoryInNewAgent(page, "start-failed");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · start failed");
+  await expect(page.locator("[data-testid^='start-failed-line-']").first()).toContainText("Did not start: the cluster has no room for the agent");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("no worker has room for the actor");
+});
+
+// PRD #2662 M9a — the agent taken back after the deck restarted: its pane says
+// so and names the message it had not confirmed.
+desktopScenario("substrate-restart-unconfirmed", async (page) => {
+  await useDomTerminal(page);
+  await repositoryInNewAgent(page, "restarted");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Ask their senders to send them again");
+});
+
+// PRD #2662 M9a — the Substrate settings naming a sandbox the deck kept when
+// its agent ended, and one a close could not delete.
+desktopScenario("substrate-kept-sandbox", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-problem=kept");
+  await expect(panel).toContainText("was kept: the deck could not record that it is closing");
+  await panel.getByText(/^Problem:/).first().scrollIntoViewIfNeeded();
+});
+
+desktopScenario("substrate-not-deleted", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-problem=not-deleted");
+  await expect(panel).toContainText("could not be deleted: its deletion was not confirmed");
+  await panel.getByText(/^Problem:/).first().scrollIntoViewIfNeeded();
+});
+
 // PRD #2662 M3 — the cluster deck's team the TUI's `substrate-team*` images run
 // (`substrate-team=<scene>`, `substrateTeamAgents` in the fixture):
 // `checkout-team`, its three roles in Substrate. The Table view first, each

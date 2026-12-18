@@ -7,6 +7,8 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/repository_start.rs"]
 #[allow(dead_code)]
 mod repository;
+#[path = "support/substrate_restart.rs"]
+mod substrate_restart;
 #[path = "support/substrate_tui.rs"]
 mod substrate_tui;
 
@@ -14,6 +16,7 @@ use dot_agent_deck::daemon_client::{DaemonClient, Incarnation};
 use repository::*;
 use serde_json::json;
 use spec::spec;
+use substrate_restart::*;
 use substrate_tui::{tui_with_agent, tui_with_agent_as};
 
 const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
@@ -87,90 +90,6 @@ fn restart_013_a_client_finds_the_same_agents_under_the_same_ids_after_a_restart
     for agent in [id, next] {
         rt.block_on(client.stop_agent(&agent)).unwrap();
     }
-}
-
-/// The pid of the process listening at `socket`.
-fn listener_pid(socket: &std::path::Path) -> u32 {
-    use std::os::fd::AsRawFd;
-    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-    cred.pid as u32
-}
-
-/// Replace the daemon the TUI of `deck` started, as a cluster deck's pod is
-/// replaced: stop it with SIGTERM, which leaves its agents running, and
-/// start the same program with the same environment on the same socket.
-/// Answers the new daemon's pid, which the fixture's teardown stops as it
-/// stops the first.
-fn replace_tui_daemon(deck: &common::TuiDeck) -> u32 {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::process::CommandExt;
-    let socket = deck.attach_socket_path();
-    let pid = listener_pid(socket);
-    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
-    let exe = std::fs::read_link(proc.join("exe")).unwrap();
-    let cwd = std::fs::read_link(proc.join("cwd")).unwrap();
-    let split = |bytes: Vec<u8>| -> Vec<std::ffi::OsString> {
-        bytes
-            .split(|b| *b == 0)
-            .filter(|part| !part.is_empty())
-            .map(|part| std::ffi::OsStr::from_bytes(part).to_os_string())
-            .collect()
-    };
-    let args = split(std::fs::read(proc.join("cmdline")).unwrap());
-    let env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
-        split(std::fs::read(proc.join("environ")).unwrap())
-            .into_iter()
-            .filter_map(|entry| {
-                let bytes = entry.as_bytes();
-                let at = bytes.iter().position(|b| *b == b'=')?;
-                Some((
-                    std::ffi::OsStr::from_bytes(&bytes[..at]).to_os_string(),
-                    std::ffi::OsStr::from_bytes(&bytes[at + 1..]).to_os_string(),
-                ))
-            })
-            .collect();
-    assert_eq!(
-        common::stop_fixture_daemon(deck.workdir(), socket),
-        common::FixtureDaemonStop::Stopped { pid },
-        "the TUI's own daemon is stopped by its pid"
-    );
-    let child = std::process::Command::new(exe)
-        .args(&args[1..])
-        .env_clear()
-        .envs(env)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let new = child.id();
-    std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-    });
-    assert!(
-        wait(|| std::os::unix::net::UnixStream::connect(socket).is_ok()),
-        "the new daemon must accept a client"
-    );
-    new
 }
 
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and type into its pane. Replace the deck's daemon with SIGTERM and a new process on the same socket, as a cluster deck's pod is replaced, while the TUI stays open. The same pane stays open, shows that DOT Deck restarted, and a line typed afterwards reaches the agent, which answers it, rather than the pane saying the agent is gone.
@@ -383,49 +302,6 @@ fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after
     deck.wait_for_string("No active agents");
 }
 
-/// The deck's agent hosts: its `agent-host` processes, whose state is under
-/// the deck's own work directory.
-fn agent_host_pids(deck: &common::TuiDeck) -> Vec<i32> {
-    let root = deck.workdir().to_string_lossy().into_owned();
-    std::fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
-        .filter(|pid| {
-            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-                return false;
-            };
-            let args: Vec<String> = cmdline
-                .split(|b| *b == 0)
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect();
-            args.iter().any(|a| a == "agent-host") && args.iter().any(|a| a.starts_with(&root))
-        })
-        .collect()
-}
-
-/// Hosts stopped with `SIGSTOP`, let go with `SIGCONT` when dropped,
-/// however the test ends.
-struct Frozen(Vec<i32>);
-
-impl Frozen {
-    fn new(pids: Vec<i32>) -> Self {
-        for pid in &pids {
-            // SAFETY: a signal to a process this test's deck started.
-            assert_eq!(unsafe { libc::kill(*pid, libc::SIGSTOP) }, 0);
-        }
-        Self(pids)
-    }
-}
-
-impl Drop for Frozen {
-    fn drop(&mut self) {
-        for pid in &self.0 {
-            // SAFETY: as in `Frozen::new`.
-            unsafe { libc::kill(*pid, libc::SIGCONT) };
-        }
-    }
-}
-
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its pane names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the pane says the restart and names the message; only then does the saved state let it go.
 #[spec("substrate/restart/035")]
 #[test]
@@ -489,17 +365,6 @@ fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
     deck.wait_for_string("No active agents");
 }
 
-/// Puts the deck's state directory back to writable when the test ends,
-/// passed or not, so the fixture's teardown can remove it.
-struct Writable(std::path::PathBuf);
-
-impl Drop for Writable {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
-    }
-}
-
 /// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI, then make the deck's state directory read-only and close the agent. The deck cannot record that the agent is closing, so the close is refused: the TUI says the agent was not closed and why, the agent is still listed and its saved entry is not marked closing. Once the directory is writable again, closing it again removes it.
 #[spec("substrate/restart/037")]
 #[test]
@@ -550,18 +415,6 @@ fn screen_words(deck: &common::TuiDeck) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// The direct hosts' own directories under the deck's state directory: where
-/// each keeps its claim, and reads its test switches.
-fn host_dirs(state_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(state_dir.join("sd"))
-        .map(|dir| {
-            dir.filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.join("claim").is_file())
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, so its session ends while the deck cannot record that it is closing. The deck keeps the sandbox and the agent listed, and the TUI's Substrate connection form shows a problem saying the sandbox was kept and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.

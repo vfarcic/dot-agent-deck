@@ -137,7 +137,14 @@ impl Scenario {
 /// Scenarios whose TUI capture runs on Linux only. `collector-upgrade` shows
 /// the dialog offering the release resource collector, which is published for
 /// Linux alone, so the TUI offers nothing to capture on another host.
-pub const LINUX_ONLY_TUI: &[&str] = &["collector-upgrade"];
+pub const LINUX_ONLY_TUI: &[&str] = &[
+    "collector-upgrade",
+    // PRD #2662 M9a: staged with the agent-host processes and the daemon
+    // replacement the Linux-only Substrate restart tests use.
+    "substrate-start-failed",
+    "substrate-restart-unconfirmed",
+    "substrate-kept-sandbox",
+];
 
 /// Every scenario, in `--list` order.
 pub const SCENARIOS: &[Scenario] = &[
@@ -555,6 +562,26 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "substrate-check-credentials-fail",
         description: "The Substrate connection check failing its Credentials line, with what to ask the cluster's admin.",
         clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-failed",
+        description: "An agent in Substrate whose start failed for good: its pane and card read `Substrate · start failed`, with `Did not start:` and the cluster's reason.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-restart-unconfirmed",
+        description: "An agent in Substrate after the deck restarted: its pane says DOT Deck restarted and names the messages sent before it that the agent had not confirmed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-kept-sandbox",
+        description: "The Substrate connection settings naming a sandbox the deck kept when its agent ended, and why, with what to do: close the agent.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-not-deleted",
+        description: "The Substrate connection settings naming a closed agent whose sandbox could not be deleted, and that DOT Deck tries again each time it starts.",
+        clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck",

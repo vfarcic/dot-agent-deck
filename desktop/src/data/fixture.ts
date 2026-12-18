@@ -577,7 +577,46 @@ export function fixtureSubstrateBadge(): string | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
   if (requested === null || requested.trim() === "" || requested === "0") return undefined;
   const state = requested.trim().toLowerCase();
+  if (state === "start-failed") return "Substrate · start failed";
   return state === "reconnecting" || state === "starting" ? `Substrate · ${state}` : "Substrate";
+}
+
+/**
+ * PRD #2662 M9a — why the preview's cluster has no room for an agent
+ * (`?substrate=start-failed`): the reason the TUI's `substrate-start-failed`
+ * capture stages on the direct test host, in the daemon's words.
+ */
+export const FIXTURE_NO_ROOM = "the cluster has no room for the agent: no worker has room for the actor";
+
+/**
+ * PRD #2662 M9a — the deck message the preview's agent had not confirmed when
+ * the deck restarted (`?substrate=restarted`).
+ */
+export const FIXTURE_UNCONFIRMED_ID = "m-oj4hazfz-5d1c2e7a90b34f61";
+
+/**
+ * PRD #2662 M9a — what an agent started under `?substrate=start-failed` or
+ * `?substrate=restarted` shows, as the daemon writes it into the pane
+ * (`[dot-agent-deck] …` lines) and onto the card: a start the cluster had no
+ * room for, which ended for good, or an agent taken back after the deck
+ * restarted, its pane naming a message it had not confirmed. The sentences
+ * are the crate's (`RESTART_NOTICE` and `unconfirmed_notice` in
+ * `src/agent_link/remote_pty.rs`, `START_FAILED_LEAD` in `src/agent_pty.rs`).
+ */
+export function fixtureSubstrateStart(): Pick<AgentSession, "transcript" | "startFailedLine"> | undefined {
+  const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
+  const line = (sentence: string) => `\r\n[dot-agent-deck] ${sentence}\r\n`;
+  if (requested === "start-failed") {
+    return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}` };
+  }
+  if (requested === "restarted") {
+    return {
+      transcript:
+        line("DOT Deck restarted. Earlier output is gone, and what you typed around the restart may or may not have reached the agent, so check before you repeat it.") +
+        line(`Messages sent to this agent before DOT Deck restarted may not have reached it, and are not sent again: ${FIXTURE_UNCONFIRMED_ID}. Ask their senders to send them again if they are still needed.`),
+    };
+  }
+  return undefined;
 }
 
 /** Whether the fixture's decks are installed in a cluster: the URL names a Substrate scene (`substrate=…`, or any `substrate-…`). */
