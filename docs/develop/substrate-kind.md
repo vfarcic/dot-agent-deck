@@ -10,7 +10,8 @@ PRD #2662 makes the deck a client of [Agent Substrate](https://github.com/agent-
 scripts/substrate-kind.sh up       # create the cluster, install Substrate, expose it, write the env file
 scripts/substrate-kind.sh status   # is it up, did this script create it, and what are its addresses
 scripts/substrate-kind.sh env      # print the env file
-scripts/substrate-kind.sh image    # rebuild the agent image from this checkout and record its digest
+scripts/substrate-kind.sh image    # rebuild the agent and deck images from this checkout and record their digests (cargo xtask images runs this)
+scripts/substrate-kind.sh helm     # fetch the pinned helm into .substrate-kind/bin and print its path
 scripts/substrate-kind.sh workerpool        # (re)create the WorkerPool agents run on
 scripts/substrate-kind.sh secret   # opt-in: this shell's ANTHROPIC_API_KEY into a Secret in the cluster
 scripts/substrate-kind.sh secret-delete     # delete that Secret and its grant again
@@ -30,8 +31,7 @@ Only a deck installed in a cluster runs agents in Substrate, so to work against 
 scripts/substrate-kind.sh cluster-dir .substrate-kind/deck
 export DOT_AGENT_DECK_E2E_CLUSTER_DIR="$PWD/.substrate-kind/deck"
 target/debug/dot-agent-deck daemon serve --cluster   # built with --features e2e, in a sandbox of its own
-# The deck's agent image, which up (or image) built and pushed, pinned by its digest.
-dot-agent-deck substrate set image "$(scripts/substrate-kind.sh env | sed -n 's/^DAD_SUBSTRATE_KIND_IMAGE=//p')"
+# cluster-dir wrote the agent image up (or image) built, pinned by its digest, as agent_image.
 dot-agent-deck substrate test
 ```
 
@@ -56,6 +56,22 @@ DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo test-e2e-live live_001
 
 **Rebuild the image after changing the agent host** (`src/agent_host/`, or anything it links): the actor runs the deck binary baked into the image, not the one cargo just built, so `scripts/substrate-kind.sh image` is what puts the change in the cluster. A first build compiles the deck in Docker and takes several minutes. The daemon side (`src/substrate/`, `src/agent_link/`) runs from cargo's build and needs no rebuild.
 
+## Install a deck in the cluster with the chart
+
+`charts/dot-agent-deck` installs a deck in a namespace; `dot-agent-deck cluster-deck prepare` creates what it needs first (the namespace and its `ate.dev/api-access=true` label, the link's two key Secrets, and the values file), and `cluster-deck owner-commands` prints the Substrate owner's step. Against this cluster, with the images `image` built:
+
+```sh
+export KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-2662"
+CTX=kind-dad-substrate-2662
+target/debug/dot-agent-deck cluster-deck prepare --context "$CTX" --namespace team-a --name team-deck \
+  --cpu 1 --memory 2Gi --values-file .substrate-kind/team-deck.yaml --chart charts/dot-agent-deck
+# Run the helm command it prints, adding the images: -f .substrate-kind/images-dad-substrate-2662.yaml
+target/debug/dot-agent-deck cluster-deck owner-commands --context "$CTX" --namespace team-a --name team-deck
+# Run the commands it prints (kubectl ate is .substrate-kind/bin/kubectl-ate; put .substrate-kind/bin on PATH).
+```
+
+The chart renders a ServiceAccount, the install ConfigMap and a one-replica StatefulSet, and nothing else; `tests/chart_render.rs` (`substrate/install/007`, `substrate/install/008`) holds it to that list.
+
 ## What it sets up
 
 | Piece | Value |
@@ -70,7 +86,9 @@ DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo test-e2e-live live_001
 | Control API | NodePort 30443 on the node's address, plus a NetworkPolicy admitting it from any source (Substrate otherwise admits the control API only from namespaces labelled `ate.dev/api-access=true`) |
 | Router | NodePort 30844 on the node's address, to the router's CONNECT-TLS listener |
 | Atespace | `dad-kind` (`DAD_SUBSTRATE_ATESPACE` overrides it) |
-| Agent image | `localhost:5001/dot-agent-deck-agent`, built from `images/agent/Dockerfile` (the deck binary compiled from this checkout, Claude Code, and the tools an agent uses), recorded by digest as `DAD_SUBSTRATE_KIND_IMAGE` |
+| Agent image | `localhost:5001/dot-agent-deck-agent`, built from `images/Dockerfile` (target `agent`): the deck binary compiled from this checkout, Claude Code, and the tools an agent uses. Recorded by digest as `DAD_SUBSTRATE_KIND_IMAGE`, and written by `cluster-dir` as the install file's `agent_image` with a default size of 1 CPU and 2Gi |
+| Deck image | `localhost:5001/dot-agent-deck-deck`, built from the same `images/Dockerfile` (target `deck`, on a distroless non-root base): the deck binary alone. Recorded by digest as `DAD_SUBSTRATE_KIND_DECK_IMAGE`; `image` also writes both digests as chart values to `.substrate-kind/images-<cluster>.yaml` |
+| helm | v4.3.3, downloaded and checksum-verified into `.substrate-kind/bin`; `tests/chart_render.rs` renders the chart with it, and CI's `test` job fetches it with `scripts/substrate-kind.sh helm` |
 | WorkerPool | `dad-workers/dot-agent-deck`: two gVisor workers from the worker image the counter demo leaves behind, each limited to 2 CPU and 3Gi, so one actor of the tests' size (1 CPU, 2Gi) fits on each. It has no `workerSelector` to match: Substrate v1.0.1 schedules a template without one on any worker |
 | Anthropic key (opt-in) | `secret` writes the Secret `dad-secrets/anthropic` (key `api-key`) from the shell's `ANTHROPIC_API_KEY` through a pipe, and the credential provider's namespace policy (`ate-system/k8s-credential-provider-namespace-policy`) that lets the atespace resolve it; the env file records only its name, as `DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET`. `secret-delete` removes both, the grant only when its ConfigMap carries the script's `granted-by` annotation, its text is unchanged and no other Secret is left in `dad-secrets` |
 | Env file | `.substrate-kind/substrate-kind-<cluster>.env`: the kubeconfig path, context, both addresses, the atespace, the agent image and, while `secret` holds one, the Secret's name; no secret |

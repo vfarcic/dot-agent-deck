@@ -16,6 +16,10 @@
 //! cpu = "2"
 //! memory = "4Gi"
 //! ```
+//!
+//! Neither has a built-in value: unset, the image is the one the deck was
+//! installed with and the size the first default its installation chose
+//! ([`Install::agent_image`], [`Install::default_size`]).
 
 use std::path::{Path, PathBuf};
 
@@ -25,11 +29,6 @@ use super::cluster_deck::Install;
 
 /// The file's name, beside the daemon's `config.toml`.
 pub const SETTINGS_FILE: &str = "substrate.toml";
-
-/// The default CPU of an agent's actor.
-pub const DEFAULT_CPU: &str = "2";
-/// The default memory of an agent's actor.
-pub const DEFAULT_MEMORY: &str = "4Gi";
 
 /// Every key a client may read or set, in the order `substrate show` prints
 /// them.
@@ -48,9 +47,6 @@ pub const KEYS: &[&str] = &[
     "sleep_after",
 ];
 
-/// The keys an agent's start needs: the deck ships no default image yet.
-pub const REQUIRED: &[&str] = &["image"];
-
 /// One sentence per key, for `substrate show` and the clients' forms; the
 /// keys the installation fixed ([`Install::entries`]) too.
 pub fn describe(key: &str) -> &'static str {
@@ -62,8 +58,11 @@ pub fn describe(key: &str) -> &'static str {
             "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."
         }
         "atespace" => "The atespace that holds this deck's agents, one per deck.",
+        "agent_image" => {
+            "The container image this deck's agents run in unless image names another, pinned by digest: the one the deck was installed with."
+        }
         "image" => {
-            "The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires."
+            "A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires."
         }
         "anthropic_key_secret" => {
             "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
@@ -89,8 +88,12 @@ pub fn describe(key: &str) -> &'static str {
         "network.defaults" => {
             "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."
         }
-        "size.cpu" => "The CPU of each agent, in cores (2) or millicores (500m).",
-        "size.memory" => "The memory of each agent (4Gi).",
+        "size.cpu" => {
+            "The CPU of each agent, in cores (2) or millicores (500m). Unset, the size the deck was installed with."
+        }
+        "size.memory" => {
+            "The memory of each agent (4Gi). Unset, the size the deck was installed with."
+        }
         "sleep_after" => {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
         }
@@ -227,17 +230,6 @@ impl SubstrateSettings {
         Ok(())
     }
 
-    /// The required keys that are not set, in [`REQUIRED`]'s order. A key
-    /// whose saved value is withheld is set, and [`Self::problems`] says why
-    /// it is not valid (MD1 fix round 3).
-    pub fn missing_required(&self) -> Vec<&'static str> {
-        REQUIRED
-            .iter()
-            .copied()
-            .filter(|key| self.get(key).is_none() && !self.withheld.iter().any(|(k, _)| k == key))
-            .collect()
-    }
-
     /// Each saved value that [`validate_value`] refuses (a hand edit, or a
     /// newer deck's format), as `key: reason`. The reason never repeats the
     /// value, for any setting (MD1 fix round 3): a value that is not valid may
@@ -278,14 +270,6 @@ impl SubstrateSettings {
     /// Why this deck cannot start an agent with the settings as they stand,
     /// or `None` when they name everything a start needs.
     pub fn refusal(&self) -> Option<String> {
-        let missing = self.missing_required();
-        if !missing.is_empty() {
-            return Some(format!(
-                "Substrate is not set up on this deck: set {} in the Substrate settings. Nothing \
-                 was started.",
-                missing.join(", ")
-            ));
-        }
         let problems = self.problems();
         if !problems.is_empty() {
             return Some(format!(
@@ -731,7 +715,6 @@ pub struct SettingEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     pub source: SettingSource,
-    pub required: bool,
     pub description: String,
 }
 
@@ -761,11 +744,12 @@ pub struct SubstrateSettingEdit {
     pub value: String,
 }
 
-/// The default a key takes when it is unset.
-fn default_for(key: &str) -> Option<String> {
+/// The default a key takes when it is unset, on a deck installed as
+/// `install` says.
+fn default_for(key: &str, install: &Install) -> Option<String> {
     match key {
-        "size.cpu" => Some(DEFAULT_CPU.into()),
-        "size.memory" => Some(DEFAULT_MEMORY.into()),
+        "size.cpu" => Some(install.default_size.cpu.clone()),
+        "size.memory" => Some(install.default_size.memory.clone()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
@@ -787,7 +771,6 @@ pub fn view(
         key: key.to_string(),
         value: Some(value.to_string()),
         source: SettingSource::Installed,
-        required: false,
         description: describe(key).to_string(),
     });
     let entries = installed
@@ -798,7 +781,7 @@ pub fn view(
             let (value, source) = match settings.get(key) {
                 _ if withheld => (Some(WITHHELD_VALUE.to_string()), SettingSource::Set),
                 Some(value) => (Some(value.to_string()), SettingSource::Set),
-                None => match default_for(key) {
+                None => match default_for(key, install) {
                     Some(value) => (Some(value), SettingSource::Default),
                     None => (None, SettingSource::Unset),
                 },
@@ -807,7 +790,6 @@ pub fn view(
                 key: (*key).to_string(),
                 value,
                 source,
-                required: REQUIRED.contains(key),
                 description: describe(key).to_string(),
             }
         }))
@@ -826,7 +808,8 @@ pub struct Resolved {
     pub control_api: String,
     pub router: String,
     pub atespace: String,
-    pub image: Option<String>,
+    /// The `image` setting, or else the image the deck was installed with.
+    pub image: String,
     pub cpu_millicores: i64,
     pub memory_bytes: i64,
 }
@@ -841,15 +824,17 @@ pub fn resolve(settings: &SubstrateSettings, install: &Install) -> Resolved {
             .filter(|v| validate_value(key, v).is_ok())
             .map(str::to_string)
     };
-    let cpu = valid("size.cpu").unwrap_or_else(|| DEFAULT_CPU.into());
-    let memory = valid("size.memory").unwrap_or_else(|| DEFAULT_MEMORY.into());
+    // The installation's own values were checked when the deck loaded them
+    // (`ClusterDeck::load`), so they parse.
+    let cpu = valid("size.cpu").unwrap_or_else(|| install.default_size.cpu.clone());
+    let memory = valid("size.memory").unwrap_or_else(|| install.default_size.memory.clone());
     Resolved {
         control_api: install.control_api.clone(),
         router: install.router.clone(),
         atespace: install.atespace.clone(),
-        image: valid("image"),
-        cpu_millicores: parse_cpu_millicores(&cpu).unwrap_or(2000),
-        memory_bytes: parse_bytes(&memory).unwrap_or(4 << 30),
+        image: valid("image").unwrap_or_else(|| install.agent_image.clone()),
+        cpu_millicores: parse_cpu_millicores(&cpu).unwrap_or_default(),
+        memory_bytes: parse_bytes(&memory).unwrap_or_default(),
     }
 }
 
@@ -1189,7 +1174,6 @@ mod sleep_tests {
         let entry = shown.entry("sleep_after").expect("listed");
         assert_eq!(entry.value.as_deref(), Some(DEFAULT_SLEEP_AFTER));
         assert_eq!(entry.source, SettingSource::Default);
-        assert!(!entry.required);
 
         let mut refused = SubstrateSettings::default();
         assert!(refused.apply("sleep_after", "10s").is_err());
@@ -1351,14 +1335,14 @@ mod credential_settings_tests {
         ]
     }
 
-    /// A file holding the required setting and `extra`.
+    /// A file holding a valid image setting and `extra`.
     fn file_with(extra: &str) -> String {
         format!("image = \"r.example/a@sha256:{}\"\n{extra}", "0".repeat(64))
     }
 
     /// A file holding `key` (in its table, when it has one) set to `value`,
-    /// as written into TOML's quotes, and the required setting when `key` is
-    /// another.
+    /// as written into TOML's quotes, and a valid image setting when `key`
+    /// is another.
     fn file_setting(key: &str, value: &str) -> String {
         let setting = match key.split_once('.') {
             Some((table, field)) => format!("[{table}]\n{field} = \"{value}\"\n"),
@@ -1433,10 +1417,6 @@ mod credential_settings_tests {
         }
         let settings = parse(&file_setting("git_hosts", "git.example.com\\u001b[2J")).unwrap();
         assert_one_problem_naming(&settings, "git_hosts", "git.example.com");
-        // A required setting whose value is withheld is reported once, as
-        // not valid, not also as not set.
-        let settings = parse(&file_setting("image", "registry.example/agent:latest")).unwrap();
-        assert!(settings.missing_required().is_empty(), "{settings:?}");
         let mut applied = parse(&file_with("git_hosts = \"1.2.3.4\"\n")).unwrap();
         assert_eq!(applied.withheld.len(), 1);
         assert_eq!(applied.withheld[0].0, "git_hosts");
@@ -1733,7 +1713,6 @@ mod credential_settings_tests {
         for key in ["openai_key_secret", "git_token_secret", "git_hosts"] {
             assert!(KEYS.contains(&key), "{key} is a key clients list");
             assert!(!describe(key).is_empty(), "{key} is described");
-            assert!(!REQUIRED.contains(&key), "{key} is optional");
         }
         assert_eq!(
             validate_value("openai_key_secret", "dad-secrets/openai/api-key").as_deref(),

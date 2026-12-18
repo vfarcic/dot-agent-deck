@@ -68,7 +68,8 @@ pub fn cluster_dir() -> PathBuf {
     PathBuf::from(CLUSTER_DIR)
 }
 
-/// [`INSTALL_FILE`]: what the installation decided.
+/// [`INSTALL_FILE`]: what the installation decided. The chart writes it into
+/// the deck's install ConfigMap (`charts/dot-agent-deck`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
@@ -82,16 +83,34 @@ pub struct Install {
     /// ([`kube::server_url`]).
     #[serde(default = "in_cluster_kubernetes")]
     pub kubernetes_api: String,
+    /// The image the deck's agents run in, pinned by digest: the one the
+    /// release ships, which the chart fills. The `image` setting replaces it
+    /// with a project's own.
+    pub agent_image: String,
+    /// The agents' size until someone chooses another: the deck's default
+    /// size setting falls back to it. The chart requires one, so no deck
+    /// starts with a size nobody chose.
+    pub default_size: InstallSize,
+}
+
+/// [`Install::default_size`]: CPU and memory, in the forms the `size.*`
+/// settings take.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallSize {
+    pub cpu: String,
+    pub memory: String,
 }
 
 impl Install {
     /// What a client is shown of the installation beside the settings, each
     /// as a key and its value. A set refuses these keys ([`FIXED_AT_INSTALL`]).
-    pub fn entries(&self) -> [(&'static str, &str); 3] {
+    pub fn entries(&self) -> [(&'static str, &str); 4] {
         [
             ("control_api", &self.control_api),
             ("router", &self.router),
             ("atespace", &self.atespace),
+            ("agent_image", &self.agent_image),
         ]
     }
 }
@@ -130,6 +149,19 @@ impl ClusterDeck {
             (
                 "kubernetes_api",
                 kube::server_url(&install.kubernetes_api).map(|_| ()),
+            ),
+            (
+                "agent_image",
+                super::settings::validate_value("image", &install.agent_image).map(|_| ()),
+            ),
+            (
+                "default_size.cpu",
+                super::settings::validate_value("size.cpu", &install.default_size.cpu).map(|_| ()),
+            ),
+            (
+                "default_size.memory",
+                super::settings::validate_value("size.memory", &install.default_size.memory)
+                    .map(|_| ()),
             ),
         ] {
             checked.map_err(|why| format!("{}: {key}: {why}", path.display()))?;
@@ -352,7 +384,14 @@ pub(super) mod cluster_deck_files;
 pub(crate) mod fixture {
     use super::*;
 
-    const INSTALL: &str = "control_api = \"api.ate-system.svc:443\"\nrouter = \"atenet-router.ate-system.svc:8444\"\natespace = \"deck-1\"\n";
+    const INSTALL: &str = concat!(
+        "control_api = \"api.ate-system.svc:443\"\nrouter = \"atenet-router.ate-system.svc:8444\"\natespace = \"deck-1\"\n",
+        "agent_image = \"ghcr.io/vfarcic/dot-agent-deck/agent@sha256:",
+        "6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455\"\n",
+        "default_size = { cpu = \"2\", memory = \"4Gi\" }\n",
+    );
+
+    pub(crate) use super::cluster_deck_files::INSTALL_TAIL;
 
     /// A cluster deck's files, complete, with a certificate of their own.
     pub(crate) fn files_in(dir: &Path) {
@@ -401,6 +440,7 @@ pub(crate) mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn files() -> tempfile::TempDir {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -423,6 +463,10 @@ mod tests {
                 ("control_api", "api.ate-system.svc:443"),
                 ("router", "atenet-router.ate-system.svc:8444"),
                 ("atespace", "deck-1"),
+                (
+                    "agent_image",
+                    "ghcr.io/vfarcic/dot-agent-deck/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
+                ),
             ]
         );
 
@@ -503,7 +547,10 @@ mod tests {
         let path = dir.path().join(INSTALL_FILE);
         std::fs::write(
             &path,
-            "control_api = \"no port\"\nrouter = \"r:1\"\natespace = \"deck-1\"\n",
+            format!(
+                "control_api = \"no port\"\nrouter = \"r:1\"\natespace = \"deck-1\"\n{}",
+                fixture::INSTALL_TAIL
+            ),
         )
         .unwrap();
         let why = ClusterDeck::load(dir.path()).unwrap_err();
@@ -511,11 +558,79 @@ mod tests {
             why.contains("install.toml") && why.contains("control_api"),
             "{why}"
         );
-        std::fs::write(&path, "control_api = \"a:1\"\nrouter = \"r:1\"\n").unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "control_api = \"a:1\"\nrouter = \"r:1\"\n{}",
+                fixture::INSTALL_TAIL
+            ),
+        )
+        .unwrap();
         let why = ClusterDeck::load(dir.path()).unwrap_err();
         assert!(
             why.contains("install.toml") && why.contains("atespace"),
             "{why}"
+        );
+    }
+
+    /// Scenario: The install file leaves out the agent image, then the default size, then names an image not pinned by digest and sizes that are not sizes. Each is refused at load with the file and the key, and the refusal never repeats the value; the complete file names its image beside the addresses and its size as the first default.
+    #[spec("substrate/install/001")]
+    #[test]
+    fn install_001_the_install_file_names_the_agent_image_and_a_default_size() {
+        let dir = files();
+        let path = dir.path().join(INSTALL_FILE);
+        let head = "control_api = \"a:1\"\nrouter = \"r:1\"\natespace = \"deck-1\"\n";
+        let image = "agent_image = \"r.example/a@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455\"\n";
+        let size = "default_size = { cpu = \"500m\", memory = \"2Gi\" }\n";
+        for (text, key, secret) in [
+            (format!("{head}{size}"), "agent_image", None),
+            (format!("{head}{image}"), "default_size", None),
+            (
+                format!("{head}agent_image = \"r.example/agent:hunter2\"\n{size}"),
+                "agent_image",
+                Some("hunter2"),
+            ),
+            (
+                format!("{head}{image}default_size = {{ cpu = \"zero\", memory = \"2Gi\" }}\n"),
+                "default_size.cpu",
+                Some("zero"),
+            ),
+            (
+                format!("{head}{image}default_size = {{ cpu = \"1\", memory = \"lots\" }}\n"),
+                "default_size.memory",
+                Some("lots"),
+            ),
+            (
+                format!("{head}{image}default_size = {{ cpu = \"1\" }}\n"),
+                "memory",
+                None,
+            ),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            let why = ClusterDeck::load(dir.path()).unwrap_err();
+            assert!(
+                why.contains("install.toml") && why.contains(key),
+                "{key}: {why}"
+            );
+            if let Some(secret) = secret {
+                assert!(!why.contains(secret), "{key}: {why}");
+            }
+        }
+        std::fs::write(&path, format!("{head}{image}{size}")).unwrap();
+        let deck = ClusterDeck::load(dir.path()).unwrap();
+        assert_eq!(
+            deck.install().entries()[3],
+            (
+                "agent_image",
+                "r.example/a@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
+            )
+        );
+        assert_eq!(
+            deck.install().default_size,
+            InstallSize {
+                cpu: "500m".into(),
+                memory: "2Gi".into()
+            }
         );
     }
 
@@ -528,7 +643,8 @@ mod tests {
             std::fs::write(
                 &path,
                 format!(
-                    "control_api = \"a:1\"\nrouter = \"r:1\"\natespace = \"deck-1\"\nkubernetes_api = {url}\n"
+                    "control_api = \"a:1\"\nrouter = \"r:1\"\natespace = \"deck-1\"\nkubernetes_api = {url}\n{}",
+                    fixture::INSTALL_TAIL
                 ),
             )
             .unwrap();

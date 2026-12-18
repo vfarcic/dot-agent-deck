@@ -45635,7 +45635,7 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: On a cluster deck that can place no agent, an orchestrator restarts a role whose agent has ended. The restart is refused with the reason, and no agent starts on the deck's own machine.
+    /// Scenario: On a cluster deck, an orchestrator restarts a role whose agent has ended and that worked in a directory, which Substrate cannot place. The restart is refused with the reason, and no agent starts on the deck's own machine.
     #[spec("substrate/placement/013")]
     #[tokio::test]
     async fn placement_013_a_restart_the_cluster_cannot_take_runs_nothing_here() {
@@ -45653,7 +45653,10 @@ mod deck_network_tests {
             .await
             .expect_err("nothing can take it")
             .to_string();
-        assert!(refused.contains("set image"), "{refused}");
+        assert!(
+            refused.contains("from a git repository, not from a directory"),
+            "{refused}"
+        );
         assert!(registry.agent_records().is_empty());
     }
 

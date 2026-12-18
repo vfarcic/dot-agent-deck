@@ -987,6 +987,11 @@ jobs:
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+      # PRD #2662 M9b: tests/chart_render.rs renders charts/dot-agent-deck
+      # with the helm the script pins and checks by SHA-256. Without a helm
+      # the test prints `SKIP:` and passes, so DAD_REQUIRE_HELM on the nextest
+      # step turns a missing one into a failure, as DAD_REQUIRE_GO_TASK does.
+      - run: scripts/substrate-kind.sh helm
       # `cargo nextest run`, NOT `cargo test` — the same runner as the
       # `cargo test-fast` local gate, and as build-macos/build-windows which
       # already use it. `cargo test` runs the whole tier in ONE process with
@@ -1020,6 +1025,8 @@ jobs:
         env:
           # Issue #324: see the go-task step above.
           DAD_REQUIRE_GO_TASK: "1"
+          # PRD #2662 M9b: see the helm step above.
+          DAD_REQUIRE_HELM: "1"
           # Line tables keep file:line in panics and backtraces and drop the rest of
           # the debug info, which is most of a test build's `target/`: it links
           # faster and leaves a smaller cache entry for the 10 GB repository limit.

@@ -44,6 +44,17 @@ pub fn idle_shutdown_from_env() -> Option<Duration> {
     }
 }
 
+/// PRD #2662 M9b: the idle-shutdown window a daemon of `kind` keeps. A deck
+/// installed in a cluster keeps none: it is its pod's only process, so an
+/// idle exit would only have the kubelet start it again, and its clients come
+/// and go through `kubectl port-forward` while it waits for them.
+fn idle_window(
+    kind: &crate::substrate::cluster_deck::DeckKind,
+    configured: Option<Duration>,
+) -> Option<Duration> {
+    if kind.is_cluster() { None } else { configured }
+}
+
 /// Exit status when a SECOND termination signal cuts a graceful shutdown short.
 /// `128 + SIGTERM(15)`, the shell convention for "died on signal 15", so a
 /// supervisor or script reads it the same way it read the pre-handler behaviour.
@@ -995,7 +1006,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // by each pane's reader thread and applied by the monitor below.
     let status_signals = install_status_signal_sink(&pty_registry);
     let client_count = daemon.client_count;
-    let idle_shutdown = daemon.idle_shutdown;
+    let idle_shutdown = idle_window(pty_registry.deck_kind(), daemon.idle_shutdown);
     let scheduler = daemon.scheduler;
     let reuse_registry = daemon.reuse_registry;
     let worktree_registry = daemon.worktree_registry;
@@ -1324,6 +1335,15 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         state.clone(),
     ));
 
+    // PRD #2662 M9b: a cluster deck's pod is kept alive by the heartbeat its
+    // liveness probe reads (`daemon alive`).
+    let heartbeat_handle = pty_registry.deck_kind().is_cluster().then(|| {
+        tokio::spawn(crate::substrate::heartbeat::run(
+            crate::substrate::heartbeat::path_in(&crate::config::state_dir()),
+            state.clone(),
+        ))
+    });
+
     // Issue #714: unconditional for the same reason — a Codex turn that its
     // provider's usage limit ended says so only in its rollout, which no hook
     // reports. Idle unless a Codex turn is armed.
@@ -1470,6 +1490,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     shell_activity_handle.abort();
     #[cfg(unix)]
     sleep_monitor_handle.abort();
+    if let Some(h) = heartbeat_handle {
+        h.abort();
+    }
     codex_rollout_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
@@ -19514,6 +19537,26 @@ mod hook_ingestion_tests {
 /// production one and only the clock is synthetic.
 #[cfg(test)]
 mod idle_monitor_tests {
+    /// PRD #2662 M9b: a deck installed in a cluster never shuts down for
+    /// being idle, whatever window is configured; a deck on a machine keeps
+    /// the window it was given.
+    #[test]
+    fn a_cluster_deck_keeps_no_idle_window() {
+        use crate::substrate::cluster_deck::DeckKind;
+        let window = Some(std::time::Duration::from_secs(30));
+        assert_eq!(super::idle_window(&DeckKind::Machine, window), window);
+        assert_eq!(super::idle_window(&DeckKind::Machine, None), None);
+        #[cfg(all(unix, feature = "e2e"))]
+        assert_eq!(super::idle_window(&DeckKind::Direct, window), None);
+        let dir = crate::test_temp::tempdir().unwrap();
+        crate::substrate::cluster_deck::fixture::files_in(dir.path());
+        let deck = crate::substrate::cluster_deck::ClusterDeck::load(dir.path()).unwrap();
+        assert_eq!(
+            super::idle_window(&DeckKind::Cluster(std::sync::Arc::new(deck)), window),
+            None
+        );
+    }
+
     use super::*;
     use crate::scheduler::{Notifier, NotifyEvent, Scheduler};
     use std::sync::atomic::{AtomicBool, AtomicUsize};

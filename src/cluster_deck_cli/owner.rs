@@ -1,0 +1,174 @@
+//! PRD #2662 M9b: `cluster-deck owner-commands`, the Substrate owner's step
+//! for one deck, printed with its names filled in.
+//!
+//! Five things a Substrate owner does, not the chart, because only Substrate's
+//! global owner role can create an atespace and the deck never gets owner
+//! rights:
+//!
+//! 1. create the atespace `dot-agent-deck-<id>`;
+//! 2. give the deck's account the editor role on it;
+//! 3. add the deck's SPIFFE ID to the router's allow-list, keeping the others;
+//! 4. let that atespace use the namespaces its credential Secrets are in;
+//! 5. let the deck read that one grant, which its connection check reads.
+//!
+//! The commands use `kubectl` and Substrate's `kubectl ate`, each naming the
+//! context, and each can be run again safely: a step already done is skipped
+//! or rewritten to the same thing. Nothing here runs them; the id comes from
+//! the deck's objects in the cluster, read through the user's `kubectl`.
+
+use super::{Target, existing_deck_id, shell_quote, spiffe_id, workload_name};
+
+/// Where Substrate is installed.
+pub const SUBSTRATE_NAMESPACE: &str = "ate-system";
+/// The router's Deployment, and its container (the first).
+pub const ROUTER: &str = "atenet-router";
+/// The credential provider's grants of Secret namespaces to atespaces.
+pub const NAMESPACE_POLICY: &str = "k8s-credential-provider-namespace-policy";
+/// The credential provider, restarted to read a changed grant.
+pub const CREDENTIAL_PROVIDER: &str = "k8s-credential-provider";
+
+/// What `owner-commands` is asked for.
+#[derive(Debug, Clone)]
+pub struct OwnerOptions {
+    pub target: Target,
+    /// The namespaces of the Secrets the deck's credentials name.
+    pub secret_namespaces: Vec<String>,
+}
+
+/// Look the deck up and print its owner's commands.
+pub fn run(options: &OwnerOptions) -> Result<String, String> {
+    let target = options.target.clone().validated()?;
+    for namespace in &options.secret_namespaces {
+        super::dns_label(namespace, 63).map_err(|why| format!("--secret-namespace: {why}"))?;
+    }
+    let id = existing_deck_id(&target)?.ok_or_else(|| {
+        format!(
+            "namespace {} has no deck named {}. Run `dot-agent-deck cluster-deck prepare {} --namespace {} --name {} …` first.",
+            target.namespace,
+            target.name,
+            target.cluster_flags(),
+            target.namespace,
+            target.name
+        )
+    })?;
+    Ok(commands(&target, &id, &options.secret_namespaces))
+}
+
+/// The commands for deck `id` of `target`.
+pub fn commands(target: &Target, id: &str, secret_namespaces: &[String]) -> String {
+    let flags = target.cluster_flags();
+    let atespace = workload_name(id);
+    let account = format!(
+        "system:serviceaccount:{}:{}",
+        target.namespace,
+        workload_name(id)
+    );
+    let spiffe = spiffe_id(&target.namespace, id);
+    let ate = format!("kubectl ate {flags}");
+    let kubectl = format!("kubectl {flags} --namespace {SUBSTRATE_NAMESPACE}");
+    let policy = format!(
+        "printf '%s\\n' 'metadata:' '  name: default' 'bindings:' '- role: editor' '  members:' {}",
+        shell_quote(&format!("  - user:{account}"))
+    );
+    let patch = format!(
+        r#"[{{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--ingress-allowed-spiffe-ids={spiffe}"}}]"#
+    );
+    let read = format!("{atespace}-policy-read");
+    let mut text = format!(
+        "# The Substrate owner's step for deck {name} (id {id}) in namespace {ns}, on context {ctx}.\n\
+         # A Substrate owner runs these. Each can be run again safely. If your Substrate\n\
+         # identity is not the default one, add --token-file <file> to each `kubectl ate`.\n\n",
+        name = target.name,
+        ns = target.namespace,
+        ctx = shell_quote(&target.context),
+    );
+    text.push_str(&format!(
+        "# 1. The deck's atespace.\n{ate} get atespace {atespace} >/dev/null 2>&1 || {ate} create atespace {atespace}\n\n"
+    ));
+    text.push_str(&format!(
+        "# 2. The editor role on it for the deck's account. (`get` succeeds with no policy, so the\n#    guard looks for the deck's account in it; a policy without it is refused by `create`.)\n{ate} get access-policy -a {atespace} --output yaml 2>/dev/null | grep -qF {} || {policy} | {ate} create access-policy -a {atespace} -f -\n\n",
+        shell_quote(&format!("user:{account}")),
+    ));
+    text.push_str(&format!(
+        "# 3. Let the deck through the router, keeping the identities already allowed.\n{kubectl} get deployment {ROUTER} --output 'jsonpath={{.spec.template.spec.containers[0].args}}' | grep -qF {} || {kubectl} patch deployment {ROUTER} --type json --patch {}\n\n",
+        shell_quote(&spiffe),
+        shell_quote(&patch),
+    ));
+    if secret_namespaces.is_empty() {
+        text.push_str(&format!(
+            "# 4. When the deck's credentials are Secrets, let its atespace use their namespaces: add\n\
+             #      - atespace: {atespace}\n\
+             #        allowedNamespaces: [<the Secrets' namespaces>]\n\
+             #    under policies: in namespace-policy.yaml, then restart the provider.\n\
+             {kubectl} edit configmap {NAMESPACE_POLICY}\n\
+             {kubectl} rollout restart deployment/{CREDENTIAL_PROVIDER}\n\n"
+        ));
+    } else {
+        text.push_str(&format!(
+            "# 4. Let the deck's atespace use the Secrets in {}: add\n\
+             #      - atespace: {atespace}\n\
+             #        allowedNamespaces: [{}]\n\
+             #    under policies: in namespace-policy.yaml (keep what is there), then restart the provider.\n\
+             {kubectl} edit configmap {NAMESPACE_POLICY}\n\
+             {kubectl} rollout restart deployment/{CREDENTIAL_PROVIDER}\n\n",
+            secret_namespaces.join(", "),
+            secret_namespaces.join(", "),
+        ));
+    }
+    text.push_str(&format!(
+        "# 5. Let the deck read that grant, which its connection check reads.\n\
+         {kubectl} create role {read} --verb get --resource configmaps --resource-name {NAMESPACE_POLICY} --dry-run=client --output yaml | kubectl {flags} apply --filename -\n\
+         {kubectl} create rolebinding {read} --role {read} --serviceaccount {}:{} --dry-run=client --output yaml | kubectl {flags} apply --filename -\n",
+        target.namespace,
+        workload_name(id),
+    ));
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every command names the context, and the kubeconfig when one was
+    /// given, and carries the deck's own names.
+    #[test]
+    fn every_command_names_the_context_and_the_decks_names() {
+        let target = Target {
+            kubeconfig: Some("/home/me/.kube/work config".into()),
+            context: "arn:aws:eks:eu-west-1:1:cluster/team".into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+        };
+        let text = commands(&target, "k7m2q4xa", &[]);
+        let commands: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .collect();
+        assert_eq!(commands.len(), 7, "{text}");
+        for command in &commands {
+            for part in command.split(" | ").flat_map(|p| p.split(" || ")) {
+                if part.starts_with("kubectl ") {
+                    assert!(
+                        part.contains("--context arn:aws:eks:eu-west-1:1:cluster/team")
+                            && part.contains("--kubeconfig '/home/me/.kube/work config'"),
+                        "{part}"
+                    );
+                }
+            }
+        }
+        for needle in [
+            "create atespace dot-agent-deck-k7m2q4xa",
+            "user:system:serviceaccount:team-a:dot-agent-deck-k7m2q4xa",
+            "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa",
+            "grep -qF spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa",
+            "get access-policy -a dot-agent-deck-k7m2q4xa --output yaml 2>/dev/null | grep -qF user:system:serviceaccount:team-a:dot-agent-deck-k7m2q4xa ||",
+            "- atespace: dot-agent-deck-k7m2q4xa",
+            "--serviceaccount team-a:dot-agent-deck-k7m2q4xa",
+            "--resource-name k8s-credential-provider-namespace-policy",
+        ] {
+            assert!(text.contains(needle), "{needle}:\n{text}");
+        }
+        let with = super::commands(&target, "k7m2q4xa", &["dad-secrets".into()]);
+        assert!(with.contains("allowedNamespaces: [dad-secrets]"), "{with}");
+    }
+}

@@ -4,8 +4,7 @@
 //!
 //! The pieces, in the order the check reports them ([`PieceId::ALL`]):
 //!
-//! 1. `settings`: the required settings are set and every stored value is
-//!    valid; each missing one is named.
+//! 1. `settings`: every stored value is valid; each that is not is named.
 //! 2. `control_api`: Substrate's control API answered over verified TLS and
 //!    accepted the token.
 //! 3. `atespace`: the deck's atespace exists and the deck may create and
@@ -156,9 +155,6 @@ pub struct CheckPiece {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remedy: Option<String>,
-    /// For `settings`: the required keys that are not set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missing: Vec<String>,
 }
 
 impl CheckPiece {
@@ -168,7 +164,6 @@ impl CheckPiece {
             state,
             message: message.into(),
             remedy: None,
-            missing: Vec::new(),
         }
     }
 
@@ -240,7 +235,6 @@ impl SubstrateTestReport {
                     state: piece.state,
                     message: escape(&piece.message),
                     remedy: piece.remedy.as_deref().map(escape),
-                    missing: piece.missing.iter().map(|key| escape(key)).collect(),
                 })
                 .collect(),
         }
@@ -264,31 +258,15 @@ const SET: &str = "dot-agent-deck substrate set";
 
 /// The `settings` piece.
 pub fn settings_piece(settings: &SubstrateSettings) -> CheckPiece {
-    let missing = settings.missing_required();
     let problems = settings.problems();
-    if missing.is_empty() && problems.is_empty() {
-        return CheckPiece::pass(PieceId::Settings, "Every required setting is set.");
-    }
-    let mut parts = Vec::new();
-    if !missing.is_empty() {
-        parts.push(format!("Not set: {}.", missing.join(", ")));
-    }
-    if !problems.is_empty() {
-        parts.push(format!("Not valid: {}.", problems.join("; ")));
-    }
-    let first = missing
-        .first()
-        .copied()
-        .or_else(|| problems.first().and_then(|p| p.split(':').next()))
-        .unwrap_or("image");
-    CheckPiece {
-        missing: missing.iter().map(|k| (*k).to_string()).collect(),
-        ..CheckPiece::fail(
-            PieceId::Settings,
-            parts.join(" "),
-            format!("Set each one with `{SET} <key> <value>`, e.g. `{SET} {first} <value>`."),
-        )
-    }
+    let Some(first) = problems.first().and_then(|p| p.split(':').next()) else {
+        return CheckPiece::pass(PieceId::Settings, "Every setting is valid.");
+    };
+    CheckPiece::fail(
+        PieceId::Settings,
+        format!("Not valid: {}.", problems.join("; ")),
+        format!("Set each one with `{SET} <key> <value>`, e.g. `{SET} {first} <value>`."),
+    )
 }
 
 /// What to do about a file the pod should have mounted.
@@ -1012,8 +990,11 @@ mod tests {
         let dir = crate::test_temp::tempdir().unwrap();
         cluster_deck_files::write(
             dir.path(),
-            "control_api = \"127.0.0.1:1\"\nrouter = \"127.0.0.1:1\"\natespace = \"deck-1\"\n\
-             kubernetes_api = \"https://127.0.0.1:1\"\n",
+            &format!(
+                "control_api = \"127.0.0.1:1\"\nrouter = \"127.0.0.1:1\"\natespace = \"deck-1\"\n\
+                 kubernetes_api = \"https://127.0.0.1:1\"\n{}",
+                super::super::cluster_deck::fixture::INSTALL_TAIL
+            ),
         );
         let deck = Arc::new(ClusterDeck::load(dir.path()).unwrap());
         let scope = async || {

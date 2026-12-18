@@ -7,7 +7,7 @@
 # Usage: scripts/substrate-kind.sh up|down [--purge]|status|env
 #                                   |image|workerpool|secret [--dummy]
 #                                   |secret-delete [--dummy]|stub|stub-delete
-#                                   |cluster-dir <dir>
+#                                   |cluster-dir <dir>|helm
 #
 #   up        create the cluster (unless this script created it already),
 #             install Substrate with its own installer, build the gVisor worker
@@ -20,9 +20,16 @@
 #   status    say whether the cluster exists, whether this script created it,
 #             and print the env file
 #   env       print the env file
-#   image     build the image an agent runs in (images/agent/Dockerfile),
-#             push it to the local registry and record its digest in the env
-#             file (DAD_SUBSTRATE_KIND_IMAGE); up runs it too
+#   image     build the deck's two images from images/Dockerfile: the one an
+#             agent runs in (target agent) and the deck's daemon (target
+#             deck), push both to the local registry, record their digests in
+#             the env file (DAD_SUBSTRATE_KIND_IMAGE, DAD_SUBSTRATE_KIND_DECK_IMAGE)
+#             and write them as the chart's images values
+#             (images-<cluster>.yaml beside the env file, for helm's -f);
+#             up runs it too, and so does `cargo xtask images`
+#   helm      download the pinned helm into the tools directory and print its
+#             path (needs only curl and tar; no cluster): the chart's render
+#             test runs it, in CI too
 #   workerpool
 #             create the WorkerPool the deck's agents run on (namespace
 #             dad-workers, sized for an agent), from the gVisor worker image
@@ -115,11 +122,23 @@ SUBSTRATE_COMMIT="20778a6dbb01f13024642851bb592bf67c9fec05"
 KIND_VERSION="v0.33.0"
 # kubectl: the minor of the node image kind v0.33.0 creates (v1.37.0).
 KUBECTL_VERSION="v1.37.0"
+# helm: what installs the deck's chart (charts/dot-agent-deck), and what its
+# render test runs.
+HELM_VERSION="v4.3.3"
 
 kind_sha256() {
   case "$1" in
     linux-amd64) echo aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d ;;
     linux-arm64) echo 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The release archive's checksum (get.helm.sh publishes one per archive).
+helm_sha256() {
+  case "$1" in
+    linux-amd64) echo 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;;
+    linux-arm64) echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
     *) return 1 ;;
   esac
 }
@@ -256,6 +275,40 @@ fetch_pinned() {
   mv "${tmp}" "${dest}"
 }
 
+# helm, from its release archive: the archive is checked against its pinned
+# checksum, and a stamp beside the binary records which archive it came from,
+# so a binary from another version or archive is fetched again.
+fetch_helm() {
+  local p want stamp tmp got
+  p="$(platform)"
+  want="$(helm_sha256 "${p}")" || die "no pinned helm for ${p}"
+  stamp="${HELM_VERSION} ${want}"
+  mkdir -p "${BIN}"
+  if [[ -x "${BIN}/helm" && "$(cat "${BIN}/helm.stamp" 2>/dev/null)" == "${stamp}" ]]; then
+    return 0
+  fi
+  command -v tar >/dev/null 2>&1 || die "tar is required and not on PATH"
+  tmp="$(mktemp -d "${BIN}/.helm-XXXXXX")"
+  log "downloading helm ${HELM_VERSION}"
+  curl -fsSL --retry 3 -o "${tmp}/helm.tar.gz" "https://get.helm.sh/helm-${HELM_VERSION}-${p}.tar.gz"
+  got="$(sha256_of "${tmp}/helm.tar.gz")"
+  if [[ "${got}" != "${want}" ]]; then
+    rm -rf "${tmp}"
+    die "checksum mismatch for helm ${HELM_VERSION} (${p}): got ${got}, want ${want}"
+  fi
+  tar -xzf "${tmp}/helm.tar.gz" -C "${tmp}" "${p}/helm"
+  chmod +x "${tmp}/${p}/helm"
+  mv "${tmp}/${p}/helm" "${BIN}/helm"
+  printf '%s\n' "${stamp}" >"${BIN}/helm.stamp"
+  rm -rf "${tmp}"
+}
+
+cmd_helm() {
+  refuse_tmpfs
+  fetch_helm
+  printf '%s\n' "${BIN}/helm"
+}
+
 ensure_tools() {
   for tool in docker go git curl; do
     command -v "${tool}" >/dev/null 2>&1 || die "${tool} is required and not on PATH"
@@ -269,6 +322,7 @@ ensure_tools() {
   fetch_pinned "${BIN}/kubectl" \
     "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/${p/-//}/kubectl" \
     "$(kubectl_sha256 "${p}")"
+  fetch_helm
   export PATH="${BIN}:${PATH}"
 }
 
@@ -533,7 +587,7 @@ cmd_down() {
   else
     log "no cluster named ${CLUSTER}"
   fi
-  rm -f "${KUBECONFIG}" "${ENV_FILE}" "${OWNER_FILE}"
+  rm -f "${KUBECONFIG}" "${ENV_FILE}" "${OWNER_FILE}" "${IMAGES_VALUES}"
   # The local registry is shared by every Substrate KinD cluster on this
   # machine (its name is fixed by Substrate's script), so it goes only with
   # the last one, and only when this script's up created it.
@@ -571,6 +625,8 @@ cmd_status() {
 
 # --- the deck's own pieces (PRD #2662 M2) ---------------------------------
 AGENT_IMAGE="dot-agent-deck-agent"
+DECK_IMAGE="dot-agent-deck-deck"
+IMAGES_VALUES="${DIR}/images-${CLUSTER}.yaml"
 WORKER_NAMESPACE="dad-workers"
 WORKER_POOL="dot-agent-deck"
 WORKER_REPLICAS="${DAD_SUBSTRATE_KIND_WORKERS:-2}"
@@ -634,24 +690,42 @@ registry_digest() {
     tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p'
 }
 
+# Build target $1 of images/Dockerfile as repository $2 in the local registry,
+# push it, and print the reference by digest. Both targets share the stage
+# that compiles the deck, so the second build reuses the first one's.
+build_image() {
+  local target="$1" repo="$2" version="$3" tag ref
+  tag="localhost:${REGISTRY_PORT}/${repo}:dev"
+  log "building ${tag} from images/Dockerfile (target ${target}), version ${version:-unknown}"
+  DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
+    --build-arg "DAD_VERSION=${version}" --target "${target}" \
+    -f "${CHECKOUT}/images/Dockerfile" -t "${tag}" "${CHECKOUT}" >&2
+  docker push --quiet "${tag}" >/dev/null
+  ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
+    grep "^localhost:${REGISTRY_PORT}/${repo}@sha256:" | head -n1)"
+  [[ -n "${ref}" ]] || die "pushed ${tag}, but could not read its digest"
+  printf '%s\n' "${ref}"
+}
+
 cmd_image() {
   require_owned_cluster "build an image for"
-  local tag="localhost:${REGISTRY_PORT}/${AGENT_IMAGE}:dev" ref version
+  local version agent deck
   # The build context carries no .git, so the image's binary learns its
   # version from the checkout's tag, as a local build does; without it the
   # binary reports the 0.1.0 placeholder and the deck warns that its hooks
   # run another version.
   version="$(git -C "${CHECKOUT}" describe --tags --abbrev=0 2>/dev/null || true)"
-  log "building ${tag} from images/agent/Dockerfile, version ${version:-unknown} (the first build compiles the deck: several minutes)"
-  DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
-    --build-arg "DAD_VERSION=${version}" \
-    -f "${CHECKOUT}/images/agent/Dockerfile" -t "${tag}" "${CHECKOUT}"
-  docker push --quiet "${tag}" >/dev/null
-  ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
-    grep "^localhost:${REGISTRY_PORT}/${AGENT_IMAGE}@sha256:" | head -n1)"
-  [[ -n "${ref}" ]] || die "pushed ${tag}, but could not read its digest"
-  set_env_line DAD_SUBSTRATE_KIND_IMAGE "${ref}"
-  log "the agent image is ${ref}"
+  log "the first build compiles the deck: several minutes"
+  agent="$(build_image agent "${AGENT_IMAGE}" "${version}")"
+  deck="$(build_image deck "${DECK_IMAGE}" "${version}")"
+  set_env_line DAD_SUBSTRATE_KIND_IMAGE "${agent}"
+  set_env_line DAD_SUBSTRATE_KIND_DECK_IMAGE "${deck}"
+  # The cluster's nodes pull localhost:<port> from the local registry.
+  printf '# Written by scripts/substrate-kind.sh image: the chart'"'"'s images, as\n# this checkout built them. Pass it to helm with -f.\nimages:\n  deck: %s\n  agent: %s\n' \
+    "${deck}" "${agent}" >"${IMAGES_VALUES}"
+  log "the agent image is ${agent}"
+  log "the deck image is ${deck}"
+  log "wrote the chart's images values to ${IMAGES_VALUES}"
 }
 
 cmd_workerpool() {
@@ -889,7 +963,7 @@ EOF_PCR
 }
 
 cmd_cluster_dir() {
-  local out="$1" server tmp
+  local out="$1" server tmp agent_image
   require_owned_cluster "read credentials from"
   command -v openssl >/dev/null 2>&1 || die "openssl is required and not on PATH"
   [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"
@@ -899,11 +973,17 @@ cmd_cluster_dir() {
   umask 077
   grant_policy_read
   server="$(kc config view --minify -o 'jsonpath={.clusters[0].cluster.server}')"
+  agent_image="$(sed -n 's/^DAD_SUBSTRATE_KIND_IMAGE=//p' "${ENV_FILE}")"
+  [[ -n "${agent_image}" ]] || die "no agent image in ${ENV_FILE}; run image first"
+  # The agent image and the first default size, as the chart writes them; the
+  # size fits this cluster's workers (see workerpool).
   cat >"${tmp}/install.toml" <<EOF_INSTALL
 control_api = "$(sed -n 's/^DAD_SUBSTRATE_KIND_CONTROL_API=//p' "${ENV_FILE}")"
 router = "$(sed -n 's/^DAD_SUBSTRATE_KIND_ROUTER=//p' "${ENV_FILE}")"
 atespace = "$(sed -n 's/^DAD_SUBSTRATE_KIND_ATESPACE=//p' "${ENV_FILE}")"
 kubernetes_api = "${server}"
+agent_image = "${agent_image}"
+default_size = { cpu = "1", memory = "2Gi" }
 EOF_INSTALL
   kc get clustertrustbundles -l podcert.ate.dev/canarying=live \
     -o 'jsonpath={range .items[?(@.spec.signerName=="servicedns.podcert.ate.dev/identity")]}{.spec.trustBundle}{"\n"}{end}' \
@@ -1227,6 +1307,7 @@ case "${1:-}" in
     cmd_cluster_dir "$2"
     ;;
   stub-delete) cmd_stub_delete ;;
+  helm) cmd_helm ;;
   -h | --help | help) sed -n '2,/^# docs\/develop/p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: $0 up|down [--purge]|status|env|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete|cluster-dir <dir>" ;;
+  *) die "usage: $0 up|down [--purge]|status|env|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete|cluster-dir <dir>|helm" ;;
 esac

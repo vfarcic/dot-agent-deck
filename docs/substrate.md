@@ -5,11 +5,11 @@ DOT Deck (`dot-agent-deck`) runs agents in an [Agent Substrate](https://github.c
 ## What you bring
 
 - **A Kubernetes cluster with Substrate installed.** DOT Deck does not install or operate Substrate; install it with [Substrate's own installer](https://github.com/agent-substrate/substrate). DOT Deck is tested against Substrate 1.0.1.
-- **A container image** for the deck's agents to run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`. The image holds DOT Deck's own `dot-agent-deck` at `/usr/local/bin/dot-agent-deck`, at the same version as the deck, and the agent's CLI. Build it from `images/agent/Dockerfile` in a checkout of the deck's release tag, from the repository's root: `docker build -f images/agent/Dockerfile --build-arg DAD_VERSION=<the deck's version> -t <registry>/<name>:<tag> .`, then push it and use its digest. Without `DAD_VERSION`, the deck warns that Claude Code's hooks run another version.
+- **The agent image** the deck's agents run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. The deck's installation names it, as the `agent_image` it shows; to run a project's agents in an image of your own, set `image`. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`. An image of your own holds DOT Deck's own `dot-agent-deck` at `/usr/local/bin/dot-agent-deck`, at the same version as the deck, and the agent's CLI. Build it from `images/Dockerfile` in a checkout of the deck's release tag, from the repository's root: `docker build -f images/Dockerfile --target agent --build-arg DAD_VERSION=<the deck's version> -t <registry>/<name>:<tag> .`, then push it and use its digest. Without `DAD_VERSION`, the deck warns that Claude Code's hooks run another version.
 
-**If you customize the image**, keep the directories on its `PATH`, and the programs in them, non-writable by the agent's user (uid 1000): the deck runs programs from them as root in the sandbox.
+**If you build an image of your own**, keep the directories on its `PATH`, and the programs in them, non-writable by the agent's user (uid 1000): the deck runs programs from them as root in the sandbox.
 
-**Build a new image and set its digest each time you upgrade the deck**: an agent started from an image built from another version of the deck can fail to start. It goes from `Substrate · starting` to `Substrate · start failed`, and its pane's last line says why, such as to rebuild the agent image. The connection check does not look inside the image, so it does not catch this.
+**When you set an image of your own, build a new one and set its digest each time you upgrade the deck**: an agent started from an image built from another version of the deck can fail to start. It goes from `Substrate · starting` to `Substrate · start failed`, and its pane's last line says why, such as to rebuild the agent image. The connection check does not look inside the image, so it does not catch this.
 
 The settings belong to the deck's daemon, which keeps them in `substrate.toml` beside its `config.toml`, so every client attached to the deck shows and changes the same ones. No setting holds a secret: each is a value or a name. A deck outside a cluster has none: **Settings** shows no **Substrate** section for it, and the TUI and the CLI answer that agents run in Substrate only on a deck installed in the cluster.
 
@@ -53,19 +53,20 @@ The Substrate settings are for a person: run from an agent's pane, `substrate sh
 
 ## The settings
 
-Every client shows where each value comes from: **installed** (decided when the deck was installed in its cluster, and not changed here), **set** (stored in the file), **default** (not stored; the deck's default applies), or **unset** (not stored, no default). A required setting that is unset is marked **required**.
+Every client shows where each value comes from: **installed** (decided when the deck was installed in its cluster, and not changed here), **set** (stored in the file), **default** (not stored; the deck's default applies), or **unset** (not stored, no default). No setting is required: unset, `image` and the size are the installation's.
 
-| Setting | Required | Default | What it is |
+| Setting | Set by | Default | What it is |
 | --- | --- | --- | --- |
 | `control_api` | installed | — | The address (`host:port`) of Substrate's control API. |
 | `router` | installed | — | The address (`host:port`) of Substrate's router. |
 | `atespace` | installed | — | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
-| `image` | yes | — | The container image an agent runs in, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
-| `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
-| `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
-| `size.cpu` | no | `2` | An agent's CPU, in cores (`2`) or millicores (`500m`), unless its start names another. |
-| `size.memory` | no | `4Gi` | An agent's memory, unless its start names another. |
-| `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
+| `agent_image` | installed | — | The container image agents run in unless `image` is set, pinned by digest. |
+| `image` | you | `agent_image` | A project's own container image for its agents, in place of `agent_image`, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
+| `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | you | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
+| `network.allow`, `network.defaults` | you | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
+| `size.cpu` | you | the installation's | An agent's CPU, in cores (`2`) or millicores (`500m`), unless its start names another. |
+| `size.memory` | you | the installation's | An agent's memory, unless its start names another. |
+| `sleep_after` | you | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
 ## The connection check
 
@@ -74,7 +75,7 @@ The deck runs the check and reports each piece on its own line, in the same word
 A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, as the desktop app and the TUI do.
 
 ```text
-[ok  ] Settings: Every required setting is set.
+[ok  ] Settings: Every setting is valid.
 [FAIL] Control API: …
        → what to do
 [skip] Atespace: Not checked: the control API is not reachable.
@@ -86,7 +87,7 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 
 | Piece | Passes when | When it fails |
 | --- | --- | --- |
-| Settings | `image` is set, and every stored value is valid | Set what is missing. |
+| Settings | every stored value is valid | Set a valid value, or clear the setting. |
 | Control API | Substrate's control API answers over verified TLS and accepts the deck's token | Check that Substrate is running and that the deck's pod reaches it; for a refused token or a missing file, check the pod's volumes and its events. |
 | Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace and grant the deck's identity the editor role on it. |
 | Router identity | the deck has its router certificate | Check the pod's volumes and its events. |
@@ -107,7 +108,7 @@ A deck in a cluster has no folders of its own to offer: neither client lists its
 4. Give the **Command** that starts the agent, such as `claude`. A shell is refused: a cluster deck runs agents.
 5. Press **Start**. The agent loads the repository's own settings, hooks included, so pressing Start approves that for this one start.
 
-The deck creates a sandbox for the agent in its atespace, from the `image` setting, and you type to it, read it and stop it from its pane. The agent's clone is `/deck/work/<repository>` in its sandbox. Submodules and Git LFS files are not fetched. When the clone fails, the agent does not start: its pane shows git's reason and its badge reads `Substrate · start failed` ([When an agent does not start](#when-an-agent-does-not-start)). When the deck's Substrate settings are not complete, the agent does not start and you see which ones are missing.
+The deck creates a sandbox for the agent in its atespace, from `image` when it is set and the installation's `agent_image` otherwise, and you type to it, read it and stop it from its pane. The agent's clone is `/deck/work/<repository>` in its sandbox. Submodules and Git LFS files are not fetched. When the clone fails, the agent does not start: its pane shows git's reason and its badge reads `Substrate · start failed` ([When an agent does not start](#when-an-agent-does-not-start)). When a stored Substrate setting is not valid, the agent does not start and you see which one.
 
 **The agent has to be able to reach the repository's host.** It reaches the hosts in `git_hosts` (`github.com` by default), in `network.allow` and the other hosts listed in [Credentials and Network for Agents in Substrate](substrate-credentials.md); a start from a host it cannot reach is refused with a message that names it. `git_hosts` also says where the deck's git credential goes, so add a host there only when the agent should sign in to it, such as for a private repository, which needs `git_token_secret` too. A public repository on a host that `network.allow` already lets the agent reach needs neither. Do not put a user name, a password or a token in the URL, Branch or Subdirectory: the deck refuses it without repeating it.
 

@@ -206,6 +206,13 @@ base64 = "0.22"
 tokio-tungstenite = { version = "0.30", default-features = false, features = [
   "handshake",
 ] }
+# PRD #2662 M9b: `cluster-deck prepare` makes the link's self-signed
+# certificates (`src/cluster_deck_cli/keys.rs`); the tests' cluster deck uses
+# it too (`src/substrate/cluster_deck_files.rs`). On aws-lc-rs, the provider
+# rustls already uses.
+rcgen = { version = "0.14", default-features = false, features = [
+  "aws_lc_rs",
+] }
 
 # PRD #2662 M5b: the bundle of commits a start sends an agent in Substrate is
 # kept in a file with no name (`O_TMPFILE` or an unlinked one on Unix, delete
@@ -262,11 +269,6 @@ ctor = { version = "1.0", default-features = false }
 # `portable_pty::MasterPty`, whose methods return `anyhow::Error`. Already in the
 # lockfile through `portable-pty` itself, so this adds no crate to the build.
 anyhow = "1"
-# PRD #2662: the certificate of the tests' cluster deck
-# (`src/substrate/cluster_deck_files.rs`).
-rcgen = { version = "0.14", default-features = false, features = [
-  "aws_lc_rs",
-] }
 
 # PRD #42 M1: `libc` is Unix-only. Every `libc::` reference lives behind a
 # `#[cfg(unix)]` path (mostly `src/platform/*/unix.rs`), so on Windows the

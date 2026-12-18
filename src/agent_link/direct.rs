@@ -64,6 +64,11 @@ pub static INSTALL: std::sync::LazyLock<crate::substrate::cluster_deck::Install>
         router: "atenet-router.ate-system.svc:8444".into(),
         atespace: "deck-k7m2q4xa".into(),
         kubernetes_api: "https://kubernetes.default.svc".into(),
+        agent_image: format!("localhost/dot-agent-deck-agent@sha256:{}", "0".repeat(64)),
+        default_size: crate::substrate::cluster_deck::InstallSize {
+            cpu: "2".into(),
+            memory: "4Gi".into(),
+        },
     });
 
 /// In the daemon's environment: any value gives each direct host the stand-in

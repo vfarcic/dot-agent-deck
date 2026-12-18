@@ -1,7 +1,11 @@
 //! A Substrate setting that holds a hidden character is neither saved, used
 //! nor shown.
 
-use dot_agent_deck::substrate::{cli, cluster_deck::Install, settings};
+use dot_agent_deck::substrate::{
+    cli,
+    cluster_deck::{Install, InstallSize},
+    settings,
+};
 use spec::spec;
 use std::path::Path;
 
@@ -46,6 +50,11 @@ fn settings_004_a_hidden_character_is_neither_saved_used_nor_shown() {
         router: "atenet-router.ate-system.svc:8444".into(),
         atespace: "deck-1".into(),
         kubernetes_api: "https://kubernetes.default.svc".into(),
+        agent_image: format!("r.example/agent@sha256:{}", "0".repeat(64)),
+        default_size: InstallSize {
+            cpu: "2".into(),
+            memory: "4Gi".into(),
+        },
     };
     let view = settings::view(
         &stored,

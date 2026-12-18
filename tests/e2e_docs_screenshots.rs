@@ -4082,9 +4082,7 @@ fn docs_screenshot_substrate_settings() {
     html_dir();
     let deck = open_substrate_form();
     capture_substrate(&deck, "substrate-settings", |grid| {
-        grid.contains("installed")
-            && grid.contains("› control_api")
-            && grid.contains("unset, required")
+        grid.contains("installed") && grid.contains("› control_api") && grid.contains("agent_image")
     });
 }
 

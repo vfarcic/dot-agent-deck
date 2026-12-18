@@ -21209,14 +21209,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/tui/001 — The Substrate connection form saves valid edits and shows what the check found.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
 - **Agent:** none.
-- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values and `image` required; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
+- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves its default unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file contains only the accepted image.
 - **Does not assert:** a real cluster, a real agent, a deck outside a cluster (`substrate/tui/002`), mouse input, terminal resizing or successful networking.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/tui/002 — The form renders setting sources, connection-check pieces and a deck outside a cluster.
 - **Layer:** L1 TestBackend and insta snapshots (`tests/render_substrate_connection.rs`).
 - **Agent:** none.
-- **Asserts:** mixed installed/set/default/unset rows and missing-required markers, a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and, for a deck outside a cluster, the sentence that agents run in Substrate only on a deck in one, in place of settings rows.
+- **Asserts:** mixed installed/set/default/unset rows with no required marker, the installation's long `agent_image` and a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and, for a deck outside a cluster, the sentence that agents run in Substrate only on a deck in one, in place of settings rows.
 - **Does not assert:** daemon requests, key routing or actual networking.
 - **Platform coverage:** mac+linux.
 
@@ -21245,10 +21245,10 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the lock or the atomic write around the edit (`config::write_config_atomically`'s own tests), or the daemon verbs that call it (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
-##### substrate/settings/002 — An empty file shows the installation and the defaults; the required image is named.
+##### substrate/settings/002 — An empty file shows the installation, its agent image and its default size; nothing is required.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** an empty file shows the control API, the router and the atespace as the installation fixed them, the size defaults (2 CPU, 4Gi) and Claude Code's API-key sign-in as defaults, and `image` as required and unset; a set CPU resolves to millicores and the memory default to bytes, in the installation's atespace.
+- **Asserts:** an empty file shows the control API, the router, the atespace and the agent image as the installation fixed them, the installation's default size (3 CPU, 6Gi) and Claude Code's API-key sign-in as defaults, and `image` unset with no refusal; an empty file resolves to the installation's agent image and size; a set CPU resolves to millicores and a set image replaces the installation's, in the installation's atespace.
 - **Does not assert:** the daemon reading its installation (`substrate/check/003` runs against a real daemon).
 - **Platform coverage:** mac+linux.
 
@@ -21271,7 +21271,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/001 — Each failure of the connection check names its piece and a remedy.
 - **Layer:** L1/fast unit (`tests/substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** missing settings are named in the `settings` piece with the `substrate set` remedy; an unreadable router identity, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass, and a router status other than the accepted one fails naming the status; the control API's pass names who it authenticated as; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
+- **Asserts:** empty settings pass the `settings` piece, and a value not valid fails it naming the setting with the `substrate set` remedy; an unreadable router identity, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass, and a router status other than the accepted one fails naming the status; the control API's pass names who it authenticated as; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
 - **Does not assert:** a real cluster's answers (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
@@ -21308,6 +21308,64 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** with no credential Secret named the Credentials line is a note saying so; with the Anthropic key and the git token named it names each setting, its Secret's place and the agents it serves, and no setting that is unset; a namespace policy granting the atespace their namespace passes, one granting it nothing fails naming the namespace and the ConfigMap with the restart, and an unread policy or a check that never reached the cluster is a note saying the deck cannot tell; the namespace policy's YAML is read for the atespace's `allowedNamespaces`, and an unparsable one is refused; the snapshot note is information pointing at `dot-agent-deck docs substrate-credentials`; a report holding a piece id this build does not know decodes, the piece read as `unknown` and ordered after the known ones, with the rest intact.
 - **Does not assert:** a real cluster's namespace policy (`substrate/check/003` runs with no Secret named), or a client's rendering (each client shows the piece's label and the daemon's sentence, as for every piece).
+- **Platform coverage:** mac+linux.
+
+#### substrate/install
+
+##### substrate/install/001 — The install file names the agent image and a default size.
+- **Layer:** L1/fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** an install file without `agent_image` or without `default_size` is refused naming the key; an agent image given by tag alone, a CPU of `zero`, a memory of `lots` and a size missing its memory are each refused naming the key, without repeating the image; a complete file loads, with the agent image the installation's fourth entry and its default size as written.
+- **Does not assert:** the chart that writes the file (`substrate/install/007`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/002 — The liveness probe passes on a fresh heartbeat only.
+- **Layer:** L1/fast unit (`src/substrate/heartbeat.rs`).
+- **Agent:** none.
+- **Asserts:** with no heartbeat the check fails saying it was not written yet; a fresh beat passes, also near the end of the window; a beat older than 60 seconds fails naming its age and the limit; a beat from a clock set back passes.
+- **Does not assert:** the kubelet running the probe in a real pod (the manual KinD install in M9b's report), or the daemon's task (the unit test beside it).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/003 — `cluster-deck prepare` creates what the chart needs; keys go only to kubectl's input.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** against an empty pretend cluster, `prepare` creates the namespace, labels it `ate.dev/api-access=true`, creates both link Secrets through kubectl's standard input and writes a values file with the deck's name, a new eight-character id, the default size and the storage class; it prints a `helm upgrade --install` command and the `owner-commands` command, each naming the context; every kubectl call names the context, and no private key appears in any kubectl argument, any file outside the pretend cluster, or the output.
+- **Does not assert:** a real cluster (the manual KinD install in M9b's report) or the keys' TLS handshake (the link's own tests).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/004 — `prepare` run again keeps the deck id and its keys.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a second `prepare` of the same deck says it kept the id and the Secrets, only reads (three `get` calls), sends no key and writes the same values file.
+- **Does not assert:** two `prepare` runs at once.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/005 — `prepare` refuses with a reason and never repeats a key.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** with no kubectl the command says kubectl was not found; with only one link Secret it refuses, naming the missing one and the delete command with the context, and writes no values file; a Secrets create whose error repeats its input is reported without that text and with what was already done; a CPU that is not a size and a credential given as the context are refused before any kubectl call, the credential not repeated.
+- **Does not assert:** kubectl's own errors from a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/006 — `owner-commands` name the context and the deck's id.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** for a prepared deck, the printed commands create its atespace, bind its account as editor, add its SPIFFE ID to the router's allow-list, grant its atespace the Secret namespace given and let it read that grant; every `kubectl` and `kubectl ate` line names the kubeconfig and the context, and the lookup ran with both; for a name with no deck it says to run `prepare` first.
+- **Does not assert:** the commands run against a real Substrate (the manual KinD install in M9b's report).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/007 — The chart renders exactly the design's objects.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`); prints `SKIP:` without a helm, except where `DAD_REQUIRE_HELM` is set, as in CI's `test` job.
+- **Agent:** none.
+- **Asserts:** with the values file `prepare` writes and two pinned images, the chart renders exactly a ServiceAccount whose token is not mounted, the install ConfigMap and a one-replica StatefulSet whose RWO 1Gi volume is deleted with it, all labelled with the deck's id and name, and no Role, ClusterRole, binding, Secret, Service or namespace; the pod carries the install checksum and the mesh opt-outs, runs non-root with one container, no host namespaces, a read-only root filesystem, no privilege escalation and every capability dropped, runs `daemon serve --cluster --link-listen 127.0.0.1:7432` with no command override, probes `daemon alive`, exposes no port, and mounts its cluster files read-only, the link's server Secret read-only and its state volume; the projected files are exactly the ones the daemon reads; the rendered install file loads as the daemon loads it; nothing holds key material.
+- **Does not assert:** a real install (the manual KinD install in M9b's report) or the published chart.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/008 — The chart's schema requires a size and pinned images.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** a changed default size changes the pod's install checksum; a CPU written as a YAML number renders as the same text, a large one without an exponent; no default size, no agent image, an agent image by tag alone, a zero CPU, a deck id that is not one, an unknown key and an empty values file are each refused naming where.
+- **Does not assert:** helm versions other than the pinned one.
 - **Platform coverage:** mac+linux.
 
 #### substrate/deck

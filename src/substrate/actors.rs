@@ -479,7 +479,7 @@ pub async fn provision(
     attempted: &AtomicBool,
 ) -> Result<(), String> {
     let r = &conn.resolved;
-    let image = r.image.as_deref().ok_or("image is not set")?;
+    let image = r.image.as_str();
     if image_digest(image).is_none() {
         return Err(format!(
             "the image {image} is not pinned by digest; {}",

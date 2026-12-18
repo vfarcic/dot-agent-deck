@@ -4,6 +4,15 @@
 
 use std::path::Path;
 
+/// The install file's lines after the addresses and the atespace: the agent
+/// image and the first default size, for a test that writes its own
+/// addresses.
+pub const INSTALL_TAIL: &str = concat!(
+    "agent_image = \"ghcr.io/vfarcic/dot-agent-deck/agent@sha256:",
+    "6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455\"\n",
+    "default_size = { cpu = \"2\", memory = \"4Gi\" }\n",
+);
+
 /// The identity in the router certificate [`write`] makes.
 pub const SPIFFE_ID: &str = "spiffe://cluster.local/ns/deck-1/sa/my-deck";
 

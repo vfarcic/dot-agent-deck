@@ -186,6 +186,9 @@ mod gh_aw_lock_consistency;
 /// sources. Like `desktop_project_boundary` this carries a live rule — rule 13
 /// in [`RULES`] — as well as its own tests.
 mod git_program_literal;
+/// PRD #2662 M9b: `cargo xtask images`, which builds the deck's two images
+/// into the development KinD cluster through `scripts/substrate-kind.sh`.
+mod images;
 /// Issue #2381: the claim on an issue (assignee plus the `in-progress` label)
 /// is defined once, in the `issue-claim` skill; the skills that claim, select
 /// or release link to it, and no other skill writes a claim itself. Tests only
@@ -1671,6 +1674,9 @@ fn main() -> ExitCode {
     }
     if matches!(args.first().map(String::as_str), Some("docs-eval")) {
         return xtask_docs_eval::run(&repo_root(), &args[1..]);
+    }
+    if matches!(args.first().map(String::as_str), Some("images")) {
+        return images::run(&repo_root(), &args[1..]);
     }
     if matches!(args.first().map(String::as_str), Some("affected-checks")) {
         return affected_checks::run(&repo_root(), &args[1..]);

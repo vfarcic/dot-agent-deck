@@ -39,15 +39,16 @@ const pinned = (name: string) => `${name}@sha256:6a1d6c1e0f4b2c7d8e9f00112233445
 const IMAGE = pinned("registry.example.test/agent");
 
 describe("Settings → Substrate (PRD #2662)", () => {
-  /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words, a required one marked; the ones the installation fixed have no Edit button. */
+  /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words: the image unset, the size the installation's default; the ones the installation fixed, its agent image among them, have no Edit button. */
   it("shows each setting with its value and where it comes from", async () => {
     await renderPanel(bridge(fixtureSubstrateApi()));
 
     expect(screen.getByText("/home/dev/.config/dot-agent-deck/substrate.toml")).toBeVisible();
-    expect(row("image")).toHaveTextContent("unset, required");
+    expect(row("image")).toHaveTextContent("unset");
+    expect(row("image")).not.toHaveTextContent("required");
     expect(row("size.memory")).toHaveTextContent("4Gi");
     expect(row("size.memory")).toHaveTextContent("default");
-    for (const key of ["control_api", "router", "atespace"]) {
+    for (const key of ["control_api", "router", "atespace", "agent_image"]) {
       expect(row(key)).toHaveTextContent("installed");
       expect(within(row(key)).queryByRole("button")).not.toBeInTheDocument();
     }
@@ -99,18 +100,28 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(row("size.memory")).toHaveTextContent("default");
   });
 
-  /** Scenario: the user presses Test connection and reads each piece in the CLI's marks, the remedy, and the verdict. */
+  /** Scenario: the user presses Test connection on a deck whose router answers 502 and reads each piece in the CLI's marks, the failed piece's remedy, and the verdict. */
   it("runs the connection check and shows its pieces", async () => {
-    await renderPanel(bridge(fixtureSubstrateApi()));
+    await renderPanel(bridge(fixtureSubstrateApi({ checkReport: "router-fail" })));
 
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
 
     const report = screen.getByTestId("substrate-report");
-    expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("[FAIL] Settings: Not set: image.");
-    expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("→ Set each one with");
+    expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("[ok ] Settings: Every setting is valid.");
     expect(within(report).getByTestId("substrate-piece-control_api")).toHaveTextContent("[ok ] Control API:");
+    expect(within(report).getByTestId("substrate-piece-router")).toHaveTextContent("[FAIL] Router:");
+    expect(within(report).getByTestId("substrate-piece-router")).toHaveTextContent("→ Check that the address the deck was installed with");
     expect(within(report).getByTestId("substrate-piece-router_scope")).toHaveTextContent("[note] Router identity's reach:");
     expect(report).toHaveTextContent("The deck cannot use Substrate yet: fix what failed above, then test again.");
+  });
+
+  /** Scenario: the user presses Test connection on the fixture deck, where every piece passes, and reads that the deck can reach Substrate. */
+  it("says the deck can reach Substrate when every piece passes", async () => {
+    await renderPanel(bridge(fixtureSubstrateApi()));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
+    const report = screen.getByTestId("substrate-report");
+    expect(within(report).getByTestId("substrate-piece-settings")).toHaveTextContent("[ok ] Settings: Every setting is valid.");
+    expect(report).toHaveTextContent("The deck can reach Substrate.");
   });
 
   /** Scenario: a daemon newer than the app sends two connection-check pieces the app reads as `unknown` (PRD #2662 M5a, review R13-3); both rows show, in order, and React reports no duplicate key. */
@@ -346,8 +357,8 @@ describe("Settings → Substrate (PRD #2662)", () => {
 
     fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
 
-    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires.");
-    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("The container image an agent runs in, pinned by digest (name@sha256:…), as Substrate requires.");
+    expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires.");
+    expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires.");
   });
 
   /** Scenario: a window with no deck bridge says it cannot reach a deck rather than rendering controls that do nothing. */

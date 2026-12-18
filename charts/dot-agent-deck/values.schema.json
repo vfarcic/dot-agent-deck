@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "DOT Deck (dot-agent-deck) in a cluster",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deck", "defaultSize", "images", "substrate", "storage", "resources"],
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "deck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "id"],
+      "properties": {
+        "name": {
+          "description": "The deck's name: lowercase letters, digits and -, starting and ending with a letter or digit.",
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$"
+        },
+        "id": {
+          "description": "The deck id cluster-deck prepare drew: eight characters of lowercase base 32.",
+          "type": "string",
+          "pattern": "^[a-z2-7]{8}$"
+        }
+      }
+    },
+    "defaultSize": {
+      "description": "The size an agent gets until someone chooses another. Required.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {
+          "description": "Cores (2, \"1.5\") or millicores (\"500m\"): a whole number of cores, or a string.",
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            {
+              "type": "string",
+              "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$",
+              "not": { "pattern": "^0+(\\.0+)?m?$" }
+            }
+          ]
+        },
+        "memory": {
+          "description": "A size as Kubernetes writes it: 8Gi, 512Mi.",
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|K|k|M|G|T)?$",
+          "not": { "pattern": "^0+(\\.0+)?[A-Za-z]*$" }
+        }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deck", "agent"],
+      "properties": {
+        "deck": { "$ref": "#/definitions/pinnedImage" },
+        "agent": { "$ref": "#/definitions/pinnedImage" }
+      }
+    },
+    "substrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["controlApi", "router"],
+      "properties": {
+        "controlApi": { "$ref": "#/definitions/address" },
+        "router": { "$ref": "#/definitions/address" }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "className"],
+      "properties": {
+        "size": { "$ref": "#/definitions/quantity" },
+        "className": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)?$"
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "$ref": "#/definitions/resourceList" },
+        "limits": { "$ref": "#/definitions/resourceList" }
+      }
+    }
+  },
+  "definitions": {
+    "pinnedImage": {
+      "description": "An image pinned by digest: name@sha256:<64 lowercase hex digits>.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$"
+    },
+    "address": {
+      "description": "host:port, without a scheme.",
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9.]*[a-zA-Z0-9])?|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5}$"
+    },
+    "quantity": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|K|k|M|G|T)?$"
+    },
+    "resourceList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": { "$ref": "#/definitions/quantity" },
+        "memory": { "$ref": "#/definitions/quantity" }
+      }
+    }
+  }
+}

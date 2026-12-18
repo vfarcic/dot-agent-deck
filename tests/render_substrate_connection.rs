@@ -10,7 +10,7 @@
 //! ) -> ratatui::buffer::Buffer
 
 use dot_agent_deck::substrate::check::{CheckPiece, PieceId, PieceState, SubstrateTestReport};
-use dot_agent_deck::substrate::cluster_deck::{Install, ONLY_IN_A_CLUSTER};
+use dot_agent_deck::substrate::cluster_deck::{Install, InstallSize, ONLY_IN_A_CLUSTER};
 use dot_agent_deck::substrate::settings::{self, SettingSource, SubstrateSettings};
 use dot_agent_deck::ui::render_substrate_connection_to_buffer;
 use spec::spec;
@@ -27,7 +27,7 @@ fn text(buffer: ratatui::buffer::Buffer) -> String {
     text
 }
 
-/// Scenario: Draw Substrate connection with the rows the installation fixed, a shortened digest-pinned image labelled set, default and missing required rows, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw a deck outside a cluster separately and require an explanation instead of an empty form.
+/// Scenario: Draw Substrate connection with the rows the installation fixed (its agent image shortened), a shortened digest-pinned image labelled set, default and unset rows with none marked required, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw a deck outside a cluster separately and require an explanation instead of an empty form.
 #[spec("substrate/tui/002")]
 #[test]
 fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
@@ -46,6 +46,11 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         router: "atenet-router.ate-system.svc:8444".into(),
         atespace: "deck-1".into(),
         kubernetes_api: "https://kubernetes.default.svc".into(),
+        agent_image: format!("r.example/agent@sha256:{}", "0".repeat(64)),
+        default_size: InstallSize {
+            cpu: "2".into(),
+            memory: "4Gi".into(),
+        },
     };
     let view = settings::view(
         &settings,
@@ -92,7 +97,10 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         120,
         45,
     ));
-    assert!(unset.contains("required"), "no image is set:\n{unset}");
+    assert!(
+        unset.contains("unset") && !unset.contains("required"),
+        "no image is set, and none is required:\n{unset}"
+    );
     for entry in &view.entries {
         let line = mixed
             .lines()
@@ -118,6 +126,11 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
                         && !line.contains(value),
                     "the long image must show its start and an ellipsis:\n{mixed}"
                 );
+            } else if entry.key == "agent_image" {
+                assert!(
+                    line.contains("r.example/agent@sha256:") && line.contains('…'),
+                    "the installation's long image must show its start and an ellipsis:\n{mixed}"
+                );
             } else {
                 assert!(
                     line.contains(value),
@@ -125,13 +138,6 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
                     entry.key
                 );
             }
-        }
-        if entry.required && entry.source == SettingSource::Unset {
-            assert!(
-                line.contains("required"),
-                "{} must be marked required:\n{mixed}",
-                entry.key
-            );
         }
     }
     let image = mixed
@@ -151,7 +157,6 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         state,
         message: message.into(),
         remedy: remedy.map(str::to_owned),
-        missing: vec![],
     };
     let report = SubstrateTestReport::from_pieces(
         "deck-1".into(),
@@ -159,7 +164,7 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
             piece(
                 PieceId::Settings,
                 PieceState::Pass,
-                "Every required setting is set.",
+                "Every setting is valid.",
                 None,
             ),
             piece(
@@ -195,7 +200,7 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         "[FAIL] Control API:",
         "[skip] Router:",
         "[note] Router identity's reach:",
-        "Every required setting is set.",
+        "Every setting is valid.",
         "The control API did not answer.",
         "The control API check failed.",
         "The router identity reaches every actor in the cluster.",
@@ -214,7 +219,7 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         vec![piece(
             PieceId::Settings,
             PieceState::Pass,
-            "Every required setting is set.",
+            "Every setting is valid.",
             None,
         )],
     );

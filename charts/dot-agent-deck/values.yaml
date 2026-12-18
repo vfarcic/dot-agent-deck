@@ -1,0 +1,47 @@
+# One DOT Deck (dot-agent-deck) in this release's namespace. `dot-agent-deck
+# cluster-deck prepare` writes a values file with the deck's name, its id and
+# its default size, and prints the `helm` command that installs it. No value
+# here, and none that file holds, is key material: the link's keys are Secrets
+# that `prepare` creates, which this chart mounts and never renders.
+
+deck:
+  # The name people know the deck by: lowercase letters, digits and `-`.
+  name: ""
+  # The deck id `prepare` drew: eight characters of lowercase base 32. Every
+  # object's name carries it, because Substrate authorises the deck's account
+  # by its namespace and name.
+  id: ""
+
+# The size an agent gets until someone chooses another, as CPU and memory.
+# Required: a deck never starts with a size nobody chose. After the first
+# start it is the deck's own setting, changed from either client.
+defaultSize:
+  cpu: ""
+  memory: ""
+
+# Both images, pinned by digest. A release fills them with its own; a
+# development build gets them from `cargo xtask images`.
+images:
+  # The deck's daemon.
+  deck: ""
+  # The image the deck's agents run in, unless a project names its own.
+  agent: ""
+
+# Where the deck reaches Substrate from inside the cluster.
+substrate:
+  controlApi: api.ate-system.svc:443
+  router: atenet-router.ate-system.svc:8444
+
+# The deck's own volume: its settings, its saved agents and its logs.
+storage:
+  size: 1Gi
+  # Empty: the cluster's default StorageClass.
+  className: ""
+
+# The deck's container. Its agents run in Substrate, not here.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi

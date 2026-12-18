@@ -22,7 +22,7 @@
  *
  * What it shows is what the TUI's Substrate connection form shows, in the same
  * words: each setting with its value and where the value comes from (`set`,
- * `default`, `unset`, `installed`, and `required` for a required one that is missing), the
+ * `default`, `unset` or `installed`), the
  * daemon's own refusal when a value is refused, the connection check's lines
  * with the CLI's marks, labels and remedies. What the installation fixed is
  * shown without an Edit button.
@@ -48,12 +48,6 @@ type Check = { state: "idle" } | { state: "running" } | { state: "failed"; reaso
 type Edit = { key: string; value: string; saving: boolean; refusal?: string };
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/** The source column, in the TUI's words. */
-function sourceWords(entry: SubstrateEntry): string {
-  if (entry.source === "unset" && entry.required) return "unset, required";
-  return entry.source;
-}
 
 export function SubstratePanel(_props: SettingsPanelProps) {
   const bridge = useSettingsBridge();
@@ -247,7 +241,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
             <tbody>
               {loaded.view.entries.map((entry) => {
                 const editing = edit?.key === entry.key ? edit : undefined;
-                const source = <span className={`substrate-source is-${entry.source}${entry.required && entry.source === "unset" ? " is-required" : ""}`}>{sourceWords(entry)}</span>;
+                const source = <span className={`substrate-source is-${entry.source}`}>{entry.source}</span>;
                 return (
                   <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
                     <th scope="row" title={entry.description}>

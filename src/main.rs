@@ -410,6 +410,18 @@ enum Commands {
         #[command(subcommand)]
         action: SubstrateAction,
     },
+    /// Install a deck in a Kubernetes cluster that runs Agent Substrate:
+    /// `prepare` creates what the chart needs and prints the `helm` command;
+    /// `owner-commands` prints the Substrate owner's step. Each runs your
+    /// `kubectl` with the context, namespace and kubeconfig given, and names
+    /// the context in every command it shows.
+    ///
+    /// Exit status: 0 done; 1 refused or failed (the message says what was
+    /// already done).
+    ClusterDeck {
+        #[command(subcommand)]
+        action: ClusterDeckAction,
+    },
     /// The fleet view: a dispatcher's picture of the work it runs and of what
     /// needs the user. `catalog` prints the components a view may use;
     /// `send` sends this dispatcher's view to the deck.
@@ -775,6 +787,75 @@ enum InstanceCmd {
     },
 }
 
+/// Where a deck in a cluster is, for every `cluster-deck` command.
+#[derive(clap::Args)]
+struct ClusterDeckTarget {
+    /// The kubeconfig context of the cluster.
+    #[arg(long)]
+    context: String,
+    /// The deck's namespace.
+    #[arg(long)]
+    namespace: String,
+    /// The deck's name: lowercase letters, digits and `-`.
+    #[arg(long)]
+    name: String,
+    /// The kubeconfig file, when it is not kubectl's default.
+    #[arg(long)]
+    kubeconfig: Option<std::path::PathBuf>,
+}
+
+impl ClusterDeckTarget {
+    fn into_target(self) -> dot_agent_deck::cluster_deck_cli::Target {
+        dot_agent_deck::cluster_deck_cli::Target {
+            kubeconfig: self.kubeconfig,
+            context: self.context,
+            namespace: self.namespace,
+            name: self.name,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ClusterDeckAction {
+    /// Create what a new deck needs before `helm` installs it: the namespace
+    /// with its Substrate label, the link's two key Secrets, and the values
+    /// file (names and sizes, never a key). Prints the `helm` command. Run
+    /// again, it keeps the deck's id and the keys that exist.
+    Prepare {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// The CPU each agent gets until someone chooses another: cores (2)
+        /// or millicores (500m).
+        #[arg(long)]
+        cpu: String,
+        /// The memory each agent gets until someone chooses another (8Gi).
+        #[arg(long)]
+        memory: String,
+        /// The StorageClass of the deck's own volume; the cluster's default
+        /// when left out.
+        #[arg(long)]
+        storage_class: Option<String>,
+        /// Where to write the chart's values for this deck.
+        #[arg(long)]
+        values_file: std::path::PathBuf,
+        /// A chart to install in place of the published one, such as a
+        /// checkout's `charts/dot-agent-deck`.
+        #[arg(long)]
+        chart: Option<String>,
+    },
+    /// Print the commands a Substrate owner runs for the deck: its atespace,
+    /// its role there, the router's allow-list and the credential grants.
+    /// Runs none of them.
+    OwnerCommands {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// A namespace holding a Secret the deck's credentials name; repeat
+        /// for each.
+        #[arg(long = "secret-namespace")]
+        secret_namespaces: Vec<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum DaemonCmd {
     /// Run the daemon as a foreground process, binding the hook-ingestion
@@ -865,6 +946,11 @@ enum DaemonCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Plumbing (PRD #2662 M9b): a cluster deck's liveness probe. Exits 0
+    /// while the daemon has written its heartbeat within the last minute,
+    /// otherwise 1, saying why.
+    #[command(hide = true)]
+    Alive,
     /// Plumbing (PRD #1487): report whether a daemon is running at this host's
     /// endpoint, and its `Hello` reply when one is. Never lazy-spawns. Run over
     /// ssh by the laptop's `remote upgrade`, because `daemon hello` prints this
@@ -3344,6 +3430,7 @@ fn main() -> ExitCode {
         }
         Some(Commands::Card { action }) => run_card_cli(action),
         Some(Commands::Substrate { action }) => run_substrate_cli(action),
+        Some(Commands::ClusterDeck { action }) => run_cluster_deck_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Instance { action }) => {
             use dot_agent_deck::instance_cli as cli;
@@ -3964,6 +4051,21 @@ fn main() -> ExitCode {
             }
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
+            DaemonCmd::Alive => {
+                let path = dot_agent_deck::substrate::heartbeat::path_in(
+                    &dot_agent_deck::config::state_dir(),
+                );
+                match dot_agent_deck::substrate::heartbeat::check(
+                    &path,
+                    std::time::SystemTime::now(),
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(why) => {
+                        eprintln!("daemon alive: {why}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
             DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),
             DaemonCmd::RestartInstalled {
                 json,
@@ -5976,6 +6078,47 @@ fn run_agent_host(
 }
 
 /// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.
+/// PRD #2662 M9b: `cluster-deck`, run on the user's machine with their
+/// `kubectl`; it needs no daemon.
+fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
+    use dot_agent_deck::cluster_deck_cli::{owner, prepare};
+    let result = match action {
+        ClusterDeckAction::Prepare {
+            target,
+            cpu,
+            memory,
+            storage_class,
+            values_file,
+            chart,
+        } => prepare::run(&prepare::PrepareOptions {
+            target: target.into_target(),
+            cpu,
+            memory,
+            storage_class,
+            values_file,
+            chart,
+        })
+        .map(|prepared| prepared.render()),
+        ClusterDeckAction::OwnerCommands {
+            target,
+            secret_namespaces,
+        } => owner::run(&owner::OwnerOptions {
+            target: target.into_target(),
+            secret_namespaces,
+        }),
+    };
+    match result {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
     use dot_agent_deck::substrate::cli;
     let output = run_card_attach(move |client| async move {

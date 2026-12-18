@@ -2,7 +2,7 @@
 //! its pure API: editing the file's text, the defaults a client is shown, and
 //! the values the daemon refuses.
 
-use dot_agent_deck::substrate::cluster_deck::Install;
+use dot_agent_deck::substrate::cluster_deck::{Install, InstallSize};
 use dot_agent_deck::substrate::settings::{
     self, SettingSource, SubstrateSettingEdit, SubstrateSettings, parse, parse_bytes,
     parse_cpu_millicores, resolve, validate_value, view,
@@ -21,6 +21,11 @@ fn install() -> Install {
         router: "atenet-router.ate-system.svc:8444".into(),
         atespace: "deck-1".into(),
         kubernetes_api: "https://kubernetes.default.svc".into(),
+        agent_image: format!("r.example/agent@sha256:{}", "0".repeat(64)),
+        default_size: InstallSize {
+            cpu: "3".into(),
+            memory: "6Gi".into(),
+        },
     }
 }
 
@@ -98,9 +103,10 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
 }
 
 /// Scenario: show the settings of a deck with an empty file: where Substrate
-/// is and the deck's atespace are as the installation fixed them, the size has
-/// the deck's defaults, and the required image is reported missing. What an
-/// agent gets is read from the same two places.
+/// is, the deck's atespace and its agent image are as the installation fixed
+/// them, the size is the first default the installation chose, and nothing is
+/// required. What an agent gets is read from the same two places: the
+/// installation's image and size until a setting names others.
 #[spec("substrate/settings/002")]
 #[test]
 fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
@@ -126,32 +132,42 @@ fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
         ("control_api", "api.ate-system.svc:443"),
         ("router", "atenet-router.ate-system.svc:8444"),
         ("atespace", "deck-1"),
+        ("agent_image", install().agent_image.as_str()),
     ] {
         let entry = shown.entry(key).unwrap();
         assert_eq!(
-            (entry.value.as_deref(), entry.source, entry.required),
-            (Some(value), SettingSource::Installed, false),
+            (entry.value.as_deref(), entry.source),
+            (Some(value), SettingSource::Installed),
             "{key}"
         );
     }
-    assert_eq!(shown.entry("size.cpu").unwrap().value.as_deref(), Some("2"));
-    assert_eq!(
-        shown.entry("size.memory").unwrap().value.as_deref(),
-        Some("4Gi")
-    );
+    for (key, value) in [("size.cpu", "3"), ("size.memory", "6Gi")] {
+        let entry = shown.entry(key).unwrap();
+        assert_eq!(
+            (entry.value.as_deref(), entry.source),
+            (Some(value), SettingSource::Default),
+            "{key}: the installation's first default size"
+        );
+    }
     let image = shown.entry("image").unwrap();
-    assert!(
-        image.required && image.source == SettingSource::Unset,
-        "{image:?}"
+    assert_eq!(
+        (image.value.as_deref(), image.source),
+        (None, SettingSource::Unset)
     );
-    assert_eq!(empty.missing_required(), vec!["image"]);
+    assert_eq!(empty.refusal(), None, "nothing is required");
 
+    let r = resolve(&empty, &install());
+    assert_eq!(r.image, install().agent_image);
+    assert_eq!((r.cpu_millicores, r.memory_bytes), (3000, 6 << 30));
     let mut set = SubstrateSettings::default();
     set.apply("size.cpu", "1.5").unwrap();
+    let own = format!("registry.example.com/project@sha256:{}", "1".repeat(64));
+    set.apply("image", &own).unwrap();
     let r = resolve(&set, &install());
     assert_eq!(r.atespace, "deck-1");
+    assert_eq!(r.image, own, "a project's own image wins");
     assert_eq!(r.cpu_millicores, 1500);
-    assert_eq!(r.memory_bytes, 4 << 30);
+    assert_eq!(r.memory_bytes, 6 << 30);
 }
 
 /// Scenario: try to set each key to values the daemon must refuse (an image
@@ -243,7 +259,11 @@ fn settings_003_validation_refuses_with_a_reason() {
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(problems[0].starts_with("image:") && problems[1].starts_with("size.cpu:"));
     let r = resolve(&hand, &install());
-    assert_eq!((r.image, r.cpu_millicores), (None, 2000));
+    assert_eq!(
+        (r.image, r.cpu_millicores),
+        (install().agent_image, 3000),
+        "the installation's image and size stand in for the values not valid"
+    );
     // A file that is not TOML is refused by an edit rather than replaced.
     assert!(edit("this is = = not toml", "image", "x").is_err());
     // An image pinned by digest is accepted, with or without a tag.

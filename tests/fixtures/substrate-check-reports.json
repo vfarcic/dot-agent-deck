@@ -7,7 +7,7 @@
       {
         "id": "settings",
         "state": "pass",
-        "message": "Every required setting is set."
+        "message": "Every setting is valid."
       },
       {
         "id": "control_api",
@@ -43,7 +43,7 @@
       {
         "id": "settings",
         "state": "pass",
-        "message": "Every required setting is set."
+        "message": "Every setting is valid."
       },
       {
         "id": "control_api",
@@ -80,7 +80,7 @@
       {
         "id": "settings",
         "state": "pass",
-        "message": "Every required setting is set."
+        "message": "Every setting is valid."
       },
       {
         "id": "control_api",
@@ -126,7 +126,7 @@
       {
         "id": "settings",
         "state": "pass",
-        "message": "Every required setting is set."
+        "message": "Every setting is valid."
       },
       {
         "id": "control_api",

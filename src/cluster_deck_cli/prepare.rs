@@ -1,0 +1,345 @@
+//! PRD #2662 M9b: `cluster-deck prepare`, what a deck needs in its cluster
+//! before the chart installs it.
+//!
+//! In order, each through the user's `kubectl`:
+//!
+//! 1. The deck id: the one a deck of this name in the namespace already has
+//!    (from its objects' labels), or eight new random characters.
+//! 2. The namespace, created when missing, and its label
+//!    `ate.dev/api-access=true`, which lets the deck's pod reach Substrate's
+//!    control API.
+//! 3. The link's two key Secrets ([`super::keys`]), created when neither
+//!    exists and kept when both do. One without the other is refused: new
+//!    keys for one side would no longer match the other.
+//! 4. The values file, on this computer: the deck's name, id and default
+//!    size, and its storage class when one was chosen. Never key material.
+//!
+//! Then it prints the `helm` command that installs the chart with that file,
+//! naming the context, and the command that prints the Substrate owner's
+//! step. Run again, it keeps the id and the keys that exist.
+
+use std::path::{Path, PathBuf};
+
+use super::keys::{LinkKeys, without_keys};
+use super::{
+    API_ACCESS_LABEL, KubectlError, Target, client_secret_name, existing_deck_id, new_deck_id,
+    server_secret_name, shell_quote,
+};
+
+/// Where the chart is published.
+pub const CHART: &str = "oci://ghcr.io/vfarcic/charts/dot-agent-deck";
+
+/// What `prepare` is asked for.
+#[derive(Debug, Clone)]
+pub struct PrepareOptions {
+    pub target: Target,
+    pub cpu: String,
+    pub memory: String,
+    pub storage_class: Option<String>,
+    pub values_file: PathBuf,
+    /// A chart to install in place of the published one, such as a checkout's
+    /// `charts/dot-agent-deck`: the printed command names it, with no
+    /// version.
+    pub chart: Option<String>,
+}
+
+/// What `prepare` did, line by line, and the commands it shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prepared {
+    pub id: String,
+    pub done: Vec<String>,
+    pub helm: String,
+    pub owner: String,
+}
+
+impl Prepared {
+    /// The text `prepare` prints.
+    pub fn render(&self) -> String {
+        let mut text = String::new();
+        for line in &self.done {
+            text.push_str(line);
+            text.push('\n');
+        }
+        text.push_str("\nInstall the deck with:\n\n  ");
+        text.push_str(&self.helm);
+        text.push_str(
+            "\n\nThen a Substrate owner gives it its atespace and access; these print their commands:\n\n  ",
+        );
+        text.push_str(&self.owner);
+        text.push('\n');
+        text
+    }
+}
+
+/// The chart version this build installs: its own release, without build
+/// metadata.
+fn chart_version() -> String {
+    let version = env!("DAD_VERSION");
+    version
+        .split_once('+')
+        .map_or(version, |(v, _)| v)
+        .to_string()
+}
+
+/// Run `prepare`. An error says what failed and what was already done.
+pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
+    let target = options.target.clone().validated()?;
+    let cpu = crate::substrate::settings::validate_value("size.cpu", &options.cpu)
+        .map_err(|why| format!("--cpu: {why}"))?;
+    let memory = crate::substrate::settings::validate_value("size.memory", &options.memory)
+        .map_err(|why| format!("--memory: {why}"))?;
+    if let Some(class) = &options.storage_class {
+        storage_class(class)?;
+    }
+    if options.values_file.is_dir() {
+        return Err(format!(
+            "--values-file: {} is a directory; give a file path",
+            options.values_file.display()
+        ));
+    }
+    let mut prepared = Prepared::default();
+    let failed = |prepared: &Prepared, what: &str, e: KubectlError| {
+        let mut why = format!("{what}: {e}");
+        if !prepared.done.is_empty() {
+            why.push_str(&format!(" Already done: {}", prepared.done.join(" ")));
+        }
+        why
+    };
+
+    prepared.id = match existing_deck_id(&target)? {
+        Some(id) => {
+            prepared.done.push(format!(
+                "Kept deck id {id}: namespace {} already has a deck named {}.",
+                target.namespace, target.name
+            ));
+            id
+        }
+        None => new_deck_id()?,
+    };
+    let id = prepared.id.clone();
+    let kubectl = target.kubectl();
+
+    // 2. The namespace and its label.
+    let found = kubectl
+        .run(
+            &[
+                "get".into(),
+                "namespace".into(),
+                target.namespace.clone(),
+                "--ignore-not-found".into(),
+                format!(
+                    "--output=jsonpath={{.metadata.name}}|{{.metadata.labels.{}}}",
+                    API_ACCESS_LABEL.replace('.', "\\.")
+                ),
+            ],
+            None,
+        )
+        .map_err(|e| failed(&prepared, "reading the namespace failed", e))?;
+    let (exists, labelled) = match found.trim().split_once('|') {
+        Some((name, label)) if !name.is_empty() => (true, label == "true"),
+        _ => (false, false),
+    };
+    if !exists {
+        kubectl
+            .run(
+                &[
+                    "create".into(),
+                    "namespace".into(),
+                    target.namespace.clone(),
+                ],
+                None,
+            )
+            .map_err(|e| failed(&prepared, "creating the namespace failed", e))?;
+        prepared
+            .done
+            .push(format!("Created namespace {}.", target.namespace));
+    }
+    if !labelled {
+        kubectl
+            .run(
+                &[
+                    "label".into(),
+                    "namespace".into(),
+                    target.namespace.clone(),
+                    format!("{API_ACCESS_LABEL}=true"),
+                    "--overwrite".into(),
+                ],
+                None,
+            )
+            .map_err(|e| failed(&prepared, "labelling the namespace failed", e))?;
+        prepared.done.push(format!(
+            "Labelled namespace {} {API_ACCESS_LABEL}=true, so the deck can reach Substrate's control API.",
+            target.namespace
+        ));
+    }
+
+    // 3. The link's Secrets: their names only, never their data.
+    let (server, client) = (server_secret_name(&id), client_secret_name(&id));
+    let names = kubectl
+        .run(
+            &[
+                "get".into(),
+                "secrets".into(),
+                server.clone(),
+                client.clone(),
+                format!("--namespace={}", target.namespace),
+                "--ignore-not-found".into(),
+                "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}".into(),
+            ],
+            None,
+        )
+        .map_err(|e| failed(&prepared, "reading the link's Secrets failed", e))?;
+    let has = |name: &str| names.lines().any(|line| line.trim() == name);
+    match (has(&server), has(&client)) {
+        (true, true) => prepared
+            .done
+            .push(format!("Kept the link's Secrets {server} and {client}.")),
+        (false, false) => {
+            let keys = LinkKeys::new(&id)?;
+            kubectl
+                .run_raw(
+                    &[
+                        "create".into(),
+                        "--filename=-".into(),
+                        "--output=name".into(),
+                    ],
+                    Some(&keys.request(&target, &id)),
+                )
+                .map_err(|e| {
+                    let e = match e {
+                        KubectlError::Failed(said) => {
+                            KubectlError::Failed(super::outside_text(&without_keys(&said, &keys)))
+                        }
+                        other => other,
+                    };
+                    failed(&prepared, "creating the link's Secrets failed", e)
+                })?;
+            prepared.done.push(format!(
+                "Created the link's Secrets {server} and {client} (their keys were written only to the cluster)."
+            ));
+        }
+        (one, _) => {
+            let (there, missing) = if one {
+                (&server, &client)
+            } else {
+                (&client, &server)
+            };
+            return Err(failed(
+                &prepared,
+                "the link's keys are incomplete",
+                KubectlError::Failed(format!(
+                    "{there} exists and {missing} does not, and new keys for one side would not match the other. Delete {there} (kubectl {} --namespace {} delete secret {there}) and run prepare again: the deck gets new keys.",
+                    target.cluster_flags(),
+                    target.namespace
+                )),
+            ));
+        }
+    }
+
+    // 4. The values file.
+    write_values(&options.values_file, &target, &id, &cpu, &memory, options).map_err(|why| {
+        failed(
+            &prepared,
+            "writing the values file failed",
+            KubectlError::Failed(why),
+        )
+    })?;
+    prepared.done.push(format!(
+        "Wrote the values file {}.",
+        options.values_file.display()
+    ));
+
+    let chart = match &options.chart {
+        Some(chart) => shell_quote(chart),
+        None => format!("{CHART} --version {}", chart_version()),
+    };
+    let kubeconfig = target
+        .kubeconfig
+        .as_ref()
+        .map(|path| format!(" --kubeconfig {}", shell_quote(&path.to_string_lossy())))
+        .unwrap_or_default();
+    prepared.helm = format!(
+        "helm upgrade --install {} {chart}{kubeconfig} --kube-context {} --namespace {} --values {}",
+        target.name,
+        shell_quote(&target.context),
+        target.namespace,
+        shell_quote(&options.values_file.to_string_lossy()),
+    );
+    prepared.owner = format!(
+        "dot-agent-deck cluster-deck owner-commands {} --namespace {} --name {}",
+        target.cluster_flags(),
+        target.namespace,
+        target.name
+    );
+    Ok(prepared)
+}
+
+/// A StorageClass name: a Kubernetes subdomain name.
+fn storage_class(value: &str) -> Result<(), String> {
+    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if value.is_empty()
+        || value.len() > 253
+        || !value.chars().all(|c| ok(c) || c == '-' || c == '.')
+        || !value.starts_with(ok)
+        || !value.ends_with(ok)
+    {
+        return Err(
+            "--storage-class: give the name of a StorageClass (kubectl get storageclasses)".into(),
+        );
+    }
+    Ok(())
+}
+
+/// The values file `prepare` writes for deck `id` named `name`. Every value
+/// was validated, so none needs quoting beyond the strings'.
+pub fn values_yaml(
+    name: &str,
+    id: &str,
+    cpu: &str,
+    memory: &str,
+    storage_class: Option<&str>,
+) -> String {
+    let mut text = format!(
+        "# Written by `dot-agent-deck cluster-deck prepare` for helm's --values.\n\
+         # It holds no key material: the link's keys are Secrets in the cluster.\n\
+         deck:\n  name: {name}\n  id: {id}\ndefaultSize:\n  cpu: \"{cpu}\"\n  memory: \"{memory}\"\n"
+    );
+    if let Some(class) = storage_class {
+        text.push_str(&format!("storage:\n  className: {class}\n"));
+    }
+    text
+}
+
+/// Write the values file, atomically.
+fn write_values(
+    path: &Path,
+    target: &Target,
+    id: &str,
+    cpu: &str,
+    memory: &str,
+    options: &PrepareOptions,
+) -> Result<(), String> {
+    let text = values_yaml(
+        &target.name,
+        id,
+        cpu,
+        memory,
+        options.storage_class.as_deref(),
+    );
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let tmp = dir.join(format!(
+        ".{}.prepare-{}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}

@@ -41,8 +41,8 @@ const POPUP_MAX_WIDTH: u16 = 112;
 /// The setting column's narrowest: `control_api` and `size.memory` fit. A longer key the daemon lists (`anthropic_key_secret`)
 /// widens the column for every row, so the columns stay aligned.
 const KEY_WIDTH: usize = 12;
-/// The source column's width: `unset, required`.
-const SOURCE_WIDTH: usize = 16;
+/// The source column's width: `installed`.
+const SOURCE_WIDTH: usize = 9;
 
 /// What a key or a click asks of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,13 +653,12 @@ fn cut(text: &str, width: usize) -> String {
 }
 
 /// The source column for one setting.
-fn source_words(source: SettingSource, required: bool) -> &'static str {
-    match (source, required) {
-        (SettingSource::Set, _) => "set",
-        (SettingSource::Default, _) => "default",
-        (SettingSource::Unset, true) => "unset, required",
-        (SettingSource::Unset, false) => "unset",
-        (SettingSource::Installed, _) => "installed",
+fn source_words(source: SettingSource) -> &'static str {
+    match source {
+        SettingSource::Set => "set",
+        SettingSource::Default => "default",
+        SettingSource::Unset => "unset",
+        SettingSource::Installed => "installed",
     }
 }
 
@@ -759,7 +758,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             "{marker}{:key_width$}  ",
             escape_control_and_bidi(&entry.key)
         );
-        let source = source_words(entry.source, entry.required);
+        let source = source_words(entry.source);
         let mut spans = vec![Span::styled(
             key,
             if selected {
@@ -809,9 +808,8 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
                 ));
             }
         }
-        let source_style = match (entry.source, entry.required) {
-            (SettingSource::Unset, true) => Style::default().fg(Color::Yellow),
-            (SettingSource::Set, _) => Style::default().fg(Color::Green),
+        let source_style = match entry.source {
+            SettingSource::Set => Style::default().fg(Color::Green),
             _ => text_dim(),
         };
         spans.push(Span::raw("  "));
@@ -1503,7 +1501,6 @@ mod tests {
                 state: PieceState::Fail,
                 message: "name evil\u{1b}]52;c;REVB\u{7}ctx".into(),
                 remedy: Some("fix \u{202e}it".into()),
-                missing: vec![],
             }],
         ));
         let (lines, _) = body_lines_with_rows(&form, 400);

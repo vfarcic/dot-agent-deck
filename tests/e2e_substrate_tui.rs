@@ -54,7 +54,10 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     let mounts = common::harness_tempdir().expect("the deck's mounts");
     cluster_deck_files::write(
         mounts.path(),
-        "control_api = \"127.0.0.1:9\"\nrouter = \"127.0.0.1:9\"\natespace = \"deck-1\"\nkubernetes_api = \"https://127.0.0.1:9\"\n",
+        &format!(
+            "control_api = \"127.0.0.1:9\"\nrouter = \"127.0.0.1:9\"\natespace = \"deck-1\"\nkubernetes_api = \"https://127.0.0.1:9\"\n{}",
+            cluster_deck_files::INSTALL_TAIL
+        ),
     );
     let deck = TuiDeck::builder()
         .with_pty_size(180, 55)
@@ -114,8 +117,8 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     }
     let image = row(&grid, "image");
     assert!(
-        image.contains("unset") && image.contains("required"),
-        "image must visibly say unset and required:\n{grid}"
+        image.contains("unset") && !image.contains("required"),
+        "image must visibly say unset, and nothing is required:\n{grid}"
     );
     assert!(
         row(&grid, "size.memory").contains("4Gi") && row(&grid, "size.memory").contains("default"),

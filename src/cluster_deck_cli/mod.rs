@@ -1,0 +1,444 @@
+//! PRD #2662 M9b: `dot-agent-deck cluster-deck …`, the commands a user runs
+//! on their own machine to install a deck in a cluster that runs Agent
+//! Substrate.
+//!
+//! - [`prepare`]: what the chart needs before `helm` installs it: the
+//!   namespace and its Substrate label, the link's two key Secrets, and the
+//!   values file. It prints the `helm` command.
+//! - [`owner`]: the commands a Substrate owner runs for the deck, printed with
+//!   its names filled in.
+//!
+//! Every command takes `--context`, `--namespace`, `--name` and
+//! `--kubeconfig`, runs the user's own `kubectl` with them ([`Kubectl`]), and
+//! names the context in every command it shows, so a command shown to the
+//! user cannot land in whatever context happens to be current. DOT Deck reads
+//! no kubeconfig and links no Kubernetes client for this: `kubectl` does it,
+//! `exec` plugins included.
+//!
+//! Key material goes from this process to `kubectl` on its standard input
+//! only: never in an argument, a file or this process's output.
+
+pub mod keys;
+pub mod owner;
+pub mod prepare;
+
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// The environment variable naming the `kubectl` to run, when it is not the
+/// one on `PATH`. The link's client reads the same one.
+pub const KUBECTL_ENV: &str = "DOT_AGENT_DECK_KUBECTL";
+
+/// What a command says when `kubectl` cannot be run at all.
+pub const KUBECTL_MISSING: &str = "kubectl was not found. DOT Deck reaches a cluster through \
+     kubectl, so install kubectl and make sure it is on your PATH, or set \
+     DOT_AGENT_DECK_KUBECTL to its path.";
+
+/// The label every object of a deck carries, with the value
+/// [`LABEL_APP_VALUE`].
+pub const LABEL_APP: &str = "app.kubernetes.io/name";
+pub const LABEL_APP_VALUE: &str = "dot-agent-deck";
+/// The label naming a deck's id.
+pub const LABEL_ID: &str = "deck.devopstoolkit.ai/id";
+/// The label naming a deck's name.
+pub const LABEL_NAME: &str = "deck.devopstoolkit.ai/name";
+
+/// The namespace label that lets a pod reach Substrate's control API.
+pub const API_ACCESS_LABEL: &str = "ate.dev/api-access";
+
+/// The longest deck name: the chart's names and labels must still fit.
+pub const MAX_NAME: usize = 40;
+
+/// The most of `kubectl`'s output a reason keeps.
+const REASON_LIMIT: usize = 600;
+
+/// The workload, ServiceAccount, atespace and the prefix of every object of
+/// deck `id`.
+pub fn workload_name(id: &str) -> String {
+    format!("dot-agent-deck-{id}")
+}
+
+/// The Secret holding the deck's half of the link.
+pub fn server_secret_name(id: &str) -> String {
+    format!("{}-link-server", workload_name(id))
+}
+
+/// The Secret holding the client's half of the link.
+pub fn client_secret_name(id: &str) -> String {
+    format!("{}-link-client", workload_name(id))
+}
+
+/// The SPIFFE ID the deck's pod certificate carries, which Substrate's router
+/// must allow.
+pub fn spiffe_id(namespace: &str, id: &str) -> String {
+    format!(
+        "spiffe://cluster.local/ns/{namespace}/sa/{}",
+        workload_name(id)
+    )
+}
+
+/// Whether `id` is a deck id: eight characters of lowercase base 32.
+pub fn is_deck_id(id: &str) -> bool {
+    id.len() == 8
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
+/// A new deck id: eight random characters of lowercase base 32.
+pub fn new_deck_id() -> Result<String, String> {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no randomness for a deck id: {e}"))?;
+    Ok(bytes
+        .iter()
+        .map(|b| ALPHABET[usize::from(b % 32)] as char)
+        .collect())
+}
+
+/// Where a deck is, as every cluster command is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub kubeconfig: Option<PathBuf>,
+    pub context: String,
+    pub namespace: String,
+    pub name: String,
+}
+
+impl Target {
+    /// Each part checked for its form. A refusal never repeats the value: a
+    /// value typed into the wrong field may be a credential.
+    pub fn validated(self) -> Result<Self, String> {
+        if self.context.is_empty() || self.context.chars().any(unsafe_char) {
+            return Err(
+                "--context: give the name of a context in your kubeconfig (kubectl config get-contexts)"
+                    .into(),
+            );
+        }
+        if let Some(path) = &self.kubeconfig
+            && path.to_string_lossy().chars().any(unsafe_char)
+        {
+            return Err("--kubeconfig: the path holds a control or direction character".into());
+        }
+        dns_label(&self.namespace, 63).map_err(|why| format!("--namespace: {why}"))?;
+        dns_label(&self.name, MAX_NAME).map_err(|why| format!("--name: {why}"))?;
+        refuse_credential(&self.context, "--context")?;
+        refuse_credential(&self.name, "--name")?;
+        Ok(self)
+    }
+
+    /// `kubectl` pointed at this target's cluster.
+    pub fn kubectl(&self) -> Kubectl {
+        Kubectl {
+            program: std::env::var_os(KUBECTL_ENV)
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| OsString::from("kubectl")),
+            kubeconfig: self.kubeconfig.clone(),
+            context: self.context.clone(),
+        }
+    }
+
+    /// The options that point a shown command at this target's cluster:
+    /// always the context, and the kubeconfig when one was given.
+    pub fn cluster_flags(&self) -> String {
+        let mut flags = String::new();
+        if let Some(path) = &self.kubeconfig {
+            flags.push_str(&format!(
+                "--kubeconfig {} ",
+                shell_quote(&path.to_string_lossy())
+            ));
+        }
+        flags.push_str(&format!("--context {}", shell_quote(&self.context)));
+        flags
+    }
+}
+
+fn unsafe_char(c: char) -> bool {
+    c.is_control() || crate::untrusted_text::is_bidi_format_char(c)
+}
+
+/// A Kubernetes name of at most `max` characters: lowercase letters, digits
+/// and `-`, starting and ending with a letter or digit.
+fn dns_label(value: &str, max: usize) -> Result<(), String> {
+    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if value.is_empty() || value.len() > max {
+        return Err(format!("give 1 to {max} characters"));
+    }
+    if !value.chars().all(|c| ok(c) || c == '-') || !value.starts_with(ok) || !value.ends_with(ok) {
+        return Err(
+            "use only lowercase letters, digits and -, starting and ending with a letter or digit"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn refuse_credential(value: &str, flag: &str) -> Result<(), String> {
+    if crate::substrate::settings::looks_like_credential(value) {
+        return Err(format!(
+            "{flag}: that looks like a credential, not a name. Nothing was run."
+        ));
+    }
+    Ok(())
+}
+
+/// `value` as one word of a POSIX shell command: unchanged when it holds only
+/// characters no shell reads specially, otherwise in single quotes.
+pub fn shell_quote(value: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_./:@=,+-".contains(c);
+    if !value.is_empty() && value.chars().all(plain) {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
+}
+
+/// Why a `kubectl` command gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KubectlError {
+    /// `kubectl` could not be started: [`KUBECTL_MISSING`].
+    Missing,
+    /// It ran and failed; the reason is what it said, escaped and cut.
+    Failed(String),
+}
+
+impl std::fmt::Display for KubectlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str(KUBECTL_MISSING),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// The user's `kubectl`, with a context and maybe a kubeconfig.
+#[derive(Debug, Clone)]
+pub struct Kubectl {
+    program: OsString,
+    kubeconfig: Option<PathBuf>,
+    context: String,
+}
+
+impl Kubectl {
+    /// Run `kubectl` with `args` after the cluster options, `stdin` written
+    /// to its standard input, and answer its standard output. Every value
+    /// reaches it as one argument, never through a shell.
+    pub fn run(&self, args: &[String], stdin: Option<&[u8]>) -> Result<String, KubectlError> {
+        self.run_raw(args, stdin).map_err(|e| match e {
+            KubectlError::Failed(said) => KubectlError::Failed(outside_text(&said)),
+            other => other,
+        })
+    }
+
+    /// [`Kubectl::run`], with what `kubectl` said on failure as it said it:
+    /// for a caller that must look at all of it before anything is cut or
+    /// shown, as the request holding the link's keys does.
+    pub fn run_raw(&self, args: &[String], stdin: Option<&[u8]>) -> Result<String, KubectlError> {
+        let mut command = Command::new(&self.program);
+        if let Some(path) = &self.kubeconfig {
+            let mut flag = OsString::from("--kubeconfig=");
+            flag.push(path);
+            command.arg(flag);
+        }
+        command
+            .arg(format!("--context={}", self.context))
+            .args(args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                KubectlError::Missing
+            }
+            _ => KubectlError::Failed(format!("kubectl could not be started: {e}")),
+        })?;
+        if let Some(input) = stdin {
+            let mut pipe = child.stdin.take().expect("piped");
+            // A kubectl that exits before reading everything closes the
+            // pipe; its own error says why.
+            let _ = pipe.write_all(input);
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| KubectlError::Failed(format!("kubectl did not finish: {e}")))?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said = if said.trim().is_empty() {
+            format!("kubectl exited with {}", out.status)
+        } else {
+            said.trim().to_string()
+        };
+        Err(KubectlError::Failed(said))
+    }
+}
+
+/// Text from outside the deck (`kubectl`'s words), escaped and cut to
+/// length, as every client shows such text.
+pub fn outside_text(text: &str) -> String {
+    let escaped = crate::untrusted_text::escape_control_and_bidi(text);
+    if escaped.chars().count() <= REASON_LIMIT {
+        return escaped;
+    }
+    let kept: String = escaped.chars().take(REASON_LIMIT).collect();
+    format!("{kept}…")
+}
+
+/// The ids of decks named `target.name` in its namespace, from the labels of
+/// their link Secrets and StatefulSets: what `prepare` created, and what the
+/// chart installed. Only the labels are read, never a Secret's data.
+pub fn deck_ids(target: &Target) -> Result<Vec<String>, KubectlError> {
+    let out = target.kubectl().run(
+        &[
+            "get".into(),
+            "secrets,statefulsets".into(),
+            format!("--namespace={}", target.namespace),
+            format!(
+                "--selector={LABEL_APP}={LABEL_APP_VALUE},{LABEL_NAME}={}",
+                target.name
+            ),
+            format!(
+                "--output=jsonpath={{range .items[*]}}{{.metadata.labels.{}}}{{\"\\n\"}}{{end}}",
+                LABEL_ID.replace('.', "\\.")
+            ),
+        ],
+        None,
+    )?;
+    let mut ids: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if let Some(bad) = ids.iter().find(|id| !is_deck_id(id)) {
+        return Err(KubectlError::Failed(format!(
+            "an object labelled as deck {} carries the id {}, which is not a deck id",
+            target.name,
+            outside_text(bad)
+        )));
+    }
+    Ok(ids)
+}
+
+/// The one deck named `target.name`, or why there is not exactly one.
+pub fn existing_deck_id(target: &Target) -> Result<Option<String>, String> {
+    let mut ids = deck_ids(target).map_err(|e| e.to_string())?;
+    match ids.len() {
+        0 => Ok(None),
+        1 => Ok(ids.pop()),
+        _ => Err(format!(
+            "namespace {} holds more than one deck named {} (ids {}). Delete the objects of the ones you do not want (they carry the label {LABEL_ID}), then run this again.",
+            target.namespace,
+            target.name,
+            ids.join(", ")
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> Target {
+        Target {
+            kubeconfig: None,
+            context: "kind-dev".into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+        }
+    }
+
+    #[test]
+    fn a_deck_id_is_eight_base32_characters() {
+        for _ in 0..50 {
+            let id = new_deck_id().unwrap();
+            assert!(is_deck_id(&id), "{id}");
+        }
+        for not in [
+            "",
+            "k7m2q4x",
+            "k7m2q4xa1",
+            "K7M2Q4XA",
+            "k7m2q4x0",
+            "k7m2q4x-",
+        ] {
+            assert!(!is_deck_id(not), "{not}");
+        }
+        assert_eq!(workload_name("k7m2q4xa"), "dot-agent-deck-k7m2q4xa");
+        assert_eq!(
+            server_secret_name("k7m2q4xa"),
+            "dot-agent-deck-k7m2q4xa-link-server"
+        );
+        assert_eq!(
+            client_secret_name("k7m2q4xa"),
+            "dot-agent-deck-k7m2q4xa-link-client"
+        );
+        assert_eq!(
+            spiffe_id("team-a", "k7m2q4xa"),
+            "spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa"
+        );
+    }
+
+    #[test]
+    fn a_shown_word_is_quoted_only_when_a_shell_would_read_it() {
+        assert_eq!(shell_quote("kind-dev"), "kind-dev");
+        assert_eq!(
+            shell_quote("arn:aws:eks:eu-west-1:1:cluster/a"),
+            "arn:aws:eks:eu-west-1:1:cluster/a"
+        );
+        assert_eq!(shell_quote("my ctx"), "'my ctx'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote("$(id)"), "'$(id)'");
+        assert_eq!(shell_quote(""), "''");
+        let mut t = target();
+        t.kubeconfig = Some("/home/me/my kube".into());
+        assert_eq!(
+            t.cluster_flags(),
+            "--kubeconfig '/home/me/my kube' --context kind-dev"
+        );
+    }
+
+    #[test]
+    fn a_target_refuses_names_that_are_not_names_without_repeating_them() {
+        assert!(target().validated().is_ok());
+        let token = format!("sk-ant-api03-{}", "A1b2C3d4".repeat(12));
+        for (change, flag) in [
+            (
+                Box::new(|t: &mut Target| t.namespace = "Team".into()) as Box<dyn Fn(&mut Target)>,
+                "--namespace",
+            ),
+            (Box::new(|t: &mut Target| t.name = "-deck".into()), "--name"),
+            (Box::new(|t: &mut Target| t.name = "a".repeat(41)), "--name"),
+            (
+                Box::new(|t: &mut Target| t.context = String::new()),
+                "--context",
+            ),
+            (
+                Box::new(|t: &mut Target| t.context = "kind\u{202e}dev".into()),
+                "--context",
+            ),
+        ] {
+            let mut t = target();
+            change(&mut t);
+            let why = t.validated().unwrap_err();
+            assert!(why.starts_with(flag), "{why}");
+        }
+        let mut t = target();
+        t.context = token.clone();
+        let why = t.validated().unwrap_err();
+        assert!(why.contains("credential") && !why.contains(&token), "{why}");
+        let mut t = target();
+        t.name = token.to_lowercase().replace('_', "-");
+        let why = t.validated().unwrap_err();
+        assert!(!why.contains("sk-ant"), "{why}");
+    }
+}

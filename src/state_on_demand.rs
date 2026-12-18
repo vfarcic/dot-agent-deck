@@ -2225,8 +2225,8 @@ mod tests {
     }
 
     /// PRD #2662: an instance a cluster deck cannot place in Substrate, here
-    /// for want of an agent image, is refused with the reason, and no agent
-    /// starts on the deck's own machine instead.
+    /// one given a directory rather than a git repository, is refused with
+    /// the reason, and no agent starts on the deck's own machine instead.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_instance_substrate_cannot_place_is_refused_and_not_started_here() {
@@ -2260,7 +2260,8 @@ mod tests {
         }
         let refused = refused.expect_err("the instance is refused");
         assert!(
-            refused.contains("failed to start `reviewer-1`") && refused.contains("set image"),
+            refused.contains("failed to start `reviewer-1`")
+                && refused.contains("from a git repository, not from a directory"),
             "{refused}"
         );
         assert!(live.is_empty(), "nothing started here: {live:?}");

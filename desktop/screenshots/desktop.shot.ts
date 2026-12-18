@@ -1836,7 +1836,7 @@ desktopScenario("substrate-unconfirmed-unreadable", async (page) => {
   await panel.getByTestId("substrate-unconfirmed").scrollIntoViewIfNeeded();
 });
 
-// Every required setting set, then Test connection against the fixture's
+// Every setting set, then Test connection against the fixture's
 // report `report` (tests/fixtures/substrate-check-reports.json), with the
 // router's line in view.
 async function checkSubstrateAgainst(page: Page, report: string): Promise<Locator> {
@@ -2204,7 +2204,7 @@ desktopScenario("substrate-credentials", async (page) => {
   await panel.getByTestId("substrate-row-network.defaults").scrollIntoViewIfNeeded();
 });
 
-/** Every required setting, the Anthropic key and the git token set, then Test connection against `report`. */
+/** The Anthropic key and the git token set, then Test connection against `report`. */
 async function checkCredentials(page: Page, report: string): Promise<Locator> {
   const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
   await setSubstrate(panel, "image", SUBSTRATE_IMAGE);

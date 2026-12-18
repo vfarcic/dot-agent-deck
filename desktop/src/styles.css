@@ -2268,7 +2268,6 @@ span.agent-card-blocked-line { cursor: default; }
 .substrate-value.is-muted { color: var(--muted); }
 .substrate-source { color: var(--muted); font-size: var(--text-sm); }
 .substrate-source.is-set { color: var(--teal); }
-.substrate-source.is-required { color: var(--red-ink); font-weight: 650; }
 /* The edited row spans the Value, Source and Edit columns, and the field takes
    its whole width, so a long address or image is shown whole; Save, Cancel
    and the source sit under it. */

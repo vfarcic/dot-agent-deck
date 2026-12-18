@@ -315,7 +315,6 @@ mod tests {
             state,
             message: format!("{} said\u{7} so", id.as_str()),
             remedy: remedy.map(str::to_owned),
-            missing: vec![],
         }
     }
 
@@ -388,7 +387,6 @@ mod tests {
                 state: PieceState::Pass,
                 message: hostile.into(),
                 remedy: Some("fix\u{1b}[31m it".into()),
-                missing: vec![],
             }],
         );
         let dto = SubstrateReportDto::from(&report);
@@ -421,7 +419,6 @@ mod tests {
                 key: "image".into(),
                 value: Some("img\u{1b}[31m:1\u{202e}".into()),
                 source: SettingSource::Set,
-                required: true,
                 description: "The\u{7} image.".into(),
             }],
             problems: vec!["size.cpu: \u{1b}bad\nsecond line".into()],

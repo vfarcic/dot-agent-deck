@@ -1,0 +1,154 @@
+# The deck: one replica, so the new pod starts only after the old one ended,
+# with a volume that is deleted with it (the daemon also takes a lock on it,
+# since a forced deletion or a lost node does not prove the old pod ended).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "deck.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "deck.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "deck.selector" . | nindent 6 }}
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+    whenScaled: Retain
+  template:
+    metadata:
+      labels:
+        {{- include "deck.labels" . | nindent 8 }}
+        # The meshes' opt-outs: no sidecar shares the deck's network namespace.
+        sidecar.istio.io/inject: "false"
+      annotations:
+        checksum/install: {{ include "deck.installToml" . | sha256sum }}
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+        kuma.io/sidecar-injection: disabled
+        consul.hashicorp.com/connect-inject: "false"
+    spec:
+      serviceAccountName: {{ include "deck.fullname" . }}
+      # Its tokens come from the projected volume below, each for one audience.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # SIGTERM: the daemon stops taking input, lets its agents' hosts apply
+      # what it took, leaves the agents running and exits.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: deck
+          image: {{ .Values.images.deck | quote }}
+          args:
+            - daemon
+            - serve
+            - --cluster
+            # The link: TLS, on the pod's loopback only; clients reach it
+            # through `kubectl port-forward`.
+            - --link-listen
+            - 127.0.0.1:7432
+          env:
+            # Everything the deck keeps is on its volume.
+            - name: HOME
+              value: /var/lib/dot-agent-deck
+            - name: TMPDIR
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          # A daemon that stops with a reason (a state written by a newer
+          # build, a missing file) prints it last; it becomes the pod's
+          # termination message.
+          terminationMessagePolicy: FallbackToLogsOnError
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/dot-agent-deck
+                - daemon
+                - alive
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: cluster
+              mountPath: /run/dot-agent-deck/cluster
+              readOnly: true
+            - name: link
+              mountPath: /run/dot-agent-deck/link
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/dot-agent-deck
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # What `daemon serve --cluster` reads (src/substrate/cluster_deck.rs),
+        # refreshed by the kubelet while the deck runs.
+        - name: cluster
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap:
+                  name: {{ include "deck.fullname" . }}-install
+                  items:
+                    - key: install.toml
+                      path: install.toml
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: substrate-ca.crt
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  expirationSeconds: 3600
+                  path: control-api-token
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: router-identity.pem
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: kubernetes-token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: kubernetes-ca.crt
+        # The deck's half of the link, which `prepare` created: its
+        # certificate and key, and the one client certificate it accepts.
+        # This container is the only one that mounts it.
+        - name: link
+          secret:
+            secretName: {{ include "deck.fullname" . }}-link-server
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+        labels:
+          {{- include "deck.labels" . | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with .Values.storage.className }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size | quote }}

@@ -96,12 +96,11 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
     for entry in &view.entries {
         // Escaped (fix round 4, A4-4): a hand-edited file can hold anything.
         let value = escape_control_and_bidi(entry.value.as_deref().unwrap_or(""));
-        let note = match (entry.source, entry.value.is_some(), entry.required) {
-            (SettingSource::Set, _, _) => String::new(),
-            (SettingSource::Default, _, _) => "  (default)".into(),
-            (SettingSource::Unset, _, true) => "  (not set; required)".into(),
-            (SettingSource::Unset, _, false) => "  (not set)".into(),
-            (SettingSource::Installed, _, _) => "  (fixed when the deck was installed)".into(),
+        let note = match entry.source {
+            SettingSource::Set => "",
+            SettingSource::Default => "  (default)",
+            SettingSource::Unset => "  (not set)",
+            SettingSource::Installed => "  (fixed when the deck was installed)",
         };
         text.push_str(&format!(
             "  {:width$}  {value}{note}\n",
@@ -350,7 +349,6 @@ mod tests {
                 state: PieceState::Pass,
                 message: "it said evil\u{1b}]52;c;REVB\u{7}words.".into(),
                 remedy: Some("look \u{202e}here".into()),
-                missing: vec![],
             }],
         );
         let text = render_report(&report);

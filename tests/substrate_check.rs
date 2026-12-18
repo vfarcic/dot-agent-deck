@@ -51,14 +51,20 @@ fn failed(piece: &CheckPiece, id: PieceId, message: &str, remedy: &str) {
 #[spec("substrate/check/001")]
 #[test]
 fn check_001_each_failure_names_its_piece_and_remedy() {
-    let empty = settings_piece(&SubstrateSettings::default());
-    failed(
-        &empty,
-        PieceId::Settings,
-        "Not set: image.",
-        "dot-agent-deck substrate set image",
+    // PRD #2662 M9b: nothing is required, since the installation names the
+    // image and the size; a saved value that is not valid still fails.
+    assert_eq!(
+        settings_piece(&SubstrateSettings::default()).state,
+        PieceState::Pass
     );
-    assert_eq!(empty.missing, vec!["image"]);
+    let hand_edited =
+        dot_agent_deck::substrate::settings::parse("[size]\ncpu = \"lots\"\n").unwrap();
+    failed(
+        &settings_piece(&hand_edited),
+        PieceId::Settings,
+        "Not valid: size.cpu",
+        "dot-agent-deck substrate set size.cpu",
+    );
     let mut complete = SubstrateSettings::default();
     complete.apply("image", IMAGE).unwrap();
     assert_eq!(settings_piece(&complete).state, PieceState::Pass);
@@ -317,7 +323,6 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         state: PieceState::Pass,
         message,
         remedy: None,
-        missing: vec![],
     };
     let common = |settings: &SubstrateSettings| {
         vec![
@@ -495,7 +500,7 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
         "atespace": atespace,
         "pieces": [
             {"id": "a_piece_a_later_daemon_added", "state": "info", "message": "later"},
-            {"id": "settings", "state": "pass", "message": "Every required setting is set."}
+            {"id": "settings", "state": "pass", "message": "Every setting is valid."}
         ]
     }))
     .expect("a report with a later piece decodes");

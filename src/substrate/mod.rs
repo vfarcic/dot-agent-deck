@@ -29,6 +29,7 @@ pub mod control;
 pub mod credentials;
 pub mod deck_network;
 pub mod egress;
+pub mod heartbeat;
 pub mod kube;
 #[cfg(unix)]
 pub mod launch;

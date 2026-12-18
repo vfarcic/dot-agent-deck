@@ -18,7 +18,7 @@ fn deck_001_a_missing_file_refuses_the_deck_by_name() {
     std::fs::create_dir(&mounts).unwrap();
     std::fs::write(
         mounts.join(cluster_deck::INSTALL_FILE),
-        "control_api = \"api.ate-system.svc:443\"\nrouter = \"atenet-router.ate-system.svc:8444\"\natespace = \"deck-1\"\n",
+        "control_api = \"api.ate-system.svc:443\"\nrouter = \"atenet-router.ate-system.svc:8444\"\natespace = \"deck-1\"\nagent_image = \"r.example/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\ndefault_size = { cpu = \"2\", memory = \"4Gi\" }\n",
     )
     .unwrap();
     let attach = dir.path().join("attach.sock");

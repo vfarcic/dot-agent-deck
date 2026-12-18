@@ -377,7 +377,6 @@ mod tests {
             key: key.to_string(),
             value: Some(value.to_string()),
             source: SettingSource::Default,
-            required: false,
             description: String::new(),
         };
         SubstrateSettingsView {

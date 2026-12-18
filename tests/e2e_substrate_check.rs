@@ -35,14 +35,19 @@ fn skip_kind(why: &str) {
 }
 
 /// An install file whose addresses nothing listens on.
-const NOTHING_LISTENS: &str = "control_api = \"127.0.0.1:9\"\nrouter = \"127.0.0.1:9\"\natespace = \"deck-1\"\nkubernetes_api = \"https://127.0.0.1:9\"\n";
+fn nothing_listens() -> String {
+    format!(
+        "control_api = \"127.0.0.1:9\"\nrouter = \"127.0.0.1:9\"\natespace = \"deck-1\"\nkubernetes_api = \"https://127.0.0.1:9\"\n{}",
+        cluster_deck_files::INSTALL_TAIL
+    )
+}
 
 /// Scenario: Start the daemon of a deck whose cluster does not answer and set an image pinned by digest through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, clear the image, and test the connection to see the missing image, the control API and the router that do not answer with a remedy each, the skipped atespace check and router-scope information.
 #[spec("substrate/cli/001")]
 #[test]
 fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     let mounts = common::harness_tempdir().expect("the deck's mounts");
-    cluster_deck_files::write(mounts.path(), NOTHING_LISTENS);
+    cluster_deck_files::write(mounts.path(), &nothing_listens());
     let daemon = common::spawn_cluster_daemon_serve(&[(
         dot_agent_deck::substrate::cluster_deck::CLUSTER_DIR_ENV,
         mounts.path().to_str().expect("a UTF-8 temp path"),
@@ -101,8 +106,7 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     assert_eq!(report["ok"], false, "{report:#}");
     let pieces = report["pieces"].as_array().unwrap();
     let piece = |id: &str| pieces.iter().find(|piece| piece["id"] == id).unwrap();
-    assert_eq!(piece("settings")["state"], "fail", "{report:#}");
-    assert_eq!(piece("settings")["missing"], serde_json::json!(["image"]));
+    assert_eq!(piece("settings")["state"], "pass", "{report:#}");
     for id in ["control_api", "router"] {
         assert_eq!(piece(id)["state"], "fail", "{report:#}");
         let message = piece(id)["message"].as_str().unwrap();
@@ -116,8 +120,7 @@ fn cli_001_substrate_settings_round_trip_without_a_cluster() {
     let output = String::from_utf8_lossy(&human.stdout);
     assert_eq!(human.status.code(), Some(1));
     for expected in [
-        "[FAIL] Settings: Not set: image.",
-        "Set each one with",
+        "[ok  ] Settings: Every setting is valid.",
         "[FAIL] Control API: The control API at 127.0.0.1:9 did not answer",
         "[skip] Atespace:",
         "[ok  ] Router identity:",
@@ -351,7 +354,8 @@ async fn check_004_an_agent_s_pane_cannot_test_or_change_the_connection() {
     cluster_deck_files::write(
         &mounts,
         &format!(
-            "control_api = \"{address}\"\nrouter = \"{address}\"\natespace = \"deck-1\"\nkubernetes_api = \"https://{address}\"\n"
+            "control_api = \"{address}\"\nrouter = \"{address}\"\natespace = \"deck-1\"\nkubernetes_api = \"https://{address}\"\n{}",
+            cluster_deck_files::INSTALL_TAIL
         ),
     );
     let deck = Arc::new(ClusterDeck::load(&mounts).unwrap());

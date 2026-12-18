@@ -4170,7 +4170,7 @@ mod tests {
         assert_eq!(records, 0, "no agent is left running without its task");
     }
 
-    /// Scenario: a schedule fires on a deck installed in a cluster that names no agent image, so nothing can be placed in Substrate. The fire fails and the failure is announced with the setting that is missing; no agent starts on the deck's own machine instead.
+    /// Scenario: a schedule fires on a deck installed in a cluster with a directory to work in, which Substrate cannot place (an agent there starts from a git repository). The fire fails and the failure is announced with that reason; no agent starts on the deck's own machine instead.
     #[cfg(unix)]
     #[spec::spec("substrate/placement/003")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4195,7 +4195,7 @@ mod tests {
         let seen = notifier.0.lock().expect("notifier mutex").clone();
         assert!(outcome.is_err(), "the fire fails");
         assert!(
-            format!("{seen:?}").contains("set image")
+            format!("{seen:?}").contains("from a git repository, not from a directory")
                 && seen
                     .iter()
                     .any(|e| matches!(e, NotifyEvent::SpawnFailed { .. })),
