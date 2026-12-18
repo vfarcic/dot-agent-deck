@@ -3612,6 +3612,7 @@ fn spawn_pipe_tee<R: Read + Send + 'static, W: Write + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     /// Issue #2002: only a direct Codex gets the embedded pair, once, in front.
     #[test]
@@ -4217,6 +4218,96 @@ mod tests {
         ] {
             assert!(!runs_as_plain_argv(shell_syntax, false), "{shell_syntax:?}");
         }
+    }
+
+    /// Scenario: Classify Codex launch commands for a pane whose shell is
+    /// Windows' `cmd.exe`. A command holding an operator `cmd.exe` reads, or
+    /// opening with a word only `cmd.exe` runs (`call`, `start`, `pushd`,
+    /// `echo`, `title`, `setlocal`, and `set`, `cd` and `if` in any case), must
+    /// not be handed to the wrapper as a plain argv, while a plain program call,
+    /// a quoted path included, stays plain. The POSIX dialect keeps its own
+    /// rules: there `echo` is a program.
+    #[spec("codex/wrap/017")]
+    #[test]
+    fn codex_wrap_017_runs_as_plain_argv_reads_cmd_exe_on_a_windows_host() {
+        for plain in [
+            "codex",
+            "codex --model mini",
+            r#"codex --model mini "fix the bug""#,
+            r#""C:\Program Files\OpenAI\codex.cmd" --model mini"#,
+            r"C:\Users\dev\scoop\shims\codex.exe --model mini",
+            "devbox run codex-big",
+            "",
+        ] {
+            assert!(runs_as_plain_argv(plain, true), "{plain:?}");
+        }
+        for cmd_syntax in [
+            "set X=1 && codex",
+            "set DAD_TEST_X=1&& codex go",
+            "codex ^& calc",
+            "codex | more",
+            "(codex)",
+            "call codex",
+            "CALL codex.cmd --model mini",
+            "start /b codex",
+            "Start codex",
+            r"pushd C:\work",
+            "echo codex",
+            "title Codex",
+            "setlocal",
+            r"SET CODEX_HOME=C:\x",
+            r"Set CODEX_HOME=C:\x",
+            r"cd C:\work",
+            r"CD C:\work",
+            r"if exist C:\x codex",
+            r"IF exist C:\x codex",
+        ] {
+            assert!(!runs_as_plain_argv(cmd_syntax, true), "{cmd_syntax:?}");
+        }
+        assert!(runs_as_plain_argv("echo codex", false));
+    }
+
+    /// Scenario: Rewrite Codex launch commands for a pane whose shell is
+    /// Windows' `cmd.exe`. A command only `cmd.exe` can run reaches the wrapper
+    /// as `<shell> /C <command>`, verbatim and as one argument, a plain program
+    /// call keeps the one-line form, and a POSIX host still gets `-c`.
+    #[spec("codex/wrap/017")]
+    #[test]
+    fn codex_wrap_017_a_windows_host_hands_cmd_syntax_to_cmd_slash_c() {
+        let shell = r"C:\Windows\system32\cmd.exe";
+        for command in [
+            "set DAD_TEST_X=1&& codex go",
+            "codex ^& calc",
+            "call codex",
+            r"SET CODEX_HOME=C:\x",
+        ] {
+            let LaunchCommand::Argv(argv) =
+                wrap_launch_command_for_host(command, &AgentType::Codex, shell, true)
+            else {
+                panic!("{command:?} must reach the wrapper through cmd.exe");
+            };
+            assert_eq!(
+                argv[1..],
+                ["wrap", "--agent", "codex", "--", shell, "/C", command],
+                "{command:?}"
+            );
+        }
+        let plain = line(wrap_launch_command_for_host(
+            "codex --model mini",
+            &AgentType::Codex,
+            shell,
+            true,
+        ));
+        assert!(
+            plain.ends_with(" wrap --agent codex -- codex --model mini"),
+            "{plain:?}"
+        );
+        let LaunchCommand::Argv(argv) =
+            wrap_launch_command_for_host("FOO=1 codex", &AgentType::Codex, "/bin/sh", false)
+        else {
+            panic!("a POSIX assignment must reach the wrapper through the shell");
+        };
+        assert_eq!(argv[5..], ["/bin/sh", "-c", "FOO=1 codex"]);
     }
 
     fn line(launch: LaunchCommand) -> String {

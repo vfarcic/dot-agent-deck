@@ -10894,6 +10894,76 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
 
+##### codex/wrap/008 — On native Windows, the wrapper exits with its child's whole exit code (PRD #164 item 6).
+- **Layer:** L1/fast real-binary subprocess integration (`tests/windows_wrap.rs`): the built `dot-agent-deck.exe wrap --agent codex` with every stream redirected; no console, daemon or LLM.
+- **Agent:** `cmd /c exit <code>` standing in for Codex.
+- **Asserts:** for exit codes 0, 7 and `0xC000013A` (`STATUS_CONTROL_C_EXIT`), each first checked on `cmd` directly, the wrapper exits with exactly that code, the 32-bit status not cut to 8 bits.
+- **Does not assert:** the events (`codex/wrap/009`); a console child (`codex/wrap/011`).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/009 — On native Windows, the wrapper's status events reach the deck's hook pipe (PRD #164 item 6).
+- **Layer:** L1/fast real-binary subprocess integration with a named pipe the test serves through `IpcListener` as the deck's hook endpoint; no daemon or LLM.
+- **Agent:** `cmd /c exit <code>` wrapped as Codex.
+- **Asserts:** for exit codes 0, 3 and `0xC000013A`, the first event is the fork-time `SessionStart` and the last is `Idle` for 0 or `Error` otherwise, carrying the code in `wrapper_child_exit` metadata as `ExitStatus::code` gives it (a signed 32-bit number); every event names Codex.
+- **Does not assert:** events classified from output; readiness signals (`codex/wrap/006` on Unix).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/010 — On native Windows, a wrapper with redirected streams keeps stdout and stderr apart and unchanged (PRD #164 item 6).
+- **Layer:** L1/fast real-binary subprocess integration, the wrapper's non-console path; no daemon or LLM.
+- **Agent:** a Node script writing to stdout, echoing its stdin, then writing to stderr.
+- **Asserts:** the wrapper's stdout is exactly the script's (`out-bytes\nstdin=in-bytes\n`, no CRLF added), the script's stderr reaches only the wrapper's stderr, piped input reaches the script whole through its end, and the wrapper exits 0.
+- **Does not assert:** binary input; a mix of console and redirected streams (on Windows the wrapper uses its console path when any stream is a console).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/011 — On native Windows, a Codex pane runs its command through the wrapper in a console of the pane's size, with resizes and keys passed through (PRD #164 item 6).
+- **Layer:** L1/fast in-process `AgentPtyRegistry` spawn in a real ConPTY, the daemon's own spawn path, so the command is rewritten to `dot-agent-deck wrap --agent codex -- …` and run by `cmd.exe`; no daemon process or LLM.
+- **Agent:** a Node script reporting whether stdin and stdout are consoles and their size, polling the width, and echoing typed lines.
+- **Asserts:** the script sees consoles of the pane's 80x24 size and its output reaches the pane; after a registry resize to 100 columns it reports 100; a line typed into the pane reaches it.
+- **Does not assert:** VT sequences for arrow and function keys, or paste (the PRD's VM checklist).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/012 — On native Windows, Ctrl-C typed into a Codex pane reaches Codex, and the wrapper survives it to report the exit (PRD #164 item 6).
+- **Layer:** as `codex/wrap/011`, with a served hook pipe.
+- **Agent:** a Node script that prints when `SIGINT` (Windows' `CTRL_C_EVENT`) reaches it and then exits 42.
+- **Asserts:** after byte `0x03` is typed into the ready pane, the script reports the Ctrl-C and the wrapper's final event carries `wrapper_child_exit = 42`.
+- **Does not assert:** a second Ctrl-C quitting Codex, or real Codex's handling (VM checklist).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/013 — On native Windows, output a wrapped command writes just before it exits reaches the pane (PRD #164 item 6).
+- **Layer:** as `codex/wrap/011`, with a served hook pipe.
+- **Agent:** `cmd /c echo <sentinel>`, which prints and exits at once.
+- **Asserts:** the wrapper reports the exit as `Idle` with `wrapper_child_exit = 0`, and the pane shows the sentinel: the wrapper drains its console's output after the child exits rather than losing it.
+- **Does not assert:** a drain bounded against a child that keeps its console open (the Unix bound's twin).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/014 — On native Windows, closing a Codex pane ends Codex and every process it started (PRD #164 item 6).
+- **Layer:** as `codex/wrap/011`; process liveness read with `OpenProcess` and a zero-timeout wait.
+- **Agent:** a Node script that starts a long `ping` and records both pids.
+- **Asserts:** with the script, its `ping` and the pane's own process running, `close_agent` leaves none of them running 15 seconds later.
+- **Does not assert:** a pane closed from a daemon client (the same `close_agent`).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/015 — On native Windows, Codex does not outlive a standalone wrapper that is terminated (PRD #164 item 6).
+- **Layer:** L1/fast real-binary subprocess integration, outside any pane.
+- **Agent:** a Node script that records its pid and stays.
+- **Asserts:** after `TerminateProcess` on the wrapper (Task Manager's End task), the script is no longer running within 10 seconds.
+- **Does not assert:** a closed console window ending the wrapper (`CTRL_CLOSE_EVENT`; VM checklist).
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/016 — On native Windows, a Codex command runs through `cmd.exe` and the wrapper as typed, from a deck installed under a path with a space (PRD #164 item 6).
+- **Layer:** as `codex/wrap/011`, with the deck the rewrite names hard-linked into a folder whose name holds a space (set through `DOT_AGENT_DECK_WRAP_BIN`, the test seam for the deck's own path).
+- **Agent:** npm's three `codex` files (an `sh` script, `codex.cmd`, `codex.ps1`) on the pane's `PATH`, running a Node script that records its arguments and one variable.
+- **Asserts:** for `codex --model mini "fix the bug"`, `set DAD_TEST_X=1&& codex go` and `codex --say "a & b, 100%"`, the wrapper starts npm's `codex.cmd` and Codex records exactly the arguments typed, a direct Codex with the deck's embedded-mode pair (`-c shell_environment_policy.set={}`) in front, and the variable the command set.
+- **Does not assert:** the classification of each command (`codex/wrap/017`); a PowerShell user's profile.
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
+##### codex/wrap/017 — The launch rewrite reads `cmd.exe`'s syntax for a pane on a Windows host (PRD #164 item 6).
+- **Layer:** L1 unit (`src/wrap.rs`), through `runs_as_plain_argv(…, windows_host)` and `wrap_launch_command_for_host(…, windows_host)`, so it runs on every host.
+- **Agent:** none.
+- **Asserts:** on a Windows host, commands with `cmd.exe` operators or opening with a word only `cmd.exe` runs (`call`, `start`, `pushd`, `echo`, `title`, `setlocal`, and `set`, `cd` and `if` in any case) are not plain argv and reach the wrapper as `<shell> /C <command>`, verbatim; a plain call, a quoted path included, keeps the one-line form; the POSIX dialect still treats `echo` as a program and hands shell syntax to `-c`.
+- **Does not assert:** quoting the deck's own path for `cmd.exe`, which has no host-parameterized seam (`codex/wrap/016` covers it on Windows).
+- **Platform coverage:** mac+linux+windows.
+
 #### codex/trust
 
 ##### codex/trust/001 — No Codex launch form receives an invocation-global hook-trust bypass (PRD #20 Greptile P1 close-by-deletion).
