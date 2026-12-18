@@ -5534,10 +5534,65 @@ pub struct PlacementView {
 /// PRD #2662 M9a: an agent taken back after the deck restarted, and the deck
 /// messages sent to it that it had not confirmed when the deck before went:
 /// they may not have reached it, and are not sent again.
+/// Oldest first, at most [`UNCONFIRMED_CAP`] of them, the most recent: that is
+/// how the deck keeps them ([`RestartedView::new`]) and all a client takes
+/// from a listing, whatever it is sent.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestartedView {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "newest_unconfirmed"
+    )]
     pub unconfirmed: Vec<String>,
+}
+
+impl RestartedView {
+    /// The view of `ids`, oldest first: the last [`UNCONFIRMED_CAP`].
+    pub fn new(ids: &[String]) -> Self {
+        Self {
+            unconfirmed: newest(ids).to_vec(),
+        }
+    }
+}
+
+/// Recheck 6 of M9a, F2 and R3: the most unconfirmed message ids the deck
+/// keeps for one agent, in its actor map, its listing and what a client takes
+/// from it: the most recent. The clients name at most [`UNCONFIRMED_NAMED`].
+pub const UNCONFIRMED_CAP: usize = 16;
+
+/// The last [`UNCONFIRMED_CAP`] of `ids`, which are oldest first.
+pub fn newest(ids: &[String]) -> &[String] {
+    &ids[ids.len().saturating_sub(UNCONFIRMED_CAP)..]
+}
+
+/// [`RestartedView::unconfirmed`] as a client reads it: every entry is read,
+/// but only the last [`UNCONFIRMED_CAP`] strings are kept.
+fn newest_unconfirmed<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Newest;
+    impl<'de> serde::de::Visitor<'de> for Newest {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list of message ids")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut kept = std::collections::VecDeque::with_capacity(UNCONFIRMED_CAP);
+            while let Some(id) = seq.next_element::<String>()? {
+                if kept.len() == UNCONFIRMED_CAP {
+                    kept.pop_front();
+                }
+                kept.push_back(id);
+            }
+            Ok(kept.into())
+        }
+    }
+    deserializer.deserialize_seq(Newest)
 }
 
 /// PRD #2662 M9a: the first line both clients show for an agent taken back
@@ -5606,23 +5661,26 @@ impl PlacementView {
             return Vec::new();
         };
         let mut lines = vec![RESTARTED_LINE.to_string()];
-        let ids: Vec<&str> = restarted
-            .unconfirmed
+        // Recheck 6 of M9a, F2: of the last [`UNCONFIRMED_CAP`] valid ids,
+        // only the named ones are collected; the rest are counted.
+        let mut named: Vec<&str> = Vec::with_capacity(UNCONFIRMED_NAMED);
+        let mut more = 0usize;
+        for id in newest(&restarted.unconfirmed)
             .iter()
-            .map(String::as_str)
             .filter(|id| crate::inbox::is_valid_message_id(id))
-            .collect();
-        if !ids.is_empty() {
-            let mut named = ids
-                .iter()
-                .take(UNCONFIRMED_NAMED)
-                .copied()
-                .collect::<Vec<_>>()
-                .join(", ");
-            if ids.len() > UNCONFIRMED_NAMED {
-                named.push_str(&format!(" (+{} more)", ids.len() - UNCONFIRMED_NAMED));
+        {
+            if named.len() < UNCONFIRMED_NAMED {
+                named.push(id);
+            } else {
+                more += 1;
             }
-            lines.push(format!("{UNCONFIRMED_LEAD}{named}"));
+        }
+        if !named.is_empty() {
+            let mut text = named.join(", ");
+            if more > 0 {
+                text.push_str(&format!(" (+{more} more)"));
+            }
+            lines.push(format!("{UNCONFIRMED_LEAD}{text}"));
         }
         lines
     }
@@ -17110,6 +17168,10 @@ impl AgentPtyRegistry {
                     kept.env = entry.env;
                     kept.work_id = entry.work_id;
                     kept.generation = last + 1;
+                    // Recheck 6 of M9a, R2: the messages the run before had
+                    // not confirmed were sent to it, not to this one; a
+                    // failed start puts them back with the rest.
+                    kept.unconfirmed.clear();
                 })
                 .map_err(|e| {
                     AgentPtyError::Spawn(format!(
@@ -17262,13 +17324,11 @@ impl AgentPtyRegistry {
                 })
                 .map(|m| m.id.to_string())
                 .collect();
-            let mut ids = ids;
-            for unnamed in state.adopted_unconfirmed(&saved.session_key) {
-                if !ids.contains(&unnamed) {
-                    ids.push(unnamed);
-                }
-            }
-            if let Err(e) = state.update(&saved.session_key, |kept| kept.unconfirmed = ids) {
+            // Recheck 6 of M9a, R2 and R3: after the adopted run's own, for
+            // the generation counted here only.
+            if let Err(e) =
+                state.keep_unconfirmed(&saved.session_key, &saved.agent_id, saved.generation, ids)
+            {
                 tracing::warn!(error = %e, "cluster state: the actor map could not be written");
             }
         }
@@ -17344,12 +17404,13 @@ impl AgentPtyRegistry {
         if let Some(state) = self.cluster_state() {
             settle_in_map(&launch, &state, &saved.session_key);
             keep_in_map(&launch, &state, &saved.session_key);
-            // Named in its pane once its host greets the adoption
+            // Named by the clients once its host greets the adoption
             // ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]),
-            // and kept in the map as long as the agent runs: this process's
-            // inbox does not hold them, and naming them is no sign that a
-            // person read them, so a later restart names them again.
-            state.hold_unconfirmed(&saved.session_key, &saved.unconfirmed);
+            // and kept in the map as long as this run of the agent lasts:
+            // this process's inbox does not hold them, and naming them is no
+            // sign that a person read them, so a later restart names them
+            // again.
+            state.hold_unconfirmed(&saved.session_key, saved.generation, &saved.unconfirmed);
         }
         let host: HostLaunch = Some(launch);
         let opts = SpawnOptions {
@@ -45732,15 +45793,16 @@ mod deck_network_tests {
         tokio::task::block_in_place(|| next.shutdown_all());
     }
 
-    /// Scenario: the deck's daemon is replaced while an agent in Substrate holds two deck messages it had not confirmed, and the next daemon takes the agent back still naming them. A person then restarts the agent's pane and the new run starts; the messages were sent to the run before it, so the deck no longer keeps them for the agent, and the actor map's list of unconfirmed messages, read again, does not name them. (Recheck 5 of M9a, F2.)
-    #[spec("substrate/restart/048")]
+    /// Scenario: the deck's daemon is replaced while an agent in Substrate holds two deck messages it had not confirmed, and the next daemon takes the agent back still naming them. A person then restarts the agent's pane and the new run starts; the messages were sent to the run before it, so the deck no longer holds them, and when the deck next counts the pane's unconfirmed messages, as any inbox change makes it, the actor map does not name them again. (Recheck 5 of M9a, F2.)
+    #[spec("substrate/restart/052")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restart_048_a_pane_restart_drops_the_adopted_run_s_unconfirmed_messages() {
+    async fn restart_052_a_keeper_pass_after_a_pane_restart_does_not_bring_back_the_adopted_run_s_messages()
+     {
         use crate::substrate::cluster_state::{ClusterState, SavedHost};
         let dir = tempfile::tempdir().unwrap();
         let state_dir = dir.path().join("deck-state");
-        let pane = "restart-048";
-        let key = "48".repeat(32);
+        let pane = "restart-052";
+        let key = "52".repeat(32);
         let unconfirmed = vec![
             "m-oj4hazfz-0123456789abcdef".to_string(),
             "m-oj4hazfz-fedcba9876543210".to_string(),
@@ -45749,7 +45811,7 @@ mod deck_network_tests {
             launch(recorder)
                 .with_session_key(key.clone())
                 .with_saved_host(SavedHost::Actor {
-                    name: "deck-1-p-restart-048".into(),
+                    name: "deck-1-p-restart-052".into(),
                 })
         };
 
@@ -45763,7 +45825,7 @@ mod deck_network_tests {
         state
             .update(&key, |kept| {
                 kept.started = true;
-                kept.boot_id = Some("boot-048".into());
+                kept.boot_id = Some("boot-052".into());
                 kept.unconfirmed = unconfirmed.clone();
             })
             .unwrap();
@@ -45780,24 +45842,25 @@ mod deck_network_tests {
         next.adopt_next_on(saved_launch(&actor));
         tokio::task::block_in_place(|| next.adopt_saved_agents());
         assert!(next.remote_launch_of(&id).is_some(), "the agent is adopted");
+        let adopted = state.agents()[0].generation;
         assert_eq!(
-            state.adopted_unconfirmed(&key),
+            state.adopted_unconfirmed(&key, adopted),
             unconfirmed,
-            "the adopted run's unconfirmed messages are kept"
+            "the adopted run's unconfirmed messages are held"
         );
 
         restart(&next, pane, "git.example.com")
             .await
             .expect("the pane restarts on the session the agent runs in");
         assert!(
-            state.adopted_unconfirmed(&key).is_empty(),
-            "a new run keeps none of the adopted run's messages: {:?}",
-            state.adopted_unconfirmed(&key)
+            state.adopted_unconfirmed(&key, adopted).is_empty(),
+            "a new run holds none of the adopted run's messages: {:?}",
+            state.adopted_unconfirmed(&key, adopted)
         );
         next.keep_unconfirmed(pane);
         let saved = state.agents();
         assert_eq!(saved.len(), 1, "{saved:?}");
-        assert!(saved[0].generation > 1, "{saved:?}");
+        assert!(saved[0].generation > adopted, "{saved:?}");
         assert!(
             saved[0].unconfirmed.is_empty(),
             "a later restart would name the adopted run's messages: {:?}",

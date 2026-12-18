@@ -4774,3 +4774,262 @@ fn start_006_a_clone_that_fails_ends_the_pane_as_a_start_that_failed() {
     registry.close_agent(&id).expect("it closes");
     assert!(registry.failed_start_records().is_empty());
 }
+
+/// A transport that dials only once `open` is set, letting the test act
+/// before the host greets (recheck 6 of M9a, R1).
+#[derive(Debug)]
+struct HeldUntil {
+    inner: DirectTransport,
+    open: Arc<AtomicBool>,
+}
+
+impl crate::agent_link::transport::LinkTransport for HeldUntil {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            while !self.open.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "held until opened".into()
+    }
+}
+
+/// Scenario: A daemon starts an agent and leaves it with one message it had not confirmed; the next daemon adopts it, and its pane is restarted. Restarted after the host greeted the adoption, the old run is reported taken back until the new one starts, which is not. Restarted before the host greets it, the new run is not reported taken back even once the greeting comes and the new run is printing.
+#[spec("substrate/restart/048")]
+#[test]
+fn restart_048_a_pane_restarted_before_the_adoption_greeting_is_not_reported_taken_back() {
+    for early in [false, true] {
+        let served = serve_host();
+        let key = if early { "48" } else { "84" }.repeat(32);
+        let first = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key(key.clone());
+        let (boot_tx, boot) = std::sync::mpsc::channel();
+        first.on_first_attach(Box::new(move |id| {
+            let _ = boot_tx.send(id.to_string());
+        }));
+        let mut pty = first
+            .start(plain_start("stty -echo; echo GEN-ONE; exec cat"))
+            .unwrap();
+        let mut seen = String::new();
+        read_until(&mut pty.reader, &mut seen, "GEN-ONE");
+        let boot = boot.recv_timeout(Duration::from_secs(20)).unwrap();
+        first.leave();
+        drop(pty);
+
+        let open = Arc::new(AtomicBool::new(!early));
+        let next = RemoteLaunch::new(
+            Arc::new(HeldUntil {
+                inner: DirectTransport::Unix(served.socket.clone()),
+                open: Arc::clone(&open),
+            }),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key(key)
+        .with_unconfirmed(vec!["m-k3xzq2ab-0f3c9a71d2e4b850".into()]);
+        let adopted = next.adopt(1, boot, plain_start("exec cat")).unwrap();
+        if !early {
+            assert!(
+                restarted_within(&next, Duration::from_secs(20)).is_some(),
+                "the adopted run is reported taken back"
+            );
+        }
+        let hold = next.hold().expect("the session is open");
+        let mut second = next
+            .start(plain_start("stty -echo; echo GEN-TWO; exec cat"))
+            .unwrap();
+        open.store(true, Ordering::SeqCst);
+        let mut output = String::new();
+        read_until(&mut second.reader, &mut output, "GEN-TWO");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while next.link_state() != super::LinkState::Connected {
+            assert!(Instant::now() < deadline, "the link never connected");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(next.last_generation(), Some(2));
+        assert_eq!(
+            restarted_within(&next, Duration::from_secs(2)),
+            None,
+            "the new run is not reported taken back (pane restarted {} the greeting)",
+            if early { "before" } else { "after" }
+        );
+        assert_eq!(next.view().restarted, None);
+        drop((second, adopted, hold));
+        next.leave();
+    }
+}
+
+/// Scenario: A daemon starts an agent, which has one message it had not confirmed when the daemon goes; the next daemon takes it back and names the message, then its pane is restarted. The deck's saved state no longer holds the message, a count read before the restart cannot put it back, and the daemon after that takes the new run back naming nothing.
+#[spec("substrate/restart/049")]
+#[test]
+fn restart_049_a_pane_restart_retires_the_old_runs_unconfirmed_messages() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::substrate::cluster_state::{ClusterState, MAP_FILE, SavedHost};
+
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let key = "49".repeat(32);
+    let old = "m-k3xzq2ab-0f3c9a71d2e4b850";
+    let actor = || SavedHost::Actor {
+        name: "deck-1-p-restart-049".into(),
+    };
+    let launch = || {
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key(key.clone())
+        .with_saved_host(actor())
+    };
+    let wait = |what: &str, mut done: Box<dyn FnMut() -> bool + '_>| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let restarted_of = |registry: &AgentPtyRegistry| {
+        registry
+            .agent_records()
+            .into_iter()
+            .find_map(|record| record.placement.and_then(|p| p.restarted))
+    };
+
+    let first = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    first.set_cluster_state(Arc::clone(&state));
+    first.run_next_agent_on(launch());
+    first
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "r049".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    wait(
+        "the agent never started",
+        Box::new(|| state.agents().iter().all(|a| a.started)),
+    );
+    // What the first daemon's inbox left unconfirmed.
+    state
+        .update(&key, |kept| kept.unconfirmed = vec![old.into()])
+        .unwrap();
+    first.shutdown_all();
+    drop(first);
+    drop(state);
+
+    let next = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    next.set_cluster_state(Arc::clone(&state));
+    next.adopt_next_on(launch());
+    next.adopt_saved_agents();
+    wait(
+        "the adopted run was never reported taken back",
+        Box::new(|| restarted_of(&next).is_some()),
+    );
+    assert_eq!(restarted_of(&next).unwrap().unconfirmed, [old]);
+    let before = state.agents()[0].clone();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(next.respawn_agent_for_pane("r049", "exec cat"))
+        .expect("the pane restarts");
+    let after = state.agents()[0].clone();
+    assert_eq!(after.generation, before.generation + 1);
+    assert!(after.unconfirmed.is_empty(), "{:?}", after.unconfirmed);
+    let disk = std::fs::read_to_string(state_dir.join(MAP_FILE)).unwrap();
+    assert!(!disk.contains(old), "the map on disk still names {old}");
+    assert_eq!(restarted_of(&next), None, "the new run is not taken back");
+    // A count read for the run before the restart is not kept for this one.
+    state
+        .keep_unconfirmed(&key, &before.agent_id, before.generation, vec![old.into()])
+        .unwrap();
+    assert!(state.agents()[0].unconfirmed.is_empty());
+    next.shutdown_all();
+    drop(next);
+    drop(state);
+
+    let third = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&state_dir).unwrap();
+    third.set_cluster_state(Arc::clone(&state));
+    third.adopt_next_on(launch());
+    third.adopt_saved_agents();
+    wait(
+        "the new run was never taken back by the next daemon",
+        Box::new(|| restarted_of(&third).is_some()),
+    );
+    assert!(
+        restarted_of(&third).unwrap().unconfirmed.is_empty(),
+        "the new run is not told the old run's messages"
+    );
+    for id in third.agent_ids() {
+        let _ = third.close_agent(&id);
+    }
+    third.shutdown_all();
+}
+
+/// Scenario: An agent is taken back with twenty messages it had not confirmed, oldest first. Its listing carries the newest sixteen, a client reading a listing of twenty keeps only the newest sixteen, and one of exactly sixteen keeps them all. The clients' line names three of the kept ones and counts the other thirteen.
+#[spec("substrate/restart/051")]
+#[test]
+fn restart_051_the_listing_and_its_readers_keep_the_newest_sixteen() {
+    use crate::agent_pty::{PlacementView, RestartedView, UNCONFIRMED_CAP};
+    let id = |n: u64| format!("m-k3xzq2ab-{n:016x}");
+    let twenty: Vec<String> = (0..20).map(id).collect();
+    let view = RestartedView::new(&twenty);
+    assert_eq!(view.unconfirmed, twenty[20 - UNCONFIRMED_CAP..]);
+    let sixteen = RestartedView::new(&twenty[..UNCONFIRMED_CAP]);
+    assert_eq!(sixteen.unconfirmed, twenty[..UNCONFIRMED_CAP]);
+
+    let read: RestartedView =
+        serde_json::from_value(serde_json::json!({ "unconfirmed": twenty })).unwrap();
+    assert_eq!(read.unconfirmed, twenty[20 - UNCONFIRMED_CAP..]);
+    let read: RestartedView =
+        serde_json::from_value(serde_json::json!({ "unconfirmed": twenty[..16] })).unwrap();
+    assert_eq!(read.unconfirmed, twenty[..16]);
+    assert!(
+        serde_json::from_value::<RestartedView>(serde_json::json!({ "unconfirmed": "m-1" }))
+            .is_err()
+    );
+
+    // Sent unbounded, as an older or broken daemon might.
+    let lines = PlacementView {
+        restarted: Some(RestartedView {
+            unconfirmed: twenty.clone(),
+        }),
+        ..PlacementView::default()
+    }
+    .restart_lines();
+    assert_eq!(
+        lines[1],
+        format!(
+            "May not have arrived, not sent again: {}, {}, {} (+13 more)",
+            id(4),
+            id(5),
+            id(6)
+        )
+    );
+}

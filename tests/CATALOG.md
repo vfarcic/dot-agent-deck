@@ -22922,15 +22922,43 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/047 — Adopted message ids are capped and dropped with their run.
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none.
-- **Asserts:** an agent adopted with twenty unconfirmed message ids keeps the sixteen most recent; they are dropped when a new run of the agent starts, and an agent forgotten after its close keeps none.
-- **Does not assert:** that the registry drops them when it restarts the pane; `substrate/restart/048` does.
+- **Asserts:** an agent adopted with twenty unconfirmed message ids keeps the sixteen most recent, for the adopted generation only; they are dropped on request, and an agent forgotten after its close keeps none.
+- **Does not assert:** the registry's pane restart (restart_049 runs it, and restart_052 the keeper pass after it) or the merge with this process's messages (restart_050).
 - **Platform coverage:** every platform the unit tier runs on.
 
-##### substrate/restart/048 — A pane restart drops the adopted run's unconfirmed messages.
+##### substrate/restart/048 — A pane restarted before the adoption greeting is not reported taken back.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host and a transport held closed until the test opens it.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** with the pane restarted after the host greeted the adoption, the adopted run is reported taken back and the new run, once printing and connected, is not; with the pane restarted while the adoption still waits for its host, the new run is not reported taken back even after the greeting arrives, in the launch or its placement view.
+- **Does not assert:** what a client shows (restart_044, restart_046).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/049 — A pane restart retires the old run's unconfirmed messages.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), three registries in turn over one served agent host and one actor map, through `adopt_saved_agents` and `respawn_agent_for_pane`.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** after a daemon takes back an agent naming one unconfirmed message and its pane is restarted, the saved entry is the next generation with no unconfirmed messages, on disk too, and the new run is not reported taken back; a count read for the run before the restart writes nothing; the daemon after that takes the new run back naming no message, with no inbox change in between.
+- **Does not assert:** a pane restart whose start fails, which puts the whole saved entry back as it was.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/050 — The newest sixteen messages are kept across restarts.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** an agent taken back with sixteen unconfirmed messages, then sent one more it does not confirm, is saved with the newest sixteen, the new one last and the oldest dropped; a saved state of twenty is read back as its newest sixteen, and one of exactly sixteen whole.
+- **Does not assert:** the listing and its readers (restart_051).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/051 — The listing and its readers keep the newest sixteen.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the listing's view of twenty ids holds the newest sixteen and of sixteen holds them all; a client reading a listing of twenty keeps the newest sixteen, one of sixteen keeps them all, and a field that is not a list is refused; the clients' line for an unbounded list names three of the newest sixteen and counts thirteen more.
+- **Does not assert:** the desktop bridge's own two-line limit (`bridge.test.ts`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/052 — A keeper pass after a pane restart does not bring back the adopted run's messages.
 - **Layer:** L0 unit (`src/agent_pty.rs`, `deck_network_tests`), against a launch whose policy is written to memory and an actor map in a temporary directory.
 - **Agent:** none (`/bin/cat` stand-in; no host is reached).
-- **Asserts:** a daemon that adopts an agent whose actor-map entry names two unconfirmed message ids keeps them for it; after a successful restart of the agent's pane on the same session, it keeps none, the entry's generation has moved past 1, and the entry's unconfirmed list, read again from the pane's inbox, is empty, so a later deck restart would not name them.
-- **Does not assert:** what either client shows for the restarted agent; that a refused pane restart keeps them (`start_saved` drops them only when the start succeeds).
+- **Asserts:** a daemon that adopts an agent whose actor-map entry names two unconfirmed message ids holds them for the adopted generation; after a successful restart of the agent's pane on the same session, it holds none for that generation, the entry's generation has moved on, and a pass of the registry's unconfirmed keeper for the pane, as any inbox change after the restart runs, leaves the entry naming no message, so a later deck restart would not name them.
+- **Does not assert:** what either client shows for the restarted agent; the next daemon's adoption (restart_049, which runs no keeper pass between the restart and that adoption).
 - **Platform coverage:** Linux and macOS (the module is `cfg(unix)`).
 
 #### substrate/live
