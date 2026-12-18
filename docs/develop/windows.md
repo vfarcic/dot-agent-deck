@@ -104,13 +104,14 @@ None of these has been tried on a Windows desktop yet. "Should" means the deck i
 | Pi | Should | Only after you [set `PI_CODING_AGENT_DIR`](#pi-on-native-windows) |
 | Codex | Should | Should |
 | Devin | Should | **No** |
-| Antigravity | Should | **No** |
+| Antigravity | Should | Should |
 
 An agent without status still has its card and its pane, and you can work with it there. The card does not tell you when the agent is working, waiting for you or finished.
 
 - **Claude Code**: `claude --version` shows which one you have. If it is older than 2.1.139, update it and run `dot-agent-deck hooks install --agent claude-code` once.
 - **Codex**: the deck runs it through `dot-agent-deck wrap`, as on macOS and Linux. Two things differ. When you run `dot-agent-deck wrap -- codex` yourself with some of its output redirected to a file, Codex's console takes all three streams and the redirected one does not stay apart. And the deck learns that Codex's screen is up only from its output going quiet, not from its terminal mode.
-- **Devin and Antigravity**: the deck does not install their hooks on Windows.
+- **Devin**: the deck does not install Devin's hooks on Windows yet, so Devin's card shows no status. Devin runs hooks on Windows, but its docs do not say which shell runs them, and the deck has to know that to write a command the shell can run. `dot-agent-deck hooks install --agent devin` says so and writes nothing.
+- **Antigravity**: the deck installs its hooks into `%USERPROFILE%\.gemini\config\hooks.json`, quoted for `cmd.exe`, which is how agy runs a hook on Windows. Two things work on macOS and Linux only: the card shows no final reply for a finished turn, and a message from another agent is not handed to Antigravity through its hooks.
 
 #### An agent does not start
 
