@@ -3591,6 +3591,13 @@ mod tests {
                 "\0", " ", "\t", "\n", "\r", "\u{7}", "\u{7f}", "`", "$", ";", "&", "|", "<", ">",
                 "(", ")", "'", "\"", "\\", "é",
             ] {
+                // On a Windows client `\` is the separator of the native
+                // absolute path `KeyPath` stores there (PRD #164 review R1,
+                // `deck_list::tests::ssh_destination_takes_a_windows_clients_absolute_identity_path`),
+                // and the key path reaches ssh only as the `-i` argument.
+                if cfg!(windows) && *name == "KeyPath" && evil == "\\" {
+                    continue;
+                }
                 let candidate = format!("{stem}{evil}");
                 let err = parse(&candidate).expect_err(&format!(
                     "{name} must refuse {candidate:?} — it can reach a ProxyCommand"
