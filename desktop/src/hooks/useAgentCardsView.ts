@@ -39,7 +39,7 @@ const NO_BATCH_BRIDGE = "This window cannot send an action to several agents at 
 /** …when a selection batch is asked for with nothing selected. */
 const NOTHING_SELECTED = "No card is selected.";
 /** …when the batch on screen is asked to close while it is being sent: its results would be lost while the daemons still act. */
-const BATCH_STILL_SENDING = "The batch is still being sent, so it stays open: the result for each agent shows here when every daemon has answered.";
+export const BATCH_STILL_SENDING = "The batch is still being sent, so it stays open: the result for each agent shows here when every daemon has answered.";
 /** What follows the error on each agent's row when a batch's execution failed in a way the desktop could not place before or after the request left. */
 export const BATCH_NOT_KNOWN = "it is not known whether this agent got it. Check the agent before sending again";
 /**

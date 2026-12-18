@@ -6,7 +6,7 @@ import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTU
 import { deckName } from "../lib/displayText";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { DEFAULT_DESKTOP_FEATURES, type AgentCardAction, type AgentCardEntry, type DeckRuntimeState } from "../types";
-import { BATCH_DAEMON_UNREACHABLE, BATCH_NOT_KNOWN, type CardBatchView } from "../hooks/useAgentCardsView";
+import { BATCH_DAEMON_UNREACHABLE, BATCH_NOT_KNOWN, BATCH_STILL_SENDING, type CardBatchView } from "../hooks/useAgentCardsView";
 import { AgentCardBatchDialog } from "./AgentCardBatchDialog";
 import { AgentOverview } from "./AgentOverview";
 
@@ -410,6 +410,41 @@ describe("batch card actions (#2399)", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByTestId("agent-cards-batch-confirm")).toBeNull();
     expect(calls.invokeCardActionBatch).toHaveBeenCalledTimes(1);
+    expect(calls.invokeCardAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Tick the root card, which selects it and the card under it, start a Go ahead batch from the selection bar and press Send while the daemon holds the execution. Escape leaves the dialog open with a sentence saying it is still sending, Cancel cannot be pressed, and the selection bar behind it cannot be reached; once the daemon answers, the result for each agent is shown, the sentence goes, and Escape then closes it.
+  it("desktop/agent-cards/035: a batch being sent cannot be dismissed or replaced, by Escape or Cancel", async () => {
+    const calls = setup();
+    const dialog = await startSelectedBatch();
+    let release: () => void = () => undefined;
+    calls.invokeCardActionBatch.mockImplementationOnce((_deckId: string, _actionId: string, options: BatchOptions) => new Promise((resolve) => {
+      release = () => resolve({ request_id: options.requestId, entries: INCLUDED.map((included, at) => ({ ...included, outcome: "delivered", message_id: `m-held-${at}`, state: "delivered" })) });
+    }) as never);
+    await pressSend(dialog);
+    const sending = () => screen.getByTestId("agent-cards-batch-confirm");
+    expect(sending()).toHaveAttribute("data-stage", "sending");
+    expect(calls.invokeCardActionBatch).toHaveBeenCalledTimes(2);
+
+    // Escape, which closes the dialog otherwise, leaves it open and says why.
+    fireEvent.keyDown(sending(), { key: "Escape" });
+    expect(sending()).toHaveAttribute("data-stage", "sending");
+    expect(screen.getByTestId("agent-cards-batch-refusal")).toHaveTextContent(BATCH_STILL_SENDING);
+
+    // Cancel cannot be pressed.
+    expect(within(sending()).getByRole("button", { name: /^Cancel$/ })).toBeDisabled();
+
+    // The selection bar that would start another batch is behind the dialog, out of reach.
+    expect(screen.getByTestId("agent-cards-selection-bar").closest("[inert]")).not.toBeNull();
+
+    // The daemon answers: the result for each agent is shown, not lost, and the refusal goes.
+    await act(async () => { release(); await Promise.resolve(); await Promise.resolve(); });
+    const results = screen.getByTestId("agent-cards-batch-results");
+    expect(within(results).getAllByTestId("agent-cards-batch-entry").map((row) => row.getAttribute("data-outcome"))).toEqual(["delivered", "delivered"]);
+    expect(screen.queryByTestId("agent-cards-batch-refusal")).toBeNull();
+    fireEvent.keyDown(results, { key: "Escape" });
+    expect(screen.queryByTestId("agent-cards-batch-results")).toBeNull();
+    expect(calls.invokeCardActionBatch).toHaveBeenCalledTimes(2);
     expect(calls.invokeCardAction).not.toHaveBeenCalled();
   });
 

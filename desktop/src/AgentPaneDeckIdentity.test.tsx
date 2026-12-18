@@ -354,6 +354,31 @@ describe("agent pane identity fence", () => {
   }
 
   /**
+   * Scenario: open Planner's pane from its dashboard row. Everything behind it,
+   * the deck selector included, is inert and nothing outside the pane can be
+   * reached, while the pane's own Back works; after Back the fence is gone.
+   */
+  it("makes the base screen inert while a pane is open, and live again after Back", async () => {
+    const deck = harness(documentSelectingOneDeck());
+    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "overview" }} />);
+    // The control that makes this a security property: on screen, and pressing it retargets the app.
+    expect(screen.getByTestId("deck-selector-toggle")).toBeVisible();
+    expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).toBeNull();
+
+    fireEvent.click(openControl("Plan / architecture"));
+    const pane = screen.getByTestId("agent-pane-overlay");
+    await waitFor(() => expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).not.toBeNull());
+    expect(reachableOutside(pane)).toEqual([]);
+    expect(within(pane).getByRole("button", { name: "Back to dashboard" })).toBeVisible();
+    expect(pane.contains(document.activeElement)).toBe(true);
+
+    fireEvent.click(within(pane).getByRole("button", { name: "Back to dashboard" }));
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
+    expect(document.querySelectorAll("[inert]")).toHaveLength(0);
+    expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).toBeNull();
+  });
+
+  /**
    * Scenario: a failed action's notice is in the corner when Planner's pane
    * opens over the dashboard (issue #2555). The notice's X is then the one
    * control reachable outside the pane —

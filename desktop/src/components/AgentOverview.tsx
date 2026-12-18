@@ -1136,18 +1136,17 @@ const GENERATE_CONFIG_FAILED_PREFIX = "Failed to send config prompt";
 
 
 /**
- * PR #2362 review — the latest Generate config attempt per agent (deck and id),
- * shared by the dashboard row and the pane because both report into the same
- * pane notice. Each Yes takes the next token for its agent, and only the
+ * PR #2362 review — the latest Generate config attempt per agent (deck and id).
+ * Each Yes takes the next token for its agent, and only the
  * attempt still holding the latest one is reported: an older request that
  * settles after a newer one cannot overwrite the newer result.
  */
 const latestGeneration = new Map<string, number>();
 
 /**
- * PRD #2119 — the Generate config confirmation shared by the dashboard row and
- * the agent's pane. The binding — deck, agent, pane and the daemon process that
- * listed it — is captured HERE, when the question opens, so a Yes pressed after
+ * PRD #2119 — the Generate config confirmation of the agent's pane. The
+ * binding — deck, agent, pane and the daemon process that listed it — is
+ * captured HERE, when the question opens, so a Yes pressed after
  * the row refreshed from a successor process still names the agent the user was
  * asked about, and the daemon refuses it if that process is gone. `onAnswer`
  * hears every outcome of the latest attempt for that agent, a failure to reach
@@ -1421,8 +1420,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const [newAgent, setNewAgent] = useState<{ deckId?: string }>();
   /** What the flow could not finish on screen: an agent the deck accepted and has not listed. */
   const [newAgentNotice, setNewAgentNotice] = useState<string>();
-  /** PRD #2119 — Generate config's outcome, or why it opened no confirmation. */
-  const [generationNotice, setGenerationNotice] = useState<string>();
   /** Issue #1073 — what the last Stop daemon did, in the crate's own sentence, naming the daemon. */
   const [daemonNotice, setDaemonNotice] = useState<string>();
   /** The stop whose result the notice may show: a stop that settles after a later one was confirmed writes nothing. */
@@ -2029,19 +2026,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     return deck ? deckName(deck.snapshot.connection) : deckId;
   }, [decks]);
   const [confirm, setConfirm] = useState<ConfirmState>();
-  /* The confirmation on screen as of the last render, read by an answer that
-     arrives after it: a Generate config the user dismissed with No must not
-     take them to its agent when its request settles late. `undefined` once
-     this screen is gone, as `ConfirmDialog`'s own `shown` is: a request still
-     pending when the user navigated away must not
-     take them back, and a reopened dashboard is a new instance whose
-     confirmations are not this one's. */
-  const shownConfirm = useRef<ConfirmState | undefined>(confirm);
-  shownConfirm.current = confirm;
-  useEffect(() => {
-    shownConfirm.current = confirm;
-    return () => { shownConfirm.current = undefined; };
-  }, [confirm]);
   /** PRD #1487 M5 — the Upgrade dialog, for the deck whose card it was pressed on. */
   const [upgrade, setUpgrade] = useState<UpgradeTarget>();
   /** Issue #1600 — the Upgrade all dialog, opened from the top bar. */
@@ -2466,12 +2450,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             <div className="overview-banner" role="status" data-testid="overview-new-agent-notice">
               <span>{newAgentNotice}</span>
               <button type="button" aria-label="Dismiss" onClick={() => setNewAgentNotice(undefined)}><X size={13} /></button>
-            </div>
-          )}
-          {generationNotice && (
-            <div className="overview-banner" role="status" data-testid="overview-config-notice">
-              <span>{displayText(generationNotice, DISPLAY_LIMITS.message)}</span>
-              <button type="button" aria-label="Dismiss" onClick={() => setGenerationNotice(undefined)}><X size={13} /></button>
             </div>
           )}
           {cards.notice && (

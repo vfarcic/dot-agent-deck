@@ -2,6 +2,7 @@ import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInp
 import type { PendingQuestionDto } from "../lib/pendingQuestion";
 import type { ProjectTrustRole } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
+import { crowdedNewAgentFleet } from "./fixtureCrowded";
 
 /**
  * The fixture's stand-in for a deck identity — used as BOTH `deckId` and
@@ -45,7 +46,7 @@ export const FIXTURE_UNREACHABLE_DAEMON_ID = "ci@runner-7";
 export const FIXTURE_PENDING_DAEMON_ID = "ops@edge-3";
 
 /** Which scenario `createFixtureFleet` builds; selected by `?state=`. */
-export type FixtureState = "connected" | "disconnected" | "error" | "empty" | "crowded" | "fleet" | "docs" | "docs-pr" | "docs-generate" | "docs-fleet" | "docs-added" | "upgrade" | "upgrade-error" | "hook-notice" | "docs-question" | "docs-restart" | "docs-antigravity";
+export type FixtureState = "connected" | "disconnected" | "error" | "empty" | "crowded" | "fleet" | "docs" | "docs-pr" | "docs-generate" | "docs-fleet" | "docs-added" | "crowded-new-agent" | "upgrade" | "upgrade-error" | "hook-notice" | "docs-question" | "docs-restart" | "docs-antigravity";
 
 /**
  * PRD #1487 M5 — the versions the `upgrade` scenarios play: this app's, and the
@@ -1472,6 +1473,7 @@ function fleetDeck(
 export function createFixtureFleet(state: FixtureState = "connected"): DeckSnapshot[] {
   if (state === "docs-fleet") return docsFleet();
   if (state === "docs-added") return docsAddedFleet();
+  if (state === "crowded-new-agent") return crowdedNewAgentFleet(createFixtureSnapshot("crowded"));
   if (state === "upgrade") return upgradeFleet();
   if (state === "upgrade-error") return [upgradeIncompatibleDeck()];
   if (state === "hook-notice") return hookNoticeFleet();
@@ -1719,7 +1721,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   // `fleet` is a THREE-deck scenario and has no single snapshot, so a caller
   // asking for one gets the deck the single-deck screens are on — never the
   // disconnected fall-through an unlisted state would otherwise land in.
-  if (state === "fleet" || state === "docs-fleet" || state === "docs-added" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
+  if (state === "fleet" || state === "docs-fleet" || state === "docs-added" || state === "crowded-new-agent" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
     ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }

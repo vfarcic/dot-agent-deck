@@ -141,6 +141,32 @@ describe("ConfirmDialog on the overlay stack", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  /** Scenario: Press Close agent on a confirmation whose action is slow, then Cancel while it runs; a newer confirmation opens before the old action settles. The old action settling does not close the newer one, whether it opens in a new dialog or in the same one. */
+  it("does not let a dismissed action close a newer confirmation", async () => {
+    let settle!: () => void;
+    const slow: ConfirmState = { ...STATE, action: () => new Promise<void>((resolve) => { settle = resolve; }) };
+    const second: ConfirmState = { ...STATE, title: "Close tester?" };
+    const onClose = vi.fn();
+    const { rerender } = render(<ConfirmDialog state={slow} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(<></>);
+    rerender(<ConfirmDialog state={second} onClose={onClose} />);
+    await act(async () => { settle(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Close tester?");
+
+    /* The same instance given a newer confirmation directly is not closed either. */
+    let settleAgain!: () => void;
+    rerender(<ConfirmDialog state={{ ...STATE, action: () => new Promise<void>((resolve) => { settleAgain = resolve; }) }} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close agent" }));
+    rerender(<ConfirmDialog state={second} onClose={onClose} />);
+    await act(async () => { settleAgain(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   /** Scenario: Confirm runs an action the daemon refuses. The dialog stays open and shows the refusal in place of the question: its title, the refusal, one line per thing holding it up and how to proceed anyway, with OK as its only button; OK closes it, and a newer confirmation shows its own question. */
   it("shows a refusal in place of the question until OK (PRD #1790 R10)", async () => {
     const refusal = { title: "Stop refused", summary: "daemon has 1 managed agent(s) running", lines: ["coder — will not come back"], hint: "To stop anyway, run: dot-agent-deck daemon stop --force" };
