@@ -1295,26 +1295,81 @@ const SCRIPT_SHELLS: &[&str] = &[
 ///   pane runs a command such as `CODEX_HOME=… codex` or `cd … && codex` in
 ///   (issue #1685): any word of any argument that names `CODEX_HOME`, a `cd`,
 ///   `pushd`, `popd` or `chdir`, a `-C`/`--cd`/`--chdir` option, or an `env`
-///   that moves Codex as above.
+///   that moves Codex as above;
+/// - `cmd` with `/C` or `/K` (PRD #164 review R2), the shape a Windows pane
+///   runs a compound command in: any word of the command line after the
+///   option that names `CODEX_HOME` in any case (`set CODEX_HOME=…`,
+///   `set "codex_home=…"`), a `cd`, `chdir`, `pushd` or `popd` (`/d` or not),
+///   or a `-C`/`--cd` option.
+///
+/// The program is named by its last path component, compared without case and
+/// without a `.exe`, `.cmd`, `.bat` or `.com` suffix, so Windows' `cmd.exe`,
+/// `codex.exe` and npm's `codex.cmd` read as `cmd` and `codex` on every host.
 ///
 /// Errs towards `true`, which only makes the deck read the pane's status from
 /// Codex's output as well as from its hooks: arguments are split on whitespace
 /// and shell punctuation, not parsed, so a quoted `cd`, a `make -C …` before
 /// Codex or a positional argument after the script counts. A launcher script
-/// (`./run-codex.sh`, `devbox run codex-big`) is opaque here and reads `false`;
-/// one that sets `CODEX_HOME` or changes directory inside itself is the
-/// residual the user docs name.
+/// (`./run-codex.sh`, `devbox run codex-big`, a `.cmd` of the user's own) is
+/// opaque here and reads `false`; one that sets `CODEX_HOME` or changes
+/// directory inside itself is the residual the user docs name.
 fn command_may_move_codex(program: &str, args: &[String]) -> bool {
-    let name = std::path::Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
-    match name {
+    let name = program_name(program);
+    match name.as_str() {
         "env" => env_may_move_codex(args),
         "codex" => args.iter().any(|arg| is_directory_option(arg)),
+        "cmd" => cmd_may_move_codex(args),
         shell if SCRIPT_SHELLS.contains(&shell) => shell_may_move_codex(args),
         _ => false,
     }
+}
+
+/// [`command_may_move_codex`]'s name for `program`: its last component after a
+/// `/` or `\`, lowercased, without a Windows executable suffix.
+fn program_name(program: &str) -> String {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = base.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|suffix| lower.strip_suffix(suffix))
+        .map(str::to_string)
+        .unwrap_or(lower)
+}
+
+/// [`command_may_move_codex`] for `cmd`'s arguments: everything after the
+/// first `/C` or `/K` (any case, its script attached or not) is the command
+/// line cmd runs. Without either option cmd runs no command of its own, so it
+/// is opaque here.
+fn cmd_may_move_codex(args: &[String]) -> bool {
+    let Some(at) = args.iter().position(|arg| {
+        let lower = arg.to_ascii_lowercase();
+        lower.starts_with("/c") || lower.starts_with("/k")
+    }) else {
+        return false;
+    };
+    let attached = &args[at][2..];
+    let script = std::iter::once(attached)
+        .chain(args[at + 1..].iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    cmd_script_may_move_codex(&script)
+}
+
+/// [`cmd_may_move_codex`] for the command line after `/C`: split on whitespace
+/// and cmd's operators, with quotes trimmed from each word.
+fn cmd_script_may_move_codex(script: &str) -> bool {
+    script
+        .split(|c: char| c.is_whitespace() || "&|()<>".contains(c))
+        .map(|word| word.trim_matches('"'))
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let lower = word.to_ascii_lowercase();
+            lower.contains("codex_home")
+                || matches!(lower.as_str(), "cd" | "chdir" | "pushd" | "popd")
+                || lower.starts_with("cd\\")
+                || lower.starts_with("cd..")
+                || is_directory_option(word)
+        })
 }
 
 /// `-C`/`--cd` (Codex), `-C`/`--chdir` (`env`), with or without an attached
