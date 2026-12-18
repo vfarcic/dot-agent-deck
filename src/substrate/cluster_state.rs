@@ -340,13 +340,17 @@ fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = options.open(path).map_err(|e| {
-        #[cfg(unix)]
+    let opened = options.open(path);
+    // `O_NOFOLLOW` refuses a symlink with `ELOOP`, which is said as such. On
+    // another platform the error passes through as it is.
+    #[cfg(unix)]
+    let opened = opened.map_err(|e| {
         if e.raw_os_error() == Some(libc::ELOOP) {
             return std::io::Error::new(std::io::ErrorKind::InvalidData, "it is a symlink");
         }
         e
-    })?;
+    });
+    let mut file = opened?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::new(
