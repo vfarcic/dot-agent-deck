@@ -1719,7 +1719,6 @@ fn journal_restore_016_real_claude_recalls_its_conversation_after_tui_restore() 
 /// Scenario: A real interactive Codex on the harness's cheap mini model is told a unique project codename under an attached TUI before its daemon is stopped by pid. After restart, a human CLI restore with --continue --yes brings back the same native session, delivers the restart note before the recall request, and, with no copy of the codename in any regular file anywhere under its work folder and no visible look into its stored transcript, writes the codename into a new file while leaving the first acknowledgement unchanged and showing a live named card.
 #[spec("journal/restore/017")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2467"]
 fn journal_restore_017_real_codex_recalls_its_conversation_after_cli_restore() {
     // Existing helper checks persisted auth and a bounded live model probe.
     // skip_unless converts an unavailable login to failure under REQUIRE=1.
@@ -1730,7 +1729,6 @@ fn journal_restore_017_real_codex_recalls_its_conversation_after_cli_restore() {
 /// Scenario: The 017 flow with Codex started through a launcher script on PATH that runs `codex` by name, the shape of `devbox run codex-big`. After the daemon restarts, the human CLI restore with --continue --yes brings back the same native session through the launcher, with no prompt typed before the deck confirms it, and the agent recalls the codename from its conversation.
 #[spec("journal/restore/048")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2467"]
 fn journal_restore_048_real_codex_started_by_a_launcher_recalls_its_conversation() {
     skip_unless!(common::check_codex_available());
     exercise(Agent::CodexLauncher, "codex-048", false);
