@@ -10,6 +10,7 @@ import {
   ambiguousOrchestrationReason,
   AUTHORING_MODES,
   authoringModes,
+  commandField,
   deckChoices,
   directoryLabel,
   directoryListingOptions,
@@ -981,6 +982,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const mode: ModeId = modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : NO_MODE.id;
   const selectedOrchestration: DaemonOrchestration | undefined = orchestrationChips.find((chip) => chip.id === mode)?.orchestration;
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
+  const commandCopy = commandField(authoringKind);
   const defaultCommand = options?.kind === "deck" ? options.defaultCommand : undefined;
 
   // PRD #1223 M6 — the TUI's Name rules, against the CHOSEN deck's own fleet
@@ -1612,7 +1614,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       {titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
       {!titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
       {!selectedOrchestration && <label className="new-agent-field">
-        <span>Command</span>
+        <span data-testid="new-agent-command-label">{commandCopy.label}</span>
         <input
           ref={commandRef}
           data-testid="new-agent-command"
@@ -1628,6 +1630,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
+      {!selectedOrchestration && commandCopy.hint && <p className="new-agent-hint" data-testid="new-agent-command-hint">{commandCopy.hint}</p>}
       {formCleanup && formCleanup.length > 0 && <CleanupWarning stops={formCleanup} testId="new-agent-cleanup-warning" className="new-agent-error new-agent-cleanup" />}
       {formError && <p className="new-agent-error" role="alert" data-testid="new-agent-error">{displayText(formError, DISPLAY_LIMITS.message)}</p>}
       {formError && displayText(formError, DISPLAY_LIMITS.detail) !== displayText(formError, DISPLAY_LIMITS.message) && (

@@ -228,6 +228,18 @@ export function authoringModes(options: NewAgentOptions | undefined): { offered:
 }
 
 /**
+ * The label of the New agent form's free-text field, and the hint beneath it
+ * (issue #2900). In schedule mode the field starts the agent that writes the
+ * schedule, not the command the schedule runs, so it says so — the same words
+ * as the TUI's schedule forms (`SCHEDULE_AGENT_LABEL` and `SCHEDULE_AGENT_HINT`
+ * in `src/ui.rs`). Every other mode keeps Command, with no hint.
+ */
+export function commandField(kind: AuthoringKind | undefined): { label: string; hint?: string } {
+  if (kind === "schedule") return { label: "Authoring agent", hint: "Not the schedule's command: this agent sets that." };
+  return { label: "Command" };
+}
+
+/**
  * The command an authoring agent starts with — the TUI's
  * `resolve_authoring_command`, applied where the TUI applies it.
  *
