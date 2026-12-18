@@ -636,14 +636,53 @@ reason = "was the voice page"
         assert!(hits.is_empty(), "{hits:?}");
     }
 
+    fn repo_root() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("xtask/linkage-check sits two levels below the workspace root")
+    }
+
+    /// The live checkout, which is what the rule is for: no tracked file names
+    /// voice outside the allowlist, and no allowlist entry is stale. This runs
+    /// `git ls-files` on the real checkout, because the tracked set IS the
+    /// rule's input (`docs/develop/e2e-lanes.md` records why that earns the
+    /// fast tier).
+    #[test]
+    fn the_checkout_is_clean() {
+        let found = run(repo_root());
+        assert!(
+            found.is_empty(),
+            "rule 21 fails on this checkout:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// …and that it is clean is not because it read nothing: the checkout's
+    /// own changelog names voice, so the scan must find hits there.
+    #[test]
+    fn the_checkout_scan_is_not_vacuous() {
+        let listed = crate::affected_checks::parse_nul_list(
+            &crate::affected_checks::git(repo_root(), &["ls-files", "-z"]).expect("git ls-files"),
+        );
+        assert!(
+            listed.len() > 1000,
+            "only {} tracked files listed",
+            listed.len()
+        );
+        let (hits, problems) = scan(repo_root(), &listed);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(
+            hits.iter().any(|h| h.path == "CHANGELOG.md"),
+            "the scan found no hit in CHANGELOG.md, so it is not reading files"
+        );
+    }
+
     /// The committed allowlist parses, so a malformed edit to it is red in the
     /// fast tier rather than first at `cargo xtask linkage-check`.
     #[test]
     fn the_real_allowlist_parses() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("xtask/linkage-check sits two levels below the workspace root");
+        let root = repo_root();
         let text = std::fs::read_to_string(crate::paths::join_repo_relative(root, ALLOWLIST_PATH))
             .expect("the allowlist is committed");
         let entries = parse_allowlist(&text).unwrap_or_else(|p| panic!("{p:?}"));

@@ -90,13 +90,43 @@ reason = "a dated cost measurement used as an example"
 
 [[allow]]
 path = "desktop/src-tauri/src/settings.rs"
-contains = "&[\"voice\"]"
-reason = "settings migration: the retired `[voice]` table the next save removes from desktop.toml"
+contains = 'const RETIRED_SECTIONS: &[&str] = &["voice"];'
+reason = "settings migration: the retired `[voice]` table the next save removes from desktop.toml, so it does not stay in users' files for good"
 
 [[allow]]
 path = "desktop/src-tauri/src/settings.rs"
-contains = "[voice"
-reason = "settings migration: the doc and unit test of removing the retired `[voice]` table and its sub-tables"
+contains = '`[voice]` held the settings of a desktop feature PRD #2875 removed'
+reason = "settings migration: the comment saying why `[voice]` is retired and that it never held a credential"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '`[voice]` table (with its sub-tables) beside the user'
+reason = "settings migration: the Scenario comment of the test that the save removes the retired table"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = 'holds `[voice]` or any of its sub-tables'
+reason = "settings migration: the Scenario comment of the test that the save removes the retired table"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '[voice]\n\'
+reason = "settings migration: the test's fixture, a desktop.toml from an earlier build"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '[voice.transcription]\n\'
+reason = "settings migration: the test's fixture, a desktop.toml from an earlier build"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '[voice.intent]\n\'
+reason = "settings migration: the test's fixture, a desktop.toml from an earlier build"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = 'the save must drop [voice] and keep every other table'
+reason = "settings migration: the test's assertion message"
 
 # ---- The guard itself (permanent) --------------------------------------------
 

@@ -12323,7 +12323,7 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_scroll_live.rs`; the keys are written on an attach stream as `KIND_STREAM_IN` frames, the way the desktop writes what its terminal sends; asserted on the rendered vt100 grid as the numbers at the start of a pane line).
 - **Agent:** REAL interactive Claude Code on Haiku (`claude-haiku-4-5-20251001`, `--settings` naming a file in its working directory that sets `"tui": "fullscreen"`, with `CLAUDE_CODE_NO_FLICKER=1`, `--allowedTools Bash Read`, no `-p`), started with `StartAgent`, credentials imported and the work directory's trust seeded.
 - **Asserts:** after the agent types the integers 1 to 150 and the screen settles, a written `ESC[5~` takes 150 off the screen while earlier numbers show; repeated `ESC[6~` brings 150 back; the agent is still registered and not `crashed`.
-- **Does not assert:** the desktop app itself (its routing is `desktop/src/lib/paneScroll.test.ts` and `PullRequestBrowser.test.tsx`'s issue #1673 block); how many lines one PageUp moves; the wheel; mid-turn scrolling (measured by hand for the issue, not pinned).
+- **Does not assert:** the desktop app itself; how many lines one PageUp moves; the wheel; mid-turn scrolling (measured by hand for the issue, not pinned).
 - **Platform coverage:** mac+linux.
 
 ##### mode/scroll/010 — A REAL Claude Code on its default renderer leaves its output in the history the deck scrolls (issue #1673).
@@ -16284,7 +16284,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L1 (`tests/render_inbox_attention.rs`), the real key handler and picker over a TestBackend.
 - **Agent:** none.
 - **Asserts:** with only a refusal, `i` opens Deck messages and its body holds the whole notice — headline, cause, remedy — at 100 and at 30 columns, the footer offers only `Esc to close`, and `r` sends nothing; beside an uncertain delivery the notice heads the picker and the row still sends Retry.
-- **Does not assert:** the desktop tile (`desktop/src/lib/inboxWords.test.ts`, `AgentTile.test.tsx`).
+- **Does not assert:** the desktop tile (`desktop/src/lib/inboxWords.test.ts`, `desktop/src/components/InboxSurfaces.test.tsx`).
 - **Platform coverage:** all.
 
 ##### inbox/status/029 — A refused connection too long for a short, narrow window says to make it taller.
@@ -19468,7 +19468,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Test:** vitest `desktop/agent-cards/037: …` in `desktop/src/components/AgentCardsBatch.test.tsx`.
 - **Layer:** desktop overview (jsdom), stubbed batch bridge.
 - **Asserts:** `Escape` in an open confirmation closes it and sends nothing, as Cancel does (#2399 review 4).
-- **Does not assert:** the sending case (desktop/agent-cards/035).
+- **Does not assert:** a confirmation that is already sending, whose test (`desktop/agent-cards/035`) went with voice control in PRD #2875.
 
 ##### desktop/agent-cards/038 — A batch the daemon never answers ends as "No answer", and the dialog can be closed.
 
@@ -20260,12 +20260,12 @@ These desktop Rust and Vitest tests live outside the root Rust spec scanner, as 
 - **Platform coverage:** Rust socket test on Unix; Vitest on mac+linux+windows.
 
 ##### desktop/config-gen/002 — Generate config uses a neutral Yes/No confirmation and shows the result.
-- **Layer:** Vitest, rendered React components with an injected runtime.
+- **Layer:** Vitest, the real `DeckShell` rendered with an injected runtime, opened on an agent's pane.
 - **Agent:** none.
-- **Tests:** `desktop/config-gen/002: …` in `desktop/src/components/AgentOverviewStop.test.tsx` and `desktop/src/lib/voiceActions.test.ts`.
-- **Existing config:** the row's accessible label and tooltip, pane-header control, confirmation title and question use Update for `projectConfigExists: true`; false and unknown retain Generate. No remains inert and Yes retains the shared outcome message.
-- **Asserts:** action on the overview row and open agent pane; TUI title and explanation; Yes/No only without destructive styling; No sends nothing; Yes preserves the captured binding, focuses the sent target and shows success; unsupported/failure show their shared text without claiming success; dismissing a pending generation and opening another agent preserves the user's navigation when success arrives late, both from the overview and from an already-open pane; an older failure cannot overwrite a newer success on either entry path; a late result for an old incarnation cannot appear in a reused agent ID's successor pane.
-- **Does not assert:** Tauri transport (covered by desktop/config-gen/001), real agents or a TUI-style desktop command-key layer (none exists).
+- **Tests:** `describe("desktop/config-gen/002: Generate config from the agent's pane")` in `desktop/src/AgentPaneOverlay.test.tsx`.
+- **Existing config:** the pane's button and the confirmation's title and question read Update for `projectConfigExists: true`; false and unknown keep Generate, each with its own question.
+- **Asserts:** the pane's button opens a Yes/No question with no destructive styling; No closes it and sends nothing; Yes sends the pane's daemon, agent, pane and process once and shows the daemon's success sentence in the pane; an unsupported or failed answer shows its own sentence and nothing claims the request was sent.
+- **Does not assert:** the same action on the dashboard row, or a late result after the user dismissed a pending generation or moved to another agent — their tests went with voice control in PRD #2875 and were not re-homed; Tauri transport (covered by desktop/config-gen/001); real agents or a TUI-style desktop command-key layer (none exists).
 - **Platform coverage:** mac+linux+windows.
 
 ## Desktop native network scenarios
@@ -20827,7 +20827,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 headless daemon, attach and inbox, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two successive recording stand-in dispatchers in one pane.
 - **Asserts:** the message request carries `expected_agent_id`; after pane reuse, the old displayed identity is refused with a reason and posts no trusted message to the replacement, even before any view exists; the old request id cannot be reused for a different agent identity; a fresh request bound to the replacement posts exactly one correctly marked message to that agent.
-- **Does not assert:** desktop identity capture (desktop/fleet-view/023 and /025 cover it), real agent response or cross-user socket access.
+- **Does not assert:** desktop identity capture (desktop/fleet-view/023 covers it), real agent response or cross-user socket access.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/live
@@ -20890,7 +20890,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 ## Desktop Fleet view (webview)
 
-The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
+The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 026 is in `desktop/src/components/fleet-view-openers.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
 
 ##### desktop/fleet-view/017 — Checked issue and pull request titles open their in-app pages.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
@@ -20944,6 +20944,13 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Dashboard navigation:** unmounting and remounting AgentOverview preserves drafts, pending Restore message and unanswered-message warnings. A queued send that fails while the Dashboard is unmounted still restores exact text on return, or offers Restore message while preserving a newer draft, including alongside another accepted message; the same-process listing-gap and replacement-incarnation checks also exercise an overview unmount.
 - **Restart coverage:** message drafts and pending Restore message survive a listing gap within one daemon process, but never transfer to a replacement reusing the same deck, pane and agent id. A send retains the incarnation of its listing even when the current connection has changed; the native bridge receives that same `incarnation` member (`desktop/src/lib/fleet-view-bridge-unanswered.test.ts`).
 - **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/026 — A checked issue reference that resolved to a pull request opens it in the app.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-openers.test.tsx`).
+- **Agent:** none.
+- **Asserts:** clicking an issue reference the deck checked at its own repository's pull request page opens that page in the in-app GitHub browser with no stale-reference warning, also when the repository name differs only in case; a reference checked at a pull request page with another number or repository, at one whose repository the check does not name, or at a page below the pull request opens no page.
+- **Does not assert:** native page loading.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/029 — Item details and message work in narrow and wide browsers.
