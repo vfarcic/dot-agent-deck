@@ -17,7 +17,7 @@ use repository::*;
 use serde_json::json;
 use spec::spec;
 use substrate_restart::*;
-use substrate_tui::{tui_with_agent, tui_with_agent_as, tui_with_agent_sized};
+use substrate_tui::{tui_with_agent, tui_with_agent_as};
 
 const AGENT: &str = "printf 'ADOPTION-READY\\n'; exec cat\n";
 
@@ -207,49 +207,174 @@ fn restart_025_the_pane_names_messages_the_agent_had_not_confirmed() {
     deck.wait_for_string("No active agents");
 }
 
-/// Scenario: On a 180-column terminal, where the deck starts an agent one column narrower than the pane it then draws, start an agent from a repository in the TUI and post it a deck message it never fetches. Replace the deck's daemon while the TUI stays open. The pane still shows the restart notice and names the message, because the new daemon adopts the agent at the size it ran at, so the TUI's reattach resizes nothing and clears nothing.
-#[spec("substrate/restart/044")]
-#[test]
-fn restart_044_the_restart_notice_survives_a_pane_resized_since_its_start() {
-    let (_fixture, deck) = tui_with_agent_sized(
-        &[],
-        "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n",
-        "",
-        "pi",
-        (180, 40),
-    );
-    deck.wait_for_string("TUI-INBOX-READY");
+/// The agent in the restart tests below: it prints a line, then reads its
+/// input and never fetches its mail.
+const SILENT_AGENT: &str = "#!/bin/sh\nstty -echo\necho TUI-INBOX-READY\nexec cat >/dev/null\n";
+
+/// Post a deck message to the only agent of `deck`, which it never fetches,
+/// and wait until the actor map keeps it as unconfirmed. Answers its id.
+fn post_unconfirmed(deck: &common::TuiDeck, body: &str) -> String {
     let records = common::agent_records_on(deck.attach_socket_path());
     let pane = records[0].pane_id_env.clone().expect("pane id");
     let posted = request(
         deck.attach_socket_path(),
         json!({"op":"post-message", "pane_id":pane,
             "expected_agent_id":records[0].id, "subject":"task",
-            "body":"UNCONFIRMED-2662-WIDE", "origin":"seed"}),
+            "body":body, "origin":"seed"}),
     );
     assert_eq!(posted["ok"], true, "post-message: {posted}");
     let id = posted["id"].as_str().expect("the message id").to_string();
     let map = deck.workdir().join("state/actor-map.json");
-    // The pane the deck draws is wider than the size the agent started at,
-    // and the actor map follows the size it runs at.
-    let running = || common::agent_records_on(deck.attach_socket_path())[0].cols;
+    // Says only whether the id is there: the map holds the fixture's
+    // capabilities, which stay out of the test's output.
     assert!(
         common::wait_until(std::time::Duration::from_secs(10), || {
-            let cols = running();
-            std::fs::read_to_string(&map)
-                .is_ok_and(|text| text.contains(&id) && text.contains(&format!("\"cols\": {cols}")))
+            std::fs::read_to_string(&map).is_ok_and(|text| text.contains(&id))
         }),
-        "the actor map keeps the unconfirmed message and the size the agent runs at ({} columns): {}",
-        running(),
-        std::fs::read_to_string(&map).unwrap_or_default()
+        "the actor map keeps the unconfirmed message {id}"
     );
+    id
+}
+
+/// The text of the TUI's agent pane in `grid`, its rows joined as the pane
+/// wrapped them, so a line wrapped at the pane's edge reads whole.
+fn pane_text(grid: &str) -> String {
+    grid.lines()
+        .filter_map(|line| {
+            let (_, pane) = line.split_once('│')?;
+            Some(
+                pane.split('│')
+                    .next()
+                    .unwrap_or(pane)
+                    .trim_end()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The rows and columns agent `id` runs at, as the daemon at `socket` lists it.
+fn agent_size(socket: &std::path::Path, id: &str) -> Option<(u16, u16)> {
+    common::agent_records_on(socket)
+        .into_iter()
+        .find(|record| record.id == id)
+        .map(|record| (record.rows, record.cols))
+}
+
+/// Scenario: Start an agent from a repository in the TUI on a 160×45 terminal, post it a deck message it never fetches, and make the terminal 200×50. Replace the deck's daemon: it takes the agent back at the size it was started at, so the TUI's reattach resizes it, which clears the pane's replay. The pane still says the deck restarted and names the message, and still does after the terminal is widened again to 220×50, which resizes the agent once more.
+#[spec("substrate/restart/044")]
+#[test]
+fn restart_044_the_restart_notice_reaches_a_tui_resized_since_the_agent_started() {
+    let (_fixture, mut deck) = tui_with_agent(&[], SILENT_AGENT);
+    deck.wait_for_string("TUI-INBOX-READY");
+    let agent = common::agent_records_on(deck.attach_socket_path())[0]
+        .id
+        .clone();
+    let started = agent_size(deck.attach_socket_path(), &agent);
+    let id = post_unconfirmed(&deck, "UNCONFIRMED-2662-RESIZED");
+
+    deck.resize(200, 50);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            agent_size(deck.attach_socket_path(), &agent) != started
+        }),
+        "the TUI resized the agent from {started:?}"
+    );
+    let resized = agent_size(deck.attach_socket_path(), &agent);
 
     replace_tui_daemon(&deck);
 
     deck.wait_for_string("DOT Deck restarted.");
     deck.wait_for_string("may not have reached it");
     let grid = deck.snapshot_grid();
-    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    assert!(
+        pane_text(&grid).contains(&id),
+        "the pane names {id}:\n{grid}"
+    );
+    assert_eq!(
+        agent_size(deck.attach_socket_path(), &agent),
+        resized,
+        "the TUI's reattach resized the adopted agent back to its pane"
+    );
+
+    deck.resize(220, 50);
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            agent_size(deck.attach_socket_path(), &agent) != resized
+        }),
+        "the TUI resized the agent again"
+    );
+    deck.wait_for_string("may not have reached it");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains("DOT Deck restarted."), "{grid}");
+    assert!(
+        pane_text(&grid).contains(&id),
+        "the pane still names {id}:\n{grid}"
+    );
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
+/// Scenario: Start an agent from a repository in the TUI, post it a deck message it never fetches, and replace the deck's daemon; the TUI shows the restart notice. A client attaches at a smaller, desktop-sized viewport, which resizes the agent and clears its replay, then a second client attaches smaller still, resizes itself, and a third attaches after that. Each is shown that the deck restarted and the message's id, and the TUI still shows them.
+#[spec("substrate/restart/046")]
+#[test]
+fn restart_046_the_restart_notice_reaches_every_client_at_its_own_size() {
+    let (_fixture, deck) = tui_with_agent(&[], SILENT_AGENT);
+    deck.wait_for_string("TUI-INBOX-READY");
+    let socket = deck.attach_socket_path().to_path_buf();
+    let agent = common::agent_records_on(&socket)[0].id.clone();
+    let id = post_unconfirmed(&deck, "UNCONFIRMED-2662-CLIENTS");
+
+    replace_tui_daemon(&deck);
+    deck.wait_for_string("may not have reached it");
+
+    let told: [&str; 3] = ["DOT Deck restarted.", "may not have reached it", &id];
+    let sized = |size: (u16, u16), who: &str| {
+        assert!(
+            common::wait_until(std::time::Duration::from_secs(10), || {
+                agent_size(&socket, &agent) == Some(size)
+            }),
+            "{who} resized the agent to {size:?}, which clears its replay: {:?}",
+            agent_size(&socket, &agent)
+        );
+    };
+    let wait = std::time::Duration::from_secs(10);
+
+    let mut desktop = Viewer::attach(&socket, &agent, "desktop-sized", (30, 90));
+    sized((30, 90), "the desktop-sized client");
+    assert!(
+        desktop.shows(&told, wait),
+        "the desktop-sized client is told: {:?}",
+        desktop.text()
+    );
+
+    let mut second = Viewer::attach(&socket, &agent, "second-client", (28, 85));
+    sized((28, 85), "the second client");
+    assert!(
+        second.shows(&told, wait),
+        "the second client is told: {:?}",
+        second.text()
+    );
+    let resized = second.resize((26, 80));
+    assert_eq!(resized["ok"], true, "resize: {resized}");
+    sized((26, 80), "the second client's resize");
+
+    let mut later = Viewer::attach(&socket, &agent, "later-client", (26, 80));
+    assert!(
+        later.shows(&told, wait),
+        "a client attaching after the resize is told: {:?}",
+        later.text()
+    );
+    drop((desktop, second, later));
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains("DOT Deck restarted."), "{grid}");
+    assert!(
+        pane_text(&grid).contains(&id),
+        "the TUI still names {id}:\n{grid}"
+    );
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
@@ -352,7 +477,7 @@ fn restart_034_a_subagents_tool_after_the_turn_does_not_make_the_card_busy_after
     deck.wait_for_string("No active agents");
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its pane names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the pane says the restart and names the message; only then does the saved state let it go.
+/// Scenario: On a deck whose agents run in Substrate, start an agent from a repository in the TUI and post a deck message to it that it never fetches. Its host stops answering, and the deck's daemon is replaced: the new daemon takes the agent back but cannot reach its host, so its pane names nothing yet, and the deck's saved state still holds the message. The daemon is replaced again, the host answers again, and the pane says the restart and names the message, which the saved state still holds: naming it is no sign anyone read it.
 #[spec("substrate/restart/035")]
 #[test]
 fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
@@ -404,9 +529,11 @@ fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
     deck.wait_for_string("may not have reached it");
     let grid = deck.snapshot_grid();
     assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    // Named is not read: the saved state keeps it as long as the agent runs,
+    // so a later restart names it again.
     assert!(
-        common::wait_until(std::time::Duration::from_secs(10), || !kept()),
-        "once named, the saved state lets it go"
+        !common::wait_until(std::time::Duration::from_secs(3), || !kept()),
+        "the saved state keeps the message after the pane named it"
     );
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");

@@ -3896,9 +3896,14 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     }
 
     let control = launch(Arc::new(AtomicBool::new(false)));
+    let (notice_tx, notice) = std::sync::mpsc::channel();
+    control.on_notice(Arc::new(move |told: &[u8]| {
+        let _ = notice_tx.send(String::from_utf8_lossy(told).into_owned());
+    }));
     let mut pty = control.adopt(2, boot, plain_start("exec cat")).unwrap();
     let mut adopted = String::new();
-    read_until(&mut pty.reader, &mut adopted, super::RESTART_NOTICE);
+    let told = notice.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(told.contains(super::RESTART_NOTICE), "{told}");
     pty.writer.write_all(b"typed-after-adoption\n").unwrap();
     read_until(
         &mut pty.reader,
@@ -3913,10 +3918,10 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     control.leave();
 }
 
-/// Scenario: A daemon starts an agent on a host and leaves it running with one message it had not confirmed. The next daemon process adopts it, but registering the adopted pane is held while the host could already greet the adoption. The messages are not settled during the hold; once the pane is registered, it shows the restart notice and names the message, and only then are the ids settled.
+/// Scenario: A daemon starts an agent on a host and leaves it running with one message it had not confirmed. The next daemon process adopts it, but registering the adopted pane is held while the host could already greet the adoption. Nothing is told to the pane during the hold; once it is registered, the pane is handed the restart notice naming the message, apart from the agent's output.
 #[spec("substrate/restart/040")]
 #[test]
-fn restart_040_unconfirmed_messages_are_settled_only_once_the_adopted_pane_names_them() {
+fn restart_040_the_adopted_pane_is_told_its_unconfirmed_messages_once_registered() {
     let served = serve_host();
     let key = "40".repeat(32);
     let launch = || {
@@ -3944,13 +3949,13 @@ fn restart_040_unconfirmed_messages_are_settled_only_once_the_adopted_pane_names
 
     let next = launch().with_unconfirmed(vec!["m-unconfirmed-040".into()]);
     let (told_tx, told) = std::sync::mpsc::channel();
-    next.on_unconfirmed_told(Box::new(move || {
-        let _ = told_tx.send(());
+    next.on_notice(Arc::new(move |notice: &[u8]| {
+        let _ = told_tx.send(String::from_utf8_lossy(notice).into_owned());
     }));
     let told = Arc::new(std::sync::Mutex::new(told));
     let held = Arc::clone(&told);
-    let settled_while_held = Arc::new(AtomicBool::new(false));
-    let noted = Arc::clone(&settled_while_held);
+    let told_while_held = Arc::new(AtomicBool::new(false));
+    let noted = Arc::clone(&told_while_held);
     // Long enough for the host to greet an adoption that does not wait.
     next.hold_registration(Box::new(move || {
         let early = held
@@ -3960,33 +3965,19 @@ fn restart_040_unconfirmed_messages_are_settled_only_once_the_adopted_pane_names
             .is_ok();
         noted.store(early, Ordering::SeqCst);
     }));
-    let mut pty = next.adopt(1, boot, plain_start("exec cat")).unwrap();
+    let pty = next.adopt(1, boot, plain_start("exec cat")).unwrap();
     assert!(
-        !settled_while_held.load(Ordering::SeqCst),
-        "the ids were settled before the adopted pane was registered"
+        !told_while_held.load(Ordering::SeqCst),
+        "the pane was told before it was registered"
     );
-    let mut reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
-    let (shown_tx, shown) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let mut buf = [0u8; 4096];
-        while !text.contains("m-unconfirmed-040") {
-            match reader.read(&mut buf) {
-                Ok(n) if n > 0 => text.push_str(&String::from_utf8_lossy(&buf[..n])),
-                _ => break,
-            }
-        }
-        let _ = shown_tx.send(text);
-    });
-    let text = shown
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the adopted pane names its unconfirmed message");
-    assert!(text.contains(super::RESTART_NOTICE), "{text}");
-    assert!(text.contains("m-unconfirmed-040"), "{text}");
-    told.lock()
+    let text = told
+        .lock()
         .unwrap()
         .recv_timeout(Duration::from_secs(20))
-        .expect("the ids are settled once the pane named them");
+        .expect("the adopted pane is told its unconfirmed message");
+    assert!(text.contains(super::RESTART_NOTICE), "{text}");
+    assert!(text.contains("m-unconfirmed-040"), "{text}");
+    drop(pty);
     next.leave();
 }
 

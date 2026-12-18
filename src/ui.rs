@@ -3380,12 +3380,28 @@ pub(crate) fn dashboard_layout_percents(zoomed: bool) -> (u16, u16) {
 /// first frame after it agree and no pane reflows when focus moves to it.
 /// That is why there is no pane count or focus parameter: neither changes the
 /// answer. Factors out the common chrome math so the dashboard (67%) and
-/// orchestration (66%) helpers can share the body and only differ on the width
-/// percentage.
-fn right_column_pane_dims(area: Rect, width_percent: u16, show_tab_bar: bool) -> (u16, u16) {
+/// orchestration (66%) helpers can share the body and only differ on the
+/// split.
+///
+/// PRD #2662 M9a: the column's width comes from the same split the layout
+/// draws ([`split_cards_area`]), whose rounding differs from integer
+/// percentage math at some widths (at 180 columns 67% is 120, the split's
+/// column 121). A spawn one column narrower than its pane was resized by its
+/// first frame, which needlessly clears its replay and redraws the agent.
+fn right_column_pane_dims(
+    area: Rect,
+    (left_percent, panes_percent): (u16, u16),
+    show_tab_bar: bool,
+) -> (u16, u16) {
     let chrome_rows: u16 = if show_tab_bar { 1 } else { 0 };
     let main_height = area.height.saturating_sub(chrome_rows + 1); // +1 for hints bar
-    let right_width = area.width * width_percent / 100;
+    let (_, column) = split_cards_area(
+        Rect::new(0, 0, area.width, 1),
+        &[String::new()],
+        left_percent,
+        panes_percent,
+    );
+    let right_width = column.map_or(0, |column| column.width);
     let rows = main_height.saturating_sub(2);
     let cols = right_width.saturating_sub(2);
     (rows, cols)
@@ -3395,7 +3411,7 @@ fn right_column_pane_dims(area: Rect, width_percent: u16, show_tab_bar: bool) ->
 /// [`right_column_pane_dims`]). `show_tab_bar` matches
 /// `TabManager::show_tab_bar` and adds 1 row of chrome.
 pub(crate) fn dashboard_pane_dims(area: Rect, show_tab_bar: bool) -> (u16, u16) {
-    right_column_pane_dims(area, DASHBOARD_PANES_PERCENT, show_tab_bar)
+    right_column_pane_dims(area, dashboard_layout_percents(false), show_tab_bar)
 }
 
 /// Orchestration role pane: right 66% of width (the orchestration
@@ -3433,8 +3449,11 @@ pub(crate) fn orchestration_role_pane_dims(
     show_tab_bar: bool,
     narrow: bool,
 ) -> (u16, u16) {
-    let (_, panes_percent) = orchestration_split_percents(narrow);
-    right_column_pane_dims(frame_area, panes_percent, show_tab_bar)
+    right_column_pane_dims(
+        frame_area,
+        orchestration_split_percents(narrow),
+        show_tab_bar,
+    )
 }
 
 /// Order an orchestration tab's cards by role config order (`role_pane_ids`),
@@ -37951,30 +37970,44 @@ mod tests {
     fn dashboard_pane_dims_match_the_rendered_focused_pane() {
         // Drift guard: the spawn size equals the inner area of the rect the
         // layout pass gives the focused pane, so a spawned agent does not
-        // reflow on its first frame.
-        let frame_area = Rect::new(0, 0, 100, 30);
+        // reflow on its first frame. PRD #2662 M9a: across widths whose
+        // percentage rounds differently from the split's (180, 181), with and
+        // without the tab bar.
         let pane_ids = vec!["p0".to_string(), "p1".to_string(), "p2".to_string()];
-        let layout = compute_frame_layout(
-            frame_area,
-            &ActiveTabView::Dashboard {
-                exclude_pane_ids: vec![],
-                zoomed: false,
-            },
-            &TabBarInfo {
-                show: false,
-                labels: vec![],
-                active_index: 0,
-                orchestration_statuses: vec![],
-            },
-            &pane_ids,
-            Some("p1"),
-            1,
-        );
-        let targets = layout.pane_target_dims();
-        let expected = dashboard_pane_dims(frame_area, false);
-        assert_eq!(targets.len(), 3);
-        for (id, rows, cols) in targets {
-            assert_eq!((rows, cols), expected, "pane {id}");
+        for width in [80, 100, 101, 120, 133, 160, 179, 180, 181, 200, 241] {
+            for show in [false, true] {
+                let frame_area = Rect::new(0, 0, width, 40);
+                let layout = compute_frame_layout(
+                    frame_area,
+                    &ActiveTabView::Dashboard {
+                        exclude_pane_ids: vec![],
+                        zoomed: false,
+                    },
+                    &TabBarInfo {
+                        show,
+                        labels: if show {
+                            vec!["Dashboard".to_string(), "Other".to_string()]
+                        } else {
+                            vec![]
+                        },
+                        active_index: 0,
+                        orchestration_statuses: vec![],
+                    },
+                    &pane_ids,
+                    Some("p1"),
+                    1,
+                );
+                let targets = layout.pane_target_dims();
+                let expected = dashboard_pane_dims(frame_area, show);
+                assert_eq!(targets.len(), 3);
+                for (id, rows, cols) in targets {
+                    assert_eq!(
+                        (rows, cols),
+                        expected,
+                        "pane {id} at width {width}, tab bar {show}"
+                    );
+                }
+            }
         }
     }
 
@@ -37993,6 +38026,44 @@ mod tests {
         // drift bug.
         let (rows, cols) = orchestration_role_pane_dims(Rect::new(0, 0, 100, 30), false, false);
         assert_eq!((rows, cols), (27, 64));
+    }
+
+    #[test]
+    fn orchestration_role_pane_dims_match_the_rendered_role_pane() {
+        // PRD #2662 M9a: the role pane's spawn size equals the inner area the
+        // layout pass gives it, at widths whose percentage rounds differently
+        // from the split's, in both splits.
+        let pane_ids = vec!["r0".to_string(), "r1".to_string()];
+        for width in [80, 100, 101, 133, 160, 179, 180, 181, 200, 241] {
+            for narrow in [false, true] {
+                let frame_area = Rect::new(0, 0, width, 40);
+                let layout = compute_frame_layout(
+                    frame_area,
+                    &ActiveTabView::Orchestration {
+                        role_pane_ids: pane_ids.clone(),
+                        split_narrow: narrow,
+                        zoomed: false,
+                    },
+                    &TabBarInfo {
+                        show: true,
+                        labels: vec!["orchestration".into()],
+                        active_index: 0,
+                        orchestration_statuses: vec![Some(vec![])],
+                    },
+                    &pane_ids,
+                    Some("r1"),
+                    1,
+                );
+                let expected = orchestration_role_pane_dims(frame_area, true, narrow);
+                for (id, rows, cols) in layout.pane_target_dims() {
+                    assert_eq!(
+                        (rows, cols),
+                        expected,
+                        "role pane {id} at width {width}, narrow {narrow}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

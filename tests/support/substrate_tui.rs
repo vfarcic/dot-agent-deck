@@ -31,18 +31,6 @@ pub fn tui_with_agent_as(
     branch: &str,
     name: &str,
 ) -> (tempfile::TempDir, common::TuiDeck) {
-    tui_with_agent_sized(env, script, branch, name, (160, 45))
-}
-
-/// [`tui_with_agent_as`], on a terminal of `(cols, rows)`.
-#[allow(dead_code)]
-pub fn tui_with_agent_sized(
-    env: &[(&str, &str)],
-    script: &str,
-    branch: &str,
-    name: &str,
-    (cols, rows): (u16, u16),
-) -> (tempfile::TempDir, common::TuiDeck) {
     let fixture = common::harness_tempdir().unwrap();
     let widgets = fixture.path().join("widgets");
     std::fs::create_dir(&widgets).unwrap();
@@ -60,7 +48,7 @@ pub fn tui_with_agent_sized(
     let stand_in = fixture.path().join(name);
     executable(&stand_in, script);
     let mut builder = common::TuiDeck::builder()
-        .with_pty_size(cols, rows)
+        .with_pty_size(160, 45)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
         .with_env(
             "PATH",

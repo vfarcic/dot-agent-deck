@@ -22838,7 +22838,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/035 — Messages are named after a restart whose host did not answer.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), the TUI on the direct host stand-in, its host stopped with `SIGSTOP` across one daemon replacement.
 - **Agent:** none.
-- **Asserts:** with the host not answering, the replaced daemon takes the agent back but the pane names nothing and the actor map keeps the unconfirmed message; after a second replacement with the host answering, the pane says the deck restarted and names the message, and only then does the map let it go.
+- **Asserts:** with the host not answering, the replaced daemon takes the agent back but the pane names nothing and the actor map keeps the unconfirmed message; after a second replacement with the host answering, the pane says the deck restarted and names the message, and the map still keeps it, since naming it is no sign anyone read it.
 - **Does not assert:** a real cluster's unreachable router.
 - **Platform coverage:** linux.
 
@@ -22870,11 +22870,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** two hook handlers racing in the daemon (the revisions are taken by hand here), or the status an adoption then shows.
 - **Platform coverage:** Linux.
 
-##### substrate/restart/040 — Unconfirmed messages are settled only once the adopted pane names them.
+##### substrate/restart/040 — The adopted pane is told its unconfirmed messages once registered.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host.
 - **Agent:** shell stand-in on an agent host.
-- **Asserts:** an adoption whose pane registration is held for 3s does not settle the agent's unconfirmed message ids during the hold; once registered, the pane shows the restart notice and names the message, and the ids are then settled.
-- **Does not assert:** a pane output queue that refuses the line (the ids then stay saved, by reading of `continue_from`), or the actor map's copy of the ids (restart_035 covers that through the registry).
+- **Asserts:** an adoption whose pane registration is held for 3s tells the pane nothing during the hold; once registered, the pane is handed the restart notice naming the agent's unconfirmed message, through the launch's notice sink rather than the agent's output.
+- **Does not assert:** where the pane keeps the notice (restart_045 covers that), or the actor map's copy of the ids (restart_035 covers that through the registry).
 - **Platform coverage:** Linux.
 
 ##### substrate/restart/041 — A close during the hold-back still deletes the sandbox.
@@ -22898,11 +22898,25 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop's Settings › Substrate rendering of the line (a vitest in `SubstratePanel.test.tsx` covers that), or a session that gives up after the first-attach limit (restart_038 covers that in a unit test).
 - **Platform coverage:** Linux.
 
-##### substrate/restart/044 — The restart notice survives a pane resized since its agent started.
+##### substrate/restart/044 — The restart notice reaches a TUI resized since its agent started.
 - **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
-- **Agent:** a shell stand-in on a direct agent host that never fetches its mail, started from a repository in the TUI on a 180×40 terminal, where the deck starts the agent one column narrower than the pane it draws.
-- **Asserts:** the actor map follows the size the agent runs at, and after the daemon is replaced the pane shows the restart notice and names the message the agent had not confirmed.
-- **Does not assert:** a viewer that attaches at a size the agent never ran at (that resize still starts the replay afresh).
+- **Agent:** a shell stand-in on a direct agent host that never fetches its mail, started from a repository in the TUI at 160×45.
+- **Asserts:** with the terminal made 200×50 before the daemon is replaced, the new daemon takes the agent back at its start size and the TUI's reattach resizes it, which clears the pane's replay; the pane still says the deck restarted and names the unconfirmed message, and still does after the terminal is widened again to 220×50.
+- **Does not assert:** a terminal narrowed after the notice was shown: the TUI cuts its pane's lines to the new width rather than rewrapping them, for the notice as for any other text in the pane. Nor the desktop app (restart_046 attaches as it does).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/045 — A pane's notice survives a resize and leads every replay.
+- **Layer:** L0 unit (`src/agent_pty.rs`).
+- **Agent:** none.
+- **Asserts:** a notice set on a generation's output bus is sent once to the viewer watching, starts every replay with the agent's output after it, is left by a resize that empties the replay, and is cut to its cap before a character.
+- **Does not assert:** where the notice comes from (restart_040) or what a client shows (restart_044, restart_046).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/046 — The restart notice reaches every client at its own size.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`), with sized attach clients beside the TUI.
+- **Agent:** a shell stand-in on a direct agent host that never fetches its mail, started from a repository in the TUI.
+- **Asserts:** after the daemon is replaced, a client attaching at a smaller, desktop-sized viewport, which resizes the agent and clears its replay, is told that the deck restarted and the unconfirmed message's id; so is a second client smaller still, and a third attaching after that one resized itself; the TUI still shows them.
+- **Does not assert:** the desktop app's rendering (it shows the replay it is sent, as these clients receive it).
 - **Platform coverage:** Linux.
 
 #### substrate/live

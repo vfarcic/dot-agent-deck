@@ -2316,18 +2316,6 @@ fn keep_in_map(
                 format!("the deck's actor map could not be written: {e}")
             })
     }));
-    // PRD #2662 M9a: the size the agent runs at, which an adoption restores,
-    // so its first viewer resizes nothing and keeps the restart notice.
-    let (sized, sized_key) = (Arc::clone(state), key.to_string());
-    launch.on_size(Arc::new(move |rows, cols| {
-        let saved = sized.update(&sized_key, |kept| {
-            kept.rows = rows;
-            kept.cols = cols;
-        });
-        if let Err(e) = saved {
-            tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-        }
-    }));
     let (state, key) = (Arc::clone(state), key.to_string());
     launch.on_status(Arc::new(move |agent, status| {
         let saved = state.update(&key, |kept| {
@@ -3081,6 +3069,11 @@ fn run_id_of(env: &[(String, String)]) -> Option<&str> {
 /// scrollback pages; the policy is "ring buffer, evict oldest on overflow".
 const SCROLLBACK_CAP_BYTES: usize = 1024 * 1024;
 
+/// PRD #2662 M9a: the most a pane's notice keeps ([`AgentBus::set_notice`]).
+/// An adopted agent's restart notice, its unconfirmed messages named, is
+/// well under it.
+const NOTICE_CAP_BYTES: usize = 4096;
+
 /// Capacity of the per-agent broadcast channel for live PTY output. Lossy
 /// by design (tokio broadcast semantics) — a slow subscriber that lags past
 /// this many messages observes `RecvError::Lagged` and is disconnected by
@@ -3220,6 +3213,9 @@ struct AgentBusState {
     shell_mark: u64,
     /// The terminal's size, for the scan of a new session's header.
     size: (u16, u16),
+    /// PRD #2662 M9a: what the deck tells the pane about the agent, kept
+    /// outside the ring ([`AgentBus::set_notice`]); empty for most.
+    notice: Vec<u8>,
 }
 
 /// PRD #211 (second review, findings 3 and 4): an OSC 7501 agent's session
@@ -3251,11 +3247,13 @@ pub enum ShellReaderChange {
 }
 
 impl AgentBusState {
-    /// The replay a fresh reader parses: the modes in force at the ring's first
-    /// byte (issue #1537), then the ring. The preamble is empty for a stream
-    /// whose tracked modes are all at their defaults.
+    /// The replay a fresh reader parses: the deck's notice, when there is one
+    /// (PRD #2662 M9a), then the modes in force at the ring's first byte
+    /// (issue #1537), then the ring. The preamble is empty for a stream whose
+    /// tracked modes are all at their defaults.
     fn snapshot(&self) -> Vec<u8> {
-        let mut snapshot = self.ring_start_modes.preamble();
+        let mut snapshot = self.notice.clone();
+        snapshot.extend(self.ring_start_modes.preamble());
         snapshot.extend(self.scrollback.iter().copied());
         snapshot
     }
@@ -3327,6 +3325,7 @@ impl AgentBus {
                 output_total: 0,
                 shell_mark: 0,
                 size: (rows, cols),
+                notice: Vec::new(),
             }),
             label: String::new(),
             #[cfg(test)]
@@ -3803,6 +3802,30 @@ impl AgentBus {
     /// streams, as it changes.
     pub fn streams_ended(&self) -> tokio::sync::watch::Receiver<bool> {
         self.ended.subscribe()
+    }
+
+    /// PRD #2662 M9a: keep `notice`, text the deck tells the pane rather
+    /// than the agent's output, at the start of every replay from now on, and
+    /// send it once to the viewers subscribed now. It is outside the ring,
+    /// so a resize, which clears the ring (PRD #104 M3), does not take it:
+    /// a viewer that attaches at another size than the agent's still gets it.
+    /// For an adopted agent's restart notice
+    /// ([`crate::agent_link::remote_pty::RemoteLaunch::on_notice`]); it
+    /// replaces any notice before it, and is cut to [`NOTICE_CAP_BYTES`].
+    /// It is not the agent's output, so the evidence, release and status
+    /// readers do not see it.
+    pub fn set_notice(&self, notice: &[u8]) {
+        let mut end = notice.len().min(NOTICE_CAP_BYTES);
+        // Cut before a character, not inside one.
+        while end < notice.len() && end > 0 && notice[end] & 0xC0 == 0x80 {
+            end -= 1;
+        }
+        let notice = notice[..end].to_vec();
+        let mut state = self.state.lock().unwrap();
+        state.notice = notice.clone();
+        // Under the lock `subscribe` takes: a viewer subscribed before this
+        // gets it live, and one subscribed after in its snapshot.
+        let _ = self.tx.send(Arc::new(notice));
     }
 
     /// Take just the scrollback snapshot, no subscription.
@@ -17204,7 +17227,7 @@ impl AgentPtyRegistry {
                 .map(|m| m.id.to_string())
                 .collect();
             let mut ids = ids;
-            for unnamed in state.unnamed_unconfirmed(&saved.session_key) {
+            for unnamed in state.adopted_unconfirmed(&saved.session_key) {
                 if !ids.contains(&unnamed) {
                     ids.push(unnamed);
                 }
@@ -17287,11 +17310,10 @@ impl AgentPtyRegistry {
             keep_in_map(&launch, &state, &saved.session_key);
             // Named in its pane once its host greets the adoption
             // ([`crate::agent_link::remote_pty::RemoteLaunch::with_unconfirmed`]),
-            // and kept in the map until then (re-review of M9a part 2,
-            // finding 2): this process's inbox does not hold them.
+            // and kept in the map as long as the agent runs: this process's
+            // inbox does not hold them, and naming them is no sign that a
+            // person read them, so a later restart names them again.
             state.hold_unconfirmed(&saved.session_key, &saved.unconfirmed);
-            let (named, key) = (Arc::clone(&state), saved.session_key.clone());
-            launch.on_unconfirmed_told(Box::new(move || named.unconfirmed_named(&key)));
         }
         let host: HostLaunch = Some(launch);
         let opts = SpawnOptions {
@@ -18559,6 +18581,17 @@ impl AgentPtyRegistry {
             AgentBus::for_generation(&preallocated_id, profile, captured_rows, captured_cols)
                 .spawned_as(spawn_agent_type.clone()),
         );
+        // PRD #2662 M9a: an adopted agent's restart notice is kept by its
+        // pane outside the replay, which a resize clears.
+        #[cfg(unix)]
+        if let Some(launch) = host.as_ref() {
+            let pane = Arc::downgrade(&bus);
+            launch.on_notice(Arc::new(move |notice: &[u8]| {
+                if let Some(bus) = pane.upgrade() {
+                    bus.set_notice(notice);
+                }
+            }));
+        }
         let bus_for_thread = bus.clone();
         let exited = Arc::new(AtomicBool::new(false));
         let exited_for_thread = exited.clone();
@@ -33027,6 +33060,53 @@ mod spawn_tests {
             " ".repeat(cols as usize - text.chars().count())
         )
         .into_bytes()
+    }
+
+    /// Scenario: An adopted agent's pane is given the deck's restart notice while one viewer watches, after the agent wrote a line. The watching viewer is sent the notice once; every replay starts with it, the agent's output after it; a resize, which empties the replay, leaves the notice; and a notice over the cap is cut before a character.
+    #[spec("substrate/restart/045")]
+    #[test]
+    fn restart_045_a_pane_notice_survives_a_resize_and_leads_every_replay() {
+        let bus = AgentBus::for_generation("g-notice", None, 24, 80);
+        bus.push(b"agent-before\r\n".to_vec());
+        let (_, mut live) = bus.subscribe();
+        let notice = b"\r\n[dot-agent-deck] DOT Deck restarted.\r\n";
+        bus.set_notice(notice);
+        assert_eq!(live.try_recv().unwrap().as_slice(), notice);
+        assert!(live.try_recv().is_err(), "sent once");
+        bus.push(b"agent-after\r\n".to_vec());
+        let replay = String::from_utf8(bus.snapshot()).unwrap();
+        assert!(
+            replay.starts_with("\r\n[dot-agent-deck] DOT Deck restarted.")
+                && replay.ends_with("agent-before\r\nagent-after\r\n"),
+            "{replay:?}"
+        );
+
+        bus.resize_and_clear(30, 100, || Ok::<(), ()>(())).unwrap();
+        assert_eq!(
+            bus.snapshot(),
+            notice,
+            "the resize empties the replay, not the notice"
+        );
+        bus.push(b"redrawn\r\n".to_vec());
+        let (replay, _) = bus.subscribe();
+        assert_eq!(
+            String::from_utf8(replay).unwrap(),
+            "\r\n[dot-agent-deck] DOT Deck restarted.\r\nredrawn\r\n"
+        );
+
+        let long = "é".repeat(NOTICE_CAP_BYTES);
+        bus.set_notice(long.as_bytes());
+        let (replay, _) = bus.subscribe();
+        let kept = String::from_utf8(replay).expect("cut before a character");
+        assert!(
+            kept.len() <= NOTICE_CAP_BYTES + "redrawn\r\n".len(),
+            "{}",
+            kept.len()
+        );
+        assert!(
+            kept.starts_with("éé") && kept.ends_with("éredrawn\r\n"),
+            "{kept:?}"
+        );
     }
 
     /// Scenario: A Codex-profiled bus is started at 4096 × 4096 and fed a full redraw: it builds no evidence parser, recognises nothing and its release scanner refuses the geometry too. Resized to 50 × 200 it runs a parser again and a redraw for that width turns it Clean; resized to exactly the cell budget it runs one, and one row more drops it again.
