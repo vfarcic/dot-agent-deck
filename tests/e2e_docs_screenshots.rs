@@ -21,7 +21,6 @@
 
 dot_agent_deck_test_harness::link!();
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 #[path = "support/direct_host_restart.rs"]
 #[allow(dead_code)] // The captures find their hosts themselves.
 mod direct_host_restart;
@@ -37,6 +36,7 @@ mod journal;
 mod repository;
 #[path = "support/inbox_route.rs"]
 mod route;
+#[cfg(target_os = "linux")]
 #[path = "support/substrate_restart.rs"]
 #[allow(dead_code)]
 mod substrate_restart;
@@ -4753,10 +4753,12 @@ fn docs_screenshot_substrate_team_starting() {
 
 /// How long the deck has to end a role whose host restarted, once its next
 /// dial reaches the new host.
+#[cfg(target_os = "linux")]
 const SUBSTRATE_LINK_LOST_WAIT: Duration = Duration::from_secs(60);
 
 /// Whether `role`'s card is its ended card, marked `Substrate · link lost`
 /// and saying its sandbox's host restarted.
+#[cfg(target_os = "linux")]
 fn substrate_role_lost(grid: &str, role: &str) -> bool {
     let mut lines = grid.lines().skip_while(|line| {
         !(line.contains(&format!(" {role}  Substrate · link lost ")) && line.contains("Exited"))
