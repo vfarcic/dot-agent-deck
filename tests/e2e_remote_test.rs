@@ -944,3 +944,85 @@ fn remote_test_016_a_windows_rows_unusable_deck_path_is_refused_as_remote_add_re
         fixture.assert_ssh_reaped();
     }
 }
+
+/// What `remote test` says when the proxy's own exit 1 reports an attach
+/// endpoint the remote deck does not trust (`ProxyExit::Untrusted`).
+const UNTRUSTED_WORDING: &str = "refused its own attach endpoint";
+
+/// Scenario: Register a deck recorded as a cmd.exe Windows host with no `windows_binary`, and separately one registered before Windows support, on a host with no deck at all, no Scoop shim and no `where.exe`, so cmd.exe answers the proxy line with "The system cannot find the path specified." and exit 1. remote test exits non-zero, says nothing about `connect` reaching the deck, names Scoop's shim as the deck it could not start with how to fix that (install it with Scoop, or run `dot-agent-deck remote add` again), and does not say the deck refused its attach endpoint.
+#[spec("remote/test/017")]
+#[test]
+fn remote_test_017_a_missing_default_deck_is_reported_as_not_started_not_as_refused() {
+    for (case, registry) in [
+        ("a row tagged Windows", WINDOWS_ROW),
+        ("a row relearned as Windows", LEGACY_ROW_WITH_COMMENT),
+    ] {
+        let daemon = common::spawn_daemon_serve(None, "0");
+        let fixture = Fixture::windows_host_with(
+            registry,
+            &WindowsHost {
+                installed: None,
+                where_unavailable: true,
+                ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+            },
+        );
+        let output = fixture.run("sandbox");
+        let text = output_text(&output);
+        let sent = sent_commands(&fixture);
+        assert!(
+            sent.iter()
+                .any(|line| line.contains(DEFAULT_WINDOWS_BINARY)
+                    && line.contains("daemon proxy-stdio")),
+            "{case}: the proxy line did not run Scoop's shim, so this is not the case under test: {sent:#?}\n{text}"
+        );
+        assert_ne!(output.status.code(), Some(0), "{case}\n{text}");
+        assert!(
+            !text.contains("reaches it from a terminal"),
+            "{case}: a test whose deck never started promised `connect`\n{text}"
+        );
+        assert!(
+            !text.contains(UNTRUSTED_WORDING),
+            "{case}: cmd.exe could not start the deck, but remote test says the deck refused its attach endpoint\n{text}"
+        );
+        assert!(
+            text.contains(r"scoop\shims\dot-agent-deck.exe"),
+            "{case}: the output does not name the deck it could not start\n{text}"
+        );
+        let lower = text.to_lowercase();
+        assert!(
+            lower.contains("scoop install") || lower.contains("with scoop"),
+            "{case}: the output does not say to install the deck with Scoop\n{text}"
+        );
+        assert!(
+            text.contains("dot-agent-deck remote add"),
+            "{case}: the output does not say to run `dot-agent-deck remote add` again\n{text}"
+        );
+        fixture.assert_ssh_reaped();
+    }
+}
+
+/// Scenario: Register a deck recorded as a cmd.exe Windows host with Scoop's shim as its `windows_binary`, on a host whose deck is installed there but whose attach endpoint is a regular file, so the host's own `daemon proxy-stdio` refuses the endpoint as untrusted with exit 1. remote test still says the remote deck refused its own attach endpoint and exits non-zero: the deck's own exit 1 is not read as a deck that could not start.
+#[spec("remote/test/018")]
+#[test]
+fn remote_test_018_the_proxys_own_untrusted_exit_still_reads_as_a_refused_endpoint() {
+    let root = common::harness_tempdir().expect("untrusted-endpoint sandbox");
+    let endpoint = root.path().join("attach.sock");
+    fs::write(&endpoint, b"not a daemon endpoint\n").unwrap();
+    let registry = format!("{WINDOWS_ROW}windows_binary = '{SCOOP_SHIM}'\n");
+    let fixture = Fixture::windows_host(&registry, &endpoint, RemoteDeck::Current);
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    let sent = sent_commands(&fixture);
+    assert!(
+        sent.iter()
+            .any(|line| line.contains(SCOOP_SHIM) && line.contains("daemon proxy-stdio")),
+        "the proxy line did not run the recorded deck: {sent:#?}\n{text}"
+    );
+    assert_ne!(output.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(UNTRUSTED_WORDING),
+        "the deck's own untrusted-endpoint exit no longer reads as a refused endpoint\n{text}"
+    );
+    assert!(!text.contains("reaches it from a terminal"), "{text}");
+    fixture.assert_ssh_reaped();
+}

@@ -1945,6 +1945,116 @@ mod tests {
         }
     }
 
+    /// cmd.exe's two answers for a deck it could not start: a path whose
+    /// folder is missing, and a program it cannot find.
+    const CMD_PATH_MISSING: &str = "The system cannot find the path specified.\r\n";
+    const CMD_NOT_RECOGNIZED: &str = "'\"C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe\"' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n";
+
+    /// PRD #164, re-check 2: cmd.exe's missing-path answer (exit 1) is a deck
+    /// that never started, as its "is not recognized" answer (exit 9009) is,
+    /// and not a deck that refused its own attach endpoint.
+    #[test]
+    fn a_deck_cmd_could_not_start_is_not_read_as_a_refused_endpoint() {
+        let missing = classify_proxy_exit(Some(1), CMD_PATH_MISSING);
+        let not_recognized = classify_proxy_exit(Some(9009), CMD_NOT_RECOGNIZED);
+        assert_ne!(
+            missing,
+            ProxyExit::Untrusted,
+            "cmd.exe's missing-path answer read as the deck refusing its endpoint"
+        );
+        assert_eq!(
+            missing, not_recognized,
+            "cmd.exe's two answers for a deck it could not start classify apart"
+        );
+        let (state, _, note) = state_from_proxy_exit(missing, "sandbox");
+        assert_eq!(state, EndpointTestState::TransportFailed);
+        assert!(
+            !note
+                .unwrap_or_default()
+                .contains("refused its own attach endpoint"),
+            "{note:?}"
+        );
+    }
+
+    /// PRD #164, re-check 2, the control: `daemon proxy-stdio`'s own exit 1,
+    /// with the message it writes for an endpoint it does not trust on Unix
+    /// and on Windows, still reads as the deck refusing its endpoint.
+    #[test]
+    fn the_proxys_own_untrusted_exit_still_reads_as_a_refused_endpoint() {
+        for stderr in [
+            "daemon proxy-stdio: /home/deck/.local/state/dot-agent-deck/attach.sock is not a trusted daemon endpoint: not a socket\n",
+            "daemon proxy-stdio: \\\\.\\pipe\\dot-agent-deck-attach is not a trusted daemon endpoint: Access is denied. (os error 5)\r\n",
+        ] {
+            let exit = classify_proxy_exit(Some(1), stderr);
+            assert_eq!(exit, ProxyExit::Untrusted, "{stderr:?}");
+            let (state, _, note) = state_from_proxy_exit(exit, "sandbox");
+            assert_eq!(state, EndpointTestState::TransportFailed);
+            assert_eq!(
+                note,
+                Some("the remote deck refused its own attach endpoint")
+            );
+        }
+    }
+
+    /// PRD #164, re-check 2, on real cmd.exe: the proxy line for a row with
+    /// no binary, run as an OpenSSH server runs a command (`cmd.exe /c
+    /// <line>`), with `USERPROFILE` pointing at a folder with no Scoop and
+    /// then at one whose `scoop\shims` holds no deck. This pins the answers
+    /// the lane-1 Windows-host stand-in gives, and that both classify alike.
+    #[cfg(windows)]
+    #[test]
+    fn real_cmd_answers_a_missing_deck_as_the_stand_in_does() {
+        use std::os::windows::process::CommandExt;
+        let line = proxy_stdio_command(crate::remote::HostPlatform::Windows, &entry("box", None));
+        let dir = crate::test_temp::tempdir().unwrap();
+        let run = |profile: &std::path::Path| {
+            let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let cmd = std::path::Path::new(&system_root).join(r"System32\cmd.exe");
+            let output = std::process::Command::new(cmd)
+                .raw_arg("/d /c")
+                .raw_arg(&line)
+                .env("USERPROFILE", profile)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            eprintln!(
+                "USERPROFILE={} line={line:?} exit={:?} stdout={:?} stderr={stderr:?}",
+                profile.display(),
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout)
+            );
+            (output.status.code(), stderr)
+        };
+        let no_scoop = run(&dir.path().join("absent"));
+        let shims = dir.path().join("profile");
+        std::fs::create_dir_all(shims.join(r"scoop\shims")).unwrap();
+        let no_deck = run(&shims);
+
+        assert_eq!(no_scoop.0, Some(1), "{no_scoop:?}");
+        assert!(
+            no_scoop
+                .1
+                .contains("The system cannot find the path specified."),
+            "{no_scoop:?}"
+        );
+        assert_eq!(no_deck.0, Some(9009), "{no_deck:?}");
+        assert!(
+            no_deck
+                .1
+                .contains("is not recognized as an internal or external command"),
+            "{no_deck:?}"
+        );
+
+        let missing = classify_proxy_exit(no_scoop.0, &no_scoop.1);
+        assert_ne!(missing, ProxyExit::Untrusted, "{no_scoop:?}");
+        assert_eq!(
+            missing,
+            classify_proxy_exit(no_deck.0, &no_deck.1),
+            "{no_scoop:?} {no_deck:?}"
+        );
+    }
+
     /// The remote command: on a Windows host the binary `connect` runs, in
     /// `cmd.exe` form, Scoop's default when the row records none (re-check
     /// C1), and on a Unix host the recorded binary with the recorded socket,
