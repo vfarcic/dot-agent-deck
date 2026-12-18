@@ -19,9 +19,14 @@
 # cites: 900a4746 on 2026-12-14 failed three attempts from 17:40 and counts as
 # red for 44 minutes, from its last attempt at 18:12 to the next green run.
 #
-# HOW AN AGENT OWNS A RED. A commit status with context OWNER_CONTEXT on any
-# commit of the stretch, set by the owning agent with `gh api` (the `merge-pr`
-# skill has the command):
+# WHERE MARKS ARE READ. On every commit pushed after the newest green finished
+# run, whatever its run's state, not only on the stretch's finished runs: a
+# run being rerun drops out of the stretch, and its commit's marks must not
+# drop out with it (Greptile on #2899).
+#
+# HOW AN AGENT OWNS A RED. A commit status with context OWNER_CONTEXT on one of
+# those commits, set by the owning agent with `gh api` (the `merge-pr` skill
+# has the command):
 #
 #   pending  the agent is fixing it. It counts for OWNER_LEASE_SECS after the
 #            agent last set it, so an owner that died stops counting by
@@ -31,10 +36,16 @@
 #   success  the agent fixed it. Ignored here: a fixed red is a green run.
 #
 # HOW THE ONE MESSAGE IS REMEMBERED. Before it sends, this sets a commit status
-# with context SENT_CONTEXT on every commit of the stretch, and any commit of
-# the stretch carrying one means the message went out. When it cannot set the
-# marker it sends nothing and exits 1, since a send it could not record would
-# repeat on every tick.
+# with context SENT_CONTEXT on each of those commits, and any of them carrying
+# one means the message went out. When it cannot set a single one it sends
+# nothing and exits 1, since a send it could not record would repeat on every
+# tick. When it set some but not all, it sends anyway and exits 1: the commits
+# it did mark already answer SENT on the next tick, so holding the message
+# back would lose it for good (Greptile on #2899).
+#
+# THE OWNER'S CHECK. Marks are read before the age, so an owning agent about
+# to give up runs this without --send: SENT or GAVE_UP means this stretch
+# already has its message and the agent sends none (the `merge-pr` skill).
 #
 # Usage:  scripts/main-red-backstop.sh          decide, print, send nothing
 #         scripts/main-red-backstop.sh --send   and send when the answer is ALERT
@@ -42,13 +53,13 @@
 #         Prints one line starting with the answer:
 #           NONE       no finished run to read
 #           GREEN      the latest finished run passed
-#           YOUNG      red for less than RED_FOR_SECS
-#           OWNED      an agent's pending mark is younger than its lease
-#           GAVE_UP    the owning agent gave up and sent its own message
 #           SENT       this stretch's message already went out
+#           GAVE_UP    an owning agent gave up and sent its own message
+#           OWNED      an agent's pending mark is younger than its lease
+#           YOUNG      red for less than RED_FOR_SECS
 #           ALERT      the message is due (with --send: sent, then the line
 #                      after it says so)
-#         Exit 0 for every answer, 1 when --send could not set the marker,
+#         Exit 0 for every answer, 1 when --send could not set every marker,
 #         2 when the runs or a commit's statuses could not be
 #         read (nothing is sent: the answer could be SENT).
 #
@@ -102,19 +113,10 @@ stretch="$(jq -c --argjson g "$GREEN" '
     elif ($r.conclusion as $c | $g | index($c)) then .done = true
     else .out += [$r] end) | .out' <<<"$finished")"
 
-# Red since the earliest moment a run of the stretch last finished red. A run
-# being rerun is not finished, so it drops out of the stretch until the rerun
-# ends, and its clock restarts then: a rerun is somebody acting on the red.
-since="$(jq '[.[].updated_at | fromdateiso8601] | min' <<<"$stretch")"
-
-minutes=$(( (now - since) / 60 ))
-url="$(jq -r '.html_url' <<<"$latest")"
-if [ $(( now - since )) -lt "$red_for" ]; then
-  echo "YOUNG red for ${minutes} min $url"
-  exit 0
-fi
-
-shas="$(jq -r '.[].head_sha' <<<"$stretch" | awk '!seen[$0]++')"
+# The commits whose marks count: every push after the newest green finished
+# run, newest first, in any state.
+green_at="$(jq -r --argjson g "$GREEN" '[.[] | select(.conclusion as $c | $g | index($c))][0].created_at // ""' <<<"$finished")"
+shas="$(jq -r --arg g "$green_at" '[.[] | select(.created_at > $g)] | sort_by(.created_at) | reverse | .[].head_sha' <<<"$runs" | awk '!seen[$0]++')"
 owned=""; gave_up=""
 for sha in $shas; do
   statuses="$(gh api "repos/$repo/commits/$sha/status?per_page=100" --jq '.statuses[] | [.context, .state, .updated_at, .description] | @tsv')" \
@@ -140,6 +142,18 @@ done
 if [ -n "$gave_up" ]; then echo "GAVE_UP $gave_up"; exit 0; fi
 if [ -n "$owned" ]; then echo "OWNED $owned"; exit 0; fi
 
+# Red since the earliest moment a run of the stretch last finished red. A run
+# being rerun is not finished, so it drops out of the stretch until the rerun
+# ends, and its clock restarts then: a rerun is somebody acting on the red.
+since="$(jq '[.[].updated_at | fromdateiso8601] | min' <<<"$stretch")"
+
+minutes=$(( (now - since) / 60 ))
+url="$(jq -r '.html_url' <<<"$latest")"
+if [ $(( now - since )) -lt "$red_for" ]; then
+  echo "YOUNG red for ${minutes} min $url"
+  exit 0
+fi
+
 sha="$(jq -r '.head_sha' <<<"$latest")"
 title="$(jq -r '.display_title // ""' <<<"$latest" | head -n 1)"
 failed="$(gh api "repos/$repo/actions/runs/$(jq -r '.id' <<<"$latest")/jobs?per_page=100" \
@@ -151,10 +165,22 @@ message="$(printf 'dot-agent-deck CI — main red for %s min, no agent owns it\n
 echo "ALERT red for ${minutes} min, unowned $url"
 $send || exit 0
 
+marked=0; unmarked=""
 for s in $shas; do
-  gh api -X POST "repos/$repo/statuses/$s" -f state=success -f context="$SENT_CONTEXT" \
-    -f description="Backstop message sent: main red ${minutes} min, unowned" >/dev/null \
-    || { echo "NOT_SENT could not mark ${s:0:8}, so the message would repeat"; exit 1; }
+  if gh api -X POST "repos/$repo/statuses/$s" -f state=success -f context="$SENT_CONTEXT" \
+    -f description="Backstop message sent: main red ${minutes} min, unowned" >/dev/null; then
+    marked=$((marked + 1))
+  else
+    unmarked="$unmarked ${s:0:8}"
+  fi
 done
+if [ "$marked" -eq 0 ]; then
+  echo "NOT_SENT could not mark any commit, so the message would repeat"
+  exit 1
+fi
 "$notify" "$message"
 echo "sent"
+if [ -n "$unmarked" ]; then
+  echo "PARTIAL could not mark$unmarked"
+  exit 1
+fi

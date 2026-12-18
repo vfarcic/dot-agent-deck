@@ -120,7 +120,7 @@ There is exactly ONE user gate in this workflow: the merge confirmation (step 6)
 |---|---|
 | Blocked until the user decides: a question the run cannot go on without, whether a worker's `work-done` raised it or step 6's path stopped for a person | `dot-agent-deck PRD #<n> — needs input: <one line>` |
 | Merge gate (step 6), immediately before you pause | `dot-agent-deck PRD #<n> — needs go-ahead: merge PR #<pr>` |
-| **release** reported that it gave up on a red `main` after its merge, with the reason (the `merge-pr` skill; workers never send it themselves) | `dot-agent-deck PRD #<n> — main is RED, gave up: <one-line reason>. <issue URL>` |
+| **release** reported that it gave up on a red `main` after its merge, with the reason, and its check found no message sent for that red yet (the `merge-pr` skill; workers never send it themselves) | `dot-agent-deck PRD #<n> — main is RED, gave up: <one-line reason>. <issue URL>` |
 
 **Never send any of these:** that the run finished, merged or was abandoned (your report reaches whoever dispatched you, and the deck's Fleet view shows it); that a worker went silent (the deck's idle-worker prompt already tells you, and acting on it is yours); a question the run can go on without (put it in the PR or your report); progress of any kind; and a question you already sent that is still open, which is never sent again, however long the answer takes. A red `main` that release fixes sends nothing. The test plan (step 1) is not a gate, so there is nothing there to pause or notify for; do not re-introduce either.
 

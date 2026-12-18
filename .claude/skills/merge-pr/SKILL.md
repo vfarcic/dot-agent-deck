@@ -100,12 +100,17 @@ The bound is 45 minutes; the run takes about 15 to 25 (the full Linux matrix and
 
   That commit status is how `main-red-backstop.yml` knows an agent owns the red. Without one, it sends the maintainer a Telegram message once `main` has been red for an hour (issue #2897). A mark counts for two hours after you last set it, so an agent that dies stops keeping the backstop quiet. Set it again at each step of the fix: when you open the fix PR, when you merge it, and after any wait longer than half an hour. **A red you fix sends nothing.** Once `main` is green again, set the mark to `-f state=success -f description="Fixed by #<fix PR>"` so the commit stops reading as pending.
 
-  **When you give up on it, and only then**, send the one message this red gets. Giving up means you cannot fix it in this session, or the fix needs a decision only the maintainer can make. Set the mark to `-f state=failure -f description="Gave up: <reason>"`, which tells the backstop that this red already has its message. Then open an issue with what you found, say so in your report, and send:
+  **When you give up on it, and only then**, send the one message this red gets. Giving up means you cannot fix it in this session, or the fix needs a decision only the maintainer can make. In this order:
 
-  ```bash
-  scripts/notify.sh "dot-agent-deck main is RED — gave up: <one-line reason>. <issue URL>"
-  ```
+  1. Check whether this red stretch already has its message: run `scripts/main-red-backstop.sh` (no `--send`; it only reads). An answer starting `SENT` (the backstop already told the maintainer) or `GAVE_UP` (another owner of the same stretch did) means you send nothing in step 4.
+  2. Set your mark to `-f state=failure -f description="Gave up: <reason>"`, which tells the backstop that this red already has its message. Set it after the check, since the check would otherwise read your own mark.
+  3. Open an issue with what you found, and say in your report that you gave up and why.
+  4. Unless step 1 said not to, send:
 
-  A worker in an orchestration does not send it, because its role says never to notify. It reports the give-up and its reason through `work-done`, and its orchestrator sends this message.
+     ```bash
+     scripts/notify.sh "dot-agent-deck main is RED — gave up: <one-line reason>. <issue URL>"
+     ```
+
+  A worker in an orchestration does not send it, because its role says never to notify. It does steps 1 to 3 and reports the give-up, its reason, and step 1's answer through `work-done`, and its orchestrator sends this message unless step 1 said not to.
 
 A skill that merges several PRs in a row (`/land-prs`) watches each merge commit's run; they run side by side, so the batch costs one wait, not one per PR.

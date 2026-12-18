@@ -32,7 +32,7 @@ fn script() -> PathBuf {
 /// `status-<sha>.json` (a commit with no file has no statuses), applying
 /// `--jq` with the real `jq`. A missing runs or jobs file, or a `fail-status`
 /// file, is an API error. A `-X POST` to a statuses URL is recorded in
-/// `posts` and fails when a `fail-post` file exists. Every URL is appended to
+/// `posts` and fails when a `fail-post` or `fail-post-<sha>` file exists. Every URL is appended to
 /// `calls`.
 const FAKE_GH: &str = r#"#!/usr/bin/env bash
 url=""; expr="."; method=GET; fields=""
@@ -49,6 +49,7 @@ done
 echo "$method $url" >> "$FAKE_GH_DIR/calls"
 if [ "$method" = POST ]; then
   [ -f "$FAKE_GH_DIR/fail-post" ] && { echo "fake gh: HTTP 403 for $url" >&2; exit 1; }
+  [ -f "$FAKE_GH_DIR/fail-post-${url##*/}" ] && { echo "fake gh: HTTP 502 for $url" >&2; exit 1; }
   echo "${url##*/}$fields" >> "$FAKE_GH_DIR/posts"
   echo '{}'
   exit 0
@@ -417,6 +418,81 @@ fn main_red_backstop_007_no_send_without_the_marker() {
     assert_eq!(fake.file("sent"), "");
 }
 
+/// A marker written on some commits but not all still sends: the commits it
+/// marked answer SENT on the next tick, so holding back would lose the message
+/// for good (Greptile on #2899). The job still fails, so the gap is visible.
+#[test]
+fn main_red_backstop_010_a_partly_written_marker_still_sends() {
+    tools_present();
+    let fake = Fake::new();
+    fake.runs(&[
+        run(3, "ccc", 100, 90, "failure"),
+        run(2, "bbb", 200, 150, "failure"),
+    ])
+    .flag("fail-post-bbb");
+    let out = fake.run(&["--send"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("PARTIAL could not mark bbb"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(fake.file("sent").matches("dot-agent-deck CI").count(), 1);
+    assert!(
+        fake.file("posts").contains("ccc state=success"),
+        "{}",
+        fake.file("posts")
+    );
+}
+
+/// A run being rerun is not finished, but its commit's marks still count: a
+/// sent marker or a live owner mark on it keeps the stretch quiet (Greptile on
+/// #2899).
+#[test]
+fn main_red_backstop_011_marks_on_a_rerun_commit_still_count() {
+    tools_present();
+    let fake = Fake::new();
+    fake.runs(&[
+        run(3, "ccc", 100, 90, "failure"),
+        running(2, "bbb", 200),
+        run(1, "aaa", 400, 350, "success"),
+    ])
+    .statuses("bbb", &[("main-red/backstop", "success", 60, "sent")]);
+    assert_eq!(first_word(&fake.run(&["--send"])), "SENT");
+
+    fake.statuses("bbb", &[("main-red/owner", "pending", 10, "fixing")]);
+    assert_eq!(first_word(&fake.run(&["--send"])), "OWNED");
+
+    fake.statuses(
+        "aaa",
+        &[("main-red/backstop", "success", 300, "old stretch")],
+    )
+    .statuses("bbb", &[]);
+    assert_eq!(
+        first_word(&fake.run(&[])),
+        "ALERT",
+        "a marker from before the newest green run belongs to an older stretch"
+    );
+    assert_eq!(fake.file("sent"), "");
+}
+
+/// The owner's check before it gives up: marks are read before the age, so a
+/// red younger than an hour still answers SENT or GAVE_UP when it has its
+/// message.
+#[test]
+fn main_red_backstop_012_marks_are_read_before_the_age() {
+    tools_present();
+    let fake = Fake::new();
+    fake.runs(&[run(2, "bbb", 30, 10, "failure")]);
+    assert_eq!(first_word(&fake.run(&[])), "YOUNG");
+
+    fake.statuses("bbb", &[("main-red/owner", "failure", 5, "Gave up: x")]);
+    assert_eq!(first_word(&fake.run(&[])), "GAVE_UP");
+
+    fake.statuses("bbb", &[("main-red/backstop", "success", 5, "sent")]);
+    assert_eq!(first_word(&fake.run(&[])), "SENT");
+}
+
 /// What cannot be read is not an answer: nothing is sent, and the job fails.
 #[test]
 fn main_red_backstop_008_unreadable_runs_or_statuses_are_exit_2() {
@@ -484,5 +560,11 @@ fn main_red_backstop_009_the_workflow_the_script_and_merge_pr_agree() {
         sh.contains(r#"lease="${OWNER_LEASE_SECS:-7200}""#)
             && skill.contains("A mark counts for two hours after you last set it"),
         "the owner's lease in the script and in merge-pr disagree"
+    );
+    assert!(
+        skill.contains("run `scripts/main-red-backstop.sh` (no `--send`; it only reads)")
+            && skill.contains("`SENT`")
+            && skill.contains("`GAVE_UP`"),
+        "merge-pr no longer has the owner check the stretch's marks before it gives up"
     );
 }
