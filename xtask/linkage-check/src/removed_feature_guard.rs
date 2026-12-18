@@ -40,6 +40,13 @@
 //! too, so the list only shrinks and a broad entry cannot stay alive on hits
 //! narrower entries already allow.
 //!
+//! The exception is `consumed_by_release = true`, accepted only on a literal
+//! `changelog.d/<name>.md` path. A release deletes that fragment
+//! (`scripts/assemble-changelog.sh`) and commits the deletion to `main`, its
+//! text moving into the allowlisted `CHANGELOG.md`; once the fragment is no
+//! longer tracked, its entry is not reported stale. While it is tracked, the
+//! entry is checked like any other.
+//!
 //! ## What it does not see
 //!
 //! A file git does not track, so an untracked file passes until it is added —
@@ -62,7 +69,8 @@ pub const SUMMARY: &str = "No tracked file names voice control again, in its con
      `text-to-speech` are), unless an entry in \
      `xtask/linkage-check/removed-feature-allowlist.toml` covers it with a reason; an entry \
      credited with no hit (each hit goes to its most specific entry) fails too, so the list only \
-     shrinks (PRD #2875). Content of a file with a NUL \
+     shrinks (PRD #2875), except a `consumed_by_release` fragment entry once a release has \
+     deleted its fragment. Content of a file with a NUL \
      byte, and untracked files, are not read. See `removed_feature_guard`.";
 
 /// Where the allowlist lives, repo-relative.
@@ -101,6 +109,12 @@ pub struct Entry {
     pattern: regex::Regex,
     pub contains: Option<String>,
     pub reason: String,
+    /// The entry names a `changelog.d/` fragment that a release consumes:
+    /// `scripts/assemble-changelog.sh` deletes it and `release.yml` commits
+    /// the deletion to `main`, moving its text into `CHANGELOG.md`. Once the
+    /// fragment is no longer tracked, the entry is not reported stale; while
+    /// it is tracked, the entry is checked like any other.
+    pub consumed_by_release: bool,
 }
 
 impl Entry {
@@ -266,10 +280,10 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Entry>, Vec<String>> {
             }
         };
         for (key, _) in table.iter() {
-            if !matches!(key, "path" | "reason" | "contains") {
+            if !matches!(key, "path" | "reason" | "contains" | "consumed_by_release") {
                 problems.push(format!(
                     "{ALLOWLIST_PATH}: entry {index}: unknown key {key:?} (allowed: path, reason, \
-                     contains)"
+                     contains, consumed_by_release)"
                 ));
             }
         }
@@ -294,6 +308,27 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Entry>, Vec<String>> {
             ));
             continue;
         };
+        let consumed_by_release = match table.get("consumed_by_release") {
+            None => false,
+            Some(item) => match item.as_bool() {
+                Some(flag) => flag,
+                None => {
+                    problems.push(format!(
+                        "{ALLOWLIST_PATH}: entry {index} (path = {path:?}): \
+                         `consumed_by_release` must be true or false"
+                    ));
+                    continue;
+                }
+            },
+        };
+        if consumed_by_release && !is_release_fragment(&path) {
+            problems.push(format!(
+                "{ALLOWLIST_PATH}: entry {index} (path = {path:?}): `consumed_by_release` is only \
+                 for one changelog fragment, a literal `changelog.d/<name>.md` path with no `*` \
+                 or `?`: a release deletes those and nothing else"
+            ));
+            continue;
+        }
         if contains.as_deref().is_some_and(|c| c.is_empty()) {
             problems.push(format!(
                 "{ALLOWLIST_PATH}: entry {index} (path = {path:?}) has an empty `contains`; omit \
@@ -308,6 +343,7 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Entry>, Vec<String>> {
                 pattern,
                 contains,
                 reason,
+                consumed_by_release,
             }),
             Err(e) => problems.push(format!("{ALLOWLIST_PATH}: entry {index}: {e}")),
         }
@@ -317,6 +353,15 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Entry>, Vec<String>> {
     } else {
         Err(problems)
     }
+}
+
+/// Whether `path` names one changelog fragment, the only kind of file a
+/// release deletes (`scripts/assemble-changelog.sh`): a literal
+/// `changelog.d/<name>.md`, with no glob character and no subdirectory.
+fn is_release_fragment(path: &str) -> bool {
+    path.strip_prefix("changelog.d/").is_some_and(|name| {
+        name.ends_with(".md") && name.len() > ".md".len() && !name.contains(['/', '*', '?'])
+    })
 }
 
 /// At most [`EXCERPT_CHARS`] characters of `text`, trimmed.
@@ -330,8 +375,10 @@ fn excerpt(text: &str) -> String {
 
 /// The findings for `hits` against `entries`: every hit no entry covers, then
 /// every entry credited with no hit. A hit several entries cover is credited
-/// to the most specific of them only ([`Entry::specificity`]).
-pub fn check(hits: &[Hit], entries: &[Entry]) -> Vec<String> {
+/// to the most specific of them only ([`Entry::specificity`]). `tracked` is
+/// every tracked path; an entry marked `consumed_by_release` whose path is not
+/// among them is not stale, since a release deleted its fragment.
+pub fn check(hits: &[Hit], entries: &[Entry], tracked: &[String]) -> Vec<String> {
     let mut used = vec![false; entries.len()];
     let mut out = Vec::new();
     for hit in hits {
@@ -361,7 +408,8 @@ pub fn check(hits: &[Hit], entries: &[Entry]) -> Vec<String> {
         ));
     }
     for (entry, used) in entries.iter().zip(used) {
-        if !used {
+        let consumed = entry.consumed_by_release && !tracked.contains(&entry.path);
+        if !used && !consumed {
             out.push(format!(
                 "{ALLOWLIST_PATH}: {} covers no voice reference any more — delete it, so the \
                  list only shrinks (PRD #2875); its reason was: {}",
@@ -430,7 +478,7 @@ pub fn run(root: &Path) -> Vec<String> {
         Err(problems) => return problems,
     };
     let (hits, mut out) = scan(root, &listed);
-    out.extend(check(&hits, &entries));
+    out.extend(check(&hits, &entries, &listed));
     out
 }
 
@@ -488,7 +536,7 @@ mod tests {
             "src/new.rs",
             Some("fn ok() {}\nlet v = VoiceState::new();\n"),
         );
-        let out = check(&hits, &[]);
+        let out = check(&hits, &[], &[]);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out[0].starts_with("src/new.rs:2: `voice`"), "{out:?}");
         assert!(out[0].contains(ALLOWLIST_PATH), "{out:?}");
@@ -499,6 +547,7 @@ mod tests {
     fn a_voice_file_name_fails_even_with_clean_content() {
         let out = check(
             &hits_in_file("desktop/src/VoicePanel.tsx", Some("x\n")),
+            &[],
             &[],
         );
         assert_eq!(out.len(), 1, "{out:?}");
@@ -512,7 +561,7 @@ mod tests {
             Some("struct Invoice;\nlet invoices = 3;\n"),
         );
         assert!(hits.is_empty(), "{hits:?}");
-        assert!(check(&hits, &[]).is_empty());
+        assert!(check(&hits, &[], &[]).is_empty());
     }
 
     #[test]
@@ -526,7 +575,7 @@ reason = "release history"
         );
         let hits = hits_in_file("CHANGELOG.md", Some("## Voice\nVoice typing.\n"));
         assert_eq!(hits.len(), 2);
-        assert!(check(&hits, &entries).is_empty());
+        assert!(check(&hits, &entries, &[]).is_empty());
     }
 
     #[test]
@@ -543,7 +592,7 @@ reason = "grammatical voice"
             "src/state.rs",
             Some("/// written in a different voice\nlet voice_panel = 1;\n"),
         );
-        let out = check(&hits, &entries);
+        let out = check(&hits, &entries, &[]);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out[0].starts_with("src/state.rs:2:"), "{out:?}");
     }
@@ -563,11 +612,11 @@ reason = "removed in PR 2 (#2875)"
         );
         let mut hits = hits_in_file("src/a/b/c.rs", Some("voice\n"));
         hits.extend(hits_in_file("tests/e2e_x.rs", Some("voice\n")));
-        assert!(check(&hits, &entries).is_empty());
+        assert!(check(&hits, &entries, &[]).is_empty());
         // `*` stops at `/`, so the nested file is uncovered (and the entry,
         // covering nothing, is stale).
         let nested = hits_in_file("tests/sub/e2e_x.rs", Some("voice\n"));
-        let out = check(&nested, &entries[1..]);
+        let out = check(&nested, &entries[1..], &[]);
         assert!(
             out.iter().any(|f| f.starts_with("tests/sub/e2e_x.rs:1:")),
             "{out:?}"
@@ -595,7 +644,7 @@ reason = "grammatical voice"
         // Only the permanent sentence is left: the whole-file entry and the
         // blanket glob both cover it, but the `contains` entry is credited.
         let hits = hits_in_file("src/state.rs", Some("/// written in a different voice\n"));
-        let out = check(&hits, &entries);
+        let out = check(&hits, &entries, &[]);
         assert_eq!(out.len(), 2, "{out:?}");
         assert!(
             out.iter()
@@ -614,7 +663,7 @@ reason = "grammatical voice"
             "src/state.rs",
             Some("/// written in a different voice\nlet voice_panel = 1;\n"),
         );
-        let out = check(&hits, &entries);
+        let out = check(&hits, &entries, &[]);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out[0].contains("entry 1 (path = \"src/**\")"), "{out:?}");
     }
@@ -628,10 +677,76 @@ path = "docs/gone.md"
 reason = "was the voice page"
 "#,
         );
-        let out = check(&[], &entries);
+        let out = check(&[], &entries, &[]);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out[0].contains("covers no voice reference"), "{out:?}");
         assert!(out[0].contains("docs/gone.md"), "{out:?}");
+    }
+
+    /// Greptile on PR #2891: a release deletes the processed fragments and
+    /// commits that to `main`, so an entry for one must not turn stale there.
+    #[test]
+    fn a_fragment_entry_a_release_consumed_is_not_stale_once_the_fragment_is_gone() {
+        let entries = allow(
+            r#"
+[[allow]]
+path = "changelog.d/2875.misc.md"
+reason = "the removal's release note"
+consumed_by_release = true
+"#,
+        );
+        assert!(entries[0].consumed_by_release);
+        let fragment = "changelog.d/2875.misc.md".to_string();
+        let other = "CHANGELOG.md".to_string();
+
+        // After the release: the fragment is no longer tracked, so its entry
+        // covering nothing is not a finding.
+        let after = check(&[], &entries, std::slice::from_ref(&other));
+        assert!(after.is_empty(), "{after:?}");
+
+        // Before it: the fragment is tracked, and an entry crediting no hit in
+        // it is stale like any other, so the opt-in hides no forgotten entry.
+        let before = check(&[], &entries, &[fragment.clone(), other]);
+        assert_eq!(before.len(), 1, "{before:?}");
+        assert!(
+            before[0].contains("covers no voice reference"),
+            "{before:?}"
+        );
+
+        // And while it is tracked with its hit, the entry covers it.
+        let hits = hits_in_file(&fragment, Some("Voice control is removed.\n"));
+        assert!(check(&hits, &entries, &[fragment]).is_empty());
+    }
+
+    #[test]
+    fn consumed_by_release_is_refused_off_a_literal_fragment_path() {
+        for path in [
+            "changelog.d/*.md",
+            "changelog.d/**",
+            "changelog.d/sub/2875.misc.md",
+            "changelog.d/.md",
+            "docs/gone.md",
+            "CHANGELOG.md",
+        ] {
+            let text =
+                format!("[[allow]]\npath = {path:?}\nreason = \"x\"\nconsumed_by_release = true\n");
+            let problems = parse_allowlist(&text).expect_err(&text);
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains("`consumed_by_release` is only")),
+                "{path:?}: {problems:?}"
+            );
+        }
+        let text = "[[allow]]\npath = \"changelog.d/1.misc.md\"\nreason = \"x\"\nconsumed_by_release = \"yes\"\n";
+        let problems = parse_allowlist(text).expect_err(text);
+        assert!(
+            problems.iter().any(|p| p.contains("must be true or false")),
+            "{problems:?}"
+        );
+        // Without the key an entry is not consumed.
+        let entries = allow("[[allow]]\npath = \"changelog.d/1.misc.md\"\nreason = \"x\"\n");
+        assert!(!entries[0].consumed_by_release);
     }
 
     #[test]

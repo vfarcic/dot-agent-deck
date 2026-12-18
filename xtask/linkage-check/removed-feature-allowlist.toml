@@ -4,6 +4,7 @@
 # so this list only shrinks. A hit several entries cover is credited to the most
 # specific one only: an entry with `contains` before one without, then the
 # longer literal path before the first `*` or `?`, then the longer `contains`.
+# The one exception to "stale fails" is `consumed_by_release` below.
 #
 # Each `[[allow]]` entry has:
 #   path     — repo-relative; `*` matches within one path component, `**` across them
@@ -11,6 +12,12 @@
 #   contains — optional; narrows the entry to the lines (or the file name) that
 #              hold this text, so one allowed sentence does not let new voice
 #              code into the rest of the file. Prefer it for anything but history.
+#   consumed_by_release — optional, `true` only on a literal
+#              `changelog.d/<name>.md` path: a release deletes that fragment
+#              and commits the deletion to `main`, moving its text into the
+#              allowlisted CHANGELOG.md. Once the fragment is no longer tracked
+#              the entry is not reported stale; while it is tracked, it is
+#              checked like any other entry.
 #
 # Entries whose reason is "removed in PR 2 (#2875)" are temporary and name one
 # file each: once the daemon side of the removal leaves a file without a hit
@@ -25,6 +32,7 @@ reason = "release history: what earlier versions shipped stays as written"
 [[allow]]
 path = "changelog.d/2875.misc.md"
 reason = "the removal's release note, which tells users voice control is gone and how to delete its keys"
+consumed_by_release = true
 
 [[allow]]
 path = "docs/desktop/settings.md"
