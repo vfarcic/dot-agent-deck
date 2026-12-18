@@ -498,15 +498,19 @@ pub fn address_key(entry: &RemoteEntry) -> (String, Option<String>, u16) {
 /// goes through — the CLI's [`update`] and the desktop's saves and migration
 /// alike — so no writer can move a row and keep its install.
 ///
-/// The host's recorded `platform` goes with it for the same reason: a row
-/// moved to another machine may have moved to another operating system, and
+/// The recorded `windows_binary` goes with the install (PRD #164), and the
+/// host's recorded `platform` goes too, for the same reason: a row moved to
+/// another machine may have moved to another operating system, and
 /// `remote test` learns it again.
 pub fn forget_install_if_moved(before: &RemoteEntry, after: &mut RemoteEntry) {
     let moved = address_key(before) != address_key(after);
-    let records_new_install = after.install != before.install || after.binary != before.binary;
+    let records_new_install = after.install != before.install
+        || after.binary != before.binary
+        || after.windows_binary != before.windows_binary;
     if moved && !records_new_install {
         after.install = None;
         after.binary = None;
+        after.windows_binary = None;
     }
     if moved && after.platform == before.platform {
         after.platform = None;
@@ -1468,6 +1472,7 @@ mod tests {
             jump_host: None,
             socket: None,
             platform: None,
+            windows_binary: None,
         }
     }
 
@@ -1557,6 +1562,50 @@ mod tests {
         );
         let old: pre_1350::RemotesFile = toml::from_str(&written).expect("old CLI parses");
         assert_eq!(old.remotes[0].name, "win-box");
+    }
+
+    /// PRD #164: a row `remote add` wrote for a Windows host, with both
+    /// `platform` and `windows_binary`, still loads in a build that predates
+    /// both keys, and in this one. The binary has its own key because the
+    /// `binary` key's type refuses a Windows path, and refusing one row's
+    /// value refuses the whole file.
+    #[test]
+    fn a_windows_row_parses_under_the_pre_1350_shape_and_keeps_binary_unix_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let shim = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+        add(
+            &path,
+            RemoteEntry {
+                platform: Some("windows-amd64".to_string()),
+                windows_binary: Some(
+                    crate::remote::WindowsBinaryPath::try_from(shim.to_string()).unwrap(),
+                ),
+                ..entry("win-box", "me@win.example.com")
+            },
+        )
+        .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("windows_binary = "), "{written}");
+        assert!(!written.contains("\nbinary = "), "{written}");
+        let old: pre_1350::RemotesFile = toml::from_str(&written).expect("old CLI parses");
+        assert_eq!(old.remotes[0].name, "win-box");
+        let now = crate::remote::RemotesFile::load(&path).expect("this build parses");
+        assert_eq!(
+            now.remotes[0].windows_binary.as_ref().map(|b| b.as_str()),
+            Some(shim)
+        );
+
+        let in_binary = written.replace("windows_binary = ", "binary = ");
+        assert!(
+            toml::from_str::<crate::remote::RemotesFile>(&in_binary).is_err(),
+            "a Windows path under `binary` must be what makes a build refuse the file"
+        );
+        let hostile = written.replace("scoop", "scoop\" & calc & \"");
+        assert!(
+            toml::from_str::<crate::remote::RemotesFile>(&hostile).is_err(),
+            "a windows_binary that cmd.exe could not quote is refused on load"
+        );
     }
 
     /// A row moved to another machine forgets the platform recorded for the

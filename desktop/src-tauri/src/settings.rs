@@ -11655,6 +11655,7 @@ level = 1.0
                 install: None,
                 binary: None,
                 platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();

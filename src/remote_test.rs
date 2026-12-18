@@ -877,10 +877,13 @@ pub fn state_from_proxy_exit(
 /// of `host`'s platform.
 fn proxy_stdio_command(host: crate::remote::HostPlatform, entry: &RemoteEntry) -> String {
     match host {
-        // `cmd.exe` finds `dot-agent-deck.exe`, a Scoop shim or an install on
-        // the user's `Path`, by name. A Windows binary path recorded in the
-        // deck list is PRD #164's next item.
-        crate::remote::HostPlatform::Windows => "dot-agent-deck daemon proxy-stdio".to_string(),
+        // The binary `remote add` recorded, in `cmd.exe` form. A row with
+        // none, such as one whose platform `remote test` learned, leaves
+        // `cmd.exe` to find `dot-agent-deck.exe` by name on the user's `Path`.
+        crate::remote::HostPlatform::Windows => match &entry.windows_binary {
+            Some(binary) => crate::remote::cmd_line(&[], binary.as_str(), "daemon proxy-stdio"),
+            None => "dot-agent-deck daemon proxy-stdio".to_string(),
+        },
         crate::remote::HostPlatform::Unix | crate::remote::HostPlatform::Unknown => {
             let env = entry
                 .socket
@@ -1516,6 +1519,19 @@ mod tests {
             proxy_stdio_command(HostPlatform::Windows, &plain),
             "dot-agent-deck daemon proxy-stdio"
         );
+        // A row `remote add` registered runs its recorded binary, in
+        // `cmd.exe` form.
+        let mut registered = entry("box", None);
+        registered.windows_binary = Some(
+            crate::remote::WindowsBinaryPath::try_from(
+                r"C:\Users\deck\scoop\shims\dot-agent-deck.exe".to_string(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            proxy_stdio_command(HostPlatform::Windows, &registered),
+            r#"""C:\Users\deck\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio""#
+        );
         assert_eq!(
             proxy_stdio_command(HostPlatform::Unix, &plain),
             "~/.local/bin/dot-agent-deck daemon proxy-stdio"
@@ -1613,6 +1629,7 @@ mod tests {
             jump_host: None,
             socket: socket.map(str::to_string),
             platform: None,
+            windows_binary: None,
         }
     }
 

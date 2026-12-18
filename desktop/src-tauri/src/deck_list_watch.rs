@@ -353,6 +353,7 @@ mod tests {
             jump_host: None,
             socket: None,
             platform: None,
+            windows_binary: None,
         };
         let save = |entry: &dot_agent_deck::remote::RemoteEntry| {
             dot_agent_deck::remote::RemotesFile {
@@ -525,6 +526,7 @@ mode = ",
                 jump_host: None,
                 socket: None,
                 platform: None,
+                windows_binary: None,
             }],
         }
         .save(&remotes)

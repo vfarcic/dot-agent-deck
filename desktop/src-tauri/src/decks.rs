@@ -142,6 +142,7 @@ fn new_entry(row: &RemoteEndpointSettings, taken: &[RemoteEntry]) -> RemoteEntry
         install: None,
         binary: None,
         platform: None,
+        windows_binary: None,
     }
 }
 
@@ -766,6 +767,7 @@ mod tests {
                 install: None,
                 binary: None,
                 platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();
@@ -816,6 +818,7 @@ mod tests {
                 install: None,
                 binary: None,
                 platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();
@@ -953,6 +956,7 @@ mod tests {
                 install: None,
                 binary: None,
                 platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();
@@ -1289,6 +1293,7 @@ mod tests {
                     install: None,
                     binary: None,
                     platform: None,
+                    windows_binary: None,
                 })
                 .collect()
         };

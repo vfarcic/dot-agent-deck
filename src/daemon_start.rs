@@ -1237,6 +1237,7 @@ mod tests {
             jump_host: None,
             socket: None,
             platform: None,
+            windows_binary: None,
         };
         crate::remote::RemotesFile {
             remotes: vec![entry.clone()],

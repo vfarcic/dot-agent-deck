@@ -93,6 +93,7 @@ impl Sandbox {
             jump_host: None,
             socket: Some(self.socket().display().to_string()),
             platform: None,
+            windows_binary: None,
         };
         RemotesFile {
             remotes: vec![entry.clone()],

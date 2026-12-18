@@ -1846,6 +1846,15 @@ pub struct RemoteEntry {
     /// [`HostPlatform::Unknown`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// The deck's `.exe` on a Windows host, as `remote add` found it there
+    /// with `where dot-agent-deck.exe` (PRD #164). `None` means
+    /// [`WINDOWS_DEFAULT_BINARY`] for a Windows row; a Unix row ignores it.
+    ///
+    /// Its own key rather than [`Self::binary`], because an older build reads
+    /// `binary` as a [`RemoteBinaryPath`], which refuses a Windows path and
+    /// would make that build refuse the whole deck list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_binary: Option<WindowsBinaryPath>,
 }
 
 /// What kind of machine a deck-list row's host is, as far as this build
@@ -1870,6 +1879,75 @@ impl HostPlatform {
             _ => Self::Unknown,
         }
     }
+
+    /// The shell the host's ssh server runs a remote command in.
+    pub fn shell(self) -> RemoteShell {
+        match self {
+            Self::Windows => RemoteShell::Cmd,
+            Self::Unix | Self::Unknown => RemoteShell::Posix,
+        }
+    }
+}
+
+/// The shell a remote command line is written for (PRD #164).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteShell {
+    /// A POSIX shell, on Linux and macOS hosts.
+    Posix,
+    /// `cmd.exe`, the shell Windows OpenSSH runs a command in by default.
+    Cmd,
+}
+
+impl RemoteShell {
+    /// `<binary> <args>` as a command line for this shell. `binary` is either
+    /// a deck binary this module validated ([`RemoteDeckBinary`]'s values) or
+    /// a constant; it is not checked again here.
+    pub fn deck_command(self, binary: &str, args: &str) -> String {
+        match self {
+            Self::Posix if args.is_empty() => binary.to_string(),
+            Self::Posix => format!("{binary} {args}"),
+            Self::Cmd => cmd_line(&[], binary, args),
+        }
+    }
+}
+
+/// A command line for `cmd.exe` on a Windows host (PRD #164): a
+/// `set "NAME=value" && ` per variable in `env`, then `binary` in double
+/// quotes, then `args`, and the whole line inside one more pair of quotes.
+///
+/// The outer pair is there because `cmd /c`, which Windows OpenSSH runs the
+/// line through, removes the first and the last quote of a line that holds
+/// more than two. Without it, the quote opening the binary's path would be
+/// the one removed.
+///
+/// Nothing is escaped: `cmd.exe` still expands `%NAME%` inside quotes, and a
+/// `"` cannot be escaped there at all. Every value must pass
+/// [`cmd_value_is_safe`] first, which [`WindowsBinaryPath`] does by
+/// construction.
+pub fn cmd_line(env: &[(&str, &str)], binary: &str, args: &str) -> String {
+    let mut line = String::from("\"");
+    for (name, value) in env {
+        line.push_str(&format!("set \"{name}={value}\" && "));
+    }
+    line.push('"');
+    line.push_str(binary);
+    line.push('"');
+    if !args.is_empty() {
+        line.push(' ');
+        line.push_str(args);
+    }
+    line.push('"');
+    line
+}
+
+/// Whether `value` can go inside double quotes on a `cmd.exe` command line
+/// and reach the program as written: no `"`, which ends the quoted span, no
+/// `%` or `!`, which `cmd.exe` expands there, and no control character.
+pub fn cmd_value_is_safe(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '%' | '!'))
 }
 
 impl RemoteEntry {
@@ -1907,15 +1985,91 @@ impl RemoteEntry {
     /// [`REMOTE_INSTALL_PATH`]. Safe to interpolate into a remote command
     /// unquoted, because [`RemoteBinaryPath`] admits no shell metacharacter
     /// and [`REMOTE_INSTALL_PATH`] is a constant.
+    ///
+    /// For a Windows row it is the recorded [`windows_binary`](Self::windows_binary)
+    /// or [`WINDOWS_DEFAULT_BINARY`], which is **not** a word to interpolate
+    /// unquoted: run it through [`Self::remote_shell`]'s
+    /// [`RemoteShell::deck_command`].
     pub fn remote_binary(&self) -> &str {
+        if self.host_platform() == HostPlatform::Windows {
+            return self
+                .windows_binary
+                .as_ref()
+                .map_or(WINDOWS_DEFAULT_BINARY, WindowsBinaryPath::as_str);
+        }
         self.binary
             .as_ref()
             .map_or(REMOTE_INSTALL_PATH, RemoteBinaryPath::as_str)
     }
 
+    /// The shell this row's host runs a remote command in.
+    pub fn remote_shell(&self) -> RemoteShell {
+        self.host_platform().shell()
+    }
+
     /// [`Self::remote_binary`] as the validated type a remote command takes.
     pub fn deck_binary(&self) -> RemoteDeckBinary {
+        if self.host_platform() == HostPlatform::Windows {
+            return self.windows_binary.clone().map_or(
+                RemoteDeckBinary::WindowsDefault,
+                RemoteDeckBinary::WindowsPath,
+            );
+        }
         RemoteDeckBinary::recorded_or_default(self.binary.as_ref())
+    }
+}
+
+/// The deck binary a Windows row runs when it records no
+/// [`RemoteEntry::windows_binary`]: Scoop's shim, which a Scoop install puts
+/// there. `cmd.exe` expands `%USERPROFILE%` inside the quotes
+/// [`cmd_line`] puts around it.
+pub const WINDOWS_DEFAULT_BINARY: &str = r"%USERPROFILE%\scoop\shims\dot-agent-deck.exe";
+
+/// An absolute path to a `.exe` on a Windows host (`X:\…\name.exe`), made only
+/// of characters that reach the program as written inside double quotes on a
+/// `cmd.exe` command line (letters, digits, space and `._+-\()`). It holds no
+/// `"`, `%`, `!` or control character, so [`cmd_line`] can quote it without
+/// escaping, and it is checked both when the host's answer is parsed and when
+/// the deck list is read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct WindowsBinaryPath(String);
+
+impl WindowsBinaryPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for WindowsBinaryPath {
+    type Error = String;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        // `X:\`, then at least one character, then `.exe` in any case.
+        let drive = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+        let rest = path.get(1..).unwrap_or_default();
+        let safe = drive
+            && rest.starts_with(":\\")
+            && rest.len() > ":\\.exe".len()
+            && rest.to_ascii_lowercase().ends_with(".exe")
+            && rest[1..].chars().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || matches!(c, ' ' | '.' | '_' | '+' | '-' | '\\' | '(' | ')')
+            });
+        if safe {
+            Ok(Self(path))
+        } else {
+            Err(format!(
+                "`{}` is not an absolute Windows path to a `.exe` made only of letters, digits, spaces and `._+-\\()`",
+                scrub_remote_text(&path)
+            ))
+        }
+    }
+}
+
+impl From<WindowsBinaryPath> for String {
+    fn from(path: WindowsBinaryPath) -> Self {
+        path.0
     }
 }
 
@@ -1990,6 +2144,10 @@ pub enum RemoteDeckBinary {
     DefaultInstall,
     /// A recorded absolute path, such as a Homebrew install.
     Path(RemoteBinaryPath),
+    /// [`WINDOWS_DEFAULT_BINARY`], on a Windows host that records no binary.
+    WindowsDefault,
+    /// A recorded [`WindowsBinaryPath`], on a Windows host.
+    WindowsPath(WindowsBinaryPath),
 }
 
 impl RemoteDeckBinary {
@@ -1999,13 +2157,29 @@ impl RemoteDeckBinary {
         recorded.map_or(Self::DefaultInstall, |path| Self::Path(path.clone()))
     }
 
-    /// The binary as spelled for the remote shell, ready to interpolate
-    /// unquoted.
+    /// The binary as written. For a Unix binary that is a word ready to
+    /// interpolate unquoted into a POSIX command line; a Windows binary is
+    /// not, so build its command lines with [`Self::command`].
     pub fn as_shell_word(&self) -> &str {
         match self {
             Self::DefaultInstall => REMOTE_INSTALL_PATH,
             Self::Path(path) => path.as_str(),
+            Self::WindowsDefault => WINDOWS_DEFAULT_BINARY,
+            Self::WindowsPath(path) => path.as_str(),
         }
+    }
+
+    /// The shell this binary's host runs commands in.
+    pub fn shell(&self) -> RemoteShell {
+        match self {
+            Self::DefaultInstall | Self::Path(_) => RemoteShell::Posix,
+            Self::WindowsDefault | Self::WindowsPath(_) => RemoteShell::Cmd,
+        }
+    }
+
+    /// `<binary> <args>` as a command line for the binary's host.
+    pub fn command(&self, args: &str) -> String {
+        self.shell().deck_command(self.as_shell_word(), args)
     }
 }
 
@@ -2227,6 +2401,28 @@ pub enum RemoteAddError {
         "`brew upgrade dot-agent-deck` on remote failed (exit {status}): {stderr}\nThe remote's deck is installed by Homebrew, so it is upgraded through Homebrew and never by downloading a second copy."
     )]
     BrewUpgradeFailed { status: i32, stderr: String },
+    /// PRD #164: the host is Windows, and its ssh server runs commands in
+    /// PowerShell, whose command lines the deck does not write.
+    #[error(
+        "The remote is Windows with PowerShell as its ssh shell, and DOT Deck needs cmd.exe there. On the host, remove the DefaultShell value under HKLM\\SOFTWARE\\OpenSSH, or set it to C:\\Windows\\System32\\cmd.exe, then run this again."
+    )]
+    PowerShellShell,
+    /// PRD #164: the host is Windows and has no deck on `PATH`; the deck does
+    /// not install onto Windows.
+    #[error(
+        "The remote is Windows and `where dot-agent-deck.exe` found no deck there. Install it on the host yourself (Scoop, or the .exe on PATH) and run this again: installing waits for Windows releases."
+    )]
+    WindowsNotInstalled,
+    /// PRD #164: `where dot-agent-deck.exe` named a path the deck will not
+    /// put on a `cmd.exe` command line.
+    #[error("The remote's dot-agent-deck.exe cannot be used: {detail}")]
+    UnusableWindowsBinary { detail: String },
+    /// PRD #164: `remote upgrade` on a Windows host, which it cannot install
+    /// onto.
+    #[error(
+        "The remote is Windows, and installing or upgrading the deck there waits for Windows releases. Upgrade it on the host yourself, then run `dot-agent-deck remote test {name}`."
+    )]
+    WindowsUpgradeUnavailable { name: String },
     #[error(transparent)]
     Registry(#[from] RemoteConfigError),
 }
@@ -2647,7 +2843,15 @@ fn remote_binary_version(
     binary: &str,
     expected: &str,
 ) -> Result<String, RemoteAddError> {
-    let v = executor.run(target, &format!("{binary} --version"))?;
+    version_from_output(
+        executor.run(target, &format!("{binary} --version"))?,
+        expected,
+    )
+}
+
+/// The version a `--version` run reports, checked as [`remote_binary_version`]
+/// checks it.
+fn version_from_output(v: SshOutput, expected: &str) -> Result<String, RemoteAddError> {
     if v.status != 0 {
         return Err(RemoteAddError::VersionMismatch {
             actual: format!("(exit {}) {}", v.status, scrub_remote_text(&v.stderr)),
@@ -2869,6 +3073,203 @@ fn install_remote_service(
     Ok(())
 }
 
+/// What [`probe_platform`] found the host to be.
+enum ProbedPlatform {
+    /// A Unix host, with its [`detect_platform`] tag.
+    Unix(&'static str),
+    /// A Windows host whose ssh shell is `cmd.exe`, with its tag.
+    Windows(&'static str),
+}
+
+/// Learn the host's platform: `uname -s -m`, and when that fails or names a
+/// Windows `uname` (Git for Windows, MSYS2, Cygwin),
+/// [`WINDOWS_PLATFORM_PROBE`] (PRD #164). A Unix host costs the one round
+/// trip it always did. A Windows host whose ssh shell is PowerShell is
+/// refused, since every command line after this one is written for
+/// `cmd.exe`.
+fn probe_platform(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+) -> Result<ProbedPlatform, RemoteAddError> {
+    let uname = executor.run(target, "uname -s -m")?;
+    if uname.status == 0
+        && !uname_names_windows(&uname.stdout)
+        && let Some(platform) = detect_platform(&uname.stdout)
+    {
+        return Ok(ProbedPlatform::Unix(platform));
+    }
+    let windows = executor.run(target, WINDOWS_PLATFORM_PROBE)?;
+    if windows.status == 0 {
+        match detect_windows_platform(&windows.stdout) {
+            WindowsProbe::Cmd(platform) => return Ok(ProbedPlatform::Windows(platform)),
+            WindowsProbe::PowerShell => return Err(RemoteAddError::PowerShellShell),
+            WindowsProbe::Other => {}
+        }
+    }
+    if uname.status != 0 {
+        return Err(RemoteAddError::UnameFailed {
+            status: uname.status,
+            stderr: scrub_remote_text(&uname.stderr),
+        });
+    }
+    Err(RemoteAddError::UnsupportedArch {
+        arch: scrub_remote_text(&uname.stdout),
+    })
+}
+
+/// Find the deck on a Windows host with `where dot-agent-deck.exe`: the
+/// first path it prints, which must be a [`WindowsBinaryPath`].
+fn locate_windows_binary(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+) -> Result<WindowsBinaryPath, RemoteAddError> {
+    let found = executor.run(target, "where dot-agent-deck.exe")?;
+    if found.status != 0 {
+        return Err(RemoteAddError::WindowsNotInstalled);
+    }
+    let Some(first) = found.stdout.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return Err(RemoteAddError::WindowsNotInstalled);
+    };
+    WindowsBinaryPath::try_from(first.to_string())
+        .map_err(|detail| RemoteAddError::UnusableWindowsBinary { detail })
+}
+
+/// The command line that would download `version` for `platform` (a
+/// `windows-*` tag) to `%TEMP%` and move it into
+/// `%LOCALAPPDATA%\Programs\dot-agent-deck\` on a Windows host (PRD #164).
+///
+/// Nothing runs it: `remote add` refuses to install onto Windows until
+/// Windows releases are published, and the asset name
+/// `dot-agent-deck-<platform>.exe` it downloads is an assumption no release
+/// carries yet. It is kept beside its tests so turning installing on is a
+/// change to `remote add`, not a new command line.
+#[allow(dead_code)]
+fn build_windows_install_command(
+    release_base: &str,
+    version: &str,
+    platform: &str,
+) -> Result<(String, String), RemoteAddError> {
+    let version = validate_version_string(version)?;
+    let url = format!("{release_base}/v{version}/dot-agent-deck-{platform}.exe");
+    if !cmd_value_is_safe(&url) || url.contains(['&', '|', '<', '>', '^', ' ']) {
+        return Err(RemoteAddError::InvalidVersion { input: url });
+    }
+    let dir = r"%LOCALAPPDATA%\Programs\dot-agent-deck";
+    let temp = format!(r"%TEMP%\dot-agent-deck-{version}.exe");
+    let command = format!(
+        "\"if not exist \"{dir}\" mkdir \"{dir}\" && curl.exe -fsSL -o \"{temp}\" {url} && move /Y \"{temp}\" \"{dir}\\dot-agent-deck.exe\"\""
+    );
+    Ok((url, command))
+}
+
+/// `remote add` onto a Windows host whose ssh shell is `cmd.exe` (PRD #164).
+///
+/// The deck does not install onto Windows: it registers the deck
+/// `where dot-agent-deck.exe` finds, after checking its version, and refuses
+/// when there is none. The version that answers is the one recorded; a
+/// difference from `--version` is reported rather than refused, as for an
+/// existing Homebrew install, except under `--no-install`, which asks for the
+/// match. Then `hooks install`, and `daemon install` for `--service`, run
+/// through that binary, every line written for `cmd.exe`.
+#[allow(clippy::too_many_arguments)]
+fn add_windows(
+    opts: &AddOptions,
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+    remotes_path: &Path,
+    platform: &'static str,
+    version: &str,
+    out: &mut dyn std::io::Write,
+) -> Result<RemoteEntry, RemoteAddError> {
+    let found = locate_windows_binary(executor, target)?;
+    let binary = RemoteDeckBinary::WindowsPath(found.clone());
+    let landed = remote_deck_version(executor, target, &binary, version)?;
+    if opts.no_install && landed != version {
+        return Err(RemoteAddError::VersionMismatch {
+            actual: landed,
+            expected: version.to_string(),
+        });
+    }
+    if landed != version {
+        let _ = writeln!(
+            out,
+            "Remote '{}' runs dot-agent-deck {landed} ({}), not the requested {version}. The deck does not install onto Windows; the registry records {landed}.",
+            opts.name,
+            found.as_str(),
+        );
+    }
+
+    let hooks = executor.run(target, &binary.command("hooks install"))?;
+    if hooks.status != 0 {
+        return Err(RemoteAddError::HooksInstallFailed {
+            status: hooks.status,
+            stderr: scrub_remote_text(&hooks.stderr),
+        });
+    }
+    let report = scrub_remote_text(&hooks.stdout);
+    if !report.is_empty() {
+        let _ = writeln!(out, "{report}");
+    }
+    if opts.service {
+        let service = executor.run(target, &binary.command("daemon install"))?;
+        if service.status != 0 {
+            return Err(RemoteAddError::ServiceInstallFailed {
+                status: service.status,
+                stderr: scrub_remote_text(&service.stderr),
+            });
+        }
+        let report = scrub_remote_text(&service.stdout);
+        if !report.is_empty() {
+            let _ = writeln!(out, "{report}");
+        }
+    }
+
+    let entry = RemoteEntry {
+        name: opts.name.clone(),
+        kind: "ssh".to_string(),
+        host: opts.target.clone(),
+        port: opts.port,
+        key: opts.key.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        version: landed,
+        added_at: chrono::Utc::now().to_rfc3339(),
+        upgraded_at: None,
+        last_connected: None,
+        install: None,
+        binary: None,
+        id: None,
+        user: None,
+        jump_host: None,
+        socket: None,
+        platform: Some(platform.to_string()),
+        windows_binary: Some(found.clone()),
+    };
+    let entry = crate::deck_list::add(remotes_path, entry)?;
+    let _ = writeln!(
+        out,
+        "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `dot-agent-deck connect {}` to attach.",
+        opts.name,
+        opts.target,
+        entry.version,
+        found.as_str(),
+        opts.name,
+    );
+    Ok(entry)
+}
+
+/// [`remote_binary_version`] for a [`RemoteDeckBinary`], whose command line
+/// is written for its host's shell.
+fn remote_deck_version(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+    binary: &RemoteDeckBinary,
+    expected: &str,
+) -> Result<String, RemoteAddError> {
+    version_from_output(
+        executor.run(target, &binary.command("--version"))?,
+        expected,
+    )
+}
+
 /// Run the `add` flow. Returns the registry entry that was written, so
 /// callers (and tests) can assert on it. Progress goes to stdout.
 pub fn add(
@@ -2928,17 +3329,20 @@ pub fn add_reporting_to(
     let target = SshTarget::parse(&opts.target, opts.port, opts.key.clone());
 
     // 3. Pre-flight reachability + arch detection.
-    let uname = executor.run(&target, "uname -s -m")?;
-    if uname.status != 0 {
-        return Err(RemoteAddError::UnameFailed {
-            status: uname.status,
-            stderr: scrub_remote_text(&uname.stderr),
-        });
-    }
-    let platform =
-        detect_platform(&uname.stdout).ok_or_else(|| RemoteAddError::UnsupportedArch {
-            arch: scrub_remote_text(&uname.stdout),
-        })?;
+    let platform = match probe_platform(executor, &target)? {
+        ProbedPlatform::Unix(platform) => platform,
+        ProbedPlatform::Windows(platform) => {
+            return add_windows(
+                opts,
+                executor,
+                &target,
+                remotes_path,
+                platform,
+                &version,
+                out,
+            );
+        }
+    };
 
     // 4. Install or version-check through whatever owns the install on the
     //    remote (shared between `add` and `upgrade`, issue #1372). `add`
@@ -2989,6 +3393,7 @@ pub fn add_reporting_to(
         jump_host: None,
         socket: None,
         platform: Some(platform.to_string()),
+        windows_binary: None,
     };
     // Against a fresh read (issue #1350): the install above took seconds, and
     // the desktop may have saved a deck meanwhile.
@@ -3287,19 +3692,20 @@ pub fn upgrade_entry_reporting_to(
     let target = existing.ssh_target();
     let was_homebrew = existing.install.as_deref() == Some(INSTALL_HOMEBREW);
 
-    // 3. Reachability + arch detect.
-    let uname = executor.run(&target, "uname -s -m")?;
-    if uname.status != 0 {
-        return Err(RemoteAddError::UnameFailed {
-            status: uname.status,
-            stderr: scrub_remote_text(&uname.stderr),
-        }
-        .into());
+    // PRD #164: the deck does not install onto Windows, so a row recorded as
+    // a Windows host is refused before any ssh.
+    let windows_upgrade = || RemoteAddError::WindowsUpgradeUnavailable {
+        name: existing.name.clone(),
+    };
+    if existing.host_platform() == HostPlatform::Windows {
+        return Err(windows_upgrade().into());
     }
-    let platform =
-        detect_platform(&uname.stdout).ok_or_else(|| RemoteAddError::UnsupportedArch {
-            arch: scrub_remote_text(&uname.stdout),
-        })?;
+
+    // 3. Reachability + arch detect.
+    let platform = match probe_platform(executor, &target)? {
+        ProbedPlatform::Unix(platform) => platform,
+        ProbedPlatform::Windows(_) => return Err(windows_upgrade().into()),
+    };
 
     // 4. Install + version-check through whatever owns the install on the
     //    remote (shared with `add`, issue #1372): `brew upgrade` for a
@@ -3796,6 +4202,7 @@ mod tests {
             jump_host: None,
             socket: None,
             platform: None,
+            windows_binary: None,
         }
     }
 
@@ -4604,7 +5011,12 @@ mod tests {
         let cases: [(&str, Vec<SshOutput>, fn(&RemoteAddError) -> bool, &str); 4] = [
             (
                 "uname failed",
-                vec![ssh_hostile_failure(127, "uname: command not found")],
+                // PRD #164: a failed `uname` is followed by the Windows probe,
+                // which a POSIX shell answers without expanding anything.
+                vec![
+                    ssh_hostile_failure(127, "uname: command not found"),
+                    ssh_ok("%OS%:%PROCESSOR_ARCHITECTURE%::\n"),
+                ],
                 |e| matches!(e, RemoteAddError::UnameFailed { .. }),
                 "uname: command not found\nsecond line",
             ),
@@ -4613,7 +5025,10 @@ mod tests {
                 // `detect_platform` still reads the RAW stdout — only the
                 // error field is scrubbed — so this must fail to parse on the
                 // strength of `Plan9 pdp11`, not because of the payload.
-                vec![ssh_ok(&format!("{HOSTILE}Plan9 pdp11\n"))],
+                vec![
+                    ssh_ok(&format!("{HOSTILE}Plan9 pdp11\n")),
+                    ssh_ok("%OS%:%PROCESSOR_ARCHITECTURE%::\n"),
+                ],
                 |e| matches!(e, RemoteAddError::UnsupportedArch { .. }),
                 "Plan9 pdp11",
             ),
@@ -5053,6 +5468,7 @@ pub(crate) mod homebrew_remote_tests {
                     jump_host: None,
                     socket: None,
                     platform: None,
+                    windows_binary: None,
                 }],
             }
             .save(&self.registry)
@@ -5850,5 +6266,429 @@ pub(crate) mod homebrew_remote_tests {
         let round_trip: RemotesFile =
             toml::from_str(&toml::to_string_pretty(&file).unwrap()).unwrap();
         assert_eq!(round_trip, file);
+    }
+}
+
+/// PRD #164: a Windows host's command lines, `remote add` and `remote
+/// upgrade` against one, and the deck-list values they read and write.
+#[cfg(test)]
+mod windows_host_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const SHIM: &str = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+
+    /// A Windows host's ssh, answering by command and recording each one.
+    struct WindowsHost {
+        /// What the `%OS%` probe prints.
+        probe: &'static str,
+        /// What `where dot-agent-deck.exe` prints, or `None` for no deck.
+        located: Option<&'static str>,
+        /// The version the deck reports.
+        version: &'static str,
+        commands: RefCell<Vec<String>>,
+    }
+
+    impl WindowsHost {
+        fn cmd(located: Option<&'static str>) -> Self {
+            Self {
+                probe: "Windows_NT:AMD64:$PSEdition:\r\n",
+                located,
+                version: "1.2.3",
+                commands: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn sent(&self) -> Vec<String> {
+            self.commands.borrow().clone()
+        }
+    }
+
+    fn output(status: i32, stdout: &str, stderr: &str) -> SshOutput {
+        SshOutput {
+            status,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+        }
+    }
+
+    impl SshExecutor for WindowsHost {
+        fn run(&self, _target: &SshTarget, command: &str) -> Result<SshOutput, SshError> {
+            self.commands.borrow_mut().push(command.to_string());
+            let version_line = deck_line(SHIM, "--version");
+            Ok(match command {
+                "uname -s -m" => output(
+                    1,
+                    "",
+                    "'uname' is not recognized as an internal or external command,\r\n",
+                ),
+                WINDOWS_PLATFORM_PROBE => output(0, self.probe, ""),
+                "where dot-agent-deck.exe" => match self.located {
+                    Some(path) => output(0, &format!("{path}\r\n"), ""),
+                    None => output(
+                        1,
+                        "",
+                        "INFO: Could not find files for the given pattern(s).\r\n",
+                    ),
+                },
+                line if line == version_line => {
+                    output(0, &format!("dot-agent-deck {}\r\n", self.version), "")
+                }
+                _ => output(0, "done\r\n", ""),
+            })
+        }
+    }
+
+    /// `"<binary>" <args>` as the deck sends it to `cmd.exe`.
+    fn deck_line(binary: &str, args: &str) -> String {
+        format!("\"\"{binary}\" {args}\"")
+    }
+
+    fn add_options(service: bool, no_install: bool) -> AddOptions {
+        AddOptions {
+            name: "win".to_string(),
+            remote_type: "ssh".to_string(),
+            target: "deck@win.example.test".to_string(),
+            port: 22,
+            key: None,
+            version: "1.2.3".to_string(),
+            no_install,
+            release_base: "https://releases.example.test".to_string(),
+            service,
+        }
+    }
+
+    #[test]
+    fn a_windows_binary_path_admits_only_what_cmd_quotes_as_written() {
+        for good in [
+            SHIM,
+            r"C:\Program Files (x86)\DOT Deck\dot-agent-deck.EXE",
+            r"d:\tools\dot-agent-deck_1.2.3+beta.exe",
+        ] {
+            assert!(
+                WindowsBinaryPath::try_from(good.to_string()).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in [
+            "",
+            r"C:",
+            r"C:\.exe",
+            r"\\server\share\dot-agent-deck.exe",
+            r"scoop\shims\dot-agent-deck.exe",
+            r"C:\Users\deck\dot-agent-deck",
+            r"C:\Users\%USERNAME%\dot-agent-deck.exe",
+            r#"C:\Users\deck" & calc & "\dot-agent-deck.exe"#,
+            r"C:\Users\deck!x!\dot-agent-deck.exe",
+            r"C:\Users\deck^&calc\dot-agent-deck.exe",
+            "C:\\Users\\deck\n\\dot-agent-deck.exe",
+            r"C:\Users\dé\dot-agent-deck.exe",
+            "/usr/local/bin/dot-agent-deck",
+        ] {
+            assert!(
+                WindowsBinaryPath::try_from(bad.to_string()).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// The `cmd.exe` lines, golden: one more pair of quotes around each, for
+    /// `cmd /c` to remove.
+    #[test]
+    fn cmd_lines_wrap_the_whole_line_in_one_more_pair_of_quotes() {
+        let binary =
+            RemoteDeckBinary::WindowsPath(WindowsBinaryPath::try_from(SHIM.to_string()).unwrap());
+        assert_eq!(
+            binary.command("--version"),
+            format!(r#"""{SHIM}" --version""#)
+        );
+        assert_eq!(
+            binary.command("hooks install"),
+            format!(r#"""{SHIM}" hooks install""#)
+        );
+        assert_eq!(
+            binary.command("daemon install"),
+            format!(r#"""{SHIM}" daemon install""#)
+        );
+        assert_eq!(
+            RemoteDeckBinary::WindowsDefault.command("--version"),
+            r#"""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version""#
+        );
+        assert_eq!(
+            cmd_line(&[("A", "1"), ("B", r"\\.\pipe\x")], SHIM, ""),
+            format!(r#""set "A=1" && set "B=\\.\pipe\x" && "{SHIM}"""#)
+        );
+        // A Unix binary's lines are what they were.
+        assert_eq!(
+            RemoteDeckBinary::DefaultInstall.command("--version"),
+            "~/.local/bin/dot-agent-deck --version"
+        );
+        for unsafe_value in ["", "a\"b", "%PATH%", "a!b!", "a\r\nb"] {
+            assert!(!cmd_value_is_safe(unsafe_value), "{unsafe_value:?}");
+        }
+        assert!(cmd_value_is_safe(r"\\.\pipe\dot-agent-deck (me)"));
+    }
+
+    /// A Windows row runs its recorded binary, or Scoop's shim when it
+    /// records none, through `cmd.exe`; its `binary` key is never read.
+    #[test]
+    fn a_windows_row_runs_its_windows_binary_or_scoops_shim() {
+        let mut row = RemoteEntry {
+            name: "win".into(),
+            kind: "ssh".into(),
+            host: "deck@win".into(),
+            port: 22,
+            key: None,
+            version: "1.2.3".into(),
+            added_at: String::new(),
+            upgraded_at: None,
+            last_connected: None,
+            install: None,
+            binary: Some(
+                RemoteBinaryPath::try_from("/opt/homebrew/bin/dot-agent-deck".to_string()).unwrap(),
+            ),
+            id: None,
+            user: None,
+            jump_host: None,
+            socket: None,
+            platform: Some("windows-arm64".into()),
+            windows_binary: None,
+        };
+        assert_eq!(row.remote_shell(), RemoteShell::Cmd);
+        assert_eq!(row.deck_binary(), RemoteDeckBinary::WindowsDefault);
+        assert_eq!(row.remote_binary(), WINDOWS_DEFAULT_BINARY);
+        row.windows_binary = Some(WindowsBinaryPath::try_from(SHIM.to_string()).unwrap());
+        assert_eq!(row.remote_binary(), SHIM);
+        assert_eq!(row.deck_binary().shell(), RemoteShell::Cmd);
+
+        row.platform = Some("linux-amd64".into());
+        assert_eq!(row.remote_shell(), RemoteShell::Posix);
+        assert_eq!(row.remote_binary(), "/opt/homebrew/bin/dot-agent-deck");
+    }
+
+    /// `remote add` onto a cmd.exe host registers the deck `where` finds:
+    /// the version check, `hooks install` and `--service`'s `daemon install`
+    /// all run it in `cmd.exe` form, and the row records the platform and the
+    /// binary under `windows_binary`.
+    #[test]
+    fn remote_add_registers_the_deck_where_finds_in_cmd_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let host = WindowsHost::cmd(Some(SHIM));
+        let mut out = Vec::new();
+        let entry = add_reporting_to(&add_options(true, false), &host, &path, &mut out).unwrap();
+        assert_eq!(
+            host.sent(),
+            [
+                "uname -s -m".to_string(),
+                WINDOWS_PLATFORM_PROBE.to_string(),
+                "where dot-agent-deck.exe".to_string(),
+                deck_line(SHIM, "--version"),
+                deck_line(SHIM, "hooks install"),
+                deck_line(SHIM, "daemon install"),
+            ]
+        );
+        assert_eq!(entry.platform.as_deref(), Some("windows-amd64"));
+        assert_eq!(
+            entry.windows_binary.as_ref().map(WindowsBinaryPath::as_str),
+            Some(SHIM)
+        );
+        assert_eq!((entry.binary, entry.install), (None, None));
+        assert_eq!(entry.version, "1.2.3");
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(&format!("deck at {SHIM}")), "{out}");
+    }
+
+    /// A version other than `--version` is recorded and reported, since the
+    /// deck cannot install the one asked for; `--no-install` refuses it.
+    #[test]
+    fn remote_add_records_the_version_that_answers_unless_no_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let host = WindowsHost {
+            version: "1.2.4",
+            ..WindowsHost::cmd(Some(SHIM))
+        };
+        let mut out = Vec::new();
+        let entry = add_reporting_to(&add_options(false, false), &host, &path, &mut out).unwrap();
+        assert_eq!(entry.version, "1.2.4");
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("not the requested 1.2.3")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let err =
+            add_reporting_to(&add_options(false, true), &host, &path, &mut Vec::new()).unwrap_err();
+        assert!(
+            matches!(err, RemoteAddError::VersionMismatch { .. }),
+            "{err}"
+        );
+        assert!(!path.exists());
+    }
+
+    /// A PowerShell host, a host with no deck and a deck at a path `cmd.exe`
+    /// cannot quote are each refused, with nothing written and nothing sent
+    /// after the step that refused.
+    #[test]
+    fn remote_add_refuses_powershell_a_missing_deck_and_an_unusable_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+
+        let powershell = WindowsHost {
+            probe: "%OS%:%PROCESSOR_ARCHITECTURE%:Core:\r\n",
+            ..WindowsHost::cmd(Some(SHIM))
+        };
+        let err = add_reporting_to(
+            &add_options(false, false),
+            &powershell,
+            &path,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RemoteAddError::PowerShellShell));
+        assert!(err.to_string().contains("DefaultShell") && err.to_string().contains("cmd.exe"));
+        assert_eq!(powershell.sent(), ["uname -s -m", WINDOWS_PLATFORM_PROBE]);
+
+        let empty = WindowsHost::cmd(None);
+        let err = add_reporting_to(&add_options(false, false), &empty, &path, &mut Vec::new())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("waits for Windows releases"),
+            "{err}"
+        );
+        assert_eq!(
+            empty.sent().last().map(String::as_str),
+            Some("where dot-agent-deck.exe")
+        );
+
+        let odd = WindowsHost::cmd(Some(r"C:\Users\%USERNAME%\dot-agent-deck.exe"));
+        let err =
+            add_reporting_to(&add_options(false, false), &odd, &path, &mut Vec::new()).unwrap_err();
+        assert!(
+            matches!(err, RemoteAddError::UnusableWindowsBinary { .. }),
+            "{err}"
+        );
+        assert_eq!(
+            odd.sent().last().map(String::as_str),
+            Some("where dot-agent-deck.exe")
+        );
+
+        assert!(!path.exists());
+    }
+
+    /// `remote upgrade` refuses a Windows host: a row recorded as one before
+    /// any ssh, and a row recording no platform once the probe finds one.
+    #[test]
+    fn remote_upgrade_refuses_a_windows_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let opts = UpgradeOptions {
+            name: "win".into(),
+            version: "1.2.3".into(),
+            no_install: false,
+            release_base: "https://releases.example.test".into(),
+        };
+        let mut row = RemoteEntry {
+            name: "win".into(),
+            kind: "ssh".into(),
+            host: "deck@win".into(),
+            port: 22,
+            key: None,
+            version: "1.2.3".into(),
+            added_at: String::new(),
+            upgraded_at: None,
+            last_connected: None,
+            install: None,
+            binary: None,
+            id: None,
+            user: None,
+            jump_host: None,
+            socket: None,
+            platform: Some("windows-amd64".into()),
+            windows_binary: None,
+        };
+        let host = WindowsHost::cmd(Some(SHIM));
+        let err =
+            upgrade_entry_reporting_to(&opts, &row, &host, &path, &mut Vec::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("waits for Windows releases"),
+            "{err}"
+        );
+        assert!(host.sent().is_empty());
+
+        row.platform = None;
+        let err =
+            upgrade_entry_reporting_to(&opts, &row, &host, &path, &mut Vec::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("waits for Windows releases"),
+            "{err}"
+        );
+        assert_eq!(host.sent(), ["uname -s -m", WINDOWS_PLATFORM_PROBE]);
+    }
+
+    /// The Windows download line, built but not run (`remote add` refuses to
+    /// install onto Windows), against a stub release base.
+    #[test]
+    fn the_windows_download_line_is_built_against_the_release_base() {
+        let (url, line) =
+            build_windows_install_command("https://stub.test/r", "v1.2.3", "windows-arm64")
+                .unwrap();
+        assert_eq!(
+            url,
+            "https://stub.test/r/v1.2.3/dot-agent-deck-windows-arm64.exe"
+        );
+        assert_eq!(
+            line,
+            r#""if not exist "%LOCALAPPDATA%\Programs\dot-agent-deck" mkdir "%LOCALAPPDATA%\Programs\dot-agent-deck" && curl.exe -fsSL -o "%TEMP%\dot-agent-deck-1.2.3.exe" https://stub.test/r/v1.2.3/dot-agent-deck-windows-arm64.exe && move /Y "%TEMP%\dot-agent-deck-1.2.3.exe" "%LOCALAPPDATA%\Programs\dot-agent-deck\dot-agent-deck.exe"""#
+        );
+        assert!(
+            build_windows_install_command("https://stub.test/r", "1.2.3 & calc", "windows-amd64")
+                .is_err()
+        );
+        assert!(
+            build_windows_install_command("https://a.test/x&calc", "1.2.3", "windows-amd64")
+                .is_err()
+        );
+    }
+
+    /// `cmd_line`'s quoting as `cmd.exe /c` itself reads it: a copy of
+    /// `cmd.exe` at a path with spaces and parentheses runs, and the variable
+    /// a `set "…" && ` prefix set reaches it.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_line_runs_through_cmd_c_against_a_path_with_spaces() {
+        use std::os::windows::process::CommandExt;
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let cmd = std::path::Path::new(&system)
+            .join("System32")
+            .join("cmd.exe");
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join("DOT Deck (test)");
+        std::fs::create_dir(&spaced).unwrap();
+        let binary = spaced.join("dot agent deck.exe");
+        std::fs::copy(&cmd, &binary).unwrap();
+        let binary = binary.to_str().unwrap();
+        assert!(cmd_value_is_safe(binary), "{binary}");
+
+        let line = cmd_line(
+            &[("DAD_CMD_LINE_TEST", "set by the prefix")],
+            binary,
+            "/d /c set DAD_CMD_LINE_TEST",
+        );
+        let output = std::process::Command::new(&cmd)
+            .raw_arg("/d /c ")
+            .raw_arg(&line)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("DAD_CMD_LINE_TEST=set by the prefix"),
+            "{line}\nstatus {:?}\nstdout {stdout}\nstderr {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

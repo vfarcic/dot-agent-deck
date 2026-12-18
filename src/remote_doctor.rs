@@ -75,10 +75,10 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::connect::{
-    RemoteConnectError, lookup_remote, probe_remote_protocol, probe_remote_version,
+    RemoteConnectError, lookup_remote, probe_remote_protocol_in, probe_remote_version_in,
     probe_timeout_secs,
 };
-use crate::remote::{SshExecutor, SshTarget, SystemSshExecutor, run_local_bounded};
+use crate::remote::{RemoteShell, SshExecutor, SshTarget, SystemSshExecutor, run_local_bounded};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// Which of ssh's three forwarding keys a line came from.
@@ -342,6 +342,9 @@ pub enum Verdict {
     Warn,
     Fail,
     Unknown,
+    /// The check does not apply to this host (PRD #164: the forwarding and
+    /// `sshd -T` checks on a Windows host). Clear, like PASS.
+    Skip,
 }
 
 impl Verdict {
@@ -351,6 +354,7 @@ impl Verdict {
             Self::Warn => "WARN",
             Self::Fail => "FAIL",
             Self::Unknown => "UNKNOWN",
+            Self::Skip => "SKIP",
         }
     }
 
@@ -360,7 +364,7 @@ impl Verdict {
     /// defects. `Unknown` never does — an incomplete diagnosis reported as
     /// all-clear is the failure mode the PRD calls out explicitly.
     pub fn is_clear(self) -> bool {
-        matches!(self, Self::Pass | Self::Warn)
+        matches!(self, Self::Pass | Self::Warn | Self::Skip)
     }
 
     /// The process exit code this aggregate verdict maps to (review note N1).
@@ -379,7 +383,7 @@ impl Verdict {
     /// see is fine" without having to treat a genuine FAIL the same way.
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Pass | Self::Warn => 0,
+            Self::Pass | Self::Warn | Self::Skip => 0,
             Self::Fail => 1,
             Self::Unknown => 2,
         }
@@ -468,7 +472,27 @@ pub struct DoctorInputs {
     /// being handed remediation for a cause nothing established. Producer
     /// controlled — [`render`] escapes it on the way out.
     pub forward_probe_unclassified: Option<String>,
+    /// The host is Windows (PRD #164): the deck reaches it without ssh port
+    /// forwarding, so [`SKIPPED_ON_WINDOWS`] read SKIP.
+    pub windows_host: bool,
 }
+
+/// The checks that read SKIP on a Windows host: they examine ssh port
+/// forwarding and the host's `sshd -T` policy, and the deck reaches a
+/// Windows host through `daemon proxy-stdio` without either.
+pub const SKIPPED_ON_WINDOWS: &[CheckId] = &[
+    CheckId::RemoteForward,
+    CheckId::DynamicForward,
+    CheckId::ExitOnForwardFailure,
+    CheckId::AllowTcpForwarding,
+    CheckId::ClientAliveInterval,
+    CheckId::ForwardBound,
+    CheckId::ForwardAgent,
+];
+
+/// The headline of a check skipped on a Windows host. It names no check and
+/// carries no verdict word, as [`report_shape_violation`] requires.
+const SKIPPED_ON_WINDOWS_HEADLINE: &str = "not used for a Windows host, which the deck reaches through `daemon proxy-stdio` without ssh port forwarding";
 
 // ---------------------------------------------------------------------------
 // Parsing
@@ -1126,6 +1150,15 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
         ),
     });
 
+    if inputs.windows_host {
+        for check in checks
+            .iter_mut()
+            .filter(|c| SKIPPED_ON_WINDOWS.contains(&c.check))
+        {
+            *check = CheckResult::new(check.check, Verdict::Skip, SKIPPED_ON_WINDOWS_HEADLINE, "");
+        }
+    }
+
     checks
 }
 
@@ -1279,7 +1312,10 @@ fn mark_ssh_config_unreadable(checks: &mut [CheckResult], reason: &str) {
         CheckId::ExitOnForwardFailure,
         CheckId::ForwardAgent,
     ];
-    for check in checks.iter_mut().filter(|c| DERIVED.contains(&c.check)) {
+    for check in checks
+        .iter_mut()
+        .filter(|c| DERIVED.contains(&c.check) && c.verdict != Verdict::Skip)
+    {
         check.verdict = Verdict::Unknown;
         check.headline = "ssh's resolved configuration could not be read".to_string();
         check.fix = format!(
@@ -1785,13 +1821,21 @@ struct Observations {
 /// skipped when the version probe already showed the binary is not answering,
 /// and the remote-side probes are skipped when ssh could not open a session at
 /// all.
+///
+/// On a `cmd.exe` host (PRD #164) the deck's probes are written for that
+/// shell, and the `sshd -T` dump and the forward probe do not run: both read
+/// what ssh port forwarding needs, which the deck does not use there.
 fn observe(
     executor: &dyn SshExecutor,
     target: &SshTarget,
     name: &str,
     install_path: &str,
+    shell: RemoteShell,
 ) -> Observations {
-    let mut inputs = DoctorInputs::default();
+    let mut inputs = DoctorInputs {
+        windows_host: shell == RemoteShell::Cmd,
+        ..DoctorInputs::default()
+    };
     let mut ssh_detail = None;
     let mut ssh_config_unreadable = None;
 
@@ -1803,7 +1847,7 @@ fn observe(
         Err(reason) => ssh_config_unreadable = Some(reason),
     }
 
-    match probe_remote_version(executor, target, name, install_path) {
+    match probe_remote_version_in(executor, target, name, install_path, shell) {
         Ok(_) => {
             inputs.host_reachable = Some(true);
             inputs.remote_binary_present = Some(true);
@@ -1847,14 +1891,14 @@ fn observe(
 
     if inputs.remote_binary_present == Some(true) {
         inputs.protocol_compatible =
-            match probe_remote_protocol(executor, target, name, install_path) {
+            match probe_remote_protocol_in(executor, target, name, install_path, shell) {
                 Ok(_) => Some(true),
                 Err(RemoteConnectError::RemoteHandshakeUnsupported { .. }) => Some(false),
                 Err(_) => None,
             };
     }
 
-    if inputs.host_reachable != Some(false) {
+    if inputs.host_reachable != Some(false) && !inputs.windows_host {
         if let Ok(capped) = executor.run_capped(target, SSHD_DUMP_COMMAND, SSHD_DUMP_CAP) {
             // A dump that reached its cap is a fragment, and a fragment parsed
             // as if complete is exactly the "confident wrong answer" the PRD
@@ -1898,7 +1942,7 @@ const CHECK_WIDTH: usize = 20;
 
 /// Every verdict token that may appear in a report line, for the shape
 /// invariant [`report_shape_violation`] enforces.
-const VERDICT_TOKENS: &[&str] = &["PASS", "WARN", "FAIL", "UNKNOWN"];
+const VERDICT_TOKENS: &[&str] = &["PASS", "WARN", "FAIL", "UNKNOWN", "SKIP"];
 
 /// Every check identity, for the same invariant.
 const ALL_CHECKS: &[CheckId] = &[
@@ -1970,7 +2014,7 @@ fn report_shape_violation(
         .collect();
     if verdicts.len() != 1 {
         return Some(format!(
-            "a check's verdict line must carry exactly one of PASS/WARN/FAIL/UNKNOWN, found {verdicts:?} in: {verdict_line}"
+            "a check's verdict line must carry exactly one of PASS/WARN/FAIL/UNKNOWN/SKIP, found {verdicts:?} in: {verdict_line}"
         ));
     }
     let named: Vec<&str> = ALL_CHECKS
@@ -2111,7 +2155,13 @@ pub fn run_doctor(
     // ordinary executor would make every probe apply the user's `Host` block,
     // so the doctor would create the forwards it is here to inspect.
     let executor = SystemSshExecutor::for_observation(probe_timeout_secs());
-    let observations = observe(&executor, &target, name, entry.remote_binary());
+    let observations = observe(
+        &executor,
+        &target,
+        name,
+        entry.remote_binary(),
+        entry.remote_shell(),
+    );
     let mut checks = classify(&observations.inputs);
     if let Some(reason) = &observations.ssh_config_unreadable {
         mark_ssh_config_unreadable(&mut checks, reason);
@@ -2196,6 +2246,7 @@ remoteforward 1080 [socks]:0
             },
             forward_bound: Some(ForwardObservation::SocksVerified),
             forward_probe_unclassified: None,
+            windows_host: false,
         }
     }
 
@@ -3536,6 +3587,59 @@ remoteforward 1080 [socks]:0
         render(&mut out, name, &target, observations, &checks, overall)
             .expect("rendering to a Vec cannot fail");
         String::from_utf8(out).expect("the report is UTF-8")
+    }
+
+    /// PRD #164: on a Windows host the seven forwarding and `sshd -T` checks
+    /// read SKIP with a reason, even with no `ssh -G` or `sshd -T` evidence at
+    /// all and with the resolved configuration unreadable, the deck's own
+    /// three checks still decide, and the report keeps its one-verdict-per-line
+    /// shape.
+    #[test]
+    fn a_windows_host_skips_the_forwarding_checks_and_stays_clear() {
+        let inputs = DoctorInputs {
+            host_reachable: Some(true),
+            remote_binary_present: Some(true),
+            protocol_compatible: Some(true),
+            windows_host: true,
+            ..DoctorInputs::default()
+        };
+        let mut checks = classify(&inputs);
+        mark_ssh_config_unreadable(&mut checks, "ssh -G failed");
+        for check in &checks {
+            let expected = if SKIPPED_ON_WINDOWS.contains(&check.check) {
+                Verdict::Skip
+            } else {
+                Verdict::Pass
+            };
+            assert_eq!(check.verdict, expected, "{:?}", check.check);
+        }
+        assert_eq!(overall_verdict(&checks), Verdict::Pass);
+        assert!(Verdict::Skip.is_clear());
+        assert_eq!(Verdict::Skip.exit_code(), 0);
+
+        let report = rendered(
+            "win",
+            &Observations {
+                inputs: DoctorInputs {
+                    protocol_compatible: Some(false),
+                    ..inputs
+                },
+                ssh_detail: None,
+                ssh_config_unreadable: None,
+            },
+        );
+        for check in SKIPPED_ON_WINDOWS {
+            let line = report
+                .lines()
+                .find(|line| line.split_whitespace().nth(1) == Some(check.label()))
+                .unwrap_or_else(|| panic!("no line for {check:?}:\n{report}"));
+            assert!(line.starts_with("SKIP "), "{line}");
+            assert!(line.contains(SKIPPED_ON_WINDOWS_HEADLINE), "{line}");
+        }
+        assert!(
+            report.contains("FAIL    ProtocolCompatible"),
+            "the deck's own checks still decide:\n{report}"
+        );
     }
 
     /// Scenario: A hostile remote answers the version probe with terminal
