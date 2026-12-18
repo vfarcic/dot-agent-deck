@@ -2653,10 +2653,20 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         .map(agent_type_name)
         .unwrap_or("none")
         .to_string();
-    let status = live
-        .map(|snapshot| session_status_name(&snapshot.status))
-        .unwrap_or("running")
-        .to_string();
+    // PRD #2662 M9a (rule 22): an agent whose start failed for good never ran,
+    // so it reads `error`, as the TUI's card does, not the `running` an agent
+    // with no hook state yet falls back to.
+    let start_failed = record
+        .placement
+        .as_ref()
+        .is_some_and(|p| p.link == dot_agent_deck::agent_pty::LinkView::StartFailed);
+    let status = if start_failed {
+        "error"
+    } else {
+        live.map(|snapshot| session_status_name(&snapshot.status))
+            .unwrap_or("running")
+    }
+    .to_string();
     let active_tool = live
         .and_then(|snapshot| snapshot.active_tool.as_ref())
         .map(|tool| DesktopActiveTool {
@@ -6335,6 +6345,30 @@ mod tests {
         // `agent_mapping_surfaces_the_spawn_instant_unchanged` for the present
         // case, which keeps `live` untouched).
         assert!(mapped.spawned_at_ms.is_none());
+    }
+
+    /// PRD #2662 M9a (rule 22): an agent whose start failed for good reads
+    /// `error`, as the TUI's card does, with no hook state (it never ran) and
+    /// whatever a snapshot says; an agent with no hook state otherwise still
+    /// reads `running`.
+    #[test]
+    fn record_whose_start_failed_reads_error() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let placed = |link: LinkView, live: bool| {
+            let mut record = fixture_record();
+            if !live {
+                record.live = None;
+            }
+            record.placement = Some(PlacementView {
+                link,
+                start_error: Some("the cluster has no room for the agent".into()),
+                ..PlacementView::default()
+            });
+            map_agent(record).status
+        };
+        assert_eq!(placed(LinkView::StartFailed, false), "error");
+        assert_eq!(placed(LinkView::StartFailed, true), "error");
+        assert_eq!(placed(LinkView::Connected, false), "running");
     }
 
     /// Issue #714: a quota-blocked session maps to its own `"blocked"` status,

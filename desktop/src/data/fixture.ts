@@ -603,11 +603,13 @@ export const FIXTURE_UNCONFIRMED_ID = "m-oj4hazfz-5d1c2e7a90b34f61";
  * are the crate's (`RESTART_NOTICE` and `unconfirmed_notice` in
  * `src/agent_link/remote_pty.rs`, `START_FAILED_LEAD` in `src/agent_pty.rs`).
  */
-export function fixtureSubstrateStart(): Pick<AgentSession, "transcript" | "startFailedLine"> | undefined {
+export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "status" | "daemonStatus">> | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
   const line = (sentence: string) => `\r\n[dot-agent-deck] ${sentence}\r\n`;
   if (requested === "start-failed") {
-    return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}` };
+    // The daemon's status for a start that failed for good (`map_agent` in
+    // `desktop/src-tauri/src/dto.rs`): Error, as the TUI's card reads it.
+    return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}`, status: "failed", daemonStatus: "error" };
   }
   if (requested === "restarted") {
     return {

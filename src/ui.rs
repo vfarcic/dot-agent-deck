@@ -31869,7 +31869,12 @@ fn render_session_card(
         session.agent_type.clone()
     };
     let is_placeholder = shown_agent_type == crate::event::AgentType::None;
-    let (status_label, status_style) = if is_placeholder {
+    // PRD #2662 M9a (rule 22): an agent whose start failed for good never
+    // ran, so it reads Error, as the desktop's row, pane and card do, rather
+    // than a placeholder or a status it never had.
+    let (status_label, status_style) = if start_failed.is_some() {
+        status_style(&SessionStatus::Error)
+    } else if is_placeholder {
         ("No agent", text_primary())
     } else {
         status_style(&session.status)
@@ -47771,6 +47776,56 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// PRD #2662 M9a (rule 22): a card whose agent's start failed for good
+    /// reads Error where its status goes, as the desktop's row, pane and card
+    /// do, never `No agent` or the status a session it never had would give,
+    /// with `Did not start:` and its reason beneath.
+    #[test]
+    fn a_card_whose_start_failed_reads_error() {
+        for agent_type in [AgentType::None, AgentType::ClaudeCode] {
+            let mut session = make_session(SessionStatus::Idle);
+            session.agent_type = agent_type.clone();
+            let name = "widgets".to_string();
+            let backend = ratatui::backend::TestBackend::new(60, CardDensity::Normal.card_height());
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_session_card(
+                        frame,
+                        frame.area(),
+                        &session,
+                        0,
+                        false,
+                        Some(&name),
+                        Some(1),
+                        CardDensity::Normal,
+                        UiMode::Normal,
+                        None,
+                        Utc::now(),
+                        false,
+                        Some("Substrate · start failed"),
+                        None,
+                        Some("Did not start: the cluster has no room for the agent"),
+                    );
+                })
+                .unwrap();
+            let rows: Vec<String> = buffer_to_string(terminal.backend().buffer())
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let title = &rows[0];
+            assert!(title.contains("● Error"), "{agent_type:?}: {rows:#?}");
+            assert!(
+                !title.contains("● No agent") && !title.contains("● Idle"),
+                "{rows:#?}"
+            );
+            assert!(
+                rows.iter().any(|row| row.contains("Did not start:")),
+                "{rows:#?}"
+            );
+        }
     }
 
     /// PRD #2662 M3: a card number 1 named `name`, selected, with the
