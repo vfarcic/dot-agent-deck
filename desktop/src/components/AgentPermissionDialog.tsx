@@ -32,7 +32,6 @@ const KEYS: Record<string, Choice> = { k: "keep", a: "allow", Escape: "later" };
 /** The runtime calls the question needs; a runtime without `answerAgentPermission` shows none. */
 export type AgentPermissionRuntime = {
   answerAgentPermission?: (deckId: string, requestId: string, allow: boolean) => Promise<AgentPermissionAnswer>;
-  declareAgentPermissionDialog?: (open: boolean) => Promise<void>;
 };
 
 /** A sentence the question leaves behind, for the shell's toast. */
@@ -130,13 +129,6 @@ export function AgentPermissionGate({ runtime, fleet, onNotice }: { runtime: Age
   const answer = runtime.answerAgentPermission;
   const key = pending ? questionKey(pending.deckId, pending.request.requestId) : undefined;
   const shown = pending !== undefined && answer !== undefined && key !== undefined;
-
-  const declare = runtime.declareAgentPermissionDialog;
-  useEffect(() => {
-    if (!shown || !declare) return;
-    void declare(true).catch(() => undefined);
-    return () => { void declare(false).catch(() => undefined); };
-  }, [shown, declare]);
 
   const choose = useCallback((choice: Choice) => {
     if (!pending || !answer || key === undefined) return;
