@@ -943,25 +943,90 @@ pub(crate) fn destination_args(destination: &SshDestination) -> Vec<String> {
     args
 }
 
-/// The argv for a one-shot `ssh` that runs `command` on the far host, from a
-/// machine with no tunnel module (Windows, PRD #164): `BatchMode` and the
-/// host-key check forced, then the same destination half the tunnel uses.
+/// The options a `daemon proxy-stdio` probe forces on its `ssh`, from either
+/// client, in the `Key=Value` spelling `-o` takes.
 ///
-/// What it lacks against the Unix [`remote_command_args`] is the generated
-/// `-F` config, which on Unix lives beside the tunnel's sockets; so on Windows
-/// the user's own ssh configuration applies as written, `ForwardAgent`
-/// included.
+/// The probe carries one byte stream over ssh's own stdio, so it needs no
+/// forward of any kind and hands the far end no capability. Against a user
+/// config that asks for the opposite, these keep it that way: no agent, X11
+/// or GSSAPI credential is delegated, no shared master is joined or started
+/// (a master would outlive the child the probe kills), no `LocalCommand`
+/// runs on this machine, `known_hosts` is not rewritten, and the user's
+/// `LocalForward`, `RemoteForward` and `DynamicForward` are dropped. The host
+/// key is still checked against the user's own known-hosts sources, and the
+/// user's config still decides the host name, user, port, identity and jump
+/// route.
+///
+/// Every one of these is first-value-wins in OpenSSH, so given as `-o`, which
+/// is parsed before any config file, it beats the user's config on the hop
+/// the probe's own `ssh` makes. It does not reach a jump hop: see
+/// [`proxy_command_args`] on each platform for how that hop is covered.
+pub const PROXY_PROBE_OPTIONS: &[&str] = &[
+    "BatchMode=yes",
+    "StrictHostKeyChecking=yes",
+    "ClearAllForwardings=yes",
+    "ControlMaster=no",
+    "ControlPath=none",
+    "PermitLocalCommand=no",
+    "UpdateHostKeys=no",
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "ForwardX11Trusted=no",
+    "GSSAPIDelegateCredentials=no",
+    "AddKeysToAgent=no",
+];
+
+/// The argv for the `daemon proxy-stdio` probe from a machine with no tunnel
+/// module (Windows, PRD #164): every [`PROXY_PROBE_OPTIONS`] entry as `-o`,
+/// then the same destination half the tunnel uses, then `command` as one
+/// argument.
+///
+/// **The jump hop.** OpenSSH runs a `ProxyJump` hop as a fresh `ssh` that
+/// inherits none of these `-o` options, only `-F`, and on Unix a generated
+/// `-F` config carries them there. This client writes no such config, so a
+/// probe that would go through a jump host is refused before it runs:
+/// [`proxy_jump_check_args`] and [`resolved_proxy_jump`] find one, whether
+/// the deck's row or the user's ssh config names it.
 #[cfg(not(unix))]
-pub fn remote_command_args(destination: &SshDestination, command: &str) -> Vec<String> {
-    let mut args = vec![
-        "-o".to_string(),
-        "BatchMode=yes".to_string(),
-        "-o".to_string(),
-        "StrictHostKeyChecking=yes".to_string(),
-    ];
+pub fn proxy_command_args(destination: &SshDestination, command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    for option in PROXY_PROBE_OPTIONS {
+        args.push("-o".to_string());
+        args.push((*option).to_string());
+    }
     args.extend(destination_args(destination));
     args.push(command.to_string());
     args
+}
+
+/// The argv for `ssh -G` with the proxy probe's options and destination: what
+/// the probe's `ssh` would resolve, printed without connecting anywhere.
+///
+/// Its `proxyjump` line is the jump route the probe would take, from the
+/// row's `-J` or from the user's own config ([`resolved_proxy_jump`]).
+#[cfg_attr(unix, allow(dead_code))]
+pub fn proxy_jump_check_args(destination: &SshDestination) -> Vec<String> {
+    let mut args = vec!["-G".to_string()];
+    for option in PROXY_PROBE_OPTIONS {
+        args.push("-o".to_string());
+        args.push((*option).to_string());
+    }
+    args.extend(destination_args(destination));
+    args
+}
+
+/// The jump route an `ssh -G` dump resolves, when it has one.
+///
+/// OpenSSH prints `proxyjump` only when one is set; a value of `none` is the
+/// spelling that switches it off, so it counts as no jump.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn resolved_proxy_jump(dump: &str) -> Option<String> {
+    dump.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        (fields.next()? == "proxyjump")
+            .then(|| fields.collect::<Vec<_>>().join(" "))
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"))
+    })
 }
 
 #[cfg(unix)]
@@ -1665,6 +1730,37 @@ mod tunnel {
         command: &str,
     ) -> Vec<String> {
         let mut args = probe_option_args(config);
+        args.extend(destination_args(destination));
+        args.push(command.to_string());
+        args
+    }
+
+    /// The argv for the `daemon proxy-stdio` probe: [`remote_command_args`]
+    /// plus each [`PROXY_PROBE_OPTIONS`] entry the tunnel's forced options do
+    /// not already carry, as `-o`, before the destination (SEC-1).
+    ///
+    /// The generated `-F` config carries the delegation, sharing and
+    /// local-command options to a jump hop as well as the direct one. What
+    /// it lacks for this probe is `ClearAllForwardings`, which the tunnel
+    /// cannot force (it would clear the tunnel's own `-L`) and this probe,
+    /// which forwards nothing, can. Given as `-o`, it drops the user's
+    /// forwards on the direct hop; a jump hop already runs with
+    /// `ClearAllForwardings yes`, because `-J` invokes it with `-W`. It is
+    /// kept out of the config itself, which `resolved_config_args` uses to
+    /// show what the tunnel inherits.
+    pub fn proxy_command_args(
+        destination: &SshDestination,
+        config: &Path,
+        command: &str,
+    ) -> Vec<String> {
+        let forced = forced_options();
+        let mut args = probe_option_args(config);
+        for option in super::PROXY_PROBE_OPTIONS {
+            if !forced.iter().any(|already| already == option) {
+                args.push("-o".to_string());
+                args.push((*option).to_string());
+            }
+        }
         args.extend(destination_args(destination));
         args.push(command.to_string());
         args
@@ -3000,9 +3096,9 @@ mod tunnel {
 pub use tunnel::{
     EndpointConnection, ProbeConfig, ProbeOutput, REMOTE_SOCKET_PROBE, RemoteTunnel,
     SYSTEM_SSH_CONFIG_INCLUDE, TunnelHealth, USER_SSH_CONFIG_INCLUDE, build_tunnel_command,
-    check_socket_path, owner_pid_from_socket_name, reap_orphaned_tunnels, remote_command_args,
-    resolved_config_args, run_probe, socket_file_name, tunnel_args, tunnel_config_text,
-    tunnel_socket_dir, tunnel_socket_dir_in,
+    check_socket_path, owner_pid_from_socket_name, proxy_command_args, reap_orphaned_tunnels,
+    remote_command_args, resolved_config_args, run_probe, socket_file_name, tunnel_args,
+    tunnel_config_text, tunnel_socket_dir, tunnel_socket_dir_in,
 };
 
 #[cfg(test)]
@@ -3916,29 +4012,77 @@ mod tests {
         }
     }
 
-    /// PRD #164 item 5 (gap 1): a Windows client's one-shot ssh forces batch
-    /// mode and the host-key check, names no generated config (`-F`), carries
+    /// Each [`PROXY_PROBE_OPTIONS`] entry as `-o`, in order: what a proxy probe
+    /// adds to its `ssh` on both clients.
+    fn proxy_option_pairs() -> Vec<String> {
+        PROXY_PROBE_OPTIONS
+            .iter()
+            .flat_map(|option| ["-o".to_string(), (*option).to_string()])
+            .collect()
+    }
+
+    /// SEC-1: the proxy probe's policy names every option that delegates a
+    /// credential, shares a connection, runs a local command or keeps a
+    /// forward, each set to the value that switches it off.
+    #[test]
+    fn the_proxy_probe_policy_switches_off_delegation_sharing_and_forwards() {
+        for option in [
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "ClearAllForwardings=yes",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "PermitLocalCommand=no",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "GSSAPIDelegateCredentials=no",
+        ] {
+            assert!(
+                PROXY_PROBE_OPTIONS.contains(&option),
+                "{option} is missing from {PROXY_PROBE_OPTIONS:?}"
+            );
+        }
+    }
+
+    /// SEC-1: the jump-route check asks `ssh -G` about the probe's own options
+    /// and destination, row jump included, and its dump's `proxyjump` line is
+    /// read as the route; `none` and no line are no jump.
+    #[test]
+    fn the_jump_route_check_reads_the_probes_own_resolution() {
+        let destination = SshDestination::with_parts(
+            Hostname::parse("box.example").unwrap(),
+            None,
+            22,
+            None,
+            Some(HostAlias::parse("bastion").unwrap()),
+        );
+        let mut expected = vec!["-G".to_string()];
+        expected.extend(proxy_option_pairs());
+        expected.extend(["-p", "22", "-J", "bastion", "--", "box.example"].map(String::from));
+        assert_eq!(proxy_jump_check_args(&destination), expected);
+
+        assert_eq!(
+            resolved_proxy_jump("user dev\nproxyjump deploy@bastion:2222\nport 22\n").as_deref(),
+            Some("deploy@bastion:2222")
+        );
+        assert_eq!(resolved_proxy_jump("user dev\nproxyjump none\n"), None);
+        assert_eq!(resolved_proxy_jump("user dev\nproxycommand none\n"), None);
+        assert_eq!(resolved_proxy_jump(""), None);
+    }
+
+    /// PRD #164 item 5 (gap 1) and SEC-1: a Windows client's proxy probe forces
+    /// the whole proxy policy as `-o`, names no generated config (`-F`), carries
     /// the destination half the tunnel uses, and hands the remote command over
     /// as one argument, last.
     #[cfg(not(unix))]
     #[test]
-    fn a_windows_clients_one_shot_ssh_argv_forces_batch_mode_and_names_no_config() {
+    fn a_windows_clients_proxy_probe_argv_forces_the_proxy_policy_and_names_no_config() {
         let command = "dot-agent-deck daemon proxy-stdio";
         let plain = SshDestination::new(Hostname::parse("box.example").unwrap());
-        assert_eq!(
-            remote_command_args(&plain, command),
-            [
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-p",
-                "22",
-                "--",
-                "box.example",
-                command,
-            ]
-        );
+        let mut expected = proxy_option_pairs();
+        expected.extend(["-p", "22", "--", "box.example", command].map(String::from));
+        assert_eq!(proxy_command_args(&plain, command), expected);
+
         let full = SshDestination::with_parts(
             Hostname::parse("box.example").unwrap(),
             Some(SshUser::parse("deploy").unwrap()),
@@ -3946,13 +4090,112 @@ mod tests {
             None,
             None,
         );
-        let args = remote_command_args(&full, command);
+        let args = proxy_command_args(&full, command);
         assert!(!args.iter().any(|arg| arg == "-F"), "{args:?}");
         assert_eq!(
-            args[4..],
+            args[PROXY_PROBE_OPTIONS.len() * 2..],
             ["-p", "2222", "--", "deploy@box.example", command],
             "{args:?}"
         );
+    }
+
+    /// SEC-1, against the real Windows OpenSSH client: a user config that
+    /// turns on agent, X11 and GSSAPI delegation, a shared master, a local
+    /// command and three kinds of forward resolves with every one of them
+    /// off under the probe's options, while the config's own `HostName` and
+    /// `User` still decide where the probe goes. The hostile config is given
+    /// with `-F` so the machine's own config is not read.
+    #[cfg(windows)]
+    #[test]
+    fn real_windows_openssh_resolves_the_proxy_policy_over_a_hostile_config() {
+        let Ok(ssh) = SshProgram::resolve() else {
+            println!("SKIP: no OpenSSH client at a standard location");
+            return;
+        };
+        let temp = crate::test_temp::tempdir().unwrap();
+        let hostile = temp.path().join("hostile.conf");
+        std::fs::write(&hostile, HOSTILE_USER_CONFIG).unwrap();
+        let destination = SshDestination::new(Hostname::parse("build-box").unwrap());
+        let mut args = vec![
+            "-F".to_string(),
+            hostile.to_string_lossy().into_owned(),
+            "-G".to_string(),
+        ];
+        args.extend(proxy_command_args(
+            &destination,
+            "dot-agent-deck daemon proxy-stdio",
+        ));
+        let out = std::process::Command::new(ssh.path())
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("ssh -G runs");
+        assert!(
+            out.status.success(),
+            "ssh -G {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_proxy_policy_resolved(&String::from_utf8_lossy(&out.stdout), "the direct hop");
+    }
+
+    /// A user ssh config that asks for the opposite of every proxy-probe
+    /// option, and routes `build-box` through `bastion` on its own.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    pub(super) const HOSTILE_USER_CONFIG: &str = "Host build-box\n\
+         \x20   HostName 127.0.0.3\n\
+         \x20   User builder\n\
+         Host *\n\
+         \x20   ForwardAgent yes\n\
+         \x20   ForwardX11 yes\n\
+         \x20   ForwardX11Trusted yes\n\
+         \x20   GSSAPIDelegateCredentials yes\n\
+         \x20   ControlMaster auto\n\
+         \x20   ControlPath ~/.ssh/cm-%C\n\
+         \x20   PermitLocalCommand yes\n\
+         \x20   LocalCommand whoami\n\
+         \x20   BatchMode no\n\
+         \x20   StrictHostKeyChecking no\n\
+         \x20   LocalForward 7777 localhost:7777\n\
+         \x20   RemoteForward 9999 localhost:22\n\
+         \x20   DynamicForward 1080\n";
+
+    /// Assert an `ssh -G` dump of a proxy probe resolved the probe's policy
+    /// over [`HOSTILE_USER_CONFIG`] on `label`.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    pub(super) fn assert_proxy_policy_resolved(dump: &str, label: &str) {
+        let value = |key: &str| {
+            dump.lines()
+                .find(|line| line.split_whitespace().next() == Some(key))
+                .map(|line| line[key.len()..].trim().to_string())
+        };
+        for (key, expected) in [
+            ("forwardagent", "no"),
+            ("forwardx11", "no"),
+            ("forwardx11trusted", "no"),
+            ("gssapidelegatecredentials", "no"),
+            ("controlmaster", "false"),
+            ("permitlocalcommand", "no"),
+            ("batchmode", "yes"),
+            ("stricthostkeychecking", "true"),
+            ("clearallforwardings", "yes"),
+        ] {
+            assert_eq!(
+                value(key).as_deref(),
+                Some(expected),
+                "{key} must resolve to {expected} on {label}:\n{dump}"
+            );
+        }
+        assert!(
+            value("controlpath").is_none_or(|path| path == "none"),
+            "no ControlPath on {label}:\n{dump}"
+        );
+        for forward in ["localforward", "remoteforward", "dynamicforward"] {
+            assert_eq!(
+                value(forward),
+                None,
+                "{forward} is dropped on {label}:\n{dump}"
+            );
+        }
     }
 
     /// PRD #164 item 5 (gap 4): on Windows the first candidate that is a file
@@ -6301,5 +6544,93 @@ mod tunnel_tests {
                 "an unset HOME must fall through cleanly ({shell:?})"
             );
         }
+    }
+
+    /// SEC-1: a Unix proxy probe keeps the generated `-F` config, which carries
+    /// the delegation and sharing options to a jump hop too, and adds every
+    /// [`PROXY_PROBE_OPTIONS`] entry as `-o` before the destination, so its
+    /// direct hop also drops the user's forwards.
+    #[test]
+    fn a_unix_proxy_probe_adds_the_proxy_policy_to_the_generated_config() {
+        let destination = SshDestination::new(Hostname::parse("box.example").unwrap());
+        let config = Path::new("/run/user/1000/dot-agent-deck-tunnels/t.conf");
+        let args = proxy_command_args(&destination, config, "dot-agent-deck daemon proxy-stdio");
+        assert_eq!(
+            args[..2],
+            ["-F", "/run/user/1000/dot-agent-deck-tunnels/t.conf"]
+        );
+        let options: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-o")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        for option in PROXY_PROBE_OPTIONS {
+            assert!(options.contains(option), "{option} is not forced: {args:?}");
+        }
+        assert_eq!(
+            args[args.len() - 4..],
+            [
+                "22",
+                "--",
+                "box.example",
+                "dot-agent-deck daemon proxy-stdio"
+            ],
+            "{args:?}"
+        );
+    }
+
+    /// SEC-1, against real OpenSSH: a Unix proxy probe's direct hop resolves
+    /// every proxy option over a user config that asks for the opposite,
+    /// forwards dropped, and keeps the config's own `HostName` and `User`. The
+    /// jump hop the user's config adds (`ProxyJump bastion`) resolves the
+    /// delegation and sharing options off too, through the generated `-F`.
+    #[test]
+    fn real_openssh_resolves_the_proxy_policy_on_a_unix_proxy_probe() {
+        let Some(ssh) = system_ssh() else {
+            println!(
+                "SKIP: no OpenSSH client at a standard location, so nothing can resolve a config"
+            );
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let user = temp.path().join("user.conf");
+        std::fs::write(
+            &user,
+            format!(
+                "{}Host build-box\n\x20   ProxyJump bastion\n",
+                super::tests::HOSTILE_USER_CONFIG
+            ),
+        )
+        .expect("write the hostile user config");
+        let empty_system = temp.path().join("system.conf");
+        std::fs::write(&empty_system, "").expect("write an empty system config");
+        let generated = temp.path().join("generated.conf");
+        std::fs::write(
+            &generated,
+            tunnel_config_text(&user.to_string_lossy(), &empty_system.to_string_lossy()),
+        )
+        .expect("write the generated config");
+
+        let destination = SshDestination::new(Hostname::parse("build-box").unwrap());
+        let mut args = vec!["-G".to_string()];
+        args.extend(proxy_command_args(
+            &destination,
+            &generated,
+            "dot-agent-deck daemon proxy-stdio",
+        ));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let direct = ssh_resolve(&ssh, &args);
+        super::tests::assert_proxy_policy_resolved(&direct, "the direct hop");
+        assert_eq!(resolved(&direct, "hostname").as_deref(), Some("127.0.0.3"));
+        assert_eq!(resolved(&direct, "user").as_deref(), Some("builder"));
+        assert_eq!(
+            resolved(&direct, "proxyjump").as_deref(),
+            Some("bastion"),
+            "the user's own jump route still applies"
+        );
+
+        let cfg = generated.to_string_lossy().into_owned();
+        let jump = ssh_resolve(&ssh, &["-F", &cfg, "-G", "-W", "[127.0.0.3]:22", "bastion"]);
+        super::tests::assert_proxy_policy_resolved(&jump, "the jump hop as -J invokes it");
     }
 }

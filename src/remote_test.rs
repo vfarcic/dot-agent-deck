@@ -1019,6 +1019,69 @@ fn run_proxy_hello(
     })
 }
 
+/// How long the jump-route check's `ssh -G` may run. It parses config and
+/// connects nowhere, so this bounds only a blocking `Match exec`.
+#[cfg_attr(unix, allow(dead_code))]
+const JUMP_CHECK_SECS: u64 = 20;
+
+/// Bytes of `ssh -G` output the jump-route check reads; a dump is a few KiB.
+#[cfg_attr(unix, allow(dead_code))]
+const JUMP_CHECK_CAP: usize = 256 * 1024;
+
+/// Run `ssh -G` with the proxy probe's options and return its dump, or why it
+/// could not be read.
+#[cfg(not(unix))]
+fn proxy_jump_dump(
+    ssh: &std::path::Path,
+    destination: &crate::remote_tunnel::SshDestination,
+) -> Result<String, String> {
+    let mut command = std::process::Command::new(ssh);
+    command.args(crate::remote_tunnel::proxy_jump_check_args(destination));
+    let capture = crate::remote::run_local_bounded(&mut command, JUMP_CHECK_SECS, JUMP_CHECK_CAP)
+        .map_err(|error| format!("`ssh -G` could not be started ({error})"))?;
+    if capture.timed_out {
+        return Err(format!(
+            "`ssh -G` did not finish within {JUMP_CHECK_SECS}s and was stopped"
+        ));
+    }
+    if capture.truncated {
+        return Err("`ssh -G` printed more than this check reads".to_string());
+    }
+    match capture.status.and_then(|status| status.code()) {
+        Some(0) => Ok(String::from_utf8_lossy(&capture.stdout).into_owned()),
+        Some(code) => Err(format!("`ssh -G` exited with status {code}")),
+        None => Err("`ssh -G` ended without an exit status".to_string()),
+    }
+}
+
+/// Why a proxy probe from a client with no generated ssh config is refused,
+/// or `None` when it may run (SEC-1).
+///
+/// The probe's `-o` options do not reach a `ProxyJump` hop's `ssh`, so a
+/// probe through a jump host would hand that host whatever the user's config
+/// delegates to it, agent forwarding included. `row_jump` is the jump host
+/// the deck's row names; `dump` is the `ssh -G` output for the probe, which
+/// shows a jump route the user's own config adds. A dump that could not be
+/// read refuses too: the check failing closed is the point of it.
+#[cfg_attr(unix, allow(dead_code))]
+fn jump_refusal(row_jump: Option<&str>, dump: Result<String, String>) -> Option<String> {
+    let jump = match (row_jump, dump) {
+        (Some(jump), _) => jump.to_string(),
+        (None, Ok(dump)) => crate::remote_tunnel::resolved_proxy_jump(&dump)?,
+        (None, Err(error)) => {
+            return Some(format!(
+                "could not check whether ssh would go through a jump host, so the test did not run: {error}"
+            ));
+        }
+    };
+    Some(format!(
+        "this ssh route goes through the jump host {jump}, and from Windows the test does not \
+         run through a jump host yet: ssh would not pass the deck's safety options (no agent \
+         forwarding, no shared connections) to the jump host's own ssh. Test this deck from \
+         Linux or macOS, or reach it without a jump host."
+    ))
+}
+
 /// Reach the deck over `daemon proxy-stdio` and classify what came back.
 fn proxy_probe(
     name: &str,
@@ -1064,9 +1127,20 @@ fn proxy_probe_with(
         }
     };
     #[cfg(unix)]
-    let args = crate::remote_tunnel::remote_command_args(destination, config.path(), &command);
+    let args = crate::remote_tunnel::proxy_command_args(destination, config.path(), &command);
     #[cfg(not(unix))]
-    let args = crate::remote_tunnel::remote_command_args(destination, &command);
+    let args = {
+        let dump = match destination.jump() {
+            Some(_) => Err(String::new()),
+            None => proxy_jump_dump(ssh.path(), destination),
+        };
+        if let Some(refusal) = jump_refusal(destination.jump().map(|j| j.as_str()), dump) {
+            probe.state = Some(EndpointTestState::TransportFailed);
+            probe.detail = Some(strip_control_and_bidi(&refusal, false));
+            return probe;
+        }
+        crate::remote_tunnel::proxy_command_args(destination, &command)
+    };
 
     let run = match run_proxy_hello(ssh.path(), &args, hello_timeout) {
         Ok(run) => run,
@@ -1737,8 +1811,120 @@ mod tests {
             format!("@echo {stderr} 1>&2\r\n")
         };
         let path = dir.join("ssh.cmd");
-        std::fs::write(&path, format!("{echo}{tail}")).unwrap();
+        // The jump-route check's `ssh -G` resolves no jump host (SEC-1).
+        std::fs::write(
+            &path,
+            format!("@if \"%~1\"==\"-G\" exit /b 0\r\n{echo}{tail}"),
+        )
+        .unwrap();
         crate::remote_tunnel::SshProgram::at(path).unwrap()
+    }
+
+    /// SEC-1: a proxy probe from a client with no generated ssh config is
+    /// refused when the row names a jump host, when the user's config adds
+    /// one, and when that could not be checked; it runs otherwise.
+    #[test]
+    fn a_proxy_probe_through_a_jump_host_is_refused_where_options_cannot_reach_it() {
+        let row = jump_refusal(Some("bastion"), Err(String::new())).unwrap();
+        assert!(row.contains("jump host bastion"), "{row}");
+        assert!(row.contains("agent forwarding"), "{row}");
+
+        let config =
+            jump_refusal(None, Ok("user dev\nproxyjump ops@gate:2222\n".to_string())).unwrap();
+        assert!(config.contains("jump host ops@gate:2222"), "{config}");
+
+        let unchecked =
+            jump_refusal(None, Err("`ssh -G` exited with status 255".to_string())).unwrap();
+        assert!(
+            unchecked.contains("could not check") && unchecked.contains("status 255"),
+            "{unchecked}"
+        );
+
+        assert_eq!(
+            jump_refusal(None, Ok("user dev\nport 22\n".to_string())),
+            None
+        );
+        assert_eq!(jump_refusal(None, Ok("proxyjump none\n".to_string())), None);
+    }
+
+    /// SEC-1: on Windows a proxy probe whose ssh route goes through a jump
+    /// host, named by the row or added by the user's ssh config (a stand-in
+    /// `ssh -G` reports `proxyjump bastion`), is refused as TransportFailed
+    /// naming the jump host, and the probe itself never runs: the stand-in's
+    /// log holds the `-G` call alone, or nothing for the row's jump.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_proxy_probe_through_a_jump_host_never_runs() {
+        use crate::remote::HostPlatform;
+        let row = entry("prod", None);
+        let dir = crate::test_temp::tempdir().unwrap();
+        let log = dir.path().join("calls.log");
+        let path = dir.path().join("ssh.cmd");
+        std::fs::write(
+            &path,
+            format!(
+                "@>>\"{log}\" echo %1\r\n\
+                 @if \"%~1\"==\"-G\" (echo user dev& echo proxyjump bastion& exit /b 0)\r\n\
+                 @exit /b 0\r\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        let ssh = || crate::remote_tunnel::SshProgram::at(path.clone()).unwrap();
+
+        let plain = crate::deck_list::ssh_destination(&row).unwrap();
+        let from_config = proxy_probe_with(
+            "prod",
+            &row,
+            &plain,
+            HostPlatform::Unix,
+            Ok(ssh()),
+            HELLO_TIMEOUT,
+        );
+        assert_eq!(
+            from_config.state,
+            Some(EndpointTestState::TransportFailed),
+            "{from_config:?}"
+        );
+        assert!(
+            from_config
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("jump host bastion")),
+            "{from_config:?}"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["-G"], "{calls:?}");
+
+        std::fs::remove_file(&log).unwrap();
+        let jumped = crate::remote_tunnel::SshDestination::with_parts(
+            crate::remote_tunnel::Hostname::parse("box").unwrap(),
+            None,
+            22,
+            None,
+            Some(crate::remote_tunnel::HostAlias::parse("gate").unwrap()),
+        );
+        let from_row = proxy_probe_with(
+            "prod",
+            &row,
+            &jumped,
+            HostPlatform::Unix,
+            Ok(ssh()),
+            HELLO_TIMEOUT,
+        );
+        assert_eq!(
+            from_row.state,
+            Some(EndpointTestState::TransportFailed),
+            "{from_row:?}"
+        );
+        assert!(
+            from_row
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("jump host gate")),
+            "{from_row:?}"
+        );
+        assert!(!log.exists(), "ssh ran for a row naming a jump host");
     }
 
     /// PRD #164 item 5 (gap 2): the `daemon proxy-stdio` probe, the only one
