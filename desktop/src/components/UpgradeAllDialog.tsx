@@ -148,7 +148,7 @@ export function UpgradeAllDialog({ runtime, onClose }: {
     );
   };
 
-  /** A click outside, voice's "close", or the dialog's own close. Never a restart. */
+  /** A click outside, Escape, or the dialog's own close. Never a restart. */
   const dismiss = (): string | undefined => {
     if (state.phase === "running") {
       if (state.question && !state.answering) {
@@ -161,7 +161,7 @@ export function UpgradeAllDialog({ runtime, onClose }: {
     return undefined;
   };
 
-  const section = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, () => dismiss());
+  const section = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   useEffect(() => {
     const element = section.current;

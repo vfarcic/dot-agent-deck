@@ -96,11 +96,11 @@ describe("SettingsSheet section column", () => {
     // than deleted, so the live registry's real layout stays pinned. PRD #741's
     // Daemons row took it to three, again with no change to the sheet — the count
     // is pinned so adding a section is a deliberate edit here rather than a
-    // silent one. PRD #802 M4's Voice row took it to four, and this line is
-    // that deliberate edit. PRD #1401's GitHub row (Sign out of GitHub) took
-    // it to five, issue #2075's Notifications row to six, and PRD #2662's
-    // Substrate row to seven.
-    expect(SETTINGS_SECTIONS).toHaveLength(7);
+    // silent one. PRD #1401's GitHub row (Sign out of GitHub) and issue
+    // #2075's Notifications row each added one, PRD #2875 removed one, and
+    // PRD #2662's Substrate row added one, which leaves six; this line is
+    // that deliberate edit.
+    expect(SETTINGS_SECTIONS).toHaveLength(6);
     renderSheet();
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();

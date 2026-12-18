@@ -39,7 +39,7 @@ The issue #2664 second trim cut the published orchestration pages (`docs/orchest
 
 ## Approvals (from `docs/project-trust.md`)
 
-- Desktop: switching daemons while the review is open closes it and starts nothing; before **Approve and start** nothing is approved, after it the approval may already be recorded on the first daemon, and the app names the `trust revoke` command for that host. A spoken "approve" applies only to the review on screen when it was said.
+- Desktop: switching daemons while the review is open closes it and starts nothing; before **Approve and start** nothing is approved, after it the approval may already be recorded on the first daemon, and the app names the `trust revoke` command for that host.
 - The request review's key guard: in the TUI it lasts until typing pauses.
 - `trust approve` approves nothing when the file changes between printing and the answer, and says to run it again. `trust revoke` exits non-zero when there was nothing to revoke.
 - A TUI restore approves and starts the roles that had a pane when the workspace was saved; the rest of the workspace is restored first, and an unanswered restore stays in the saved workspace.

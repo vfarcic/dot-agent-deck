@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { shownDialogSlot } from "./shownDialogs";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -40,20 +39,8 @@ export const APPROVE_AND_START = "Approve and start";
 export const APPROVING = "Approving…";
 /** What the dialog says when the config changed while it was being shown. */
 export const TRUST_TEXT_CHANGED_NOTICE = "The project's commands or prompts changed while they were shown, so nothing was approved. This is the new text: review it again.";
-/** What voice's approve answers with no review open. */
-export const NO_REVIEW_OPEN = "No project commands are waiting for review.";
-/** What voice's "start it" answers while a review is open over the New agent form. */
-export const REVIEW_FIRST = "Nothing was started: review the project commands first — approve them, or cancel.";
-/** What voice's approve answers while an approval is already under way. */
+/** What an approve answers while an approval is already under way. */
 export const REVIEW_APPROVING = "Those project commands are already being approved.";
-/**
- * What voice's approve answers when the review on screen is not the one the
- * words were spoken against: it was cancelled and another opened, or its text
- * changed and was shown again.
- */
-export const REVIEW_CHANGED = "Nothing was approved: the project commands on screen changed after you spoke. Review them, then approve again.";
-/** What voice's approve answers when something is drawn over the review. */
-export const REVIEW_COVERED = "Nothing was approved: something is open over the project commands review.";
 /** Shown in the dialog while an approval is on its way to the deck. */
 export const APPROVAL_IN_FLIGHT_NOTE = "The approval has been sent to the daemon. Cancel now and nothing starts, but the daemon may still record the approval.";
 /**
@@ -114,9 +101,6 @@ export function approvalsWaitingLabel(count: number): string {
 /** The marker's second word, saying what clicking it does. */
 export const REVIEW_WAITING = "Review";
 
-/** What voice's "show the approval" answers with no request waiting. */
-export const NO_APPROVAL_WAITING = "No approval is waiting.";
-
 /** The deck a review is for, as the dialog labels it. */
 export const DECK_LABEL = "Daemon";
 /** A role's `start` flag, in the TUI prompt's words (`src/trust_prompt.rs`). */
@@ -130,7 +114,7 @@ export const CLEAR_FALSE = "false — keeps running between tasks";
 
 /** The deck's refusal codes this flow reads (`src/daemon_protocol.rs`). */
 const NOT_APPROVED_CODE = "not-approved";
-export const TRUST_TEXT_CHANGED_CODE = "trust-text-changed";
+const TRUST_TEXT_CHANGED_CODE = "trust-text-changed";
 
 /** One role as the dialog shows it. Every string is already escaped. */
 export interface ProjectTrustRole {
@@ -258,7 +242,7 @@ export interface ShownReview {
 
 /**
  * The identity of exactly the review on screen: its number and the digest of
- * the text it shows. An approval spoken or clicked against one token approves
+ * the text it shows. An approval clicked against one token approves
  * nothing once the token on screen is another — the review was cancelled and
  * another opened, or its text changed and was shown again.
  */
@@ -287,50 +271,10 @@ export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deck
 /** Numbers every review the app shows, so no two share a token. */
 let reviewsShown = 0;
 
-/**
- * The one review the app can show at a time, for voice's `approve_project_commands`:
- * the dialog publishes its token and its approve while it is on screen. One at
- * a time because the dialog is modal. Issue #2740: published through a
- * `lib/shownDialogs.ts` slot, so the voice surface hears each change of review
- * as it happens and binds a spoken approval to the review shown while the
- * words were spoken, not the one shown once they were transcribed.
- */
-interface PublishedReview {
-  token: string;
-  approve: () => string | undefined;
-}
-const reviewSlot = shownDialogSlot<PublishedReview>("trustReview");
 
-/** The token of the review on screen, or `undefined` with none. */
-export function shownReviewToken(): string | undefined {
-  return reviewSlot.shown()?.token;
-}
 
-/**
- * Issue #2740 — how many times the review on screen has changed (shown,
- * closed or replaced). A spoken approval notes it when its words are taken,
- * and is refused if it moved before the approval is dispatched.
- */
-export function shownReviewChanges(): number {
-  return reviewSlot.changes();
-}
 
-/**
- * Voice's approve: approve the review on screen when it is the one `declared`
- * names — the review the words were spoken against — or say why not. An
- * utterance declared with no review open (`undefined`) approves nothing either.
- */
-export function approveShownReview(declared: string | undefined): string | undefined {
-  const published = reviewSlot.shown();
-  if (!published) return NO_REVIEW_OPEN;
-  if (declared !== published.token) return REVIEW_CHANGED;
-  return published.approve();
-}
 
-/** Publish the review on screen; answers the unpublish, which only takes back its own. */
-export function publishReview(review: PublishedReview): () => void {
-  return reviewSlot.publish(review);
-}
 
 /**
  * The review flow, for a screen that starts orchestrations.

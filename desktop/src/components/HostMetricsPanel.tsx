@@ -75,10 +75,7 @@ const POPOVER_VIEWPORT_MARGIN = 12;
  * whose daemon does not report its host opens the same popover saying so.
  *
  * Whether it is open is the overview's (PR #1672): a click asks to open it
- * through `onOpen`, which the overview routes through the voice action
- * registry, so the button and the spoken "show host" are one action.
- * Every close is `onClose`, including the spoken `close`, which the overview
- * routes through `closeTopmost`.
+ * through `onOpen`, and every close is `onClose`.
  */
 export function HostMetricsButton({ report, deckLabel, open, onOpen, onClose }: { report: HostMetricsReport; deckLabel: string; open: boolean; onOpen: () => void; onClose: () => void }) {
   const root = useRef<HTMLDivElement>(null);
@@ -132,8 +129,7 @@ export function HostMetricsButton({ report, deckLabel, open, onOpen, onClose }: 
   */
   const popover = useRef<HTMLDivElement>(null);
   const [shift, setShift] = useState(0);
-  /* Opened by voice, the button may be scrolled out of the dashboard's view:
-     bring the popover into it, as a spoken agent row is (issue #1492). */
+  /* Once open, bring the popover into the dashboard's view (issue #1492). */
   useEffect(() => {
     if (open) popover.current?.scrollIntoView?.({ block: "nearest" });
   }, [open]);

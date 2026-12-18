@@ -484,7 +484,7 @@ enum Commands {
     },
     /// Print the user documentation for this version, embedded in the binary
     /// (no network, no daemon). With no topic, list the topics; with a topic
-    /// (e.g. `orchestration`, `desktop/voice`), print that page's Markdown;
+    /// (e.g. `orchestration`, `desktop/settings`), print that page's Markdown;
     /// with `--all`, print every page in reading order.
     Docs {
         /// The page to print: its path under the docs without `.md`, as

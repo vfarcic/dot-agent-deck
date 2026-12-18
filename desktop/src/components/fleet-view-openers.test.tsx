@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { COMPOSED_AT, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
@@ -18,7 +17,7 @@ import { DeckShell } from "../App";
  *
  * - GitHub answers an issue number that is really a pull request with the
  *   pull request's page, so the deck's check of an issue reference can carry
- *   a `/pull/<n>` address. That address opens, by click and by voice, when
+ *   a `/pull/<n>` address. That address opens, by click, when
  *   its repository and number are the checked reference's own; any other
  *   pull request address on an issue reference stays refused (Qodo, App.tsx).
  * - The default branch's CI is titled by the branch the deck checked, not as
@@ -27,7 +26,6 @@ import { DeckShell } from "../App";
 
 const REPO = "o/r";
 const TITLE = "Openers issue resolved to a pull request";
-const MODE_KEY = "dot-agent-deck.overview.mode";
 
 function issueFact(url: string, { repo = REPO, number = 7 }: { repo?: string; number?: number } = {}) {
   return {
@@ -53,7 +51,7 @@ function mainCiViews(branch: string | undefined): { views: FleetViews; url: stri
 function browserHost() {
   return {
     available: true, open: vi.fn(async () => undefined), setBounds: vi.fn(async () => undefined),
-    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined), scroll: vi.fn(async () => undefined),
+    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined),
     openExternal: vi.fn(async () => undefined), close: vi.fn(async () => undefined), signOut: vi.fn(async () => undefined),
     onClosed: vi.fn(() => () => undefined),
   } satisfies PrBrowserHost;
@@ -74,31 +72,6 @@ function drawShell(views: FleetViews) {
   render(<PrBrowserHostContext.Provider value={host}><DeckShell runtime={runtime} initialView={{ kind: "overview" }} /></PrBrowserHostContext.Provider>);
   fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
   return { host };
-}
-
-/** The real shell on Fleet, its microphone and resolver synthetic, one utterance resolved to "open <spoken>". */
-function drawSpoken(views: FleetViews, spoken: string) {
-  let started = false;
-  let delivered = false;
-  const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
-  const outcome = {
-    kind: "dispatch", transcript: `open ${spoken}`, action: "open_fleet_reference", invoke: "openFleetReference",
-    params: [{ name: "text", kind: "card_action", spoken, value: spoken, label: spoken }],
-    sentence: "Done.",
-  } as VoiceResultDto["outcome"];
-  const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome, resolveMs: null, backend: "stub" }));
-  const runtime = {
-    ...fleetRuntime(views), ...settingsStore(), resolveVoice,
-    voiceStatus: vi.fn(async () => { if (started && !delivered) { delivered = true; return status("done"); } return status(started ? "recording" : "idle"); }),
-    voiceStart: vi.fn(async () => { started = true; return status("recording"); }),
-    voiceStop: vi.fn(async () => ({ outcome: { kind: "heard" as const, transcript: "", sentence: "Heard." }, transcribeMs: null, backend: "remote" as const, audioMs: 900 })),
-    voiceCancel: vi.fn(async () => status("idle")),
-  };
-  window.localStorage.setItem(MODE_KEY, "fleet");
-  const host = browserHost();
-  render(<PrBrowserHostContext.Provider value={host}>{createElement(DeckShell, { runtime, initialView: { kind: "overview" } })}</PrBrowserHostContext.Provider>);
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-  return { host, resolveVoice };
 }
 
 function opener(reference: HTMLElement): HTMLElement {
@@ -128,16 +101,6 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     expect(screen.getByTestId("pr-browser")).toBeInTheDocument();
     await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
     expect(screen.queryByText(/no longer names this page/)).toBeNull();
-  });
-
-  /// Scenario: speak the checked issue title when GitHub resolved it to a pull request page. The in-app browser opens that checked page.
-  it("desktop/fleet-view/026: the same issue reference opens by voice", async () => {
-    const url = `https://github.com/${REPO}/pull/7`;
-    const { host, resolveVoice } = drawSpoken(referenceViews(issueFact(url)), TITLE);
-    await act(async () => { fireEvent.click(screen.getByTestId("voice-trigger")); });
-    await waitFor(() => expect(resolveVoice).toHaveBeenCalledTimes(1));
-    expect(await screen.findByTestId("pr-browser")).toBeInTheDocument();
-    await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
   });
 
   /// Scenario: click a checked issue reference whose pull request URL uses another case for the repository name. The in-app browser opens the checked URL.

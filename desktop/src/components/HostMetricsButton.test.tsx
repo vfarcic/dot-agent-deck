@@ -1,8 +1,15 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
-import type { HostMetricsReport } from "../types";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DeckShell } from "../App";
+import { createFixtureFleet, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
+import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures } from "../lib/bridge";
+import type { DeckRuntimeState, DeckSnapshot, HostMetricsReport } from "../types";
 import { HostMetricsButton } from "./HostMetricsPanel";
+
+vi.mock("./TerminalViewport", () => ({
+  TerminalViewport: ({ agentId }: { agentId: string }) => <div data-testid={`terminal-${agentId}`} />,
+}));
 
 /** The button with its open state held the way the overview holds it. */
 function Stateful({ report, deckLabel }: { report: HostMetricsReport; deckLabel: string }) {
@@ -180,5 +187,70 @@ describe("HostMetricsButton", () => {
     expect(button.getAttribute("aria-label")).toBe("Host of this deck, build@remote-host: not available from this deck");
     fireEvent.click(button);
     expect(screen.getByTestId("host-metrics").textContent).toContain("Host metrics are not available from this deck.");
+  });
+});
+
+/*
+ * PR #1672 — which daemon's Host popover the dashboard holds open: one at a
+ * time, the one whose button was pressed, and none for a daemon that left the
+ * dashboard and came back.
+ */
+describe("the dashboard's Host popovers", () => {
+  function runtime(fleet: DeckSnapshot[]) {
+    return {
+      mode: "fixture", desktopFeatures: fixtureDesktopFeatures(), snapshot: fleet[0], fleet,
+      terminalData: {}, clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
+      sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
+      setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),
+      getSettings: vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: undefined })),
+      saveSettings: vi.fn(async () => structuredClone(DEFAULT_DESKTOP_SETTINGS)),
+      setZoom: vi.fn(async (level: number) => level),
+    } as unknown as DeckRuntimeState;
+  }
+
+  function section(deckId: string): HTMLElement {
+    const found = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='daemon-group']")).find((group) => group.getAttribute("data-daemon-id") === deckId);
+    if (!found) throw new Error(`no daemon section for ${deckId}`);
+    return found;
+  }
+
+  beforeEach(() => { window.localStorage.clear(); });
+
+  /// Scenario: on a dashboard with two daemons, press the first daemon's Host button and then the second's. Only the second daemon's popover is open, and pressing its button again closes it.
+  it("opens one daemon's popover at a time, and its button closes it again", () => {
+    render(<DeckShell runtime={runtime(createFixtureFleet("fleet"))} initialView={{ kind: "overview" }} />);
+    const local = within(section(FIXTURE_DAEMON_ID)).getByTestId("host-metrics-button");
+    const remote = within(section(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("host-metrics-button");
+    fireEvent.click(local);
+    expect(within(section(FIXTURE_DAEMON_ID)).getByTestId("host-metrics-popover")).toBeInTheDocument();
+    fireEvent.pointerDown(remote);
+    fireEvent.click(remote);
+    expect(within(section(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("host-metrics-popover")).toBeInTheDocument();
+    expect(screen.getAllByTestId("host-metrics-popover")).toHaveLength(1);
+    fireEvent.click(remote);
+    expect(screen.queryByTestId("host-metrics-popover")).toBeNull();
+  });
+
+  /// Scenario: open the second daemon's Host popover, then that daemon disconnects (and, separately, stops reporting host figures) and comes back. Its Host button is back, closed, and no popover reopens by itself.
+  it("does not reopen a popover whose daemon went away and came back", () => {
+    const fleet = createFixtureFleet("fleet");
+    const at = fleet.findIndex((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID);
+    const remote = fleet[at];
+    const shell = (decks: DeckSnapshot[]) => <DeckShell runtime={runtime(decks)} initialView={{ kind: "overview" }} />;
+    const replaced = (deck: DeckSnapshot) => fleet.map((candidate, index) => (index === at ? deck : candidate));
+    const view = render(shell(fleet));
+    fireEvent.click(within(section(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("host-metrics-button"));
+    expect(within(section(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("host-metrics-popover")).toBeInTheDocument();
+
+    for (const away of [
+      { ...remote, connection: { ...remote.connection, status: "disconnected" as const } },
+      { ...remote, hostMetrics: undefined },
+    ]) {
+      view.rerender(shell(replaced(away)));
+      expect(within(section(FIXTURE_REMOTE_DAEMON_ID)).queryByTestId("host-metrics-button")).toBeNull();
+      view.rerender(shell(fleet));
+      expect(within(section(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("host-metrics-button")).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByTestId("host-metrics-popover")).toBeNull();
+    }
   });
 });

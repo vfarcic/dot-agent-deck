@@ -2,9 +2,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { FLEET_CONTROL_UNCERTAIN, FLEET_PLACEHOLDER_COMPONENT, FLEET_PLACEHOLDER_TEXT, FleetDeckBody, fleetControlsOnScreen, parseFleetView, type FleetDeckControls } from "./FleetView";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_PLACEHOLDER_COMPONENT, FLEET_PLACEHOLDER_TEXT, FleetDeckBody, parseFleetView, type FleetDeckControls } from "./FleetView";
 import { FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { useFleetView } from "../hooks/useFleetView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_LIMITS } from "../lib/fleetLimits";
@@ -192,7 +191,7 @@ describe("desktop/fleet-view — a bounded renderer (review of 2026-11-28, findi
     ];
   };
 
-  /// Scenario: a layered DAG payload (six components per layer, each naming all six of the next, sixty layers deep) is pushed straight into the renderer, past the daemon. It renders promptly with each component drawn at most once, stops at the depth bound with a visible note, and voice finds no control below the bound.
+  /// Scenario: a layered DAG payload (six components per layer, each naming all six of the next, sixty layers deep) is pushed straight into the renderer, past the daemon. It renders promptly with each component drawn at most once and stops at the depth bound with a visible note.
   it("a layered DAG payload renders bounded, with a note, and does not hang", () => {
     const messages = layered(60, 6);
     const parsed = parseFleetView(messages);
@@ -206,10 +205,9 @@ describe("desktop/fleet-view — a bounded renderer (review of 2026-11-28, findi
     expect(dispatcher().querySelectorAll(".fleet-column").length).toBeLessThanOrEqual(FLEET_LIMITS.components);
     expect(within(dispatcher()).getByTestId("fleet-view-cut")).toBeTruthy();
     expect(within(dispatcher()).queryByRole("button", { name: "Deepest" })).toBeNull();
-    expect(fleetControlsOnScreen(fleetViews(messages).dispatchers as never, () => undefined)).toEqual([]);
   });
 
-  /// Scenario: a payload holds far more components, children, messages and deliveries than the catalog allows. The envelope keeps at most its bounds, the parser reads at most its component budget, and voice enumerates at most that many controls.
+  /// Scenario: a payload holds far more components, children, messages and deliveries than the catalog allows. The envelope keeps at most its bounds, the parser reads at most its component budget.
   it("admission bounds messages, components, children and deliveries", () => {
     const buttons = Array.from({ length: 3000 }, (_, at) => ({ id: `b${at}`, component: "PromptButton", agent: "dispatcher", text: `Press ${at}` }));
     const messages = [
@@ -228,7 +226,6 @@ describe("desktop/fleet-view — a bounded renderer (review of 2026-11-28, findi
     expect(parsed.byId.size).toBeLessThanOrEqual(FLEET_LIMITS.components);
     expect(parsed.drawn.length).toBeLessThanOrEqual(FLEET_LIMITS.children + 1);
     expect(parsed.cut).toBe(true);
-    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined).length).toBeLessThanOrEqual(FLEET_LIMITS.children);
   });
 });
 
@@ -255,7 +252,7 @@ describe("desktop/fleet-view — membership while Fleet is open (review of 2026-
   });
 });
 
-describe("desktop/fleet-view — one admitted tree for drawing and voice (round 4 of the 2026-11-28 review, findings 8 and B)", () => {
+describe("desktop/fleet-view — one admitted tree for drawing (round 4 of the 2026-11-28 review, findings 8 and B)", () => {
   const surface = (components: Record<string, unknown>[]) => [
     { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
     { version: "1.0", updateComponents: { surfaceId: "fleet", components } },
@@ -278,34 +275,25 @@ describe("desktop/fleet-view — one admitted tree for drawing and voice (round 
     expect(within(dispatcher()).getAllByText("the bottom").length).toBe(1);
   });
 
-  /// Scenario: the same doubled chain ends in a PromptButton. Voice finds that one button once, not once per path to it.
-  it("voice finds a doubly named control once", () => {
-    const columns = Array.from({ length: 10 }, (_, at) => ({ id: at === 0 ? "root" : `c${at}`, component: "Column", children: at === 9 ? ["go", "go"] : [`c${at + 1}`, `c${at + 1}`] }));
-    const views = fleetViews(surface([...columns, { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" }]));
-    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined).map((control) => control.sourceComponentId)).toEqual(["go"]);
-  });
-
-  /// Scenario: a payload pushed past the daemon puts a PromptButton under a Text root, and in another view a PromptButton straight under a Board. Fleet draws no button in either, and voice finds no control in either.
+  /// Scenario: a payload pushed past the daemon puts a PromptButton under a Text root, and in another view a PromptButton straight under a Board. Fleet draws no button in either.
   it.each([
     ["under a Text root", [{ id: "root", component: "Text", text: "Status", children: ["go"] }, { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" }]],
     ["straight under a Board", [{ id: "root", component: "Board", children: ["go"] }, { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" }]],
-  ])("a PromptButton %s is neither drawn nor voice-reachable", (_where, components) => {
+  ])("a PromptButton %s is not drawn", (_where, components) => {
     const views = fleetViews(surface(components));
-    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined)).toEqual([]);
     expect(parseFleetView(views.dispatchers[0].view!.messages).drawn).toEqual(["root"]);
     draw(fleetRuntime(views));
     openFleet();
     expect(within(dispatcher()).queryByRole("button", { name: "Merge main" })).toBeNull();
   });
 
-  /// Scenario: a Board names a Lane that holds a button. The Lane and its button are drawn and voice finds the button, so the Board rule keeps Lanes.
-  it("a button in a Board's Lane is drawn and voice-reachable", () => {
+  /// Scenario: a Board names a Lane that holds a button. The Lane and its button are drawn, so the Board rule keeps Lanes.
+  it("a button in a Board's Lane is drawn", () => {
     const views = fleetViews(surface([
       { id: "root", component: "Board", children: ["lane"] },
       { id: "lane", component: "Lane", title: "Ready", children: ["go"] },
       { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" },
     ]));
-    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined).map((control) => control.sourceComponentId)).toEqual(["go"]);
     draw(fleetRuntime(views));
     openFleet();
     expect(within(dispatcher()).getByRole("button", { name: "Merge main" })).toBeTruthy();
@@ -548,25 +536,6 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     expect(button().disabled).toBe(false);
   });
 
-  /// Scenario: a press's answer is lost. Saying the button's text by voice sends nothing and reads back that the last press may have been sent and how to ask about it. Saying "check … again" then asks the deck about that same press by its request id and sends nothing (issue #2620, review D1).
-  it("a voice press of an unconfirmed button refuses with the may-have-been-sent read-back", async () => {
-    const runtime = fleetRuntime();
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
-    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
-    await act(async () => { await rendered.result.current.controlsFor(DECK).press(runtime.fleetViews[DECK].dispatchers[0] as never, "send-control", CONTROL_TEXT, {}); });
-
-    let said: string | undefined;
-    await act(async () => { said = await rendered.result.current.voice.pressFleetControl!(CONTROL_TEXT); });
-    expect(said).toMatch(/Nothing was sent/);
-    expect(said).toMatch(/may have been sent/);
-    expect(runtime.sendFleetControl, "voice sends nothing while the press is unconfirmed").toHaveBeenCalledTimes(1);
-
-    await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!(CONTROL_TEXT); });
-    expect(said).toBeUndefined();
-    const [[first]] = runtime.sendFleetControl.mock.calls;
-    expect(runtime.typedPressStatus.mock.calls[0][0], "Check again by voice asks about the same press").toBe(first.requestId);
-    expect(runtime.sendFleetControl, "and sends nothing").toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("desktop/fleet-view — Send again resends the original press; confirmed sends and an explicit dismiss settle it; presses survive navigation (round 15 of the 2026-11-28 review)", () => {
@@ -602,26 +571,6 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: a button sends "Do it: hold" and its answer is lost; then `merge` is picked, so the button shows "Do it: merge". By voice, "check do it merge again" asks nothing and says no press of it is waiting, while "check do it hold again" asks the deck about the "Do it: hold" press, sending nothing (issue #2620, review D1).
-  it("voice Check again matches the unconfirmed press's own text, not the button's current text", async () => {
-    const runtime = fleetRuntime(pickViews());
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
-    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
-    const row = runtime.fleetViews[DECK].dispatchers[0] as never;
-    await act(async () => { await rendered.result.current.controlsFor(DECK).press(row, "send-control", "Do it: hold", { "/how": "hold" }); });
-    act(() => { rendered.result.current.setValueFor(DECK)(PANE, "/how", "merge"); });
-
-    let said: string | undefined;
-    await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!("do it merge"); });
-    expect(said).toMatch(/no press of .*Do it: merge.* is waiting to be confirmed/);
-    expect(runtime.typedPressStatus).not.toHaveBeenCalled();
-
-    await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!("do it hold"); });
-    expect(said).toBeUndefined();
-    expect(runtime.typedPressStatus).toHaveBeenCalledWith(runtime.sendFleetControl.mock.calls[0][0].requestId, DECK, undefined);
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-  });
-
   /// Scenario: lose a press's answer and never show its first request id in a listing. A Check again the deck answers as taken clears uncertainty but marks and holds the ordinary button until the next view revision; nothing is sent again.
   it("a successful Check again holds the ordinary button until a newer view even without a delivery listing", async () => {
     const runtime = fleetRuntime();
@@ -643,12 +592,11 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(button()).toBeEnabled();
   });
 
-  /// Scenario: a press's answer is lost. The user checks with the dispatcher and chooses "I checked, clear this": the unconfirmed line goes, the button works again, and nothing is sent. A second lost press is then cleared by voice ("I checked" and the button's text), again sending nothing; the same words with nothing waiting say so and change nothing.
-  it("Dismiss clears an uncertain press and sends nothing, and its voice action works", async () => {
+  /// Scenario: a press's answer is lost. The user checks with the dispatcher and chooses "I checked, clear this": the unconfirmed line goes, the button works again, and nothing is sent.
+  it("Dismiss clears an uncertain press and sends nothing", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockRejectedValueOnce(unanswered());
-    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
-    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} voiceChannel={channel as never} />);
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
     openFleet();
     await act(async () => { fireEvent.click(button()); });
     const line = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
@@ -658,18 +606,6 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(button().disabled).toBe(false);
     expect(runtime.sendFleetControl, "a dismissal sends nothing").toHaveBeenCalledTimes(1);
 
-    await act(async () => { fireEvent.click(button()); });
-    await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
-    const reported: string[] = [];
-    const voice = () => ({ ...(channel.current as Record<string, unknown>), reportRefused: (why: string) => { reported.push(why); } }) as never;
-    await act(async () => { await VOICE_ACTIONS.dismissFleetUncertain.run(voice(), { text: CONTROL_TEXT }); });
-    expect(reported).toEqual([]);
-    expect(uncertainLine()).toBeNull();
-    expect(button().disabled).toBe(false);
-    expect(runtime.sendFleetControl, "a voice dismissal sends nothing").toHaveBeenCalledTimes(2);
-
-    await act(async () => { await VOICE_ACTIONS.dismissFleetUncertain.run(voice(), { text: CONTROL_TEXT }); });
-    expect(reported).toEqual([expect.stringMatching(/Nothing changed: no press of .* is waiting to be confirmed/)]);
   });
 
   /// Scenario: a press's answer is lost, so the button is disabled with the unconfirmed line. The user leaves the dashboard (the overview unmounts) and comes back to Fleet: the line still shows, the button is still disabled, and clicking it sends nothing.
@@ -690,26 +626,6 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: a click on a button is refused, so "Not sent" and the reason show under it. Pressing the same button by voice clears that line; its own outcome (sent) leaves no line.
-  it("a voice press clears the previous Not sent line", async () => {
-    const runtime = fleetRuntime();
-    let answer: (value: { messageId: string }) => void = () => undefined;
-    runtime.sendFleetControl
-      .mockRejectedValueOnce(new Error("the deck refused it"))
-      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
-    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} voiceChannel={channel as never} />);
-    openFleet();
-    await act(async () => { fireEvent.click(button()); });
-    expect(within(dispatcher()).getByRole("alert").textContent).toBe("Not sent: the deck refused it");
-
-    let pressed: Promise<unknown> = Promise.resolve();
-    await act(async () => { pressed = VOICE_ACTIONS.pressFleetControl.run(channel.current as never, { text: CONTROL_TEXT }) as Promise<unknown>; await Promise.resolve(); });
-    expect(within(dispatcher()).queryByRole("alert"), "a new press clears the old line as it starts").toBeNull();
-    await act(async () => { answer({ messageId: "m-voice" }); await pressed; });
-    expect(within(dispatcher()).queryByRole("alert")).toBeNull();
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe("desktop/fleet-view — a control's line shows only a send's answer; one unconfirmed press per text (round 16 of the 2026-11-28 review)", () => {
@@ -717,55 +633,6 @@ describe("desktop/fleet-view — a control's line shows only a send's answer; on
   const button = () => within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
   const uncertainLine = () => within(dispatcher()).queryByTestId("fleet-view-uncertain-send-control");
   const notSentLine = () => within(dispatcher()).queryByTestId("fleet-view-not-sent-send-control");
-  /** The overview with its voice channel, and what voice reported back. */
-  const drawWithVoice = (runtime: ReturnType<typeof fleetRuntime>) => {
-    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
-    const drawn = render(<AgentOverview runtime={runtime} onNavigate={() => undefined} voiceChannel={channel as never} />);
-    const reported: string[] = [];
-    const voice = () => ({ ...(channel.current as Record<string, unknown>), reportRefused: (why: string) => { reported.push(why); } }) as never;
-    return { drawn, reported, voice };
-  };
-
-  /// Scenario: a press's answer is lost, so the button is disabled with the unconfirmed item. Saying the button's text by voice sends nothing and reads back that the last press may have been sent, without writing that under the button. Choosing "I checked, clear this" re-enables the button and leaves no warning under it.
-  it("a voice press of an unconfirmed button, then I checked, leaves no warning under the re-enabled button", async () => {
-    const runtime = fleetRuntime();
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
-    const { reported, voice } = drawWithVoice(runtime);
-    openFleet();
-    await act(async () => { fireEvent.click(button()); });
-    const line = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
-
-    await act(async () => { await VOICE_ACTIONS.pressFleetControl.run(voice(), { text: CONTROL_TEXT }); });
-    expect(reported).toEqual([expect.stringMatching(/Nothing was sent: the last press .* was not confirmed/)]);
-    expect(notSentLine(), "the voice read-back goes to the voice caller, not under the button").toBeNull();
-
-    await act(async () => { fireEvent.click(within(line).getByRole("button", { name: "I checked, clear this" })); });
-    expect(uncertainLine()).toBeNull();
-    expect(button().disabled).toBe(false);
-    expect(within(dispatcher()).queryByRole("alert"), "no warning is left under the re-enabled button").toBeNull();
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-  });
-
-  /// Scenario: a click's press waits for the deck's answer. Saying the button's text by voice meanwhile sends nothing and says the last press is still waiting. The deck then refuses the click's press because it is busy: "Not sent" and the deck's reason show under the button.
-  it("a voice press while a press is in flight leaves that press's refusal to show as Not sent", async () => {
-    const runtime = fleetRuntime();
-    let refuse: (error: Error) => void = () => undefined;
-    runtime.sendFleetControl.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
-    const { reported, voice } = drawWithVoice(runtime);
-    openFleet();
-    let clicked: Promise<unknown> = Promise.resolve();
-    await act(async () => { fireEvent.click(button()); await Promise.resolve(); });
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-
-    await act(async () => { clicked = VOICE_ACTIONS.pressFleetControl.run(voice(), { text: CONTROL_TEXT }) as Promise<unknown>; await clicked; });
-    expect(reported).toEqual([expect.stringMatching(/still waiting for the deck's answer/)]);
-    expect(notSentLine(), "a press still in flight is not written under the button").toBeNull();
-    expect(runtime.sendFleetControl, "voice sends nothing while a press is in flight").toHaveBeenCalledTimes(1);
-
-    await act(async () => { refuse(new Error("deck_busy: the deck was too busy to take this within 5s")); await Promise.resolve(); });
-    await waitFor(() => expect(notSentLine()?.textContent).toBe("Not sent: deck_busy: the deck was too busy to take this within 5s"));
-    expect(button().disabled).toBe(false);
-  });
 
   /// Scenario: lose a press's answer and have its Check again fail because the deck is busy, leaving Not checked beside the unconfirmed line. A listing showing the original press delivered removes both warnings but keeps the control pressed and disabled until the dispatcher's next view.
   it("a delivered press clears Not checked and uncertainty but holds the control until a newer view", async () => {

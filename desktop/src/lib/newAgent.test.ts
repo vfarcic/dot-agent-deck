@@ -25,7 +25,6 @@ import {
   orchestrationModes,
   orchestrationRunTitle,
   preselectedDeck,
-  voiceDeckStep,
   resolveAuthoringCommand,
   seedCommand,
   suggestOrchestrationName,
@@ -85,8 +84,8 @@ describe("New agent rules (PRD #1223 M4)", () => {
 
   /**
    * Scenario (PR #1451 round 3, change 6): the New agent dialog no longer
-   * shows a daemon that cannot take a new agent, so voice names one with a
-   * short reason class rather than the overview's long explanation. Each
+   * shows a daemon that cannot take a new agent, so each one gets a short
+   * reason class rather than the overview's long explanation. Each
    * state gets its own class, an incompatible daemon says which side is
    * older, and a deck is short of a reason exactly when it is short of the
    * overview's long one — the two never disagree about eligibility.
@@ -116,26 +115,6 @@ describe("New agent rules (PRD #1223 M4)", () => {
       expect(deckUnavailableShort(view) === undefined, JSON.stringify(patch)).toBe(deckUnavailableReason(view) === undefined);
       if (expected !== undefined) expect(expected).not.toMatch(/\.$/);
     }
-  });
-
-  /**
-   * Scenario: what voice is told about the daemon step (PRD #1223) is every
-   * deck by id — the ones the dialog hides included — and each one that cannot
-   * take a spawn with its short reason class (PR #1451 round 3), so a spoken
-   * "new agent" can only preselect a daemon the dialog would, and names one
-   * it hides with a short, honest reason.
-   */
-  it("declares the daemon step to voice as ids and short reasons", () => {
-    const reason = "This deck does not advertise list-directories, so it cannot be browsed for a directory to start in.";
-    const fleet: DeckFleet = createFixtureFleet("fleet").map((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID ? { ...deck, connection: { ...deck.connection, newAgentReason: reason } } : deck);
-    const step = voiceDeckStep(fleet);
-    expect(step.map((row) => row.deckId)).toEqual(deckChoices(fleet).map((choice) => choice.deckId));
-    expect(step).toContainEqual({ deckId: FIXTURE_DAEMON_ID });
-    expect(step).toContainEqual({ deckId: FIXTURE_REMOTE_DAEMON_ID, reason: DECK_SHORT_REASON.noBrowse });
-    expect(step).toContainEqual({ deckId: FIXTURE_UNREACHABLE_DAEMON_ID, reason: DECK_SHORT_REASON.disconnected });
-    expect(step).toContainEqual({ deckId: FIXTURE_PENDING_DAEMON_ID, reason: DECK_SHORT_REASON.pending });
-    expect(step.find((row) => row.deckId === FIXTURE_PENDING_DAEMON_ID)?.reason).toBe(deckChoices(fleet).find((choice) => choice.deckId === FIXTURE_PENDING_DAEMON_ID)?.reason);
-    expect(Object.keys(step[0])).toEqual(["deckId"]);
   });
 
   /**

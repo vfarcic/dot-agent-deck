@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "./test/projectTrust";
 import { createFixtureSnapshot } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_VOICE_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "./lib/bridge";
 import type { UpgradeEvent, UpgradeOutcome } from "./lib/upgrade";
 import type { AgentSession, DeckRuntimeState, SendResult } from "./types";
 
@@ -86,9 +86,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     })),
     // PRD #802 M4: no OS keychain is reachable from a test runtime, and the
     // state that says so is the same one the browser preview reports.
-    secretStatus: vi.fn(async () => ({ stored: false, problem: "No credential store is reachable from this test runtime." })),
-    storeSecret: vi.fn(async () => { throw new Error("No credential store is reachable from this test runtime."); }),
-    forgetSecret: vi.fn(async () => { throw new Error("No credential store is reachable from this test runtime."); }),
     getSettings: settings.getSettings,
     saveSettings: settings.saveSettings,
     ...overrides,
@@ -380,10 +377,9 @@ describe("DeckShell", () => {
     // still that the real registry reaches the real sheet. The column's own two
     // states stay pinned with stub sections in
     // `components/SettingsSheet.test.tsx`, so this does not become their only
-    // coverage. PRD #741's Daemons row took it to three and PRD #802 M4's Voice
-    // row to four, PRD #1401's GitHub row to five, and issue #2075's
-    // Notifications row to six, and PRD #2662's Substrate row to seven.
-    expect(SETTINGS_SECTIONS).toHaveLength(7);
+    // coverage. It holds six now: Appearance, Daemons, Zoom, Notifications,
+    // GitHub and Substrate (PRD #2662).
+    expect(SETTINGS_SECTIONS).toHaveLength(6);
     expect(screen.getByTestId("settings-layout")).not.toHaveClass("is-single");
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
 
@@ -975,38 +971,3 @@ describe("upgrading an older local daemon at launch (issue #1636)", () => {
   });
 });
 
-/**
- * Issue #1667 — what Reading is told to call each agent: an orchestration
- * agent by its run's title (the overview's group heading) and its name, a
- * standalone agent by its name.
- */
-describe("Reading's agent labels", () => {
-  beforeEach(() => window.history.replaceState({}, "", "/"));
-
-  /** Scenario: Reading is on with a titled run's coder, an untitled run's coder and a standalone agent on the deck; Reading names the first "prd-1401 Coder", the second by its orchestration's name and "Coder", and the standalone agent by its own name — the same titles the overview shows as the group headings. */
-  it("names an orchestration agent by the run title and its name", async () => {
-    const coder = (id: string, orchestrationId: string, displayTitle: string | undefined): AgentSession => ({
-      ...agentIn(id, "/work/app"),
-      displayName: "Coder",
-      tab: { kind: "orchestration", orchestrationId, name: "mixed", displayTitle, roleName: "coder", roleIndex: 1, isStartRole: false },
-    });
-    const solo = { ...agentIn("3", "/work/app"), displayName: "Reviewer" };
-    const snapshot = liveSnapshot([coder("1", "run-a", "prd-1401"), coder("2", "run-b", undefined), solo]);
-    const settings = settingsStore({ voice: { ...DEFAULT_VOICE_SETTINGS, reading: "on", reading_notice: "shown" } });
-    const voiceReadingStart = vi.fn(async (_target: { deckId: string; agentId: string; label: string }) => ({ kind: "started" as const, session: 1 }));
-    const live = runtime({
-      snapshot,
-      ...settings,
-      voiceSpeechPlan: vi.fn(async () => ({ kind: "system" as const })),
-      voiceReadingStart,
-      voiceReadingStop: vi.fn(async () => undefined),
-      onVoiceReadingConsentOff: vi.fn(async () => () => undefined),
-      onVoiceReadingConsentOn: vi.fn(async () => () => undefined),
-    });
-    render(<DeckShell runtime={live} />);
-
-    await waitFor(() => expect(voiceReadingStart).toHaveBeenCalledTimes(3));
-    const labels = Object.fromEntries(voiceReadingStart.mock.calls.map(([target]) => [target.agentId, target.label]));
-    expect(labels).toEqual({ "1": "prd-1401 Coder", "2": "mixed Coder", "3": "Reviewer" });
-  });
-});

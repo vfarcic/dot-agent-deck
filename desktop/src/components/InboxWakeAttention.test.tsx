@@ -45,7 +45,6 @@ function runtime(snapshot: DeckSnapshot): DeckRuntimeState {
     getSettings: vi.fn(async () => ({ settings: DEFAULT_DESKTOP_SETTINGS })), saveSettings: vi.fn(async (settings) => settings),
     testEndpoint: vi.fn(async (_settings, selection) => ({ endpointId: selection, deck: selection, state: "ssh_unavailable" as const, ok: false,
       message: "No daemon in a component test", disclosureKnown: false, forwards: [], knownHosts: [], clientProtocolVersion: 11, clientBuildVersion: "test" })),
-    secretStatus: vi.fn(async () => ({ stored: false })), storeSecret: vi.fn(async () => ({ stored: false })), forgetSecret: vi.fn(async () => ({ stored: false })),
   };
 }
 

@@ -39,8 +39,7 @@ fn check_legacy_anchors(
              Keep each old page in docs/published.toml with its Markdown file. \
              For a moved section, add a pointer heading with the original heading text \
              byte for byte (preserving duplicate suffixes such as -1), under \
-             '## Sections that moved to other pages' (desktop/voice uses \
-             '## Sections that moved to other voice pages'), followed by \
+             '## Sections that moved to other pages', followed by \
              'Moved to [<title>](<page>.md#<anchor>).'.",
             missing.join("\n")
         ))

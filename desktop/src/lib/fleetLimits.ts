@@ -5,7 +5,7 @@ import { codePointPrefix } from "./displayText";
  * sent it. The daemon refuses a view past its catalog's bounds
  * (`src/fleet_view.rs`), but the desktop does not rely on a daemon it may not
  * have built (review of 2026-11-28, finding 8): the envelope, the parser, the
- * renderer and voice's control enumeration all stop at these.
+ * renderer and the controls on screen all stop at these.
  */
 
 export const FLEET_LIMITS = {

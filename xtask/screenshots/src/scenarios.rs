@@ -667,41 +667,6 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "settings-voice",
-        description: "Desktop Voice settings.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "settings-voice-reading",
-        description: "Desktop Voice settings scrolled to reading: the Reading switch with the sentence saying what it sends where, and the Speech source picker.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "voice-typing-mode",
-        description: "The desktop agent pane with voice typing mode on: the Typing to marker at the window's top edge, the voice row's reminder and its Stop typing button.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "voice-choice",
-        description: "The desktop dashboard with the numbered voice choice open: a dialog centred over the screen offering two agents as a numbered list, with its countdown and Cancel, and the voice row below saying what was heard.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "voice-question",
-        description: "The desktop agent pane with a Codex command approval waiting and \"go ahead\" heard: the voice row shows the answer, naming the option (Yes, proceed) and the command, with its five-second countdown and Cancel.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "voice-numbers",
-        description: "The desktop agent dashboard with voice on: a number before each agent row, one sequence across the daemons, ready to be said or pressed.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "voice-pages",
-        description: "The desktop New agent dialog with voice on over a long directory: the directories fill the dialog as numbered columns, one page at a time, with the page marker beside the Directory heading.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
         name: "fleet-view-items",
         description: "The desktop Dashboard's Fleet view (experimental) with a dispatcher's view of three Items, a pull request, an issue and main's CI, each with the deck's checked title and badge, a summary, a recommendation, its buttons and Details, collapsed, and the Message the dispatcher field below (issue #2616).",
         clients: &[Client::Desktop],

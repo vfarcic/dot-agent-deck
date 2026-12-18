@@ -4,7 +4,6 @@ import { overlayStackIsEmpty } from "../hooks/useInertBackground";
 import type { DeckFleet, TrustRequest } from "../types";
 import { deckName } from "./displayText";
 import {
-  NO_APPROVAL_WAITING,
   requestAnsweredElsewhereNotice,
   requestApprovedNotice,
   requestDeniedNotice,
@@ -28,7 +27,7 @@ import {
  * - **Approve** records the approval exactly as the New agent form does, and
  *   starts nothing here — the attempt that was refused starts when whoever
  *   made it tries again, which the notice says.
- * - **Deny** (and `Esc`, and voice's `close`) tells that deck the user
+ * - **Deny** (and `Esc`) tells that deck the user
  *   declined it.
  * - A request answered anywhere else — the TUI, another app window, the CLI,
  *   or settled because the config changed — leaves its deck's list, and its
@@ -215,28 +214,6 @@ export function useTrustRequests(runtime: TrustRequestRuntime, fleet: DeckFleet,
   const waiting = canDeny ? pendingTrustRequests(fleet).filter((candidate) => !handled.current.has(candidate.key)).length : 0;
 
   return { review: shown, approve: review.approve, deny, waiting, opening };
-}
-
-/** The marker on screen, as voice reaches it (issue #2511). */
-let summonHeld: (() => void) | undefined;
-
-/**
- * Voice's "show the approval": open the waiting review over whatever is open,
- * as the marker's click does. Answers `undefined` when it did, or the sentence
- * saying no approval is waiting.
- */
-export function showHeldTrustRequest(): string | undefined {
-  if (!summonHeld) return NO_APPROVAL_WAITING;
-  summonHeld();
-  return undefined;
-}
-
-/** Publish the marker on screen; answers the unpublish, which only takes back its own. */
-export function publishHeldTrustRequest(summon: () => void): () => void {
-  summonHeld = summon;
-  return () => {
-    if (summonHeld === summon) summonHeld = undefined;
-  };
 }
 
 /** Forget what was shown of a deck whose daemon restarted, so its requests open again. */

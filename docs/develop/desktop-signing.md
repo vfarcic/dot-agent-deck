@@ -211,7 +211,6 @@ The issue is about Tauri's integrated signing, which this workflow does not use,
 The app is signed with a hardened-runtime entitlements file written inline in the **Sign the app** step, not read from the tree: `desktop-sign` has no checkout, and a plist carried over from `desktop-bundle` would let the job that runs third-party build code choose what the key vouches for. The step's comment carries the reasoning for each key; in short:
 
 - `com.apple.security.cs.allow-jit` — PRD #757 Decision 4 records its absence as producing a bundle that signs cleanly and crashes on launch. v0.42.0 was signed with it and launched on the maintainer's Mac (PRD #757's M6), which shows a bundle *carrying* the entitlement starts. **Whether this app needs it is still unmeasured**: WKWebView runs JavaScript in Apple's own WebContent process, so the host may not, and only a signed build *without* the key, launched on a Mac, would say. Kept, because the cost of omitting it wrongly is a signed release that cannot start.
-- `com.apple.security.device.audio-input` — voice capture (PRD #802 M7) opens the microphone, and the hardened runtime denies audio input to a process without this entitlement.
 
 Deliberately absent: `allow-unsigned-executable-memory`, `disable-library-validation` and `get-task-allow`. The daemon sidecar is signed with the hardened runtime and **no** entitlements. Adding a key means adding its reason to that comment.
 
@@ -282,4 +281,4 @@ codesign --verify --deep --strict --verbose=4 "/Applications/Agent Deck.app"
 codesign -d --entitlements - "/Applications/Agent Deck.app"
 ```
 
-Then **turn the network off** and launch the app from Finder. It should open with no dialog beyond the ordinary confirmation for an app downloaded from the internet. The offline launch is the part that tests stapling: a notarized but unstapled app passes online, because Gatekeeper fetches the ticket, and fails on a machine with no network. While there, hold the microphone open once (the audio-input entitlement) and note whether the WebView renders and runs — the evidence for keeping or dropping `allow-jit`. Record the results in PRD #757's work log.
+Then **turn the network off** and launch the app from Finder. It should open with no dialog beyond the ordinary confirmation for an app downloaded from the internet. The offline launch is the part that tests stapling: a notarized but unstapled app passes online, because Gatekeeper fetches the ticket, and fails on a machine with no network. While there, note whether the WebView renders and runs — the evidence for keeping or dropping `allow-jit`. Record the results in PRD #757's work log.

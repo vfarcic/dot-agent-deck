@@ -9,18 +9,13 @@ import {
   AGENT_PERMISSION_BODY,
   AGENT_PERMISSION_KEEP,
   AGENT_PERMISSION_KEYS_ARM_MS,
-  AGENT_PERMISSION_NOT_SHOWN,
   AGENT_PERMISSION_TITLE,
   AGENT_PERMISSION_TOO_SMALL,
-  AGENT_PERMISSION_CHANGED,
-  answerShownAgentPermission,
   FOLDER_BUDGET,
   folderLabel,
   labelLine,
-  NO_AGENT_PERMISSION_QUESTION,
   PANE_NAME_BUDGET,
   paneLabel,
-  shownAgentPermissionToken,
 } from "../lib/agentPermissions";
 import type { AgentPermissionRequest, DeckFleet } from "../types";
 import { AgentPermissionDialog, AgentPermissionGate, pendingAgentPermission } from "./AgentPermissionDialog";
@@ -102,17 +97,6 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  /** Scenario: speak an answer with no question on screen, then with one. Without one the app says nothing is asking; with one the answer reaches the dialog. */
-  it("is answered by voice only while it shows", () => {
-    expect(answerShownAgentPermission(true, undefined)).toBe(NO_AGENT_PERMISSION_QUESTION);
-    const onAnswer = vi.fn();
-    const { unmount } = render(<AgentPermissionDialog request={request()} onAnswer={onAnswer} onDismiss={vi.fn()} />);
-    expect(answerShownAgentPermission(true, shownAgentPermissionToken())).toBeUndefined();
-    expect(onAnswer).toHaveBeenCalledWith(true);
-    unmount();
-    expect(answerShownAgentPermission(false, undefined)).toBe(NO_AGENT_PERMISSION_QUESTION);
-  });
-
   /** Scenario: a fleet with an answered deck, a disconnected deck and a connected deck asking. Only the connected, unanswered deck's question is pending. */
   it("picks the waiting question of a connected deck", () => {
     const asking = { revision: 2, requests: [request()] };
@@ -182,53 +166,19 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     await act(async () => { settle({ allowed: true, alreadyAnswered: false }); });
   });
 
-  /** Scenario: two decks with identical pane names and folders, the second selected in the app, and only the first asking. The dialog names the first deck by its own name and address, and both a click and a spoken answer go to that deck (audit A4). */
-  it("names the deck that asks and answers that deck, by click and by voice", async () => {
+  /** Scenario: two decks with identical pane names and folders, the second selected in the app, and only the first asking. The dialog names the first deck by its own name and address, and a click answers that deck (audit A4). */
+  it("names the deck that asks and answers that deck", async () => {
     const answer = vi.fn(async () => ({ allowed: false, alreadyAnswered: false }));
     const fleet = twoDecks();
     (fleet[1].connection as { agentPermissions?: unknown }).agentPermissions = { revision: 1, requests: [] };
-    const { unmount } = render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
+    render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
     expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
     expect(screen.getByTestId("agent-permission-pane").textContent).toBe("An agent in pane “coder” asked to stop the deck.");
-    await act(async () => { expect(answerShownAgentPermission(false, shownAgentPermissionToken())).toBeUndefined(); });
-    expect(answer).toHaveBeenLastCalledWith("a", "aa".repeat(16), false);
-    unmount();
-    answer.mockClear();
-    render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }), { detail: 1 });
     });
     expect(answer).toHaveBeenCalledWith("a", "aa".repeat(16), false);
     expect(answer).not.toHaveBeenCalledWith("b", expect.anything(), expect.anything());
-  });
-
-  /** Scenario: two decks ask; the user starts saying "let agents" while the first deck's question shows. Before the words are worked out another client answers that deck and the second deck's question takes its place. The spoken answer is refused with a sentence saying the question changed, and the second deck is not answered (PRD #1886 review, Qodo 1 / Greptile P1). */
-  it("refuses a spoken answer when the question changed after the words were spoken", async () => {
-    const answer = vi.fn(async () => ({ allowed: true, alreadyAnswered: false }));
-    const runtime = { answerAgentPermission: answer };
-    const { rerender, unmount } = render(<AgentPermissionGate runtime={runtime} fleet={twoDecks()} onNotice={vi.fn()} />);
-    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
-    const declared = shownAgentPermissionToken();
-    expect(declared).toBeDefined();
-    /* Another client answers deck a: its snapshot drops the question, and deck b's shows. */
-    const answeredElsewhere = twoDecks(2, 1);
-    (answeredElsewhere[0].connection as { agentPermissions?: unknown }).agentPermissions = { revision: 2, requests: [], stopDeckAllowed: false };
-    rerender(<AgentPermissionGate runtime={runtime} fleet={answeredElsewhere} onNotice={vi.fn()} />);
-    expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “lab” (dev@lab-b)");
-    let refused: string | undefined;
-    await act(async () => { refused = answerShownAgentPermission(true, declared); });
-    expect(refused).toBe(AGENT_PERMISSION_CHANGED);
-    expect(answer).not.toHaveBeenCalled();
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    /* Words spoken with no question on screen answer the one that appeared since with nothing either. */
-    await act(async () => { refused = answerShownAgentPermission(true, undefined); });
-    expect(refused).toBe(AGENT_PERMISSION_CHANGED);
-    expect(answer).not.toHaveBeenCalled();
-    /* Words spoken against the question now on screen answer it, on its own deck. */
-    await act(async () => { refused = answerShownAgentPermission(false, shownAgentPermissionToken()); });
-    expect(refused).toBeUndefined();
-    expect(answer).toHaveBeenCalledWith("b", "bb".repeat(16), false);
-    unmount();
   });
 
   /** Scenario: the question opens while the user is typing a key every 300 ms for over a second, `a` among them, then pauses. Nothing is answered while they type, a keyboard press of a button is refused too, and after a full quiet period `a` answers (audit A3). */
@@ -265,7 +215,7 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(choices).toHaveClass("agent-permission-choices");
   });
 
-  /** Scenario: in a window so short (or zoomed so far) that the dialog cannot show both choices, a key finds the question not all in view: `a`, `k`, a keyboard press of a button and a spoken answer answer nothing, the dialog says to enlarge the window or zoom out, and `Esc` still decides later. Once the choices are back in view, the first key arms the keys afresh rather than answering, and after the arm delay `a` answers (PR #2733 audit P2, the TUI's "enlarge the terminal" notice's counterpart; jsdom lays nothing out, so the boxes are given, and `e2e/agent-permission-layout.spec.ts` measures the real layout). */
+  /** Scenario: in a window so short (or zoomed so far) that the dialog cannot show both choices, a key finds the question not all in view: `a`, `k`, and a keyboard press of a button answer nothing, the dialog says to enlarge the window or zoom out, and `Esc` still decides later. Once the choices are back in view, the first key arms the keys afresh rather than answering, and after the arm delay `a` answers (PR #2733 audit P2, the TUI's "enlarge the terminal" notice's counterpart; jsdom lays nothing out, so the boxes are given, and `e2e/agent-permission-layout.spec.ts` measures the real layout). */
   it("answers nothing while the question is not all in view, and arms afresh once it is", () => {
     vi.useFakeTimers();
     const onAnswer = vi.fn();
@@ -285,7 +235,6 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     act(() => { fireEvent.keyDown(window, { key: "a" }); });
     fireEvent.keyDown(window, { key: "k" });
     fireEvent.click(allow, { detail: 0 });
-    expect(answerShownAgentPermission(true, request().requestId)).toBe(AGENT_PERMISSION_NOT_SHOWN);
     expect(onAnswer).not.toHaveBeenCalled();
     expect(screen.getByTestId("agent-permission-too-small")).toHaveTextContent(AGENT_PERMISSION_TOO_SMALL);
     expect(dialog).toHaveAttribute("data-whole", "false");

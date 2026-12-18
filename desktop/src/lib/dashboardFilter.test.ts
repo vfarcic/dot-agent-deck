@@ -7,7 +7,6 @@ import {
   clearDashboardFilter,
   DASHBOARD_AGENT_TYPES,
   DASHBOARD_STATUSES,
-  dashboardFilterFromParams,
   filterDashboardAgents,
   removeDashboardFilterFacet,
   type DashboardFilter,
@@ -75,7 +74,6 @@ describe("dashboard filter", () => {
     expect(ids(filter({ agentTypes: ["devin"] }), fleet)).toEqual(["devin"]);
     expect(ids(filter({ agentTypes: ["antigravity", "claude_code"] }), fleet)).toEqual(["claude", "agy"]);
     expect(DASHBOARD_AGENT_TYPES).toContainEqual({ id: "antigravity", label: "Antigravity" });
-    expect(dashboardFilterFromParams([{ name: "agent_type", value: "antigravity" }]).agentTypes).toEqual(["antigravity"]);
   });
 
   /// Scenario: select one or several daemons whose agents may have the same per-daemon id. Filtering preserves both identities when both daemons are selected.
@@ -85,14 +83,6 @@ describe("dashboard filter", () => {
     const sameId = [agent("1"), agent("1", { daemonId: "build-box" })];
     expect(filterDashboardAgents(sameId, filter())).toHaveLength(2);
     expect(filterDashboardAgents(sameId, filter({ daemonIds: ["build-box"] }))).toEqual([sameId[1]]);
-  });
-
-  /// Scenario: say "show the working agents on all daemons", which reaches the dashboard with `daemon` = the Daemon selector's All daemons id. That is every daemon, so no daemon facet is set and the working agents on every daemon stay.
-  it("reads a voice All daemons param as no daemon facet", () => {
-    const spoken = dashboardFilterFromParams([{ name: "status", value: "working" }, { name: "daemon", value: "all-daemons" }]);
-    expect(spoken.daemonIds).toEqual([]);
-    expect(ids(spoken)).toEqual(["dispatcher"]);
-    expect(dashboardFilterFromParams([{ name: "daemon", value: "build-box" }]).daemonIds).toEqual(["build-box"]);
   });
 
   /// Scenario: type a case-insensitive, padded substring from each searchable fact. A role, orchestration, directory or prompt match keeps that agent even when its label does not contain the query.
@@ -168,11 +158,6 @@ describe("dashboard filter kinds follow what the daemon recorded", () => {
     expect(ids(filter({ kinds: [kind] }), fleet)).toEqual(expected);
   });
 
-  /// Scenario: say "show only the dispatchers", which reaches the dashboard as a `filter_dashboard` dispatch with `kind` = `dispatcher`. The spoken filter shows the agent the daemon recorded as a dispatcher.
-  it("agrees for a voice kind param", () => {
-    const spoken = dashboardFilterFromParams([{ name: "kind", value: "dispatcher" }]);
-    expect(ids(spoken, fleet)).toEqual(["dispatcher", "legacy-dispatcher"]);
-  });
 });
 
 describe("dashboard filter statuses follow the status columns", () => {
@@ -196,11 +181,6 @@ describe("dashboard filter statuses follow the status columns", () => {
     expect(ids(filter({ statuses: ["idle"] }), fleet)).toEqual(["unknown", "idle"]);
   });
 
-  /// Scenario: say "show working agents", which reaches the dashboard as a `filter_dashboard` dispatch with `status` = `working`. The voice filter shows the same agents the Working column does.
-  it("agrees with the columns for a voice status param", () => {
-    const spoken = dashboardFilterFromParams([{ name: "status", value: "working" }]);
-    expect(ids(spoken, fleet)).toEqual(["hookless", "compacting", "shouting"]);
-  });
 });
 
 describe("Waiting is its own status, never Idle or Needs input (issue #1757)", () => {
@@ -240,20 +220,4 @@ describe("Waiting is its own status, never Idle or Needs input (issue #1757)", (
     expect(ids(filter({ statuses: [status as DashboardFilter["statuses"][number]] }), fleet)).toEqual(expected);
   });
 
-  /// Scenario: say "show only busy agents", which reaches the dashboard as `status` = `busy`. Busy is every agent whose work is not done, so the Working and the Waiting agent stay and the Idle and Needs input agents go; the header names each status it covers.
-  it("reads a voice busy param as the busy statuses, Waiting included", () => {
-    const spoken = dashboardFilterFromParams([{ name: "status", value: "busy" }]);
-    expect(spoken.statuses).toEqual(["working", "thinking", "waiting"]);
-    expect(ids(spoken, fleet)).toEqual(["waiting", "working"]);
-    expect(buildDashboardFilterHeader(spoken, 2, 4).summary).toBe("Showing 2 of 4 agents · Working or Thinking or Waiting");
-    // An inherited property name is no status set.
-    expect(dashboardFilterFromParams([{ name: "status", value: "constructor" }]).statuses).toEqual([]);
-  });
-
-  /// Scenario: say "show only the agents that are waiting", which reaches the dashboard as `status` = `waiting`. The voice filter shows the Waiting agent alone, and the header names it.
-  it("agrees for a voice status param and names it in the header", () => {
-    const spoken = dashboardFilterFromParams([{ name: "status", value: "waiting" }]);
-    expect(ids(spoken, fleet)).toEqual(["waiting"]);
-    expect(buildDashboardFilterHeader(spoken, 1, 4).summary).toBe("Showing 1 of 4 agents · Waiting");
-  });
 });

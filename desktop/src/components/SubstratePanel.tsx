@@ -27,19 +27,15 @@
  * with the CLI's marks, labels and remedies. What the installation fixed is
  * shown without an Edit button.
  *
- * Its controls: Edit (`VOICE_ACTIONS.editSubstrateSetting`, off voice with its
- * reason) and Test connection (`VOICE_ACTIONS.testSubstrateConnection`, the
- * `test_substrate_connection` row, which also runs a check asked for before the
- * panel was on screen).
+ * Its controls: Edit, which opens a setting's value for typing in place, and
+ * Test connection, which runs the check on the deck shown.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Pencil, PlugZap } from "lucide-react";
 import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
-import { onSubstrateSleep, onSubstrateTest } from "../lib/settingsRequests";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
 import { WITHHELD_VALUE } from "../lib/substrate";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 type Loaded =
   | { state: "loading" }
@@ -72,9 +68,6 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   /** The last save the daemon did not confirm, in the TUI's words. */
   const [unconfirmed, setUnconfirmed] = useState<string | undefined>(undefined);
   const [check, setCheck] = useState<Check>({ state: "idle" });
-  const [testAsked, setTestAsked] = useState(false);
-  /** PRD #2662 M4 — a `sleep_after` value asked for by voice, saved once the deck's settings are in. */
-  const [sleepAsked, setSleepAsked] = useState<string | undefined>(undefined);
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
@@ -94,11 +87,6 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     setSaved(undefined);
     setUnconfirmed(undefined);
     setCheck({ state: "idle" });
-    // A check asked for by voice was for the deck shown then: choosing
-    // another deck drops it. (On the first reading this runs before the
-    // listener below, so a request kept for the section still arrives.)
-    setTestAsked(false);
-    setSleepAsked(undefined);
     viewRound.current = saveRound.current;
     api.settings(shownDeck).then(
       (reply) => {
@@ -110,10 +98,6 @@ export function SubstratePanel(_props: SettingsPanelProps) {
       },
     );
   }, [api, shownDeck]);
-
-  // A check asked for by voice before the panel was showing runs once the
-  // deck's settings are in.
-  useEffect(() => onSubstrateTest(() => setTestAsked(true)), []);
 
   const runTest = useCallback(() => {
     if (!api || !shownDeck) return;
@@ -131,21 +115,6 @@ export function SubstratePanel(_props: SettingsPanelProps) {
       },
     );
   }, [api, shownDeck]);
-
-  useEffect(() => {
-    if (!testAsked) return;
-    // A deck that cannot be checked, an edit in progress, or a check already
-    // running drops the request rather than holding it for a later deck, the
-    // edit's end or a second check once the running one answers.
-    if (loaded.state === "unsupported" || loaded.state === "failed" || edit !== undefined || check.state === "running") {
-      setTestAsked(false);
-      return;
-    }
-    if (loaded.state === "ready") {
-      setTestAsked(false);
-      runTest();
-    }
-  }, [testAsked, loaded.state, check.state, edit, runTest]);
 
   const save = () => {
     if (edit) saveEdit(edit);
@@ -200,28 +169,6 @@ export function SubstratePanel(_props: SettingsPanelProps) {
       },
     );
   };
-
-  // PRD #2662 M4 — `sleep_after` asked for by voice: saved as an edit of
-  // the row would be, on the deck shown, once its settings are in. A deck
-  // that cannot take it, or an edit in progress, drops the request, as a
-  // spoken check is dropped.
-  useEffect(() => onSubstrateSleep((value) => setSleepAsked(value)), []);
-  useEffect(() => {
-    if (sleepAsked === undefined) return;
-    if (loaded.state === "unsupported" || loaded.state === "failed" || edit !== undefined) {
-      setSleepAsked(undefined);
-      return;
-    }
-    if (loaded.state === "ready") {
-      setSleepAsked(undefined);
-      setSaved(undefined);
-      const spoken: Edit = { key: "sleep_after", value: sleepAsked, saving: false };
-      setEdit(spoken);
-      saveEdit(spoken);
-    }
-    // `saveEdit` reads the latest state through its own closure each render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sleepAsked, loaded.state, edit]);
 
   const beginEdit = (entry: SubstrateEntry) => {
     setSaved(undefined);
@@ -360,7 +307,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                             aria-label={`Edit ${entry.key}`}
                             aria-describedby={`substrate-description-${entry.key}`}
                             disabled={edit !== undefined || check.state === "running"}
-                            onClick={() => VOICE_ACTIONS.editSubstrateSetting.run(undefined, { begin: () => beginEdit(entry) })}
+                            onClick={() => beginEdit(entry)}
                           >
                             <Pencil size={13} />
                           </button>
@@ -392,7 +339,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
               type="button"
               className="button secondary"
               disabled={check.state === "running" || edit !== undefined}
-              onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({})}
+              onClick={runTest}
             >
               <PlugZap size={13} aria-hidden="true" />
               {check.state === "running" ? "Testing…" : "Test connection"}

@@ -24,7 +24,7 @@ Read them as commands that will run as you and instructions your agents will fol
 
 ## Answer it
 
-**Desktop app:** press **Approve and start**, or **Cancel** (or `Esc`) to start and remember nothing. With [voice control](desktop/voice-commands.md#approving-project-commands) on, say "approve and start"; "cancel" or "close" cancels. If you cancel after pressing **Approve and start**, the approval may already be recorded: run `dot-agent-deck trust revoke` on the deck's host to undo it.
+**Desktop app:** press **Approve and start**, or **Cancel** (or `Esc`) to start and remember nothing. If you cancel after pressing **Approve and start**, the approval may already be recorded: run `dot-agent-deck trust revoke` on the deck's host to undo it.
 
 **TUI:**
 
@@ -58,7 +58,7 @@ If the orchestration is not approved as its file now reads, the attempt is refus
 
 The deck shows the same review, led by a sentence that it refused to start the orchestration and an **Asked by:** line, such as `dispatch`, `delegate` or `scheduled task 'nightly'`. For a moment it ignores keys, so typing you were in the middle of cannot answer it.
 
-- **Desktop app:** the dialog names the daemon and offers **Deny** and **Approve** (voice: "approve", or "cancel" to deny). While you are in an agent's pane, a dialog or Settings, a **1 approval waiting · Review** button appears at the top instead; click it or say "show the approval". With **All daemons** selected you see every watched daemon's requests.
+- **Desktop app:** the dialog names the daemon and offers **Deny** and **Approve**. While you are in an agent's pane, a dialog or Settings, a **1 approval waiting · Review** button appears at the top instead; click it. With **All daemons** selected you see every watched daemon's requests.
 - **TUI:** the review opens over what you are doing, with `a approve · Esc deny · ↑↓ scroll`. While another dialog is open, the footer says `1 approval waiting` and the review opens when you close it. After `a`, the status line says `Approved orchestration 'team'. It starts when dispatch tries again.`
 
 Approving starts nothing itself. Each agent whose attempt was refused gets an inbox notice that it was approved and can retry. A schedule is not told: it runs at its next fire, or now with `dot-agent-deck schedule run-now --name <name>`.

@@ -20,19 +20,6 @@ tauri-build = { version = "2.8", features = [] }
 dot-agent-deck = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Issue #2538: OpenAI's reading voice comes back from chat completions as
-# base64 MP3 inside the JSON (`voice/speech.rs`, `read_aloud_audio`). Not a new
-# crate in the graph: this crate already links `base64 0.23.1` through
-# `reqwest` and `tauri-codegen`, and this names the same version.
-base64 = "0.23"
-# Issue #2538: `voice/speech.rs`'s `same_words` compares OpenAI's transcript
-# with the sentence after NFKC normalisation, so a precomposed "é" and an "e"
-# plus a combining accent are one word (PR #2583's review). Not a new crate:
-# `icu_normalizer 2.4.0` with `compiled_data` is already linked through
-# `url` -> `idna` -> `idna_adapter`. Default features off: they add
-# `utf16_iter`, which brings `utf16_iter` and `write16` into the lockfile, and
-# only `str` normalisation is used.
-icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # PRD #1401: `unstable` is what exposes `Window::add_child`, the child webview
 # the in-app pull request browser is drawn in (`pr_browser.rs`). It adds no
 # crate; what it changes is that the main webview, too, is created as a child
@@ -61,153 +48,17 @@ tauri = { version = "2.13", features = ["unstable"] }
 # comments, inline-array/inline-table spelling, key order and blank-line
 # grouping survive a write. `toml::Table` models DATA, so it could not.
 toml_edit = { version = "0.25", features = ["serde"] }
-# PRD #802 M5 added `process` and `rt` to what was `["sync", "time"]`, and its
-# provider work took `process` back out.
+# `rt` is `spawn_blocking`, which the endpoint probes in `endpoint_test.rs`
+# and the tunnel open in `endpoint_tunnels.rs` need: both are blocking by
+# nature and must not run on a runtime thread. `macros` is `tokio::select!`,
+# which `lib.rs` and `daemon_bridge.rs` use.
 #
-# `process` was the agent-CLI intent backend spawning `claude`, which is the
-# one thing in this crate that ever launched a child. That backend is deleted
-# — Commands is API-only — and `grep -rn 'tokio::process' desktop/src-tauri/`
-# is now empty, so the feature goes with it rather than sitting here as a
-# capability nothing uses.
-#
-# `rt` is `spawn_blocking`. Four callers of `tokio::task::spawn_blocking`: the
-# two endpoint probes in `endpoint_test.rs` and the tunnel open in
-# `endpoint_tunnels.rs`, all of which are blocking by nature and must not run
-# on a runtime thread; and, since issue #1450, the voice check in
-# `voice/transcribe.rs`'s `handle_audio`, which is CPU work over a whole
-# utterance rather than blocking I/O, for the same reason.
-#
-# It adds no dependency and no line of new code to the workspace build: the
-# root package already declares `tokio` with `full`, so this was reachable here
-# by feature unification. Declaring it is the same discipline the
-# dev-dependency block below states — a change over there cannot silently take
-# this crate's backends out.
-#
-# `macros` is `tokio::select!`, which `lib.rs` and `daemon_bridge.rs` were
-# already using by the same unification; PRD #1497's reading source
-# (`voice/reading.rs`) uses it too, and declaring it is the same discipline.
+# It adds no dependency to the workspace build: the root package already
+# declares `tokio` with `full`, so this was reachable here by feature
+# unification. Declaring it is the same discipline the dev-dependency block
+# below states — a change over there cannot silently take this crate's
+# backends out.
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
-# PRD #802 M5: the keyed remote intent backend's one HTTPS request
-# (`voice/remote.rs`). The CSP leaves no alternative to making it here —
-# `tauri.conf.json`'s `connect-src` names `ipc:` and `http://ipc.localhost` and
-# nothing else, so the webview cannot reach a network origin and read the reply
-# — and the credential is already Rust-side anyway.
-#
-# NOT A NEW DEPENDENCY, in the sense that costs anything: the root package
-# declares reqwest 0.13 with this exact spec, this crate already links the root
-# package, and the lockfile carries exactly one `reqwest`. The version, the
-# `default-features = false` and the two features are copied verbatim from
-# there so cargo resolves one build of it rather than two feature sets of one.
-#
-# `rustls` rather than a native-TLS feature, and no roots feature named, for the
-# root package's stated reason: 0.13 renamed 0.12's `rustls-tls` and brought its
-# own root-certificate source, and 0.13.4 removed the `webpki-roots` /
-# `rustls-native-certs` names 0.13.1 offered — so pinning one breaks on the next
-# patch bump. `rustls` is the one name stable across 0.13.
-reqwest = { version = "0.13", default-features = false, features = [
-  "rustls",
-  "json",
-] }
-# PRD #802 M4: the OS keychain behind `secrets.rs`'s `SecretStore`, which is the
-# seam PRD #803 M5 named and deliberately did not build. Genuinely new — no
-# crate here declares `keyring`, `secret-service`, `security-framework` or
-# `stronghold`, and what exists is credential *detection* in the e2e harness,
-# which reads and never writes — so it is a cost rather than an incidental, and
-# this is the accounting.
-#
-# Narrower than PRD #802's own wording, which says those four are "at zero
-# matches workspace-wide". That holds for what a crate DECLARES and not for the
-# lockfile: `security-framework 3.7.0` is already in it, reaching the graph on
-# macOS through `reqwest` -> `rustls-platform-verifier`. It changes nothing
-# about this being a new dependency; it is worth saying because the Apple
-# backend below is a second consumer of a crate already there rather than a new
-# tree.
-#
-# WHY A DEPENDENCY AT ALL. #803's rule is that a secret never goes in
-# `desktop.toml` and never in `localStorage`, and
-# `xtask/linkage-check`'s ALLOWED_FIELD_TYPES enforces the first half by
-# refusing a `String` in the settings schema. That leaves the credential
-# somewhere else by construction, and the OS keychain is where #803 said it
-# goes. The alternative it named — an owner-only file in the config directory —
-# stays available as a fallback and is not what this PR builds.
-#
-# DEFAULT FEATURES, DELIBERATELY. `default = ["v1"]` selects one store per
-# target and none of them needs a system dev package, which is the property that
-# made this acceptable: `apple-native-keyring-store` (the Security framework) on
-# macOS, `windows-native-keyring-store` (`windows-sys`) on Windows, and
-# `zbus-secret-service-keyring-store` on Linux and the other unixes. Each is
-# target-gated in `keyring`'s own manifest, so Windows never compiles the zbus
-# tree and Linux never compiles the Apple one.
-#
-# How much of that was verified, because the three are not equal: the Linux one
-# BUILT here with nothing added, and the Windows one TYPE-CHECKED through
-# `scripts/windows-cross-check.sh`. The macOS one is read from the manifest and
-# from its dependency `security-framework`, which was already in this
-# workspace's lockfile before this change; `build-macos` is what proves it.
-#
-# The two Linux alternatives were each worse in a stated way: the
-# `dbus-secret-service` backend binds `libdbus` and would need `libdbus-1-dev`
-# in `tauri-deps/flake.nix` and both `apt-get` blocks in `ci.yml` — the
-# three-file shape M7's `alsa-lib` will take — while `linux-keyutils` needs no
-# package and keeps its keys in the kernel, where they do not survive a reboot,
-# which a user experiences as the app forgetting their key overnight.
-#
-# WHAT IT COSTS. 59 new lockfile entries, dominated by zbus and by
-# `secret-service`'s pure-Rust crypto (`aes`, `cbc`, `hkdf`, `hmac`, `sha2`,
-# `num-bigint` for the session key exchange). Measured on this branch, 16 cores:
-# building all 59 from a clean slate took 13.9s wall / 66s CPU and produced
-# 210 MiB of artifacts; warm it is a no-op, and neither `cargo test-fast` nor
-# CLAUDE.md rule 2's clippy command moved. `crypto-rust` is what `keyring` pins for both
-# secret-service backends, so no `openssl` and no `vendored` C build enters the
-# graph.
-keyring = "4"
-# PRD #802 M7: microphone capture (`voice/capture.rs`). THE one native
-# dependency this PRD takes, and the accounting is the PRD's own.
-#
-# WHY RUST-SIDE AT ALL. The webview cannot do it on the platforms this app
-# ships to. Read from `wry` 0.55.1: WKWebView grants capture unconditionally,
-# WebView2's permission handler is wired only for the clipboard, and the
-# WebKitGTK backend connects no `permission-request` signal and never sets
-# `enable-media-stream` — so a `getUserMedia` path would ship a macOS-only
-# feature. Capturing here also removes the AudioWorklet, the CSP question and
-# the three-engine matrix at once, and the audio has to reach this process
-# anyway because the CSP forces every network hop Rust-side.
-#
-# WHY NOT BEHIND A CARGO FEATURE, which is the tempting way to keep it out of
-# the workspace gate: that reproduces the hole class this repo has closed three
-# times (#407, #436, #502) — code behind a feature nobody's gate enables is
-# type-checked by nothing and lints clean by compiling nothing. CLAUDE.md rule 2's clippy
-# command names `e2e,e2e-live` for exactly that reason.
-#
-# DEFAULT FEATURES, which is `default = []` — cpal declares no default feature
-# content at all, so `jack` and `asio` (the two that would drag in a system
-# library or a vendored SDK) stay off. What it resolves to per platform:
-# `alsa` + `libc` + `dasp_sample` on Linux, the `objc2-*`/`coreaudio-rs`
-# CoreAudio tree on Apple, `windows`/`windows-core` on Windows.
-#
-# WHAT IT COSTS ON LINUX, and this is the whole reason M7 is last: `alsa-sys`
-# resolves `alsa` through pkg-config, so the dev headers have to be declared
-# everywhere this repo declares system dependencies — `tauri-deps/flake.nix`
-# (which is what a `devbox shell` reads), both `apt-get` blocks in
-# `.github/workflows/ci.yml`, and the bundle job's block in `release.yml`.
-# macOS needs nothing for CoreAudio and Windows nothing for WASAPI, so the edit
-# is Linux-shaped. No CMake, no bundled C++ tree, no model and no new build
-# toolchain — a Rust binding to a library the platform already has, which is
-# why this dependency is acceptable where an inference engine is not.
-cpal = "0.18"
-# PRD #802 M7: the multipart boundary for one transcription upload
-# (`voice/transcribe.rs`). NOT a new dependency in any sense that costs
-# anything — the root package declares `getrandom = "0.3"` for the hook
-# capability token, this crate already links the root package, and the lockfile
-# carries exactly one of it. Declaring it is the discipline the `tokio` entry
-# above states: a change over there cannot silently take this crate's uploads
-# out.
-#
-# Randomness rather than a counter because the boundary has to be a byte
-# sequence the BODY cannot contain, and the body is a WAV whose samples are
-# arbitrary. Deliberately `getrandom` and not `rand`, for the root package's
-# reason: the whole requirement is "N bytes from the operating system".
-getrandom = "0.4"
 # Issue #1403: copying an agent terminal's selection (`Ctrl+Shift+C`, `Cmd+C`)
 # writes to the OS clipboard from here rather than through the webview's
 # `navigator.clipboard`, because the three webviews do not agree on whether the
@@ -257,21 +108,6 @@ tauri-plugin-clipboard-manager = "2.3.3"
 # requirement is the latest 2.x when this was added; `Cargo.lock` decides the
 # version built.
 tauri-plugin-notification = "2.8.0"
-# Issue #1450: whether a finished voice segment holds a human voice at all,
-# asked before any Speech backend is called (`voice/human_voice.rs`). A
-# breath, a cough, a knock or a beep clears the level-and-density audio gate,
-# and a Whisper-family model answers it with a training artefact that typing
-# mode then types into an agent's prompt.
-#
-# A trained voice-activity model, and the one that fits this file's rule for
-# what a dependency here may cost (the `cpal` entry above): pure Rust, no
-# dependency of its own, no build script, no C/C++ toolchain and no inference
-# runtime — the network is 19 KiB of weights compiled into the binary.
-# MIT OR Apache-2.0. One lockfile entry. Optimised in debug builds by the
-# workspace's `[profile.dev.package.earshot]`, or every dev-build utterance
-# and every test that scores one pays seconds for it.
-earshot = "2.0.0"
-
 [dev-dependencies]
 spec = { path = "../../xtask/spec" }
 # The `#[tokio::test]` attribute needs `macros` + `rt`, and the scripted-socket
@@ -305,12 +141,6 @@ tempfile = "3"
 # fold tests in `agent_view.rs` have to build one. Tests only — nothing under
 # `src/` names chrono, and the same version the root package resolves.
 chrono = "0.4"
-# PRD #802's landed-work security audit: `voice/http.rs`'s body cap has to be
-# driven with real `reqwest::Response` values, and `From<http::Response<T>> for
-# Response` is the one way to build one WITHOUT opening a socket — which is the
-# rule every test in this feature already follows. Tests only, and the same
-# `http` the lockfile already carries for reqwest, so the `From` impl applies.
-http = "1"
 
 # One caller, Unix-only, and a TEST.
 #
@@ -343,37 +173,14 @@ libc = "0.2"
 tauri = { version = "2.13", features = ["test"] }
 
 
-# PRD #802's sleep work: the Linux half of `voice/wake.rs` — one
-# `org.freedesktop.login1.Manager.Inhibit("idle", …, "block")` call on the
-# system bus, whose reply is the file descriptor that IS the inhibit.
-#
-# Since zbus 6 this is a SECOND copy of zbus in the Linux build: `keyring`'s
-# `zbus-secret-service-keyring-store` backend, selected on Linux by the
-# `keyring = "4"` entry above, still pulls zbus 5, so the lockfile carries both
-# until that backend moves to 6. Declaring it here at all is the discipline the
-# `tokio` and `getrandom` entries above state: a change over there cannot
-# silently take this crate's sleep inhibit out. Default features, whose
-# `default-rt` is what `zbus::block_on` needs.
-#
-# zbus 6 has no blocking API, so `voice/wake.rs` drives the async one under
-# `zbus::block_on`. That fits because every call site is already on a blocking
-# thread — opening the audio device and asking the machine to stay awake happen
-# in the same `spawn_blocking` closure — so the call needs no runtime task of
-# its own.
-#
-# Target-gated to Linux because that is where logind is. macOS and Windows get
-# hand-written FFI to a framework and a DLL their target already links (see
-# `voice/wake.rs`), so neither needs a crate, and this one is never compiled
-# for them.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "6"
 # PRD #1401's sign-out on Linux: `pr_browser.rs`'s `clear_profile` passes
 # `gtk::glib::TimeSpan` and `gtk::gio::Cancellable` to the `webkit2gtk` call
 # below. (Before Tauri 2.13 it also floated the PR webview in a `GtkOverlay`;
 # Tauri now places child webviews itself, and that code is gone.) NOT a new dependency:
 # `tauri`, `tao` and `wry` all build on this `gtk` on Linux and the lockfile
-# carries one 0.19 (since Tauri 2.13; 0.18 before). Declared for the
-# discipline the `zbus` entry states.
+# carries one 0.19 (since Tauri 2.13; 0.18 before). Declared so a change in
+# those crates cannot silently take this one's sign-out out.
 # renovate.json holds this, `webkit2gtk`, `webview2-com` and `windows-core` to
 # patch updates: they move by hand, in the Tauri upgrade that moves them.
 gtk = "0.19"
@@ -385,22 +192,7 @@ gtk = "0.19"
 # version `clear` first appears in.
 webkit2gtk = { version = "3", features = ["v2_16"] }
 
-# PRD #802's sleep work: the Windows half of `voice/wake.rs` —
-# `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`, which is the
-# system-stays-awake request that leaves the display free to blank.
-#
-# NOT A NEW DEPENDENCY, same accounting as `zbus` above: the root package
-# declares `windows-sys = "0.101"` for its named pipes and Job Objects, and
-# this crate already links the root package, so it resolves the same 0.101
-# copy; keep the two requirements on one version, or this line builds a
-# second copy. (The lockfile also carries windows-sys 0.61, which `keyring`'s
-# Windows backend and other dependencies resolve; that copy is theirs, not
-# ours.) `Win32_System_Power` is the only
-# feature named here and it adds no crate — windows-sys features select which
-# of its own bindings are compiled, and the whole of `Win32_System_Power` is
-# three constants and one `link!`.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_System_Power"] }
 # PRD #1401's sign-out: `ICoreWebView2Profile2::ClearBrowsingDataAll` with a
 # completion handler that reports its status (wry's discards it). NOT new
 # dependencies: wry and tauri build on these on Windows and the lockfile

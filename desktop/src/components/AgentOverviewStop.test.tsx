@@ -5,9 +5,6 @@ import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from
 import { StopRefusedError } from "../lib/actionError";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
 import { AgentOverview, agentKey } from "./AgentOverview";
-import { dispatchVoiceAction, VOICE_ACTIONS } from "../lib/voiceActions";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 
 /**
  * PRD #1223 U4 — closing what the New agent flow creates, from the overview:
@@ -48,9 +45,6 @@ function runtime(runAction: DeckRuntimeState["runAction"], fleet: DeckFleet = fl
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
     testEndpoint: vi.fn(),
-    secretStatus: vi.fn(),
-    storeSecret: vi.fn(),
-    forgetSecret: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
   } as DeckRuntimeState;
 }
@@ -149,29 +143,18 @@ describe("orchestration/on-demand/010: open instances in the orchestration view"
     expect(screen.getAllByTestId("overview-ended-role")).toHaveLength(2);
   });
 
-  /// Scenario: Close reviewer-2 using its orchestration row or the existing stop-agent voice action. Both open a confirmation naming that instance, send nothing until Close agent is pressed, and then stop only reviewer-2 on its own daemon.
-  it.each(["button", "voice"] as const)("closes only the chosen instance through %s", async (via) => {
+  /// Scenario: Close reviewer-2 using its orchestration row. A confirmation naming that instance opens, nothing is sent until Close agent is pressed, and then only reviewer-2 is stopped on its own daemon.
+  it("closes only the chosen instance through its button", async () => {
     const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
-    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
-    render(<AgentOverview runtime={runtime(runAction, instances())} onNavigate={vi.fn()} voiceChannel={channel as never} />);
-    if (via === "button") {
-      fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "second")).getByTestId("overview-stop-agent"));
-    } else {
-      expect(VOICE_ACTIONS.confirmStopAgent.voice).toBe(true);
-      const source = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
-      const command = source.split(/^\[\[commands\]\]\s*$/m).find((chunk) => /^id\s*=\s*"stop_agent"/m.test(chunk));
-      expect(command).toMatch(/^invoke\s*=\s*"confirmStopAgent"/m);
-      expect(command).toMatch(/kind\s*=\s*"agent_ref"/);
-      act(() => {
-        expect(dispatchVoiceAction("confirmStopAgent", { ...channel.current, navigate: vi.fn(), closeAgentView: vi.fn(), reportRefused: vi.fn() }, { deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "second", from: "overview", incarnation: "listed-process-a" })).toBe(true);
-      });
-    }
+    render(<AgentOverview runtime={runtime(runAction, instances())} onNavigate={vi.fn()} />);
+    fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "second")).getByTestId("overview-stop-agent"));
     expect(confirmation()).toHaveTextContent("reviewer-2");
     expect(runAction).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close agent" })));
     expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "second", incarnation: "listed-process-a" });
     expect(confirmation()).toBeNull();
   });
+
 });
 
 describe("closing an on-demand instance asks the TUI's question (issue #929)", () => {
@@ -216,125 +199,6 @@ describe("closing an on-demand instance asks the TUI's question (issue #929)", (
     expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
     expect(dialog).toHaveTextContent("This closes only this instance; the rest of the orchestration keeps running.");
     expect(dialog).not.toHaveTextContent("one role short");
-  });
-});
-
-describe("desktop/config-gen/002: generating configuration from an agent", () => {
-  type GenerationResult = { outcome: "sent"; message: string; messageId: string } | { outcome: "unsupported" | "failed"; message: string };
-  const title = "Generate .dot-agent-deck.toml";
-  const sent = "Config request sent to the agent's inbox.";
-  const upgrade = "This daemon is too old to generate a config. Upgrade the daemon to use Generate config.";
-  const failed = "Failed to send config prompt: daemon refused the target";
-  /* Issue #2454 removed the row's Generate config icon: the dashboard reaches
-     the same confirmation by voice (and the agent's pane keeps its button), so
-     these drive it through the overview's own voice member. */
-  const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
-  const open = () => act(() => {
-    const voice = channel.current as { confirmGenerateConfig: (target: object) => string | undefined };
-    expect(voice.confirmGenerateConfig({ deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "41", from: "overview", incarnation: "listed-process-a" })).toBeUndefined();
-  });
-  const generation = (outcome: GenerationResult["outcome"] = "sent", message = sent) => {
-    const generateConfig = vi.fn(async (): Promise<GenerationResult> => outcome === "sent" ? { outcome, message, messageId: "m-config" } : { outcome, message });
-    return { generateConfig, rt: { ...runtime(vi.fn()), generateConfig } };
-  };
-
-  /// Scenario: Send a config request, dismiss its pending question with No, and send again for the same agent. The second request succeeds before the first fails, and its success notice must stay visible.
-  it("keeps the latest overview result when an older request fails late", async () => {
-    const pending: Array<(result: GenerationResult) => void> = [];
-    const generateConfig = vi.fn(() => new Promise<GenerationResult>((resolve) => { pending.push(resolve); }));
-    render(<AgentOverview runtime={{ ...runtime(vi.fn()), generateConfig }} onNavigate={vi.fn()} voiceChannel={channel as never} />);
-    open();
-    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Yes" }));
-    fireEvent.click(within(confirmation()!).getByRole("button", { name: "No" }));
-    open();
-    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Yes" }));
-    expect(generateConfig).toHaveBeenCalledTimes(2);
-
-    await act(async () => pending[1]({ outcome: "sent", message: sent, messageId: "m-new" }));
-    expect(screen.getByText(sent)).toBeVisible();
-    await act(async () => pending[0]({ outcome: "failed", message: failed }));
-
-    expect(screen.queryByText(failed)).not.toBeInTheDocument();
-    expect(screen.getByText(sent)).toBeVisible();
-  });
-
-  /** Scenario: Ask the remote planner, by voice from the dashboard, to create or update a config, including an unknown file state. Its row has no Generate config icon (issue #2454); the neutral Yes/No confirmation says Update only for an existing file, an unknown state asks to check for the file and create or update it without claiming either, and No sends nothing. */
-  it.each([undefined, false, true])("offers a neutral Yes/No confirmation and No sends nothing (existing config: %s)", (exists) => {
-    const { rt, generateConfig } = generation();
-    rt.fleet = rt.fleet.map((deck) => ({ ...deck, agents: deck.agents.map((agent) => ({ ...agent, projectConfigExists: exists })) }));
-    const navigate = vi.fn();
-    render(<AgentOverview runtime={rt} onNavigate={navigate} voiceChannel={channel as never} />);
-    const verb = exists ? "Update" : "Generate";
-    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, "41")).queryByRole("button", { name: /config with/i })).toBeNull();
-    open();
-    const dialog = screen.getByRole("alertdialog", { name: `${verb} .dot-agent-deck.toml` });
-    if (exists) {
-      expect(dialog).toHaveTextContent(/instruct your agent to analyze the project and update the existing config/i);
-      expect(dialog).not.toHaveTextContent("No orchestration config found");
-    } else if (exists === false) {
-      expect(dialog).toHaveTextContent("No orchestration config found for this project. Want to instruct your agent to analyze the project and create one?");
-    } else {
-      // PR #2362 review: unknown claims neither a config nor its absence.
-      expect(dialog).toHaveTextContent("Want to instruct your agent to check this project for .dot-agent-deck.toml and create it, or propose updates to it if it already exists?");
-      expect(dialog).not.toHaveTextContent("No orchestration config found");
-      expect(dialog).not.toHaveTextContent("already has an orchestration config");
-    }
-    expect(within(dialog).getAllByRole("button").map((button) => button.textContent).sort()).toEqual(["No", "Yes"]);
-    expect(dialog.querySelector(".danger, .danger-icon")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "No" }));
-    expect(confirmation()).toBeNull();
-    expect(generateConfig).not.toHaveBeenCalled();
-    expect(rt.runAction).not.toHaveBeenCalled();
-    expect(navigate).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: Confirm generation on a remote planner, then refresh its row from a successor daemon before pressing Yes. The command still names the captured daemon, pane, agent and incarnation, opens that agent's pane, and shows the daemon's success sentence. */
-  it("sends the captured agent binding, focuses its pane, and shows success", async () => {
-    const { rt, generateConfig } = generation();
-    const navigate = vi.fn();
-    const view = render(<AgentOverview runtime={rt} onNavigate={navigate} voiceChannel={channel as never} />);
-    open();
-    const successor = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => ({ ...agent, incarnation: "successor-process-b" })) }));
-    view.rerender(<AgentOverview runtime={{ ...rt, ...runtime(rt.runAction, successor), generateConfig }} onNavigate={navigate} voiceChannel={channel as never} />);
-    await act(async () => fireEvent.click(within(screen.getByRole("alertdialog", { name: title })).getByRole("button", { name: "Yes" })));
-    expect(generateConfig).toHaveBeenCalledExactlyOnceWith(FIXTURE_REMOTE_DAEMON_ID, "41", "pane-41", "listed-process-a");
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ kind: "agent", deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "41", incarnation: "listed-process-a" }));
-    expect(screen.getByText(sent)).toBeVisible();
-    expect(confirmation()).toBeNull();
-  });
-
-  /** Scenario: Confirm generation for planner, dismiss the busy question, and open builder while the request is still pending. A late successful send must leave builder open instead of taking the user back to planner. */
-  it("keeps the user's navigation after dismissing a pending generation with No", async () => {
-    let settle!: (result: GenerationResult) => void;
-    const generateConfig = vi.fn(() => new Promise<GenerationResult>((resolve) => { settle = resolve; }));
-    const navigate = vi.fn();
-    render(<AgentOverview runtime={{ ...runtime(vi.fn()), generateConfig }} onNavigate={navigate} voiceChannel={channel as never} />);
-    open();
-    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Yes" }));
-    expect(generateConfig).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(confirmation()!).getByRole("button", { name: "No" }));
-    expect(confirmation()).toBeNull();
-    fireEvent.click(row(FIXTURE_REMOTE_DAEMON_ID, "42"));
-    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "agent", agentId: "42" }));
-    navigate.mockClear();
-
-    await act(async () => settle({ outcome: "sent", message: sent, messageId: "m-late" }));
-
-    expect(navigate).not.toHaveBeenCalled();
-    expect(confirmation()).toBeNull();
-  });
-
-  /** Scenario: The daemon answers unsupported or refuses the captured target after Yes. The shared upgrade/failure sentence is visible and the app does not present a successful send or enter the agent pane. */
-  it.each([["unsupported", upgrade], ["failed", failed]] as const)("shows the shared %s outcome", async (outcome, message) => {
-    const { rt, generateConfig } = generation(outcome, message);
-    const navigate = vi.fn();
-    render(<AgentOverview runtime={rt} onNavigate={navigate} voiceChannel={channel as never} />);
-    open();
-    await act(async () => fireEvent.click(within(screen.getByRole("alertdialog", { name: title })).getByRole("button", { name: "Yes" })));
-    expect(generateConfig).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(message)).toBeVisible();
-    expect(screen.queryByText(sent)).toBeNull();
-    expect(navigate).not.toHaveBeenCalled();
   });
 });
 
@@ -542,39 +406,6 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
 
     await act(async () => settle("refused"));
     expect(confirmation()).toBeNull();
-  });
-});
-
-describe("a spoken stop holds to the daemon process it named (PRD #1666 part 2, G-fix7)", () => {
-  /**
-   * Scenario: voice hands the overview a stop (and a close) for the planner
-   * role as daemon process A listed it, but the deck now lists an unrelated
-   * agent under that id from process B. No confirmation opens and the answer
-   * says the agent is gone with its deck's restart. The same targets naming
-   * the process that lists them now (control) open their confirmations.
-   */
-  it.each([
-    ["successor-process-b", false],
-    ["listed-process-a", true],
-  ] as const)("opens a spoken stop only for the process it named (deck lists %s)", async (listedBy, opens) => {
-    const { STOP_TARGET_RESTARTED } = await import("./AgentOverview");
-    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
-    const fleet = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => ({ ...agent, incarnation: listedBy })) }));
-    const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
-    render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} voiceChannel={channel as never} />);
-    const voice = channel.current as { confirmStopAgent: (target: object) => string | undefined; confirmCloseOrchestration: (target: object) => string | undefined };
-    const target = { deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "41", from: "overview" };
-
-    let answer: string | undefined;
-    act(() => { answer = voice.confirmStopAgent({ ...target, incarnation: "listed-process-a" }); });
-    expect(answer).toBe(opens ? undefined : STOP_TARGET_RESTARTED);
-    expect(confirmation() !== null).toBe(opens);
-    if (opens) fireEvent.click(within(confirmation()!).getByRole("button", { name: "Cancel" }));
-
-    act(() => { answer = voice.confirmCloseOrchestration({ ...target, orchestrationAgentId: "41", orchestrationIncarnation: "listed-process-a" }); });
-    expect(answer).toBe(opens ? undefined : STOP_TARGET_RESTARTED);
-    expect(confirmation() !== null).toBe(opens);
-    expect(runAction).not.toHaveBeenCalled();
   });
 });
 

@@ -39,12 +39,9 @@ vi.mock("./TerminalViewport", () => ({
 }));
 
 import { DeckShell } from "../App";
-import { VoiceOn } from "../hooks/useVoiceOn";
-import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import logoUrl from "../assets/logo.svg";
 import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
-import { DeckSelector } from "./DeckSelector";
 import { AgentTile } from "./AgentTile";
 import { OpenPullRequest } from "../lib/prBrowser";
 
@@ -110,9 +107,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     })),
     // PRD #802 M4: no OS keychain is reachable from a test runtime, and the
     // state that says so is the same one the browser preview reports.
-    secretStatus: vi.fn(async () => ({ stored: false, problem: "No credential store is reachable from this test runtime." })),
-    storeSecret: vi.fn(async () => { throw new Error("No credential store is reachable from this test runtime."); }),
-    forgetSecret: vi.fn(async () => { throw new Error("No credential store is reachable from this test runtime."); }),
     // PRD #803 made the settings pair part of the runtime contract, and the
     // DeckShell cases below mount the whole app, so the hook calls these. The
     // overview itself reads no setting; these only have to resolve.
@@ -256,35 +250,6 @@ describe("failed starts and connection errors per deck (PR #1623 review)", () =>
   });
 });
 
-describe.each(["selector", "overview"] as const)("%s voice toggle", (surface) => {
-  /// Scenario: Turning voice on and off keeps this numbered desktop surface mounted without React reporting a changed hook order.
-  /// The selector and the overview each have hooks after their voice-number visibility check.
-  it("keeps the hook order stable off, on, and off", () => {
-    const deck = runtime();
-    const settings: DesktopSettingsState = {
-      settings: structuredClone(DEFAULT_DESKTOP_SETTINGS),
-      loaded: true,
-      chosen: true,
-      save: () => undefined,
-    };
-    const body = surface === "overview"
-      ? <AgentOverview runtime={deck} settings={settings} onNavigate={vi.fn()} />
-      : <DeckSelector settings={settings} connection={deck.snapshot.connection} />;
-    const errors: string[] = [];
-    const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    });
-    try {
-      const { rerender } = render(<VoiceOn.Provider value={false}>{body}</VoiceOn.Provider>);
-      rerender(<VoiceOn.Provider value={true}>{body}</VoiceOn.Provider>);
-      rerender(<VoiceOn.Provider value={false}>{body}</VoiceOn.Provider>);
-      expect(errors.filter((message) => /order of Hooks|Rendered (more|fewer) hooks/i.test(message))).toEqual([]);
-    } finally {
-      error.mockRestore();
-    }
-  });
-});
-
 /**
  * The overview with EVERY column on screen, which is what most of this file is
  * about: what a cell says, not which cells are chosen. The choice is seeded
@@ -400,19 +365,6 @@ describe("dashboard filter controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove text filter" }));
     expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(4);
     expect(screen.getByRole("textbox", { name: "Filter agents" })).toHaveValue("");
-  });
-
-  /// Scenario: hide the first row while voice numbers are visible and press 1. The first remaining visible row opens, even though it was not number 1 in the unfiltered fleet.
-  it("numbers and opens the filtered rows", () => {
-    const input = filterFleet();
-    const navigate = vi.fn();
-    render(<VoiceOn.Provider value={true}><AgentOverview runtime={runtime(input)} onNavigate={navigate} /></VoiceOn.Provider>);
-    fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: "Hide sentinel" } });
-    expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(1);
-    const row = screen.getByTestId(`overview-agent-${agentDomKey(input.snapshot.agents[1])}`);
-    expect(row).toHaveTextContent("1");
-    fireEvent.keyDown(document.body, { key: "1" });
-    expect(navigate).toHaveBeenCalledWith({ kind: "agent", deckId: input.snapshot.agents[1].daemonId, agentId: "hide", from: "overview" });
   });
 
   /// Scenario: filter a fleet whose agent's last prompt carries a sentinel, first by the agent's name and then by the sentinel itself. The window session's stored filter holds the sentinel only once the user typed it as the filter text — the fleet's prompts are never copied there.

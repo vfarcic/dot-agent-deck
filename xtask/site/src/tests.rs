@@ -495,7 +495,8 @@ fn the_real_site_builds_without_anything_from_develop() {
 }
 
 /// Every legacy page URL maps to a manifest page, so a redirect generated from
-/// the manifest can cover it. (`/docs` itself was never a page.)
+/// the manifest can cover it, or to a [`RETIRED_PAGES`] route whose successor
+/// is a manifest page. (`/docs` itself was never a page.)
 #[test]
 fn every_legacy_docusaurus_page_url_has_a_manifest_page() {
     let fixture = fs::read_to_string(
@@ -520,7 +521,10 @@ fn every_legacy_docusaurus_page_url_has_a_manifest_page() {
         }
         let found = pages
             .iter()
-            .any(|p| p.slug == route || p.slug == format!("{route}/index"));
+            .any(|p| p.slug == route || p.slug == format!("{route}/index"))
+            || RETIRED_PAGES.iter().any(|(retired, successor)| {
+                *retired == route && pages.iter().any(|p| p.slug == *successor)
+            });
         assert!(found, "legacy URL {url} has no manifest page");
     }
 }
@@ -910,6 +914,16 @@ fn the_real_redirects_cover_the_legacy_urls_and_every_url_in_the_repository() {
             .find(|r| r.from == "/docs/workspace-modes")
             .map(|r| r.to.as_str()),
         Some("/docs/configuration/")
+    );
+
+    // The voice pages went with the desktop's voice control (PRD #2875) while
+    // `CHANGELOG.md` links their Markdown, so the `.md` form is redirected too.
+    assert_eq!(
+        table
+            .iter()
+            .find(|r| r.from == "/docs/desktop/voice.md")
+            .map(|r| r.to.as_str()),
+        Some("/docs/desktop/index.md")
     );
 
     let repo_urls = repository_site_doc_urls(&root);

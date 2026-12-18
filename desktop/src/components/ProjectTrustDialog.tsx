@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { ShieldAlert } from "lucide-react";
 
-import { insideVoicePeer, overlayAbove, OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import {
   APPROVAL_IN_FLIGHT_NOTE,
   APPROVE,
@@ -14,11 +14,8 @@ import {
   CLEAR_TRUE,
   DECK_LABEL,
   DENY,
-  publishReview,
   REQUEST_INTRO,
   REQUEST_KEYS_ARM_MS,
-  REVIEW_APPROVING,
-  REVIEW_COVERED,
   reviewToken,
   START_FALSE,
   START_LABEL,
@@ -29,7 +26,6 @@ import {
   trustStateWords,
   type ShownReview,
 } from "../lib/projectTrust";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 /**
  * PRD #1885 — `Review project commands`: what starting an orchestration would
@@ -46,18 +42,13 @@ import { VOICE_ACTIONS } from "../lib/voiceActions";
  *
  * **Enter never approves.** No button takes focus when it opens (the card
  * does), and Enter anywhere inside it is swallowed, as the TUI's prompt ignores
- * it: approving is a click on Approve and start, Space on that button, or
- * voice's "approve project commands". Esc cancels, and so does voice's `close`
- * ("cancel"), through the overlay stack.
- *
- * Both buttons dispatch through the voice action registry (CLAUDE.md rule 23):
- * `approveProjectCommands` is the `approve_project_commands` row, and
- * `cancelProjectCommands` is reached by voice through `close`.
+ * it: approving is a click on Approve and start, or Space on that button. Esc
+ * cancels, through the overlay stack.
  *
  * **A review the deck asked for** (issue #2330, `review.request`) leads with
  * the TUI's sentence saying why it is open and what asked, and its buttons are
  * **Deny** and **Approve**: approving starts nothing here, and Deny — like
- * `Esc` and voice's `close` — declines the request. It opens on its own, so
+ * `Esc` — declines the request. It opens on its own, so
  * `Esc` does nothing for {@link REQUEST_KEYS_ARM_MS} after it is drawn, and a
  * held key's repeats never answer it: a key typed into whatever was open
  * before cannot decline it by accident (the star reminder's guard).
@@ -72,29 +63,8 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
   /* The review this render shows: an approval from here approves it and
      nothing else (`useProjectTrustReview`'s `approve` compares). */
   const token = reviewToken(review);
-  /* On the overlay stack, so voice's `close` ("cancel", "never mind") is
-     Cancel — except where the voice surface hosts it (`ConfirmDialog`'s note). */
-  const [inVoicePeer, setInVoicePeer] = useState<boolean>();
-  const placed = useCallback((node: HTMLDivElement | null) => { if (node) setInVoicePeer(insideVoicePeer(node)); }, []);
-  const ref = useInertBackground<HTMLElement>(inVoicePeer === false, OVERLAY_LAYER.dialog, onCancel);
-
-  /* Voice's approve, published with this review's token while it is on
-     screen. Voice reads the token when the words are declared and approves
-     only while it is still this one (`approveShownReview`), and only while
-     nothing is drawn over the dialog.
-     A LAYOUT effect, so the token is published in the same commit that puts
-     its text on the page: a passive effect runs later, and in between the
-     page showed re-shown text while voice still read the old token (and the
-     old review's approve). */
-  useLayoutEffect(() => publishReview({
-    token,
-    approve: () => {
-      if (overlayAbove(ref.current)) return REVIEW_COVERED;
-      if (review.busy) return REVIEW_APPROVING;
-      onApprove(token);
-      return undefined;
-    },
-  }), [token, review.busy, onApprove, ref]);
+  /* On the overlay stack, so the rest of the window is fenced and `Escape` is Cancel. */
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   /* A review the deck opened on its own answers no key until it has been on
      screen a moment (`data-keys-ready`), so a key already being typed
@@ -133,7 +103,7 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
     </div>
   );
 
-  return <div ref={placed} className="dialog-backdrop" role="presentation">
+  return <div className="dialog-backdrop" role="presentation">
     <section
       ref={ref}
       tabIndex={-1}
@@ -177,8 +147,8 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
       {review.notice && <p className="trust-notice" role="status" data-testid="project-trust-notice">{review.notice}</p>}
       {review.error && <p className="trust-error" role="alert" data-testid="project-trust-error">{review.error}</p>}
       <div>
-        <button className="button secondary" disabled={asked !== undefined && review.busy} onClick={() => VOICE_ACTIONS.cancelProjectCommands.run({ cancelProjectCommands: onCancel })}>{asked === undefined ? CANCEL : DENY}</button>
-        <button className="button danger" disabled={review.busy} onClick={() => VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: approveHere })}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
+        <button className="button secondary" disabled={asked !== undefined && review.busy} onClick={() => onCancel()}>{asked === undefined ? CANCEL : DENY}</button>
+        <button className="button danger" disabled={review.busy} onClick={() => approveHere()}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
       </div>
     </section>
   </div>;

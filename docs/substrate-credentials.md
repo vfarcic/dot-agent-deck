@@ -96,16 +96,15 @@ An agent's list holds at most 256 entries. An entry is one host, or one wildcard
 
 When an agent looks up a site it may not reach, its card says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
 
-Allow a site in either client, from the CLI or by voice:
+Allow a site in either client or from the CLI:
 
 - **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list.
 - **Desktop app:** the agent's row on the dashboard shows the same line, in the Table and Cards views; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
-- **Voice:** say "allow the blocked site", naming the agent when more than one agent on the dashboard has blocked sites, or when the dashboard's filter hides it ([Voice Control](desktop/voice.md)). With an agent's list open, it means that agent. When the agent has one blocked site it is allowed for that agent; with several, the list opens so you can choose, because site names are easy to mishear. When its card says `Network not updated` and no site is blocked, the list opens to say why. Allowing a site for the whole deck is a press of its button, not a voice command.
 - **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --deck` for the deck.
 
 **Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included.
 
-When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list, the CLI and voice say why, such as the agent's list being full or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
+When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list and the CLI say why, such as the agent's list being full or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
 
 A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
 

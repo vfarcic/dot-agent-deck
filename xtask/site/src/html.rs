@@ -551,7 +551,7 @@ mod tests {
         crate::published_docs::parse(
             "[[page]]\nslug = \"start\"\ntitle = \"Start\"\ndescription = \"Begin.\"\n\
              [[page]]\nslug = \"desktop/index\"\ntitle = \"Desktop\"\ndescription = \"App.\"\n\
-             [[page]]\nslug = \"desktop/voice\"\ntitle = \"Voice\"\ndescription = \"Talk.\"\n",
+             [[page]]\nslug = \"desktop/settings\"\ntitle = \"Settings\"\ndescription = \"Configure.\"\n",
         )
         .unwrap()
     }
@@ -563,30 +563,38 @@ mod tests {
         assert_eq!(html_file(&pages[0]), "docs/start/index.html");
         assert_eq!(html_url_path(&pages[1]), "/docs/desktop/");
         assert_eq!(html_file(&pages[1]), "docs/desktop/index.html");
-        assert_eq!(html_url_path(&pages[2]), "/docs/desktop/voice/");
+        assert_eq!(html_url_path(&pages[2]), "/docs/desktop/settings/");
     }
 
     #[test]
     fn links_to_published_pages_become_html_urls() {
         let pages = pages();
         let base = "https://example.test";
-        let voice = &pages[2];
+        let settings = &pages[2];
         let start = &pages[0];
         for (from, target, want) in [
-            (start, "desktop/voice.md#talk", "/docs/desktop/voice/#talk"),
-            (start, "desktop/index.md", "/docs/desktop/"),
-            (voice, "../start.md", "/docs/start/"),
-            (voice, "index.md?x=1#a", "/docs/desktop/?x=1#a"),
-            (voice, "/docs/start.md", "/docs/start/"),
             (
-                voice,
+                start,
+                "desktop/settings.md#talk",
+                "/docs/desktop/settings/#talk",
+            ),
+            (start, "desktop/index.md", "/docs/desktop/"),
+            (settings, "../start.md", "/docs/start/"),
+            (settings, "index.md?x=1#a", "/docs/desktop/?x=1#a"),
+            (settings, "/docs/start.md", "/docs/start/"),
+            (
+                settings,
                 "https://example.test/docs/start.md#b",
                 "/docs/start/#b",
             ),
-            (voice, "#local", "#local"),
-            (voice, "https://other.test/x.md", "https://other.test/x.md"),
-            (voice, "../img/x.png", "/docs/img/x.png"),
-            (voice, "/img/x.png", "/img/x.png"),
+            (settings, "#local", "#local"),
+            (
+                settings,
+                "https://other.test/x.md",
+                "https://other.test/x.md",
+            ),
+            (settings, "../img/x.png", "/docs/img/x.png"),
+            (settings, "/img/x.png", "/img/x.png"),
             (start, "missing.md", "/docs/missing.md"),
             (start, "../../escape.md", "../../escape.md"),
         ] {
@@ -598,7 +606,7 @@ mod tests {
     fn headings_get_github_anchors_and_sections() {
         let pages = pages();
         let body = "---\ntitle: x\n---\n# Start\n\nIntro `code` text.\n\n## The `foo` option\n\nFoo body \
-                    [link](desktop/voice.md).\n\n## The foo option\n\n```sh\nrun me\n```\n";
+                    [link](desktop/settings.md).\n\n## The foo option\n\n```sh\nrun me\n```\n";
         let rendered = render_markdown(&pages, &pages[0], body, "https://example.test");
         assert!(
             rendered.content.contains("<h1 id=\"start\">Start</h1>"),
@@ -615,7 +623,11 @@ mod tests {
             "{}",
             rendered.content
         );
-        assert!(rendered.content.contains("href=\"/docs/desktop/voice/\""));
+        assert!(
+            rendered
+                .content
+                .contains("href=\"/docs/desktop/settings/\"")
+        );
         assert!(
             !rendered.content.contains("title: x"),
             "front matter rendered"

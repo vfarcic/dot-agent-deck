@@ -90,8 +90,7 @@ export interface SubstrateDeckChoice {
 /**
  * The decks the Substrate panel offers, from the app's fleet in its order,
  * with the selected deck first: the panel opens on the first, so the settings
- * it shows, saves and checks (a voice-asked check included) are the selected
- * deck's. A deck outside a cluster has no Substrate settings and is left out, as
+ * it shows, saves and checks are the selected deck's. A deck outside a cluster has no Substrate settings and is left out, as
  * is one with no id yet.
  */
 export function substrateDeckChoices(fleet: readonly { id?: string; label: string; clusterDeck?: boolean }[], selectedId?: string): SubstrateDeckChoice[] {

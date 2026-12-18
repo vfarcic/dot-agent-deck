@@ -8028,9 +8028,10 @@ mod tests {
     }
 
     /// Scenario: A client tells a daemon it cannot reach that a viewer is shown. It is told the update failed, not that the daemon does not read it, so the TUI and the desktop app send it again rather than taking "an older daemon" for an answer (Qodo finding 11).
+    #[spec("substrate/sleep/012")]
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_shown_update_whose_capabilities_cannot_be_read_fails() {
+    async fn sleep_012_a_shown_update_whose_capabilities_cannot_be_read_fails() {
         let dir = tempfile::tempdir().unwrap();
         let client = DaemonClient::new(dir.path().join("no-daemon.sock"));
         assert!(

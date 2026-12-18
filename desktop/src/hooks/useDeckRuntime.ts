@@ -2,9 +2,7 @@ import { AGENT_IDENTITY_UNKNOWN } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
-import type { DesktopSettingsDto, EndpointSettingsDto, RemoteEndpointDto, VoiceDictationTargetDto, VoiceDirectoriesDto, VoiceReadingStateDto, VoiceDashboardDto, VoiceNewAgentDto, VoiceResolvedParamDto, VoiceScreen, VoiceSecretId } from "../lib/bridge";
-import type { ReadingSentenceDto, ReadingTarget } from "../lib/reading";
-import { voiceDeckStep } from "../lib/newAgent";
+import type { DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
@@ -14,10 +12,8 @@ import { applyTerminalChunk } from "../lib/terminalBuffer";
 import { createFleetPressStore } from "../lib/fleetPresses";
 import { deckName } from "../lib/displayText";
 import type { WorktreeKeptEntry } from "../lib/worktreeClose";
-import type { VoiceNumberedListDto } from "../lib/voiceNumbers";
 import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
-import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } from "../lib/voiceQuestion";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, connectionProcess, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
@@ -392,58 +388,13 @@ export function useDeckRuntime(): DeckRuntimeState {
     [bridge],
   );
 
-  // PRD #802 M4. Not wrapped in the `setError` bookkeeping `runAction` uses,
-  // for `testEndpoint`'s reason: every outcome here is something the settings
-  // panel renders in place, and routing "your keychain is locked" into the
-  // deck's global error toast would present a settings answer as a fault of
-  // the screen behind it.
-  const secretStatus = useCallback((id: VoiceSecretId) => bridge.secretStatus(id), [bridge]);
-  const storeSecret = useCallback((id: VoiceSecretId, secret: string) => bridge.storeSecret(id, secret), [bridge]);
-  const forgetSecret = useCallback((id: VoiceSecretId) => bridge.forgetSecret(id), [bridge]);
   // Issue #1426. Not wrapped in `setError` either: a refused name is a sentence
   // the Daemons panel shows beside the field.
   const renameDeck = useCallback((deck: RemoteEndpointDto, name: string) => bridge.renameDeck(deck, name), [bridge]);
   const defaultDeckName = useCallback((host: string, user?: string) => bridge.defaultDeckName(host, user), [bridge]);
   const checkDeckName = useCallback((name: string, id?: string) => bridge.checkDeckName(name, id), [bridge]);
 
-  /*
-   * PRD #802 M6: the voice seam. Every one is wrapped so its identity is stable
-   * for the lifetime of the bridge, which is load-bearing rather than tidy here
-   * — `useDeckRuntime` returns a fresh object on every render, and the panel
-   * polls `voiceStatus` from an effect and cancels from another. An identity
-   * that changed per render would restart that poll on every commit.
-   *
-   * Not wrapped in the `setError` bookkeeping `runAction` uses, for
-   * `secretStatus`' reason: every outcome here is a sentence the panel renders
-   * in place — including every refusal, which is what an outcome IS — and
-   * routing "no matching action" into the deck's global error toast would
-   * present a voice answer as a fault of the screen behind it.
-   */
-  /* Every declaration carries the New agent dialog's deck step, computed from
-     the same `fleet` the dialog reads, so what voice says it preselected and
-     what the dialog preselects are judged against one list. */
-  const declareVoiceScreen = useCallback((screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, dashboard?: VoiceDashboardDto) => bridge.declareVoiceScreen(screen, directories, newAgent, voiceDeckStep(fleetRef.current), endpoints, dictation, reading, dashboard), [bridge]);
-  const resolveVoice = useCallback((utterance: string) => bridge.resolveVoice(utterance), [bridge]);
-  const answerVoiceChoice = useCallback((utterance: string, action: string, offered: VoiceResolvedParamDto[]) => bridge.answerVoiceChoice(utterance, action, offered), [bridge]);
-  const answerVoiceNumber = useCallback((utterance: string, heard: VoiceNumberedListDto, generation: number) => bridge.answerVoiceNumber(utterance, heard, generation), [bridge]);
-  const resolveVoiceQuestion = useCallback((target: VoiceQuestionTarget, utterance: string, form: QuestionSelectionDto[], awaitingText?: QuestionTextSlotDto, localOnly?: boolean) => bridge.resolveVoiceQuestion(target, utterance, form, awaitingText, localOnly), [bridge]);
-  const sendVoiceAnswer = useCallback((target: VoiceQuestionTarget, form: QuestionSelectionDto[], confirmedAlways: boolean, lease: string) => bridge.sendVoiceAnswer(target, form, confirmedAlways, lease), [bridge]);
-  const cancelVoiceAnswer = useCallback((lease: string) => bridge.cancelVoiceAnswer(lease), [bridge]);
-  const voiceCommands = useCallback((screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto) => bridge.voiceCommands(screen, directories, newAgent), [bridge]);
-  const voiceStart = useCallback(() => bridge.voiceStart(), [bridge]);
-  const voiceStop = useCallback((onSplit?: () => void) => bridge.voiceStop(onSplit), [bridge]);
-  const voiceStatus = useCallback(() => bridge.voiceStatus(), [bridge]);
-  const voiceCancel = useCallback(() => bridge.voiceCancel(), [bridge]);
-  const voiceBoundary = useCallback(() => bridge.voiceBoundary(), [bridge]);
-  // PRD #1497 — reading's speech and its turn sentences.
-  const voiceSpeechPlan = useCallback(() => bridge.voiceSpeechPlan(), [bridge]);
-  const voiceSpeechAudio = useCallback((text: string) => bridge.voiceSpeechAudio(text), [bridge]);
-  const voiceReadingStart = useCallback((target: ReadingTarget, onSentence: (sentence: ReadingSentenceDto) => void) => bridge.voiceReadingStart(target, onSentence), [bridge]);
-  const voiceReadingStop = useCallback((session: number) => bridge.voiceReadingStop(session), [bridge]);
-  const onVoiceReadingConsentOff = useCallback((listener: () => void) => bridge.onVoiceReadingConsentOff(listener), [bridge]);
-  const onVoiceReadingConsentOn = useCallback((listener: () => void) => bridge.onVoiceReadingConsentOn(listener), [bridge]);
-
-  const sendTerminalInput = useCallback((target: AgentTarget, data: string, precondition?: () => boolean) => bridge.sendTerminalInput(target, data, precondition), [bridge]);
+  const sendTerminalInput = useCallback((target: AgentTarget, data: string) => bridge.sendTerminalInput(target, data), [bridge]);
   const resizeTerminal = useCallback((target: AgentTarget, cols: number, rows: number) => bridge.resizeTerminal(target, cols, rows), [bridge]);
   // Stable for the lifetime of the bridge, because the screens declare their
   // shown set from an effect: an identity that changed every render would fire
@@ -465,7 +416,6 @@ export function useDeckRuntime(): DeckRuntimeState {
   const denyTrustRequest = useMemo(() => (typeof bridge.denyTrustRequest === "function" ? (deckId: string, id: number, digest: string) => bridge.denyTrustRequest!(deckId, id, digest) : undefined), [bridge]);
   /* PRD #1886 part B. */
   const answerAgentPermission = useMemo(() => (typeof bridge.answerAgentPermission === "function" ? (deckId: string, requestId: string, allow: boolean) => bridge.answerAgentPermission!(deckId, requestId, allow) : undefined), [bridge]);
-  const declareAgentPermissionDialog = useMemo(() => (typeof bridge.declareAgentPermissionDialog === "function" ? (open: boolean) => bridge.declareAgentPermissionDialog!(open) : undefined), [bridge]);
   // PRD #2174: the star reminder. A bridge without the calls (some test
   // doubles) leaves both absent, and the app never shows the reminder.
   const starPromptLaunch = useMemo(() => (typeof bridge.starPromptLaunch === "function" ? () => bridge.starPromptLaunch!() : undefined), [bridge]);
@@ -904,7 +854,6 @@ export function useDeckRuntime(): DeckRuntimeState {
     approveProjectTrust,
     ...(denyTrustRequest ? { denyTrustRequest } : {}),
     ...(answerAgentPermission ? { answerAgentPermission } : {}),
-    ...(declareAgentPermissionDialog ? { declareAgentPermissionDialog } : {}),
     ...(starPromptLaunch ? { starPromptLaunch } : {}),
     ...(starPromptChoose ? { starPromptChoose } : {}),
     ...(openInstallDocs ? { openInstallDocs } : {}),
@@ -916,31 +865,9 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(subscribeDeckList ? { subscribeDeckList } : {}),
     testEndpoint,
     ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
-    secretStatus,
-    storeSecret,
-    forgetSecret,
     renameDeck,
     defaultDeckName,
     checkDeckName,
-    declareVoiceScreen,
-    resolveVoice,
-    answerVoiceChoice,
-    answerVoiceNumber,
-    resolveVoiceQuestion,
-    sendVoiceAnswer,
-    cancelVoiceAnswer,
-    voiceCommands,
-    voiceStart,
-    voiceStop,
-    voiceStatus,
-    voiceCancel,
-    voiceBoundary,
-    voiceSpeechPlan,
-    voiceSpeechAudio,
-    voiceReadingStart,
-    voiceReadingStop,
-    onVoiceReadingConsentOff,
-    onVoiceReadingConsentOn,
     setZoom,
   };
 }

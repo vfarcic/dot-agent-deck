@@ -107,7 +107,7 @@ it("Ctrl+D in the open pane switches between its terminal and the pane", () => {
   expect(ctrlD(button)).toBe(true);
   expect(focused.count).toBe(2);
 
-  // A control beside the pane that the pane leaves reachable (voice's) keeps
+  // A control beside the pane that the pane leaves reachable keeps
   // its Ctrl+D (PR #2686 review).
   dialog.remove();
   const peer = document.createElement("button");

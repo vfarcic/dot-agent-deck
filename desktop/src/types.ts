@@ -135,17 +135,6 @@ export type InputHeldCause =
   | "check_blocked"
   | "unknown";
 /**
- * PRD #1666 part 3 (Q35): what became of an answer the daemon held, named by
- * the client token its request carried; `unknown` for an outcome a newer deck
- * names, which confirms nothing.
- */
-export type AnswerSettlement = {
-  questionId: string;
-  revision: number;
-  clientToken: number;
-  outcome: "written" | "partial" | "superseded" | "retired" | "write_failed" | "unknown";
-};
-/**
  * PRD #1666 §6.4: one deck message an agent card lists for the user to decide
  * on. `revision` is what Retry and Cancel compare on, so a second client
  * acting on the same message is told it was too late.
@@ -893,8 +882,7 @@ export interface AgentCardAction {
    * (a catalog action) or `agent` (text that is, or quotes, the agent's: a
    * custom action's or a question option's own prompt, and the answer the
    * deck composes from the agent's question and option label); `null` when
-   * there is no prompt. Voice sends only a `catalog` prompt directly; any
-   * other value, or none, opens the review step.
+   * there is no prompt.
    */
   prompt_source?: "catalog" | "agent" | string | null;
   text_input: boolean;
@@ -1310,7 +1298,7 @@ export type DeckView =
     /**
      * PR #2491 decision 2026-11-26 — the pane opens on its Card tab rather than
      * on Terminal: set only where the user asked for the card itself (a card's
-     * `+N`, voice's "show the coder's card"). Every other way in opens on
+     * `+N`). Every other way in opens on
      * Terminal.
      */
     cardTab?: boolean;
@@ -1362,48 +1350,7 @@ export type AgentTab =
  */
 export type AgentTypeId = "claude_code" | "open_code" | "pi" | "codex" | "devin" | "antigravity" | "none";
 
-/**
- * PRD #1541 — whether the agent is in the middle of a turn, from the daemon's
- * status: `working` while it reports thinking, working or compacting, `idle`
- * while it reports idle or waiting for input. Absent when the status says
- * neither (no hook state yet, an error, a block, an unknown status) — the deck
- * did not say, and voice's interrupt treats that as "not working".
- */
-export type AgentTurn = "working" | "idle";
 
-/**
- * PRD #1541 — the keys the DECK says interrupt this agent's turn and edit its
- * prompt (`DesktopPromptKeys`, served by the daemon from its own agent
- * registry and bounded by the desktop crate). Each `bytes` is written to the
- * agent's terminal unchanged.
- */
-export interface PromptKeys {
-  /** Write each step in order, waiting `pauseAfterMs` after each. */
-  interrupt: { bytes: string; pauseAfterMs: number }[];
-  /**
-   * The key that clears the prompt. `per_wrapped_row`: one press per wrapped
-   * screen row (Claude Code); `per_line`: one per logical line. Extra presses
-   * are harmless, so round up. Never more than `maxPressesPerWrite` in one
-   * write, when present, and `pauseBetweenWritesMs` between two writes of
-   * one clear, when present (Claude Code reads two writes sent back to back
-   * as one, and ignores a read that large).
-   */
-  clear: {
-    bytes: string;
-    presses: "per_wrapped_row" | "per_line";
-    maxPressesPerWrite?: number;
-    pauseBetweenWritesMs?: number;
-  };
-  /**
-   * The key that deletes one character, and the longest single write (in
-   * characters) the agent keeps as typed text — absent where no limit was
-   * observed. Voice applies its own 800-character ceiling on top (PRD #1541).
-   * Never more than `maxPressesPerWrite` deletes in one write, when present,
-   * and `pauseBetweenWritesMs` between two writes of one deletion, when
-   * present (Antigravity drops deletes from a larger burst, PRD #211).
-   */
-  deleteChar: { bytes: string; maxLiteralWriteChars?: number; maxPressesPerWrite?: number; pauseBetweenWritesMs?: number };
-}
 
 /**
  * PRD #1401 — what the badge shows and opens. `url` is present only when it is
@@ -1458,15 +1405,6 @@ export interface AgentSession {
    * Optional so a surface built without it reads "the deck did not say".
    */
   agentType?: AgentTypeId;
-  /** HONEST. PRD #1541 — mid-turn or idle, from the daemon's status; see {@link AgentTurn}. */
-  turn?: AgentTurn;
-  /**
-   * HONEST. PRD #1541 — the prompt keys the daemon served for this agent.
-   * Absent when the deck has none for it (Devin, an unrecognised agent), is
-   * too old to send them, or sent a set the desktop refused — and never filled
-   * from a table of this app's own (the issue #856 principle).
-   */
-  promptKeys?: PromptKeys;
   /** FIXTURE-ONLY — the daemon tracks no model per agent (PRD #745, #633). */
   model: string;
   /** HONEST. */
@@ -1611,7 +1549,7 @@ export interface AgentSession {
    * snapshot. Every text field is the agent's own words, scrubbed by the
    * crate; render it through `displayText` like any other free-form string.
    */
-  pendingQuestion?: import("./lib/voiceQuestion").PendingQuestionDto;
+  pendingQuestion?: import("./lib/pendingQuestion").PendingQuestionDto;
   /**
    * HONEST. PRD #1666 part 3 (Q35): the deck holds what the user typed into
    * this agent's pane, and why (`SessionSnapshot.input_held`). Absent while it
@@ -1624,12 +1562,6 @@ export interface AgentSession {
    * (`AgentRecord.input_discarded`). Absent while there is none to report.
    */
   inputDiscarded?: boolean;
-  /**
-   * HONEST. PRD #1666 part 3 (Q35): the outcomes of this agent's recently held
-   * answers that carried a client token (`SessionSnapshot.answer_settlements`).
-   * The voice panel reads only the one naming its own token.
-   */
-  answerSettlements?: AnswerSettlement[];
   /**
    * HONEST. PRD #1401 — the pull request the daemon found for the branch this
    * agent works on (`SessionSnapshot.pull_request`), shown as the tile's badge.
@@ -2335,7 +2267,7 @@ export interface DeckRuntimeState {
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
   /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
   allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
-  sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
+  sendTerminalInput: (target: AgentTarget, data: string) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**
    * PRD #882 — the geometry the daemon has APPLIED per agent, keyed by
@@ -2383,7 +2315,7 @@ export interface DeckRuntimeState {
    * absent. Resolves `unsupported` for a deck without the verb; rejects with
    * the deck's or the app's own refusal otherwise.
    *
-   * **Optional, and absence is a real state**, for the voice members' reason:
+   * **Optional, and absence is a real state**:
    * several render-only test runtimes have no deck to ask, and a runtime
    * without these two offers no New agent flow rather than a dialog that
    * cannot load.
@@ -2420,8 +2352,6 @@ export interface DeckRuntimeState {
    * shows no question.
    */
   answerAgentPermission?: (deckId: string, requestId: string, allow: boolean) => Promise<AgentPermissionAnswer>;
-  /** PRD #1886 part B — tell voice whether the question's dialog is open, so its two spoken answers are offered exactly then. */
-  declareAgentPermissionDialog?: (open: boolean) => Promise<void>;
   /**
    * PRD #2174 — whether this launch shows the star reminder, and the user's
    * choice in it. Optional for the reason the two above are; a runtime
@@ -2486,139 +2416,16 @@ export interface DeckRuntimeState {
    */
   substrate?: import("./lib/substrate").SubstrateApi;
   /**
-   * Whether a credential is stored, without reading it (PRD #802 M4).
-   *
-   * There is deliberately no counterpart that READS one: PRD #803's rule is
-   * that a secret goes in neither `desktop.toml` nor `localStorage`, and a
-   * value reaching this side is one `JSON.stringify` from the second half of
-   * that. The backends that need the value make their call Rust-side, which is
-   * where the CSP already forces every network hop.
-   *
-   * Never rejects for "I could not find out" — that arrives as `problem`,
-   * which is a different answer from "nothing is stored".
-   */
-  secretStatus: (
-    id: import("./lib/bridge").VoiceSecretId,
-  ) => Promise<import("./lib/bridge").SecretStatusDto>;
-  /**
-   * Replace a stored credential, resolving with the new status.
-   *
-   * **Rejects when the store failed**, so a failure can never render as a
-   * saved key — which is the outcome PRD #802 M4 is written against.
-   */
-  storeSecret: (
-    id: import("./lib/bridge").VoiceSecretId,
-    secret: string,
-  ) => Promise<import("./lib/bridge").SecretStatusDto>;
-  /** Forget a stored credential. Rejects when the store failed. */
-  forgetSecret: (
-    id: import("./lib/bridge").VoiceSecretId,
-  ) => Promise<import("./lib/bridge").SecretStatusDto>;
-  /**
    * Deck naming (issue #1426): rename a stored deck, derive the name an added
    * one would get, and check a name against the shared library's rule.
    *
-   * Optional, like the voice seam below: a runtime without them renders the
+   * Optional: a runtime without them renders the
    * Daemons settings with no name field and no rename, and an added deck takes
    * the name the library derives when it is saved.
    */
   renameDeck?: (deck: import("./lib/bridge").RemoteEndpointDto, name: string) => Promise<import("./lib/bridge").DesktopSettingsDto>;
   defaultDeckName?: (host: string, user?: string) => Promise<string>;
   checkDeckName?: (name: string, id?: string) => Promise<string | null>;
-  /**
-   * Voice control (PRD #802 M6): resolve one utterance into an outcome carrying
-   * the sentence to show, and drive the microphone that can produce one.
-   *
-   * **All six are optional, and absence is a real state rather than an
-   * oversight.** A runtime with no `resolveVoice` cannot run a voice command at
-   * all, so the surface offers no Voice control for it — the same reasoning the
-   * microphone gets one layer down, where `available: false` renders no mic
-   * rather than a broken-looking one. A control that opened onto a panel with
-   * nothing behind it would be worse than its absence, and several of this app's
-   * render-only test runtimes are exactly that shape.
-   *
-   * `declareVoiceScreen` states which screen a command would run against. It is
-   * a declaration rather than a parameter of `resolveVoice` because the mounted
-   * screen is the one piece of live state that exists ONLY in the webview; see
-   * `DeckBridge.declareVoiceScreen` for the whole of that seam.
-   */
-  declareVoiceScreen?: (screen: import("./lib/bridge").VoiceScreen, directories?: import("./lib/bridge").VoiceDirectoriesDto, newAgent?: import("./lib/bridge").VoiceNewAgentDto, endpoints?: import("./lib/bridge").EndpointSettingsDto, dictation?: import("./lib/bridge").VoiceDictationTargetDto, reading?: import("./lib/bridge").VoiceReadingStateDto, dashboard?: import("./lib/bridge").VoiceDashboardDto) => void;
-  resolveVoice?: (utterance: string) => Promise<import("./lib/bridge").VoiceResultDto>;
-  /**
-   * PRD #1261 — answer a pending numbered choice, locally
-   * (`DeckBridge.answerVoiceChoice`). Optional like the rest: a panel on a
-   * runtime without it answers with `answerChoiceLocally`, the webview's port
-   * of the same rule.
-   */
-  answerVoiceChoice?: (utterance: string, action: string, offered: import("./lib/bridge").VoiceResolvedParamDto[]) => Promise<import("./lib/voiceChoice").VoiceChoiceAnswerDto>;
-  /**
-   * PR #1451 round 3, change 3 — answer a bare number against the numbered
-   * list on screen, locally (`DeckBridge.answerVoiceNumber`). Optional like
-   * the rest: a panel on a runtime without it answers with
-   * `answerNumberLocally`, the webview's port of the same rule.
-   */
-  answerVoiceNumber?: (utterance: string, heard: import("./lib/voiceNumbers").VoiceNumberedListDto, generation: number) => Promise<import("./lib/voiceNumbers").VoiceNumberAnswerDto>;
-  /**
-   * PRD #1631 — an utterance said while the agent on screen waits on a
-   * question (`DeckBridge.resolveVoiceQuestion`), and the send of a whole
-   * answered form (`DeckBridge.sendVoiceAnswer`). Optional like the rest: a
-   * panel on a runtime without them treats nothing as an answer.
-   */
-  resolveVoiceQuestion?: (target: import("./lib/voiceQuestion").VoiceQuestionTarget, utterance: string, form: import("./lib/voiceQuestion").QuestionSelectionDto[], awaitingText?: import("./lib/voiceQuestion").QuestionTextSlotDto, localOnly?: boolean) => Promise<import("./lib/voiceQuestion").QuestionResultDto>;
-  sendVoiceAnswer?: (target: import("./lib/voiceQuestion").VoiceQuestionTarget, form: import("./lib/voiceQuestion").QuestionSelectionDto[], confirmedAlways: boolean, lease: string) => Promise<import("./lib/voiceQuestion").AnswerOutcomeDto>;
-  /** PRD #1631 (audit A8): cancel the lease an answer is being sent under (`DeckBridge.cancelVoiceAnswer`). */
-  cancelVoiceAnswer?: (lease: string) => Promise<void>;
-  /**
-   * Every command in the table, annotated for one screen (PRD #802 D7) — what
-   * the discovery overlay lists.
-   *
-   * Optional alongside the rest of the voice members and for the same reason:
-   * a runtime that cannot resolve an utterance has no vocabulary worth showing,
-   * and several render-only test runtimes are exactly that shape. A dispatch of
-   * `list_commands` against such a runtime is refused before it runs, and the
-   * surface says the command is not wired to anything in this build — which is
-   * literally what is true.
-   */
-  voiceCommands?: (
-    screen: import("./lib/bridge").VoiceScreen,
-    directories?: import("./lib/bridge").VoiceDirectoriesDto,
-    newAgent?: import("./lib/bridge").VoiceNewAgentDto,
-  ) => Promise<import("./lib/bridge").VoiceCommandDto[]>;
-  /** Open the microphone. Rejects with the not-configured sentence when transcription is off. */
-  voiceStart?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
-  /**
-   * Close the microphone and transcribe what it heard. No audio crosses the
-   * boundary. `onSplit` is called once the backend has split the recording,
-   * before it transcribes (PRD #1631).
-   */
-  voiceStop?: (onSplit?: () => void) => Promise<import("./lib/bridge").VoiceTranscriptionDto>;
-  /**
-   * What the microphone is doing, and whether one is offered at all.
-   *
-   * Polled between a start and a stop, because it is the only way the surface
-   * learns the length cap ended the recording on its own.
-   */
-  voiceStatus?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
-  /** Abandon a recording without transcribing it. Idempotent and never refused. */
-  voiceCancel?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
-  /**
-   * Issue #2740 — a fresh capture boundary: start the next utterance on the
-   * open microphone, dropping what it holds so far, only when not one frame of
-   * it has risen out of the room. Answers whether it did.
-   */
-  voiceBoundary?: () => Promise<boolean>;
-  /** PRD #1497 D9 — how the next spoken sentence is to be said. */
-  voiceSpeechPlan?: () => Promise<import("./lib/bridge").SpeechPlanDto>;
-  /** PRD #1497 D9 — the Commands connection's speech audio for `text`. */
-  voiceSpeechAudio?: (text: string) => Promise<ArrayBuffer>;
-  /** PRD #1497 M5 — start reading one agent; see `DeckBridge.voiceReadingStart`. */
-  voiceReadingStart?: (target: import("./lib/reading").ReadingTarget, onSentence: (sentence: import("./lib/reading").ReadingSentenceDto) => void) => Promise<import("./lib/reading").ReadingStartDto>;
-  /** PRD #1497 M5 — end a reading session. */
-  voiceReadingStop?: (session: number) => Promise<void>;
-  /** PRD #1497 — a save from any window turned reading's switch off; see `DeckBridge.onVoiceReadingConsentOff`. */
-  onVoiceReadingConsentOff?: (listener: () => void) => Promise<() => void>;
-  /** PRD #1497 — a save left reading's switch on; see `DeckBridge.onVoiceReadingConsentOn`. */
-  onVoiceReadingConsentOn?: (listener: () => void) => Promise<() => void>;
   /**
    * Scale the whole window, terminals included (PRD #744).
    *

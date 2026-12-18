@@ -25,13 +25,12 @@
  * adds a row. `SettingsSheet.test.tsx` pins both directions with stub sections,
  * so the column is provably real rather than asserted in a comment.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { FileCog, X } from "lucide-react";
 import { useOverlaySheet } from "../hooks/useInertBackground";
 import type { DesktopSettingsDto } from "../lib/bridge";
 import type { SettingsPanelProps, SettingsSection } from "../lib/settingsContract";
 import { SETTINGS_SECTIONS } from "../lib/settingsRegistry";
-import { onSettingsSection } from "../lib/settingsRequests";
 import type { RuntimeMode } from "../types";
 
 interface SettingsSheetProps {
@@ -62,16 +61,7 @@ interface SettingsSheetProps {
 
 export function SettingsSheet({ open, onClose, settings, onSave, saveError, path, problem, loaded, mode, sections = SETTINGS_SECTIONS }: SettingsSheetProps) {
   const [activeId, setActiveId] = useState(sections[0]?.id ?? "");
-  // PRD #2662: a command that opens Settings on one section (`open_substrate_settings`)
-  // asks for it here; a section this sheet does not hold is ignored.
-  useEffect(
-    () =>
-      onSettingsSection((id) => {
-        if (sections.some((section) => section.id === id)) setActiveId(id);
-      }),
-    [sections],
-  );
-  const sheet = useOverlaySheet<HTMLElement>(open, onClose);
+  const sheetRef = useOverlaySheet<HTMLElement>(open);
   if (!open) return null;
 
   const active = sections.find((section) => section.id === activeId) ?? sections[0];
@@ -81,9 +71,9 @@ export function SettingsSheet({ open, onClose, settings, onSave, saveError, path
   const withColumn = sections.length > 1;
 
   return (
-    <div className={sheet.raised ? "sheet-backdrop is-raised" : "sheet-backdrop"} role="presentation" onMouseDown={onClose}>
+    <div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
       <section
-        ref={sheet.ref}
+        ref={sheetRef}
         tabIndex={-1}
         className="config-sheet settings-sheet"
         role="dialog"

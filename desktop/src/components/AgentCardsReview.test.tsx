@@ -64,7 +64,7 @@ function runtime(entries: AgentCardEntry[], invokeCardAction = vi.fn(async (_tar
     mode: "fixture", snapshot: decks[0], fleet: decks, terminalData: {}, clearError: vi.fn(), runAction: vi.fn(),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined), setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(),
+    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
     desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
     agentCards: { [FIXTURE_DAEMON_ID]: snapshot(entries) },

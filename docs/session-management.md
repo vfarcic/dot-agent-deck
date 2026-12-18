@@ -13,7 +13,7 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 | thinking | **Thinking** | `Thinking` | The agent is reasoning before it acts. | Nothing. |
 | working | **Working** | `Working` | The agent is running a tool; the card shows which. | Nothing. |
 | compacting | **Compacting** | `Compacting` | The agent is compressing its context window. | Nothing. |
-| needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane, or in the desktop app [by voice](desktop/voice-typing.md#answering-an-agents-question). In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
+| needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane. In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
 | idle | **Idle** | `Idle` | The agent finished its turn and waits for a prompt. | Give it the next prompt. |
 | waiting | **Waiting** | `Waiting` | The turn ended while a command or subagent started in it still runs, such as a build, a server or a subagent reviewing code ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when they end. You can still prompt it. |
 | error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |
@@ -31,7 +31,7 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 | A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No | No |
 | **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes | Yes, with what it asks |
 | **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified | Unverified |
-| The question and its options known, so it can be [answered by voice](desktop/voice-typing.md#which-questions-each-agent-can-answer-by-voice) | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
+| The question and its options known, so it can be answered from the desktop app | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
 
 - **Claude Code**: Error and Blocked need the `StopFailure` hook (2.1.78 or newer), and the question and its options need the `PermissionRequest` hook (2.1.136 or newer; older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
 - **Codex** follows its hooks like Claude Code, once the deck's Codex hooks are trusted ([Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)); untrusted, the card shows only **Thinking** while the screen changes and **Idle** otherwise, so a waiting permission prompt reads **Idle**. Run Codex through a launcher only if it starts Codex without its shared background server ([Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one)).
@@ -42,7 +42,7 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 
 ### When a question waits
 
-You can answer a question the deck knows about (a permission prompt, a menu or a form) from the deck for as long as it waits: in the agent's pane, from the desktop app, or [by voice](desktop/voice-typing.md#answering-an-agents-question).
+You can answer a question the deck knows about (a permission prompt, a menu or a form) from the deck for as long as it waits: in the agent's pane or from the desktop app.
 
 - The TUI card's title ends with `QUESTION` and its age, for example `QUESTION 12m`; the desktop tile shows the same badge.
 - After 10 minutes, the deck sends one notification, titled `Question waiting 10m`, naming the agent and its question.
@@ -176,7 +176,7 @@ An agent you start outside the deck gets a card when its hooks report to the dec
 
 Both clients show disk, load and memory for the machine the deck's daemon runs on (for a remote deck, the remote machine). The figures are the whole machine's, not per agent; for per-run CPU, memory and disk, run the collector ([CPU, memory and disk per run](telemetry-resources.md), Linux only).
 
-- **Desktop app:** each daemon's section on the [Dashboard](desktop/dashboard.md) has a **Host** button, coloured by that machine's worst figure. Click it (or `Tab` to it and `Enter`) to open **Host of this deck**; **X**, `Esc` or a click elsewhere closes it. By voice, "show host" opens it and "close host" closes it ([Voice Control](desktop/voice-commands.md#checking-a-daemons-machine)). It refreshes at least every five seconds.
+- **Desktop app:** each daemon's section on the [Dashboard](desktop/dashboard.md) has a **Host** button, coloured by that machine's worst figure. Click it (or `Tab` to it and `Enter`) to open **Host of this deck**; **X**, `Esc` or a click elsewhere closes it. It refreshes at least every five seconds.
 - **TUI:** in command mode, press `m` or `Ctrl+m` (the `host_metrics` key in [Keyboard Shortcuts](keyboard-shortcuts.md)) for the **Host of this deck** overlay; `Esc`, `q` or `m` closes it.
 
 | Row | What it means |

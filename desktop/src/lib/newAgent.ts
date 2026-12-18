@@ -1,5 +1,4 @@
 import type { AuthoringKind, ConnectionView, DaemonOrchestration, DeckDirectoryEntry, DeckFleet, DeckListingOptions, NewAgentOption, NewAgentOptions, NewAgentOrchestrations } from "../types";
-import type { VoiceDeckChoiceDto } from "./bridge";
 import { DISPLAY_LIMITS, deckName, displayIdentity, displayText } from "./displayText";
 import { orchestrationTitle } from "./agentNames";
 import { sameIncarnation } from "./agentKey";
@@ -71,13 +70,9 @@ export function deckUnavailableReason(connection: ConnectionView): string | unde
 }
 
 /**
- * Why a deck cannot take a spawn, as a short reason class — what voice says
- * about a deck the New agent dialog does not list (PR #1451 round 3, change 6):
- * "“build box” can't take a new agent: it is older than this app." Each reads
- * after a colon, so none starts with a capital or ends with a full stop.
- * `pending` and `unconfigured` are mirrored by the desktop crate's
- * `DECK_NOT_REPORTED` and `DECK_NO_ADDRESS` (`src-tauri/src/voice/mod.rs`),
- * which it uses for decks the webview did not declare.
+ * Why a deck cannot take a spawn, as a short reason class (PR #1451 round 3,
+ * change 6): "“build box” can't take a new agent: it is older than this app."
+ * Each reads after a colon, so none starts with a capital or ends with a full stop.
  */
 export const DECK_SHORT_REASON = {
   pending: "it has not reported yet",
@@ -139,7 +134,7 @@ export interface DeckChoice {
   /**
    * Why it cannot take a spawn, as a short reason class
    * ({@link deckUnavailableShort}); absent when it can. The dialog does not
-   * list a deck that has one (PR #1451 round 3) — only voice says it.
+   * list a deck that has one (PR #1451 round 3).
    */
   reason?: string;
   /**
@@ -155,12 +150,7 @@ export interface DeckChoice {
  * Every deck in the fleet, in fleet order, with the short reason each
  * ineligible one gives. An entry with no `deckId` is a placeholder for a fleet
  * that has not arrived, not a deck, and is left out.
- *
- * **The ineligible ones stay in this list.** The dialog leaves them off screen
- * at render time, but voice is told about every deck ({@link voiceDeckStep})
- * and `voiceChooseDeck` looks a spoken deck up here, so a daemon the user names
- * that cannot take a new agent is refused with its own short reason — not as a
- * daemon that has not reported, or one the dialog has never heard of.
+ * The dialog leaves the ineligible ones off screen at render time.
  */
 export function deckChoices(fleet: DeckFleet): DeckChoice[] {
   return fleet.flatMap((deck) => {
@@ -171,16 +161,6 @@ export function deckChoices(fleet: DeckFleet): DeckChoice[] {
   });
 }
 
-/**
- * The deck step as voice is told it (PRD #1223): each deck's id and, for one
- * that cannot take a spawn, its short reason class — {@link deckChoices}, less
- * what Rust already reads for itself (names and kinds), and including the decks
- * the dialog does not list. It is what lets a spoken "new agent" preselect only
- * a deck the dialog would, and refuse one it hides in a short, honest line.
- */
-export function voiceDeckStep(fleet: DeckFleet): VoiceDeckChoiceDto[] {
-  return deckChoices(fleet).map(({ deckId, reason }) => (reason === undefined ? { deckId } : { deckId, reason }));
-}
 
 /**
  * The deck the step opens on: the one the flow was opened FROM (a deck

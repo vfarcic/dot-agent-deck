@@ -34,7 +34,6 @@ export interface RestartOf {
  */
 export function useRestartNotice(fleet: DeckFleet): { notice: (without: (restart: RestartOf) => boolean) => string | undefined; dismiss: (which: (restart: RestartOf) => boolean) => void } {
   const held = useRef<HeldListings>(new Map());
-  // voice-registry-exempt: the agents the restart notice names, reporting what deck restarts stopped
   const [stopped, setStopped] = useState<readonly { restart: RestartOf; agent: StoppedAgent }[]>([]);
   useEffect(() => {
     const next = observeRestarts(held.current, fleet).held;

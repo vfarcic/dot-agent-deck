@@ -149,7 +149,17 @@ pub const DOCS_INDEX: &str = "/llms.txt";
 /// while `CHANGELOG.md` still links it. Workspace modes were a `[[modes]]`
 /// block in `.dot-agent-deck.toml`; a leftover block is now ignored with a
 /// warning, and `configuration` is the reference for that file.
-pub const RETIRED_PAGES: &[(&str, &str)] = &[("workspace-modes", "configuration")];
+///
+/// `desktop/voice` and its three sub-pages: deleted with the desktop app's
+/// voice control (PRD #2875) while `CHANGELOG.md` still links them, `.md`
+/// form included. `desktop/index` is the desktop app's overview.
+pub const RETIRED_PAGES: &[(&str, &str)] = &[
+    ("workspace-modes", "configuration"),
+    ("desktop/voice", "desktop/index"),
+    ("desktop/voice-commands", "desktop/index"),
+    ("desktop/voice-typing", "desktop/index"),
+    ("desktop/voice-reading", "desktop/index"),
+];
 
 /// The `Content-Type` a published `.md` page is served with, on both targets.
 pub const MARKDOWN_CONTENT_TYPE: &str = "text/markdown; charset=utf-8";
@@ -541,8 +551,9 @@ pub struct Redirect {
 /// handling. No rule is written for that last form on purpose: Netlify matches
 /// a rule's `from` with and without its trailing slash, so a rule from
 /// `/docs/<route>` to `/docs/<route>/` would loop. [`RETIRED_PAGES`] get all
-/// three forms, to their successor's HTML URL, and `/docs` plus `/docs/` go to
-/// [`DOCS_INDEX`].
+/// three forms, to their successor's HTML URL, plus their Markdown URL
+/// `/docs/<route>.md`, to the successor's Markdown, and `/docs` plus `/docs/`
+/// go to [`DOCS_INDEX`].
 pub fn redirects(pages: &[Page]) -> Vec<Redirect> {
     let mut out = Vec::new();
     for (route, successor) in RETIRED_PAGES {
@@ -557,6 +568,10 @@ pub fn redirects(pages: &[Page]) -> Vec<Redirect> {
                     to: html::html_url_path(page),
                 });
             }
+            out.push(Redirect {
+                from: format!("/docs/{route}.md"),
+                to: page_path(page),
+            });
         }
     }
     for from in ["/docs", "/docs/"] {
@@ -1045,7 +1060,7 @@ pub fn llms_txt(config: &SiteConfig, pages: &[Page], full_bytes: usize) -> Strin
          prefer it: it prints these pages as they are for the installed version, with no network \
          access. `dot-agent-deck docs` lists the topics, `dot-agent-deck docs <topic>` prints one \
          page, and `dot-agent-deck docs --all` prints every page. A topic is the page's path \
-         below `/docs/` without `.md`, for example `dot-agent-deck docs desktop/voice`. Older \
+         below `/docs/` without `.md`, for example `dot-agent-deck docs desktop/settings`. Older \
          releases do not have it: if `dot-agent-deck docs` reports an unrecognized subcommand, \
          use these pages, which follow the latest release rather than the installed one.\n\n",
     );

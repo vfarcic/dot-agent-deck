@@ -106,7 +106,7 @@ The user page lists the common cases. The full set the page used to carry:
 - An agent outside an orchestration started on the restarted deck while the TUI was still reconnecting gets a card of its own; the selection moves as it does when a card is closed.
 - The small-terminal confirmation protection (`Down`, `Enter` and Stop's `y` doing nothing on a choice not fully shown) does not yet cover the Schedules manager's delete confirmation, the star prompt or the directory picker ([issue #1799](https://github.com/vfarcic/dot-agent-deck/issues/1799)).
 - The TUI builds no tab or role cards for an orchestration started while it was reconnecting ([issue #1800](https://github.com/vfarcic/dot-agent-deck/issues/1800)); the user page gives the Detach-and-restart workaround.
-- "That agent is gone (the deck restarted)" covers opening or focusing an agent, typing into it, closing, renaming or messaging it, sending it the configuration request, retrying or cancelling one of its messages, and, in the desktop app, answering its question or having its replies read aloud by voice.
+- "That agent is gone (the deck restarted)" covers opening or focusing an agent, typing into it, closing, renaming or messaging it, sending it the configuration request, retrying or cancelling one of its messages.
 - Restoring an agent from Interrupted work tells a Claude Code agent that the deck restarted.
 
 ### Smaller details

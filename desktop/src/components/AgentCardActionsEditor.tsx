@@ -5,7 +5,7 @@ import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { CardActionFormValues, CardActionsEditor, CardActionsEditorView, CardActionsReread } from "../hooks/useCardActionsEditor";
 import { CardActionIcon, CARD_ICON_NAMES, cardIconName, GENERIC_CARD_ICON, searchCardIcons } from "../lib/cardIcons";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { reportRefusal } from "../lib/appControls";
 import type { EditableCardAction } from "../types";
 import { ExactText, ExactTextNote } from "./AgentCard";
 
@@ -36,14 +36,14 @@ export function AgentCardActionsEditor({ view, editor }: { view: CardActionsEdit
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const controls = { ...editor.controls, reportRefused: setNotice };
   const { setField } = editor;
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, () => editor.controls.closeCardActionsEditor());
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const { daemon, catalog, form, removing } = view;
   const daemonName = displayText(daemon.name, DISPLAY_LIMITS.name);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
-    VOICE_ACTIONS.closeCardActionsEditor.run(controls);
+    controls.closeCardActionsEditor();
   };
   return (
     <div className="dialog-backdrop card-actions-editor-backdrop" role="presentation">
@@ -59,7 +59,7 @@ export function AgentCardActionsEditor({ view, editor }: { view: CardActionsEdit
       >
         <header className="card-actions-editor-header">
           <h2 id="card-actions-editor-title" data-testid="agent-card-actions-editor-title">Card actions: {daemonName}</h2>
-          <button type="button" className="icon-button" aria-label="Close Card actions" title="Close (Escape)" data-testid="agent-card-actions-editor-close" onClick={() => VOICE_ACTIONS.closeCardActionsEditor.run(controls)}><X size={15} aria-hidden="true" /></button>
+          <button type="button" className="icon-button" aria-label="Close Card actions" title="Close (Escape)" data-testid="agent-card-actions-editor-close" onClick={() => controls.closeCardActionsEditor()}><X size={15} aria-hidden="true" /></button>
         </header>
         <div className="card-actions-editor-body">
           <p className="agent-card-hint">The actions agents can offer on their cards. A change reaches every card of this daemon at once.</p>
@@ -82,8 +82,8 @@ export function AgentCardActionsEditor({ view, editor }: { view: CardActionsEdit
                 </div>
               )}
               <div className="card-actions-editor-toolbar">
-                {!form && <button type="button" className="button secondary compact" disabled={view.busy} onClick={() => VOICE_ACTIONS.addCardAction.run(controls)}>Add action</button>}
-                <button type="button" className="button secondary compact" title="Read this daemon's card actions again; what the form holds is kept" disabled={view.refreshing} data-testid="agent-card-actions-editor-refresh" onClick={() => VOICE_ACTIONS.refreshCardActions.run(controls)}><RefreshCw size={13} aria-hidden="true" />{view.refreshing ? "Reading…" : "Refresh"}</button>
+                {!form && <button type="button" className="button secondary compact" disabled={view.busy} onClick={() => reportRefusal(controls.addCardAction(), controls.reportRefused)}>Add action</button>}
+                <button type="button" className="button secondary compact" title="Read this daemon's card actions again; what the form holds is kept" disabled={view.refreshing} data-testid="agent-card-actions-editor-refresh" onClick={() => reportRefusal(controls.refreshCardActions(), controls.reportRefused)}><RefreshCw size={13} aria-hidden="true" />{view.refreshing ? "Reading…" : "Refresh"}</button>
               </div>
               {form && <ActionForm form={form} busy={view.busy} editor={{ controls, setField }} />}
               <ul className="card-actions-editor-list" aria-label={`${daemonName}'s card actions`}>
@@ -131,17 +131,17 @@ function RereadNote({ reread }: { reread: CardActionsReread }) {
 /**
  * Issue #2399 review 13 — the confirmation of a removal: a dialog of its own,
  * on the overlay stack over the editor, so the editor behind it is inert while
- * it is open, focus moves into it, Escape or voice's `close` dismisses it
+ * it is open, focus moves into it, Escape dismisses it
  * (the editor's close member closes the removal first), and focus goes back
  * to the Remove that opened it.
  */
 function RemoveConfirm({ action, daemonName, busy, controls }: { action: EditableCardAction; daemonName: string; busy: boolean; controls: EditorControls }) {
-  const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.dialog, () => controls.closeCardActionsEditor());
+  const ref = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.dialog);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
-    VOICE_ACTIONS.closeCardActionsEditor.run(controls);
+    controls.closeCardActionsEditor();
   };
   const label = displayText(action.label, DISPLAY_LIMITS.name);
   return (
@@ -150,8 +150,8 @@ function RemoveConfirm({ action, daemonName, busy, controls }: { action: Editabl
         <h3 id="card-actions-editor-remove-title">Remove {label}?</h3>
         <p id="card-actions-editor-remove-body">Agents stop offering it on their cards. This removes it from the user config on {daemonName}'s machine.</p>
         <div className="card-actions-editor-buttons">
-          <button type="button" className="button secondary" onClick={() => VOICE_ACTIONS.closeCardActionsEditor.run(controls)}>Cancel</button>
-          <button type="button" className="button danger" disabled={busy} onClick={() => VOICE_ACTIONS.confirmRemoveCardAction.run(controls)}>Remove</button>
+          <button type="button" className="button secondary" onClick={() => controls.closeCardActionsEditor()}>Cancel</button>
+          <button type="button" className="button danger" disabled={busy} onClick={() => reportRefusal(controls.confirmRemoveCardAction(), controls.reportRefused)}>Remove</button>
         </div>
       </div>
     </div>
@@ -177,10 +177,10 @@ function ActionRow({ action, busy, editor }: { action: EditableCardAction; busy:
       <ExactTextNote text={action.prompt} />
       <p className="card-actions-editor-when" title={displayTitle(action.description)}>{displayText(action.description, DISPLAY_LIMITS.message)}</p>
       <div className="card-actions-editor-buttons">
-        <button type="button" className="button secondary compact" aria-label={`Edit ${label}`} disabled={busy} onClick={() => VOICE_ACTIONS.editCardAction.run(controls, { cardActionId: action.name })}>Edit</button>
-        {!action.default && <button type="button" className="button secondary compact" aria-label={`Remove ${label}`} disabled={busy} onClick={() => VOICE_ACTIONS.removeCardAction.run(controls, { cardActionId: action.name })}>Remove</button>}
-        {action.default && !action.hidden && <button type="button" className="button secondary compact" aria-label={`Hide ${label}`} title="Stop agents offering it; Restore brings it back" disabled={busy} onClick={() => VOICE_ACTIONS.hideCardAction.run(controls, action.name)}>Hide</button>}
-        {canRestore && <button type="button" className="button secondary compact" aria-label={`Restore ${label}`} title="Bring it back as the deck ships it" disabled={busy} onClick={() => VOICE_ACTIONS.restoreCardAction.run(controls, action.name)}>Restore</button>}
+        <button type="button" className="button secondary compact" aria-label={`Edit ${label}`} disabled={busy} onClick={() => reportRefusal(controls.editCardAction(action.name), controls.reportRefused)}>Edit</button>
+        {!action.default && <button type="button" className="button secondary compact" aria-label={`Remove ${label}`} disabled={busy} onClick={() => reportRefusal(controls.removeCardAction(action.name), controls.reportRefused)}>Remove</button>}
+        {action.default && !action.hidden && <button type="button" className="button secondary compact" aria-label={`Hide ${label}`} title="Stop agents offering it; Restore brings it back" disabled={busy} onClick={() => reportRefusal(controls.hideCardAction(action.name), controls.reportRefused)}>Hide</button>}
+        {canRestore && <button type="button" className="button secondary compact" aria-label={`Restore ${label}`} title="Bring it back as the deck ships it" disabled={busy} onClick={() => reportRefusal(controls.restoreCardAction(action.name), controls.reportRefused)}>Restore</button>}
       </div>
     </li>
   );
@@ -203,7 +203,7 @@ function ActionForm({ form, busy, editor }: { form: NonNullable<CardActionsEdito
   const { values } = form;
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState("");
-  /* Another form (a voice request for another action) starts with the grid closed. */
+  /* Another form starts with the grid closed. */
   const formKey = `${form.mode}\u0000${form.original?.name ?? ""}`;
   useEffect(() => { setPicking(false); setQuery(""); }, [formKey]);
   const shownIcons = query.trim() ? searchCardIcons(query) : CARD_ICON_NAMES;
@@ -246,7 +246,7 @@ function ActionForm({ form, busy, editor }: { form: NonNullable<CardActionsEdito
             <input type="search" aria-label="Search icons" placeholder="Search icons" value={query} onChange={(event) => setQuery(event.target.value)} />
             <div className="card-actions-editor-icons" role="listbox" aria-label="Icons">
               {shownIcons.map((name) => (
-                <button key={name} type="button" role="option" aria-label={name} aria-selected={values.icon === name} title={name} data-icon={name} className={`icon-button card-actions-editor-icon-option${values.icon === name ? " is-chosen" : ""}`} onClick={() => { VOICE_ACTIONS.chooseCardActionIcon.run(controls, name); setPicking(false); }}><CardActionIcon name={name} size={16} /></button>
+                <button key={name} type="button" role="option" aria-label={name} aria-selected={values.icon === name} title={name} data-icon={name} className={`icon-button card-actions-editor-icon-option${values.icon === name ? " is-chosen" : ""}`} onClick={() => { reportRefusal(controls.chooseCardActionIcon(name), controls.reportRefused); setPicking(false); }}><CardActionIcon name={name} size={16} /></button>
               ))}
               {shownIcons.length === 0 && <p className="agent-card-hint">No icon matches.</p>}
             </div>
@@ -255,19 +255,19 @@ function ActionForm({ form, busy, editor }: { form: NonNullable<CardActionsEdito
       </div>
       <div className="card-actions-editor-field">
         <label htmlFor={id("placement")}>Placement</label>
-        <select id={id("placement")} value={values.placement === "detail" ? "detail" : "card"} aria-describedby={`${id("placement")}-hint`} onChange={(event) => VOICE_ACTIONS[event.target.value === "detail" ? "showCardActionOnlyInCardTab" : "showCardActionOnCard"].run(controls)}>
+        <select id={id("placement")} value={values.placement === "detail" ? "detail" : "card"} aria-describedby={`${id("placement")}-hint`} onChange={(event) => reportRefusal(controls.setCardActionPlacement(event.target.value === "detail" ? "detail" : "card"), controls.reportRefused)}>
           {PLACEMENTS.map((placement) => <option key={placement.value} value={placement.value}>{placement.label}</option>)}
         </select>
         <small id={`${id("placement")}-hint`}>On the card, the action is an icon on each card that offers it (up to three per card); only in the Card tab, it is an icon in the Card tab of the agent's pane and not on the card.</small>
       </div>
-      <label className="card-actions-editor-check"><input type="checkbox" checked={values.confirm} onChange={(event) => VOICE_ACTIONS[event.target.checked ? "askBeforeSendingCardAction" : "sendCardActionWithoutAsking"].run(controls)} />Ask before sending</label>
-      <label className="card-actions-editor-check"><input type="checkbox" checked={values.always} onChange={(event) => VOICE_ACTIONS[event.target.checked ? "offerCardActionOnEveryCard" : "offerCardActionWhenAgentsChoose"].run(controls)} />Offer on every card</label>
+      <label className="card-actions-editor-check"><input type="checkbox" checked={values.confirm} onChange={(event) => reportRefusal(controls.setCardActionFlag("confirm", event.target.checked), controls.reportRefused)} />Ask before sending</label>
+      <label className="card-actions-editor-check"><input type="checkbox" checked={values.always} onChange={(event) => reportRefusal(controls.setCardActionFlag("always", event.target.checked), controls.reportRefused)} />Offer on every card</label>
       </fieldset>
       {/* PR #2491 re-audit (F1, Edit): keyed by the form's changed-since alerts, so each change is a new alert, announced again. */}
       {form.error && <p key={form.alertKey ?? 0} className="card-actions-editor-error" role="alert">{form.error}</p>}
       <div className="card-actions-editor-buttons">
-        <button type="button" className="button secondary" onClick={() => VOICE_ACTIONS.cancelCardActionForm.run(controls)}>Cancel</button>
-        <button type="button" className="button primary" disabled={busy} onClick={() => VOICE_ACTIONS.saveCardAction.run(controls)}>Save</button>
+        <button type="button" className="button secondary" onClick={() => controls.cancelCardActionForm()}>Cancel</button>
+        <button type="button" className="button primary" disabled={busy} onClick={() => reportRefusal(controls.saveCardAction(), controls.reportRefused)}>Save</button>
       </div>
     </form>
   );

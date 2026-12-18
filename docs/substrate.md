@@ -22,8 +22,6 @@ The settings belong to the deck's daemon, which keeps them in `substrate.toml` b
 
 A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: it is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
 
-By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)), "sign Claude Code in with my subscription" or "use the API key for Claude Code". Values are typed, not spoken: an image reference is too easy to mishear.
-
 ## Set the deck up from the TUI
 
 On the dashboard, press `,` to open **Substrate connection** (the `substrate_connection` key in [Keyboard Shortcuts](keyboard-shortcuts.md)); `?` lists it too. The form shows the settings of the deck the TUI is attached to.
@@ -107,7 +105,7 @@ A deck in a cluster has no folders of its own to offer: neither client lists its
 2. Give the **Repository**, such as `https://github.com/acme/widgets`. `git@github.com:acme/widgets.git` works too, and is cloned over HTTPS. **Branch** is optional and is the repository's default branch when empty. **Subdirectory**, also optional, is the folder of the repository the agent starts in.
 3. Change **CPU** or **Memory** if this agent needs more or less than others. The form says where each number comes from: `the deck's default`, or `set here`.
 4. Give the **Command** that starts the agent, such as `claude`. A shell is refused: a cluster deck runs agents.
-5. Press **Start**, or in the desktop app say "start" ([Voice Control](desktop/voice.md)). The agent loads the repository's own settings, hooks included, so Start, pressed or said, approves that for this one start.
+5. Press **Start**. The agent loads the repository's own settings, hooks included, so pressing Start approves that for this one start.
 
 The deck creates a sandbox for the agent in its atespace, from the `image` setting, and you type to it, read it and stop it from its pane. The agent's clone is `/deck/work/<repository>` in its sandbox. Submodules and Git LFS files are not fetched. When the clone fails, the agent does not start: its pane shows git's reason and its badge reads `Substrate · start failed` ([When an agent does not start](#when-an-agent-does-not-start)). When the deck's Substrate settings are not complete, the agent does not start and you see which ones are missing.
 
@@ -169,7 +167,7 @@ The deck puts an agent to sleep once all of these have held for the `sleep_after
 
 **What wakes it:** opening its pane, typing in it, mail sent to it, and restarting its pane. Waking usually takes a few seconds (`Substrate · waking`), and what you send meanwhile is delivered once it is awake.
 
-**Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; by voice, say "let agents sleep after ten minutes" or "keep agents awake"; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes).
+**Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes).
 
 A sleeping agent is kept as a snapshot in the cluster; what it holds and who can read it is in [Credentials and Network for Agents in Substrate](substrate-credentials.md#what-a-sleeping-agents-snapshot-holds-and-who-can-read-it).
 

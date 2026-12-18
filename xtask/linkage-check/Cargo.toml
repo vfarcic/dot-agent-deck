@@ -35,12 +35,10 @@ serde_json = "1"
 # on top of what the `#[spec]` binding already uses. Pure feature — it pulls no
 # new crate into Cargo.lock.
 syn = { version = "3", features = ["full", "parsing", "visit"] }
-# PRD #802 M3 (rule 14) reads `desktop/src-tauri/src/voice/commands.toml`. The
-# same library `voice/table.rs` parses it with, deliberately: two readers of one
-# file is two answers about what the file says, and the lenient one always wins
-# by accepting what the strict one rejected. No new crate in Cargo.lock — the
-# root package and the desktop crate both already declare toml_edit 0.25, and
-# this needs the DOM only, so no feature is turned on.
+# Rule 21 (PRD #2875) reads its allowlist, and the `rustc_gate`, `build_gate`
+# and `affected_checks` tests read `Cargo.toml` and `.cargo/config.toml`, as
+# TOML documents. No new crate in Cargo.lock: the root package already declares
+# toml_edit 0.25, and these need the DOM only, so no feature is turned on.
 toml_edit = "0.25"
 xtask-docs = { path = "../docs" }
 # Issue #2664: `cargo xtask docs-eval` dispatches into this library. It adds no

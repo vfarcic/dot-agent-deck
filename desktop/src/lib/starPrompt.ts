@@ -49,11 +49,6 @@ const STAR_VISIT = "Visit github.com/vfarcic/dot-agent-deck to star ⭐";
  * the TUI's confirmations drop typed-ahead keys for the same reason.
  */
 export const STAR_KEYS_ARM_MS = 400;
-/** What a spoken choice answers while the reminder is not showing. */
-export const NO_STAR_PROMPT = "The star reminder is not showing.";
-/** What a spoken choice answers while something is drawn over the reminder. */
-export const STAR_PROMPT_COVERED = "Nothing was chosen: something is open over the star reminder.";
-
 /** The three choices, as the bridge names them. */
 export type StarChoice = "star" | "later" | "dismiss";
 
@@ -62,33 +57,6 @@ export type StarPromptRuntime = {
   starPromptLaunch?: () => Promise<boolean>;
   starPromptChoose?: (choice: StarChoice) => Promise<string | undefined>;
 };
-
-/** The reminder on screen, as the voice surface reaches it. */
-type PublishedStarPrompt = { choose: (choice: StarChoice) => string | undefined };
-
-let published: PublishedStarPrompt | undefined;
-
-/**
- * A spoken choice: make it in the reminder on screen, or say why not. With no
- * reminder showing it does nothing and answers {@link NO_STAR_PROMPT}.
- */
-export function chooseShownStarPrompt(choice: StarChoice): string | undefined {
-  if (!published) return NO_STAR_PROMPT;
-  return published.choose(choice);
-}
-
-/** Whether the reminder is on screen. */
-export function starPromptIsShown(): boolean {
-  return published !== undefined;
-}
-
-/** Publish the reminder on screen; answers the unpublish, which only takes back its own. */
-export function publishStarPrompt(prompt: PublishedStarPrompt): () => void {
-  published = prompt;
-  return () => {
-    if (published === prompt) published = undefined;
-  };
-}
 
 /**
  * The reminder's flow, for the app shell: asks once at startup whether this

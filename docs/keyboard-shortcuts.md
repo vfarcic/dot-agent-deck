@@ -98,7 +98,7 @@ Command mode (press `Ctrl+D` first if you are typing in a pane).
 - **Agents that redraw in place without a transcript**: there is no history; command mode briefly shows `Nothing to scroll — this pane has no scrollback to move through`.
 - **A full-screen program or dialog** (a picker, an editor): scrolling does nothing until it closes.
 
-In the desktop app, `PageUp` / `PageDown` go to the agent; the wheel goes to an agent that handles the mouse and otherwise scrolls the history, as `Shift+PageUp` / `Shift+PageDown` do. It also scrolls by voice ([Scrolling an agent's pane](desktop/voice-commands.md#scrolling-an-agents-pane)).
+In the desktop app, `PageUp` / `PageDown` go to the agent; the wheel goes to an agent that handles the mouse and otherwise scrolls the history, as `Shift+PageUp` / `Shift+PageDown` do.
 
 ## Copying text
 

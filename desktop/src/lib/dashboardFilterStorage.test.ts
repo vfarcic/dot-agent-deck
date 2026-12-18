@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 
 describe("dashboard filter storage", () => {
-  /// Scenario: set a filter whose search text is far longer than the cap, by typing or by voice. The window session keeps only the first DASHBOARD_FILTER_TEXT_MAX characters, both in storage and in the filter read back.
+  /// Scenario: set a filter whose search text is far longer than the cap. The window session keeps only the first DASHBOARD_FILTER_TEXT_MAX characters, both in storage and in the filter read back.
   it("caps the search text it stores", () => {
     const long = "a".repeat(DASHBOARD_FILTER_TEXT_MAX * 3);
     setDashboardFilter({ ...clearDashboardFilter(), text: long });

@@ -11,7 +11,7 @@
  * (clock skew between the agent's machine and this one) reads `0s`.
  * `questionAge.test.ts` pins the same examples as the Rust test.
  */
-import type { PendingQuestionDto } from "./voiceQuestion";
+import type { PendingQuestionDto } from "./pendingQuestion";
 
 /** The badge's word, as the TUI card spells it. */
 const QUESTION_BADGE_WORD = "QUESTION";

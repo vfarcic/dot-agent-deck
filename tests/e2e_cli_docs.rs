@@ -109,7 +109,7 @@ fn docs_001_lists_manifest_topics_and_descriptions() {
 #[spec("cli/docs/002")]
 #[test]
 fn docs_002_prints_top_level_and_nested_pages_unmodified() {
-    for slug in ["orchestration", "desktop/voice"] {
+    for slug in ["orchestration", "desktop/settings"] {
         let output = run_docs(&["docs", slug]);
         assert!(
             output.status.success(),

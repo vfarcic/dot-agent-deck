@@ -1,11 +1,11 @@
 import { actionLabel, primaryAction, type PlacedCard } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, cardRefOf, type AppControls } from "../lib/appControls";
 import { cardRef } from "./AgentCard";
 import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
 
 /** The members the row menu dispatches through. */
-export type RowMenuControls = Pick<VoiceActionContext, "toggleOverviewRowMenu" | "showAgentCard" | "runCardAction">;
+export type RowMenuControls = Pick<AppControls, "toggleOverviewRowMenu" | "showAgentCard" | "runCardAction"> & Partial<Pick<AppControls, "reportRefused">>;
 
 /**
  * PRD #2374 — a dashboard table row's ⋯ menu while the cards are shown,
@@ -30,7 +30,7 @@ export function OverviewRowCard({ card, name, rowKey, open, controls }: {
      agent's pane under a review showing exactly what the action does, and the
      user sends it from there (review B8, audit F2). */
   const items: MoreMenuItem[] = [
-    { key: "show-card", label: "Show card", testId: "overview-row-show-card", onSelect: () => VOICE_ACTIONS.showAgentCard.run(controls, { ...cardRef(card), opensOn: "terminal" }) },
+    { key: "show-card", label: "Show card", testId: "overview-row-show-card", onSelect: () => reportRefusal(controls.showAgentCard(cardRefOf(cardRef(card)), "terminal"), controls.reportRefused) },
     ...(primary && primary.id !== "open"
       ? [{
         key: "primary",
@@ -38,12 +38,12 @@ export function OverviewRowCard({ card, name, rowKey, open, controls }: {
         testId: "overview-row-primary",
         disabled: !primary.enabled,
         title: "Shows exactly what it sends before anything is sent",
-        onSelect: () => VOICE_ACTIONS.runCardAction.run(controls, { ...cardRef(card), cardActionId: primary.id, cardActionReview: true, cardActionOpenPane: true }),
+        onSelect: () => reportRefusal(controls.runCardAction(cardRefOf(cardRef(card)), { actionId: primary.id, review: true, openPane: true }), controls.reportRefused),
       }]
       : []),
   ];
-  /* The open state is the cards view's (`rowMenu`), changed through the same
-     registry entry the menu always used; a press outside it or `Escape`
+  /* The open state is the cards view's (`rowMenu`), changed through
+     `toggleOverviewRowMenu`; a press outside it or `Escape`
      closes it, as every ⋯ menu does (PR #2491 decision 2026-11-25). */
   return (
     <MoreMenu
@@ -53,7 +53,7 @@ export function OverviewRowCard({ card, name, rowKey, open, controls }: {
       testId="overview-row-menu"
       items={items}
       open={open}
-      onToggle={(next) => { if (next !== open) VOICE_ACTIONS.toggleOverviewRowMenu.run(controls, rowKey); }}
+      onToggle={(next) => { if (next !== open) controls.toggleOverviewRowMenu(rowKey); }}
     />
   );
 }

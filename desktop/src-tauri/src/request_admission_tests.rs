@@ -29,7 +29,6 @@ use crate::daemon_bridge::{
     AllowanceGuard, DaemonLinks, allow_build_mismatch_this_session,
     hello_from_a_deck_one_declared_break_behind,
 };
-use crate::voice::reading::{DaemonTurnEvents, ReadingTarget, TurnEventSource};
 
 /// The agent id both daemons list: the first daemon's agent, and the unrelated
 /// agent a replacement minted from its own counter.
@@ -59,9 +58,6 @@ const ACTING_OPS: &[&str] = &[
 enum SwapAt {
     /// After the app's first connection, its classifying handshake.
     FirstConnection,
-    /// After the connection on which the first daemon served this op, so the
-    /// request under test follows a successful gated one.
-    AfterOp(&'static str),
 }
 
 /// Every capability the senders under test withhold on, plus the follow-on.
@@ -69,7 +65,7 @@ fn capable(mut reply: AttachResponse) -> AttachResponse {
     use dot_agent_deck::daemon_protocol::{
         CAP_ANSWER_QUESTION, CAP_AUTHORING_KIND, CAP_HELLO_FOLLOW_ON, CAP_INBOX, CAP_INBOX_ACTIONS,
         CAP_KEEP_WORKTREE, CAP_PREPARE_ORCHESTRATION, CAP_PREPARED_ROLE_COMMAND,
-        CAP_START_PREPARED_AGENT, CAP_TURN_REPLIES,
+        CAP_START_PREPARED_AGENT,
     };
     let capabilities = reply.capabilities.get_or_insert_with(Vec::new);
     for capability in [
@@ -77,7 +73,6 @@ fn capable(mut reply: AttachResponse) -> AttachResponse {
         CAP_INBOX,
         CAP_INBOX_ACTIONS,
         CAP_ANSWER_QUESTION,
-        CAP_TURN_REPLIES,
         CAP_PREPARE_ORCHESTRATION,
         CAP_START_PREPARED_AGENT,
         CAP_PREPARED_ROLE_COMMAND,
@@ -234,7 +229,7 @@ impl ReplacedDeck {
                     let (mut reader, mut writer) = stream.into_split();
                     let mut follow_on = true;
                     let mut checked = false;
-                    let mut swap_after_this = matches!(swap_at, SwapAt::FirstConnection);
+                    let swap_after_this = matches!(swap_at, SwapAt::FirstConnection);
                     while std::mem::take(&mut follow_on) {
                         let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                             break;
@@ -256,8 +251,6 @@ impl ReplacedDeck {
                                 sent.lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .push((op.clone(), checked));
-                            } else if matches!(swap_at, SwapAt::AfterOp(after) if after == op) {
-                                swap_after_this = true;
                             }
                             serve(&op)
                         };
@@ -570,43 +563,6 @@ async fn a_stop_after_a_swap_cannot_hit_the_replacements_reused_id() {
             served,
             stopped.is_ok(),
             &["stop-agent", "stop-agent"],
-        );
-    }
-}
-
-/// Scenario: voice starts reading an agent's replies: its status subscription
-/// is served by the first daemon, and the daemon is replaced before the reply
-/// subscription. A refused replacement is sent no reply subscription and
-/// reading does not start; the same build is subscribed on a checked
-/// connection.
-#[tokio::test]
-async fn a_turn_reply_subscription_after_a_swap_sends_the_replacement_nothing() {
-    let _guard = AllowanceGuard::acquire();
-    for (name, replacement, served) in replacements() {
-        let deck = ReplacedDeck::start(
-            "g3-replies",
-            SwapAt::AfterOp("subscribe-events"),
-            replacement,
-        );
-        let links = DaemonLinks::default();
-        let daemon = held(&links, &deck.endpoint()).await;
-        let source = DaemonTurnEvents::new(daemon.client.clone());
-        let target = ReadingTarget {
-            deck_id: crate::dto::deck_wire_id(&deck.endpoint()),
-            agent_id: REUSED_ID.into(),
-            agent_type: None,
-        };
-        let subscribed = source.subscribe(&target).await;
-        let ok = subscribed.is_ok();
-        drop(subscribed);
-        let outcome = deck.finish();
-        assert_admitted(
-            name,
-            "the reply subscription",
-            &outcome,
-            served,
-            ok,
-            &["subscribe-turn-replies"],
         );
     }
 }

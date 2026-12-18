@@ -38,24 +38,6 @@ A save is refused, with nothing written, and the message says why:
 | The file cannot be replaced in one step (another hard link, or a folder the daemon cannot create a file in), or it or its folder has an access control list. | Edit the file by hand, or move it or remove the access control list. |
 | The configuration path is a broken link, or not a regular file. | Fix the path. |
 
-### By voice
-
-With voice control on, you can say:
-
-| Say | What happens |
-| --- | --- |
-| "open card actions", "open card actions on build box" | Opens that daemon's editor; with several daemons and no name, the app asks which. |
-| "add a card action" | Opens an empty form for a new action. |
-| "edit the ship it action" | Opens that action's form, named by its label. |
-| "remove the ship it action" | Opens the removal's confirmation. |
-| "refresh the card actions" | Rereads the list. |
-| "icon rocket" | In the form, chooses that icon by name. |
-| "ask before sending" / "send without asking" | In the form, ticks or unticks **Ask before sending**. |
-| "offer on every card" / "only when agents suggest it" | In the form, ticks or unticks **Offer on every card**. |
-| "show it on the card" / "only in the Card tab" | In the form, sets **Placement**. |
-
-**Save**, **Remove**, **Hide** and **Restore** are not done by voice: every change to the file is a press of yours.
-
 ## In the file
 
 The catalog lives in a `[catalog]` table in the user configuration file, `~/.config/dot-agent-deck/config.toml` (or the file `DOT_AGENT_DECK_CONFIG` names), on the daemon's machine. Edit it to change fields, or to change actions from the TUI. Edits apply with no restart.

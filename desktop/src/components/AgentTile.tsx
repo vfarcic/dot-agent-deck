@@ -32,7 +32,7 @@ import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenPullRequest } from "../lib/prBrowser";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, type AppControls } from "../lib/appControls";
 
 const tabs: { id: PanelTab; label: string; icon: typeof SquareTerminal }[] = [
   { id: "terminal", label: "Terminal", icon: SquareTerminal },
@@ -47,7 +47,7 @@ const tabs: { id: PanelTab; label: string; icon: typeof SquareTerminal }[] = [
  * Derived, never written back. `App`'s list of shown terminals reads this too,
  * so the two cannot disagree about which panes mounted one.
  */
-export function shownPanelTab(tab: PanelTab, hasCard = false): PanelTab {
+function shownPanelTab(tab: PanelTab, hasCard = false): PanelTab {
   return tab === "card" && hasCard ? "card" : "terminal";
 }
 
@@ -117,7 +117,7 @@ export interface AgentTileProps {
    * next and next needing-you agent), in the header, when the agent's daemon
    * shows cards.
    */
-  cardHeader?: { controls: Pick<VoiceActionContext, "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">> };
+  cardHeader?: { controls: Pick<AppControls, "stepAgentCard"> & Partial<Pick<AppControls, "reportRefused">> };
   /**
    * PR #2491 decision 2026-11-26 — the agent's Card tab, beside Terminal:
    * `panel` is what it shows (rendered only while it is the shown tab), and
@@ -171,14 +171,14 @@ export interface AgentTileProps {
    */
   onClose?: () => void;
   /** Ask to end the agent, separately from the view-only Back control (issue #1402). */
-  stopContext?: Pick<VoiceActionContext, "confirmStopAgent" | "reportRefused">;
+  stopContext?: Pick<AppControls, "confirmStopAgent"> & Partial<Pick<AppControls, "reportRefused">>;
   /**
    * PRD #2119 — the open pane's Generate config: `context` is what its button
-   * dispatches `VOICE_ACTIONS.confirmGenerateConfig` through, and `notice` is
+   * calls `confirmGenerateConfig` on, and `notice` is
    * the outcome of a request sent for this agent, shown in the pane so it is
    * not hidden behind it.
    */
-  generateConfig?: { context?: Pick<VoiceActionContext, "confirmGenerateConfig" | "reportRefused">; notice?: string };
+  generateConfig?: { context?: Pick<AppControls, "confirmGenerateConfig"> & Partial<Pick<AppControls, "reportRefused">>; notice?: string };
 }
 
 /**
@@ -306,7 +306,7 @@ export function AgentTile({
   /*
    * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
    * so the user types a prompt without clicking the terminal first. Every way
-   * into one agent's view (a row, a card, voice, the New agent dialog) mounts
+   * into one agent's view (a row, a card, the New agent dialog) mounts
    * this pane, so this is the one place that has to ask, and it asks through
    * the viewport's `focusToken`.
    *
@@ -322,10 +322,7 @@ export function AgentTile({
    * - the agent has no terminal here (`noTerminal`), or its terminal is
    *   read-only, whose helper textarea is disabled and cannot take focus — so
    *   `Escape` still leaves such a pane;
-   * - another dialog has the keyboard (a confirmation, voice's "Which one?"),
-   *   which keeps it.
-   * Voice is not one: listening, voice typing and Reading do not go through
-   * the focused element, so the terminal takes focus with voice on as well.
+   * - another dialog has the keyboard (a confirmation), which keeps it.
    */
   const tileRef = useRef<HTMLElement>(null);
   const focusOnOpen = useRef(false);
@@ -386,8 +383,8 @@ export function AgentTile({
       if (focused instanceof Element && focused.closest(".xterm, input, textarea, select, [contenteditable='true']")) return;
       const dialog = focused?.closest("[aria-modal='true']");
       /* From inside this pane, or with nothing focused; not from another
-         dialog, nor from a control beside the pane that it leaves reachable
-         (voice's), which keeps its own keys. */
+         dialog, nor from a control beside the pane that it leaves reachable,
+         which keeps its own keys. */
       const inPane = dialog ? dialog.contains(tileNode) : !focused || focused === document.body;
       if (!inPane) return;
       event.preventDefault();
@@ -518,14 +515,13 @@ export function AgentTile({
             )}
             {/* PRD #1790 PR C: the deck saw this agent start outside its
                 launcher, so a restart will not bring it back. Display only:
-                there is nothing to act on, so no voice action (rule 23). */}
+                there is nothing to act on. */}
             {restoreWarningRow && !held && (
               <p className="agent-delivery-notice" data-testid={`restore-warning-${agent.id}`}>{restoreWarningRow}</p>
             )}
             {/* PRD #2662 M5a: hosts the agent's network refused, the TUI
                 card's line. Display here; the dashboard row's line opens the
-                list with the allows, and voice's allow_blocked_host reaches
-                it too. */}
+                list with the allows. */}
             {agent.blockedLine && (
               <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
             )}
@@ -558,7 +554,7 @@ export function AgentTile({
                 aria-label="Previous agent"
                 title="Previous agent ([)"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => VOICE_ACTIONS.previousAgentCard.run(cardHeader.controls)}
+                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("previous"), cardHeader.controls.reportRefused)}
               ><ChevronLeft size={14} /></button>
               <button
                 type="button"
@@ -567,7 +563,7 @@ export function AgentTile({
                 aria-label="Next agent"
                 title="Next agent (])"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => VOICE_ACTIONS.nextAgentCard.run(cardHeader.controls)}
+                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("next"), cardHeader.controls.reportRefused)}
               ><ChevronRight size={14} /></button>
               <button
                 type="button"
@@ -575,24 +571,24 @@ export function AgentTile({
                 data-testid="agent-pane-next-needs-you"
                 title="Next agent that needs you (n)"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => VOICE_ACTIONS.nextNeedsYouCard.run(cardHeader.controls)}
+                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("needs-you"), cardHeader.controls.reportRefused)}
               ><BellRing size={13} aria-hidden="true" /><span className="agent-pane-needs-you-words">Next needing you</span></button>
             </div>
           )}
-          {/* PRD #2119 — Update config when the daemon reports the project already has one; each label written out whole for the voice table's label check. */}
+          {/* PRD #2119 — Update config when the daemon reports the project already has one; each label written out whole. */}
           {generateContext && (configActionVerb(agent) === "Update" ? (
             <button
               className="agent-generate-config-control"
               title="Update config"
               onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => VOICE_ACTIONS.confirmGenerateConfig.run(generateContext, { deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, from: "overview" })}
+              onClick={() => reportRefusal(generateContext.confirmGenerateConfig({ deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, from: "overview" }), generateContext.reportRefused)}
             ><FileCog size={14} aria-hidden="true" /> Update config</button>
           ) : (
             <button
               className="agent-generate-config-control"
               title="Generate config"
               onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => VOICE_ACTIONS.confirmGenerateConfig.run(generateContext, { deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, from: "overview" })}
+              onClick={() => reportRefusal(generateContext.confirmGenerateConfig({ deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, from: "overview" }), generateContext.reportRefused)}
             ><FileCog size={14} aria-hidden="true" /> Generate config</button>
           ))}
           {stopContext && (
@@ -600,7 +596,7 @@ export function AgentTile({
               className="agent-stop-control"
               title="Close agent"
               onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => VOICE_ACTIONS.confirmStopAgent.run(stopContext, { deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, from: "overview" })}
+              onClick={() => reportRefusal(stopContext.confirmStopAgent({ deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation, from: "overview" }), stopContext.reportRefused)}
             ><CircleStop size={14} aria-hidden="true" /> Close agent</button>
           )}
           {onClose && (

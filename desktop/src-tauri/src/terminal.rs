@@ -219,12 +219,6 @@ pub(crate) struct DesktopState {
     /// `'static` spawned task that outlives any borrow of this state; it holds
     /// its own handle and invalidates through it when its event stream ends.
     pub(crate) daemon: Arc<DaemonLinks>,
-    /// PRD #2374 (PR #2378 review): each deck's agents as the snapshot the
-    /// app last showed for it carried them, by deck id — written by
-    /// `emit_snapshot`, removed for a deck whose last snapshot was not
-    /// connected. Voice reads the other daemons' agents from here, so no
-    /// utterance waits on another daemon.
-    pub(crate) shown_agents: Mutex<HashMap<String, Vec<crate::dto::DesktopAgent>>>,
     /// PRD #741 M7: the live `ssh -N -L` children, keyed by endpoint.
     ///
     /// **Beside [`DaemonLinks`], never inside it.** A `TrustedDaemon` is
@@ -236,10 +230,6 @@ pub(crate) struct DesktopState {
     /// An [`Arc`] for the same reason `daemon` is: the snapshot watcher is a
     /// `'static` task that outlives any borrow of this state.
     pub(crate) tunnels: Arc<EndpointTunnels>,
-    /// PRD #1631 (audit A8): the leases voice answers are sent under, which the
-    /// voice panel cancels the moment an answer stops being wanted — see
-    /// [`crate::voice::lease`].
-    pub(crate) voice_answer_leases: crate::voice::lease::AnswerLeases,
     /// How many times the selected deck has changed (PRD #741 M9).
     ///
     /// # Why the watcher needs telling, rather than noticing
@@ -405,9 +395,7 @@ impl Default for DesktopState {
             watchers: Mutex::new(HashMap::new()),
             watcher_claims: Generation::default(),
             daemon: Arc::clone(&daemon),
-            shown_agents: Mutex::new(HashMap::new()),
             tunnels: daemon.tunnels(),
-            voice_answer_leases: crate::voice::lease::AnswerLeases::default(),
             selection: tokio::sync::watch::Sender::new(0),
             refetch: Mutex::new(HashMap::new()),
             agent_cards: tokio::sync::watch::Sender::new(false),
@@ -554,41 +542,9 @@ impl DesktopState {
             }
             false
         });
-        // PRD #2374 (PR #2378 review): a departed deck's agents leave the
-        // cache voice reads with its watcher, under the same lock
-        // [`Self::record_shown_agents`] records under, so a snapshot still in
-        // flight from the aborted watcher cannot put them back.
-        let kept: HashSet<String> = observed.iter().map(EndpointIdentity::wire_id).collect();
-        self.shown_agents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|deck, _| kept.contains(deck));
         drop(watchers);
         self.refetch_senders()
             .retain(|deck, _| observed.contains(deck));
-    }
-
-    /// PRD #2374 (PR #2378 review) — record the agents `deck`'s watcher
-    /// showed, for voice ([`Self::shown_agents`]): kept while the deck is
-    /// connected, removed otherwise — and only from the watcher whose claim
-    /// `token` is the deck's current one, so a watcher that was retired, or
-    /// replaced when the deck left and rejoined, records nothing. Under the
-    /// watchers lock, so the check and the write cannot interleave with
-    /// [`Self::retain_watchers`] or a new claim: a rejoined deck contributes
-    /// nothing until its new watcher's first connected snapshot.
-    pub(crate) fn record_shown_agents(
-        &self,
-        deck: &EndpointIdentity,
-        token: u64,
-        connected: bool,
-        agents: &[crate::dto::DesktopAgent],
-    ) {
-        let watchers = self.watchers();
-        if !watchers.get(deck).is_some_and(|claim| claim.token == token) {
-            return;
-        }
-        crate::record_shown_agents(&self.shown_agents, &deck.wire_id(), connected, agents);
-        drop(watchers);
     }
 
     /// The refetch signal map, poison-tolerant for the reason
@@ -1661,6 +1617,7 @@ async fn detach_matching(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     #[test]
     fn opaque_session_ids_are_stable_and_distinct() {
@@ -2022,69 +1979,6 @@ mod tests {
             !watcher_b.has_changed().unwrap(),
             "the deck that stayed keeps its"
         );
-    }
-
-    /// PRD #2374 (PR #2378 review) — the agents voice reaches on other daemons.
-    ///
-    /// Scenario: deck A is watched and deck B is not. A connected snapshot of A
-    /// is recorded and one of B is not. Deck A then leaves the fleet: its
-    /// agents leave the cache with its watcher, a snapshot of it still in
-    /// flight records nothing, and when A is watched again it has nothing
-    /// cached until a connected snapshot of it arrives.
-    #[cfg(unix)]
-    #[test]
-    fn a_decks_shown_agents_live_and_leave_with_its_watcher() {
-        let state = DesktopState::default();
-        let deck_a = fixture_deck("/tmp/dot-agent-deck-shown-a.sock").identity();
-        let deck_b = fixture_deck("/tmp/dot-agent-deck-shown-b.sock").identity();
-        let a = deck_a.wire_id();
-        let coder = [crate::voice::fixtures::agent(
-            "1",
-            Some("Coder"),
-            "claude_code",
-        )];
-        let cached = |state: &DesktopState| {
-            state
-                .shown_agents
-                .lock()
-                .unwrap()
-                .get(&a)
-                .map(|agents| agents.len())
-        };
-
-        let first = state.start_watcher_once_for(&deck_a).expect("claimed");
-        state.record_shown_agents(&deck_a, first, true, &coder);
-        state.record_shown_agents(&deck_b, first, true, &coder);
-        assert_eq!(cached(&state), Some(1));
-        assert!(
-            state
-                .shown_agents
-                .lock()
-                .unwrap()
-                .get(&deck_b.wire_id())
-                .is_none(),
-            "an unwatched deck records nothing"
-        );
-
-        state.retain_watchers(&HashSet::new());
-        assert_eq!(cached(&state), None, "it leaves with its watcher");
-        state.record_shown_agents(&deck_a, first, true, &coder);
-        assert_eq!(cached(&state), None, "a late snapshot cannot put it back");
-
-        let second = state
-            .start_watcher_once_for(&deck_a)
-            .expect("claimed again");
-        assert_eq!(cached(&state), None, "nothing until its first snapshot");
-        state.record_shown_agents(&deck_a, first, true, &coder);
-        assert_eq!(
-            cached(&state),
-            None,
-            "the retired watcher records nothing under the new claim"
-        );
-        state.record_shown_agents(&deck_a, second, true, &coder);
-        assert_eq!(cached(&state), Some(1));
-        state.record_shown_agents(&deck_a, second, false, &coder);
-        assert_eq!(cached(&state), None, "a deck that stops answering has none");
     }
 
     /// PRD #1223 M4 — the New agent form's per-deck last command.
@@ -3323,6 +3217,7 @@ mod tests {
     /// deadline and says so, the pane is shown again, and the show reaches the
     /// deck numbered after the hide, so the agent is woken and a hide that
     /// lands late cannot put it back to sleep (Qodo finding 4883751554).
+    #[spec("substrate/sleep/012")]
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hide_the_deck_never_answers_does_not_hold_back_the_next_show() {

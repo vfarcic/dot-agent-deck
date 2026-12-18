@@ -481,33 +481,6 @@ pub const ESCAPE_SCRIPT: &str = concat!(
 })();"#
 );
 
-/// Where a spoken scroll moves the page (issue #1492's four phrases).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Scroll {
-    Down,
-    Up,
-    Top,
-    Bottom,
-}
-
-/// The script a scroll evaluates in the page — fixed per direction, built
-/// from no input, and returning nothing the app reads.
-pub fn scroll_script(scroll: Scroll) -> &'static str {
-    match scroll {
-        Scroll::Down => {
-            "window.scrollBy({ top: Math.round(window.innerHeight * 0.85), behavior: 'smooth' });"
-        }
-        Scroll::Up => {
-            "window.scrollBy({ top: -Math.round(window.innerHeight * 0.85), behavior: 'smooth' });"
-        }
-        Scroll::Top => "window.scrollTo({ top: 0, behavior: 'smooth' });",
-        Scroll::Bottom => {
-            "window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });"
-        }
-    }
-}
-
 /// The frame the frontend reports: its rectangle and the size of the page it
 /// sits in, all in the main webview's CSS pixels.
 ///
@@ -1434,13 +1407,6 @@ pub fn back<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// A spoken scroll, applied to the page from outside it.
-pub fn scroll<R: Runtime>(app: &AppHandle<R>, scroll: Scroll) -> Result<(), String> {
-    open_webview(app)?
-        .eval(scroll_script(scroll))
-        .map_err(|error| error.to_string())
-}
-
 /// Open in browser: the page on screen in the system browser, then close —
 /// in that order and only on success ([`handoff_in_session`]). The launch is
 /// watched for about [`LAUNCH_GRACE`], so it runs on the blocking pool rather
@@ -1486,7 +1452,7 @@ pub async fn handoff_in_session(
     closed.map_err(|error| format!("The pull request opened in your browser. {error}"))
 }
 
-/// The toolbar's Close, `Escape` in the app, and voice's "close". A close
+/// The toolbar's Close and `Escape` in the app. A close
 /// the platform refused answers why, and leaves the page open for the next
 /// close to try again.
 pub fn close<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -2270,17 +2236,6 @@ mod tests {
         assert!(first.data_directory.starts_with(data));
         assert_eq!(first.data_store_identifier, *b"dad-pr-browser-1");
         assert!(!first.incognito);
-    }
-
-    #[test]
-    fn scroll_scripts_are_fixed_and_return_nothing() {
-        for scroll in [Scroll::Down, Scroll::Up, Scroll::Top, Scroll::Bottom] {
-            let script = scroll_script(scroll);
-            assert!(script.starts_with("window.scroll"), "{script}");
-            assert!(!script.contains("return"), "{script}");
-        }
-        let parsed: Scroll = serde_json::from_value(serde_json::json!("bottom")).unwrap();
-        assert_eq!(parsed, Scroll::Bottom);
     }
 
     #[test]

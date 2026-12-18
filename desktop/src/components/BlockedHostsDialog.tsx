@@ -3,7 +3,7 @@ import { ShieldAlert } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { BlockedHost, BlockedHostTarget } from "../types";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { reportRefusal, type AppControls } from "../lib/appControls";
 
 /** PRD #2662 M5a — the words both clients use (the TUI's `ui_blocked.rs`). */
 export const ALLOW_AGENT = "Allow for this agent";
@@ -36,24 +36,21 @@ function blockedRow(host: BlockedHost, now: number): string {
 
 /**
  * PRD #2662 M5a — the hosts the network of agent `target` refused, with the
- * TUI's two allows (`b` there). Each button dispatches through the voice
- * action registry (CLAUDE.md rule 23): Allow for this agent is
- * `allow_blocked_host`'s entry, Allow on this deck and Close have written
- * `no_voice` reasons. A host that was allowed leaves the list when the deck
- * reports it, so the list reads the agent's hosts as the app last listed them.
+ * TUI's two allows (`b` there), which call the overview's controls. A host
+ * that was allowed leaves the list when the deck reports it, so the list
+ * reads the agent's hosts as the app last listed them.
  */
-export function BlockedHostsDialog({ name, target, hosts, note, voice, status, onClose }: {
+export function BlockedHostsDialog({ name, target, hosts, note, controls, status }: {
   name: string;
   target: BlockedHostTarget;
   hosts: readonly BlockedHost[];
   /** Audit A12-1, A12-2: what the deck could not put in force for the agent's network. */
   note?: string;
-  voice: Pick<VoiceActionContext, "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts">;
+  controls: Pick<AppControls, "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts"> & Partial<Pick<AppControls, "reportRefused">>;
   /** What the last allow came to: a sentence, and whether it failed. */
   status?: { text: string; failed: boolean; pending?: boolean };
-  onClose: () => void;
 }) {
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, onClose);
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   /* Qodo 4896924963: the pick is a host, not a row, since the list is sorted
      by the latest refusal and moves under the pointer. A host that leaves the
      list takes its pick with it, as in the TUI's list, so the buttons wait for
@@ -89,9 +86,9 @@ export function BlockedHostsDialog({ name, target, hosts, note, voice, status, o
       </ul>}
       {status && <p className={status.failed ? "blocked-hosts-status failed" : "blocked-hosts-status"} role="status" data-testid="blocked-hosts-status">{status.text}</p>}
       <div>
-        <button className="button secondary" data-testid="blocked-hosts-close" onClick={() => VOICE_ACTIONS.closeBlockedHosts.run(voice)}>Close</button>
-        <button className="button secondary" data-testid="blocked-hosts-allow-deck" disabled={!chosen || busy} onClick={() => VOICE_ACTIONS.allowBlockedHostOnDeck.run(voice, { ...target, host: chosen!.host })}>{ALLOW_DECK}</button>
-        <button className="button primary" data-testid="blocked-hosts-allow-agent" disabled={!chosen || busy} onClick={() => VOICE_ACTIONS.allowBlockedHost.run(voice, { ...target, host: chosen!.host })}>{ALLOW_AGENT}</button>
+        <button className="button secondary" data-testid="blocked-hosts-close" onClick={() => controls.closeBlockedHosts()}>Close</button>
+        <button className="button secondary" data-testid="blocked-hosts-allow-deck" disabled={!chosen || busy} onClick={() => reportRefusal(controls.allowBlockedHostOnDeck({ ...target, host: chosen!.host }), controls.reportRefused)}>{ALLOW_DECK}</button>
+        <button className="button primary" data-testid="blocked-hosts-allow-agent" disabled={!chosen || busy} onClick={() => reportRefusal(controls.allowBlockedHost({ ...target, host: chosen!.host }), controls.reportRefused)}>{ALLOW_AGENT}</button>
       </div>
     </section>
   </div>;

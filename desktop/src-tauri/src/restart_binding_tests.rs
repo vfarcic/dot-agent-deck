@@ -28,12 +28,6 @@ struct Script {
     restart_after: Option<(&'static str, &'static str)>,
     hellos: HashMap<&'static str, usize>,
     terminal_probe: bool,
-    /// Agent `1`'s live session state on every listing, when set — the voice
-    /// answer pin's pending question rides in it.
-    live: Option<serde_json::Value>,
-    answer_capability: Option<bool>,
-    answer_delay: Option<std::time::Duration>,
-    answer_requests: Vec<serde_json::Value>,
     /// Issue #1958: whether the deck advertises `keep-worktree`, when set;
     /// unset advertises what this build does.
     keep_capability: Option<bool>,
@@ -197,22 +191,6 @@ fn serve(op: &str) -> AttachResponse {
     }
 }
 
-/// `reply` with agent `1`'s live session state set to `live`, when it lists
-/// agents and `live` is set.
-fn with_live(reply: AttachResponse, live: Option<serde_json::Value>) -> AttachResponse {
-    let Some(live) = live else {
-        return reply;
-    };
-    let mut value = serde_json::to_value(&reply).expect("serialize the reply");
-    if let Some(record) = value
-        .get_mut("agent_records")
-        .and_then(|records| records.get_mut(0))
-    {
-        record["live"] = live;
-    }
-    serde_json::from_value(value).expect("a reply with the live state")
-}
-
 impl RestartingDeck {
     /// Serve as the process `first` until told to restart.
     pub(crate) fn start(tag: &str, first: &'static str) -> Self {
@@ -305,21 +283,6 @@ impl RestartingDeck {
                             if op == "stop-agent" {
                                 script.lock().unwrap().stop_requests.push(request.clone());
                             }
-                            if op == "answer-question" {
-                                let delay = {
-                                    let mut script = script.lock().unwrap();
-                                    script.answer_requests.push(request.clone());
-                                    if script.answer_delay.is_some()
-                                        && let Some(live) = script.live.as_mut()
-                                    {
-                                        live["pending_question"]["answer_queued"] = true.into();
-                                    }
-                                    script.answer_delay
-                                };
-                                if let Some(delay) = delay {
-                                    tokio::time::sleep(delay).await;
-                                }
-                            }
                             if op == "hello" && script.lock().unwrap().silent_hello {
                                 std::future::pending::<()>().await;
                             }
@@ -392,16 +355,6 @@ impl RestartingDeck {
                                         capabilities.push(outlive.into());
                                     }
                                 }
-                                if let Some(advertise) = script.lock().unwrap().answer_capability {
-                                    let capabilities = hello.capabilities.get_or_insert_default();
-                                    capabilities.retain(|cap| cap != dot_agent_deck::daemon_protocol::CAP_ANSWER_SETTLEMENT);
-                                    if advertise {
-                                        capabilities.push(
-                                            dot_agent_deck::daemon_protocol::CAP_ANSWER_SETTLEMENT
-                                                .into(),
-                                        );
-                                    }
-                                }
                                 hello
                             } else {
                                 // A snapshot's host sample is observation, not
@@ -410,7 +363,6 @@ impl RestartingDeck {
                                 if op != "host-metrics" {
                                     recorded.lock().unwrap().push((process, op.clone()));
                                 }
-                                let live = script.lock().unwrap().live.clone();
                                 let reply = if op == "generate-config" {
                                     script
                                         .lock()
@@ -465,7 +417,7 @@ impl RestartingDeck {
                                         ..AttachResponse::ok()
                                     }
                                 } else {
-                                    with_live(serve(&op), live)
+                                    serve(&op)
                                 };
                                 // The restart lands before the reply is
                                 // written: no connection the client opens
@@ -553,15 +505,6 @@ impl RestartingDeck {
     /// agent ids belong to, as a cluster deck does.
     pub(crate) fn name_agent_ids(&self, ids: &'static str) {
         self.script.lock().unwrap().agent_ids = Some(ids);
-    }
-
-    /// Agent `1` waits on `question` in every listing from now on.
-    pub(crate) fn ask(&self, question: &dot_agent_deck::question::PendingQuestion) {
-        self.script.lock().unwrap().live = Some(serde_json::json!({
-            "status": "WaitingForInput",
-            "tool_count": 0,
-            "pending_question": question,
-        }));
     }
 
     /// The daemon restarts as `next` right after the current process serves
@@ -1042,387 +985,6 @@ async fn handshake_013_a_rollback_after_a_restart_stops_nothing() {
         deck.received_by("b"),
         vec!["start-agent".to_string(), "stop-agent".to_string()]
     );
-}
-
-/// A permission prompt agent `1` waits on, answered through the keys its
-/// option table names.
-fn permission_question() -> dot_agent_deck::question::PendingQuestion {
-    use dot_agent_deck::question::{
-        AnswerChannel, OptionRole, PendingQuestion, Question, QuestionKind, QuestionOption,
-    };
-    let option = |index: u32, label: &str, role: OptionRole| QuestionOption {
-        index,
-        label: label.to_string(),
-        description: None,
-        role,
-        keyboard_only: false,
-        scope: None,
-        maybe_hidden: false,
-    };
-    PendingQuestion {
-        id: "q-g5".to_string(),
-        kind: QuestionKind::Permission,
-        questions: vec![Question {
-            prompt: "Allow Bash?".to_string(),
-            header: None,
-            options: vec![
-                option(1, "Yes", OptionRole::AllowOnce),
-                option(2, "No", OptionRole::Deny),
-            ],
-            multi_select: false,
-        }],
-        raised_at_ms: 1,
-        tool: None,
-        channel: AnswerChannel::Keys,
-        subagent_id: None,
-        revision: Some(3),
-        answer_queued: false,
-    }
-}
-
-/// Scenario: agent `1` waits on a permission question and the voice panel answers it through the real `desktop_voice_answer_question` command, invoked over IPC on Tauri's mock runtime, with the same-build deck restarting before the question is refreshed or between that refresh and the answer. The answer is refused with the gone sentence and the successor receives no action, while a read-only listing may refresh the question; with no restart, the deck that listed the question receives the answer (control).
-#[test]
-fn handshake_013_a_voice_answer_after_a_restart_answers_nothing() {
-    use tauri::ipc::{CallbackFn, InvokeBody};
-    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
-    use tauri::webview::InvokeRequest;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("a runtime for the scripted deck");
-    let _selection = runtime.block_on(crate::dto::SELECTION_LOCK.lock());
-    enum Restart {
-        Never,
-        BeforeQuestionRead,
-        AfterQuestionRead,
-    }
-    for restart in [
-        Restart::Never,
-        Restart::BeforeQuestionRead,
-        Restart::AfterQuestionRead,
-    ] {
-        let restarted = !matches!(restart, Restart::Never);
-        let deck = {
-            let _entered = runtime.enter();
-            RestartingDeck::start("g5-voice", "a")
-        };
-        deck.ask(&permission_question());
-        let _local = select(&deck);
-        // The row the voice panel resolved its answer against.
-        let row = runtime.block_on(listed_row(&deck, &DesktopState::default()));
-        let question = row
-            .pending_question
-            .clone()
-            .expect("agent 1 waits on a question");
-        assert_eq!(row.incarnation.as_deref(), Some("a"));
-        match restart {
-            Restart::Never => {}
-            Restart::BeforeQuestionRead => deck.restart_as("b"),
-            // The command reads the question afresh, then sends the answer:
-            // the deck restarts between the two.
-            Restart::AfterQuestionRead => deck.restart_after("list-agents", "b"),
-        }
-
-        let app = mock_builder()
-            .manage(DesktopState::default())
-            .invoke_handler(tauri::generate_handler![
-                crate::desktop_voice_answer_question
-            ])
-            .build(crate::app_context())
-            .expect("a mock app");
-        let main = tauri::WebviewWindowBuilder::new(
-            &app,
-            crate::pr_browser::MAIN_WEBVIEW_LABEL,
-            tauri::WebviewUrl::default(),
-        )
-        .build()
-        .expect("the main webview");
-        let answer = get_ipc_response(
-            &main,
-            InvokeRequest {
-                cmd: "desktop_voice_answer_question".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: "tauri://localhost".parse().expect("the app origin"),
-                body: InvokeBody::Json(serde_json::json!({
-                    "deckId": crate::dto::deck_wire_id(&deck.endpoint()),
-                    "agentId": "1",
-                    "agent": "planner",
-                    "questionId": question.id,
-                    "form": [{"questionIndex": 0, "optionIndices": [1]}],
-                    "confirmedAlways": false,
-                    "lease": "7",
-                    "revision": question.revision,
-                    "incarnation": row.incarnation,
-                })),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        );
-        if restarted {
-            // Refreshing the question may list the successor before its
-            // incarnation is compared with the held row. That read is not an
-            // answer; every other recorded request (including PTY input)
-            // must still be absent.
-            let actions: Vec<_> = deck
-                .received_by("b")
-                .into_iter()
-                .filter(|op| op != "list-agents")
-                .collect();
-            assert_eq!(
-                actions,
-                Vec::<String>::new(),
-                "a voice answer reached the successor; answer={answer:?}"
-            );
-            assert_eq!(
-                answer.as_ref().err(),
-                Some(&serde_json::Value::String(
-                    AGENT_GONE_AFTER_RESTART.to_string()
-                )),
-                "{:?}",
-                answer.as_ref().map(|body| format!("{body:?}"))
-            );
-        } else {
-            assert!(answer.is_ok(), "control: {answer:?}");
-            assert!(
-                deck.received_by("a")
-                    .contains(&"answer-question".to_string()),
-                "control: the answer reaches the deck that listed the question; {:?}",
-                deck.received_by("a")
-            );
-        }
-    }
-}
-
-/// Scenario: Invoke the real Tauri voice-answer command over mock-runtime IPC against a scripted daemon that holds the answer past its 15-second deadline. The command returns unconfirmed, its queued snapshot crosses the desktop projection, and each eventual outcome preserves the request's own token; an older daemon receives the same answer without a token.
-#[test]
-fn question_answer_024_tauri_timeout_and_settlement_bridge() {
-    use tauri::Manager;
-    use tauri::ipc::{CallbackFn, InvokeBody};
-    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
-    use tauri::webview::InvokeRequest;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let _selection = runtime.block_on(crate::dto::SELECTION_LOCK.lock());
-    for supported in [true, false] {
-        let deck = {
-            let _entered = runtime.enter();
-            RestartingDeck::start("answer-settlement", "answer-process")
-        };
-        deck.ask(&permission_question());
-        {
-            let mut script = deck.script.lock().unwrap();
-            script.answer_capability = Some(supported);
-            script.answer_delay = supported.then_some(std::time::Duration::from_secs(16));
-        }
-        let _local = select(&deck);
-        let state = DesktopState::default();
-        let row = runtime.block_on(listed_row(&deck, &state));
-        let question = row.pending_question.unwrap();
-        let app = mock_builder()
-            .manage(state)
-            .invoke_handler(tauri::generate_handler![
-                crate::desktop_voice_answer_question
-            ])
-            .build(crate::app_context())
-            .unwrap();
-        let main = tauri::WebviewWindowBuilder::new(
-            &app,
-            crate::pr_browser::MAIN_WEBVIEW_LABEL,
-            tauri::WebviewUrl::default(),
-        )
-        .build()
-        .unwrap();
-        let answer = get_ipc_response(&main, InvokeRequest {
-            cmd: "desktop_voice_answer_question".into(), callback: CallbackFn(0), error: CallbackFn(1),
-            url: "tauri://localhost".parse().unwrap(),
-            body: InvokeBody::Json(serde_json::json!({
-                "deckId": crate::dto::deck_wire_id(&deck.endpoint()), "agentId": "1", "agent": "planner",
-                "questionId": question.id, "form": [{"questionIndex": 0, "optionIndices": [1]}],
-                "confirmedAlways": false, "lease": "41", "revision": question.revision, "incarnation": row.incarnation,
-            })),
-            headers: Default::default(), invoke_key: INVOKE_KEY.to_string(),
-        }).expect("the Tauri command returns an outcome").deserialize::<serde_json::Value>().unwrap();
-        let requests = deck.script.lock().unwrap().answer_requests.clone();
-        assert_eq!(requests.len(), 1);
-        if !supported {
-            assert!(
-                requests[0].get("client_token").is_none(),
-                "an older daemon must not receive a token"
-            );
-            assert_eq!(answer["kind"], "answered");
-            continue;
-        }
-        assert_eq!(requests[0]["client_token"], 41);
-        assert_eq!(answer["kind"], "unconfirmed");
-        assert_eq!(
-            answer["sentence"],
-            "The answer may have been sent, but planner did not confirm it — check planner before answering again."
-        );
-        let state = app.state::<DesktopState>();
-        let queued = runtime.block_on(listed_row(&deck, &state));
-        assert!(queued.pending_question.unwrap().answer_queued);
-        for outcome in [
-            "written",
-            "partial",
-            "superseded",
-            "retired",
-            "write_failed",
-        ] {
-            {
-                let mut script = deck.script.lock().unwrap();
-                let live = script.live.as_mut().unwrap();
-                live["pending_question"]["answer_queued"] = false.into();
-                live["answer_settlements"] = serde_json::json!([{
-                    "question_id": question.id, "revision": question.revision, "client_token": 41, "outcome": outcome,
-                }]);
-            }
-            let settled = runtime.block_on(listed_row(&deck, &state));
-            let dto = serde_json::to_value(settled).unwrap();
-            assert_eq!(
-                dto["answerSettlements"][0],
-                serde_json::json!({
-                    "questionId": question.id, "revision": question.revision, "clientToken": 41, "outcome": outcome,
-                })
-            );
-            assert_ne!(dto["pendingQuestion"]["answerQueued"], true);
-        }
-    }
-}
-
-/// Scenario: agent `1` waits on a permission question on deck process `a`, and the voice panel holds its row. The deck restarts as the same build and lists an unrelated agent `1` waiting on a question of its own. Reading the question for the held row — what resolving and answering a spoken answer both do first — refuses with "that agent is gone (the deck restarted)", and a row held with no process refuses with the identity sentence; before the restart, the held row's question is read (control).
-#[tokio::test]
-async fn handshake_013_a_voice_question_after_a_restart_reads_nothing() {
-    let _selection = crate::dto::SELECTION_LOCK.lock().await;
-    let deck = RestartingDeck::start("g6-voice-question", "a");
-    deck.ask(&permission_question());
-    let _local = select(&deck);
-    let state = DesktopState::default();
-    let wire = crate::dto::deck_wire_id(&deck.endpoint());
-    let card = listed_row(&deck, &state).await;
-
-    let read = crate::pending_question_on(&state, &wire, &card.id, &card.incarnation)
-        .await
-        .expect("the deck answers");
-    assert!(
-        matches!(read, Ok(Some(_))),
-        "control: the held row's own question is read: {read:?}"
-    );
-
-    deck.restart_as("b");
-    let read = crate::pending_question_on(&state, &wire, &card.id, &card.incarnation)
-        .await
-        .expect("the deck answers");
-    assert_eq!(
-        read.err(),
-        Some(AGENT_GONE_AFTER_RESTART),
-        "the successor's question was read as the held agent's"
-    );
-    let read = crate::pending_question_on(
-        &state,
-        &wire,
-        &card.id,
-        &dot_agent_deck::daemon_client::Incarnation::UNNAMED,
-    )
-    .await
-    .expect("the deck answers");
-    assert_eq!(
-        read.err(),
-        Some(dot_agent_deck::daemon_client::AGENT_IDENTITY_UNKNOWN)
-    );
-}
-
-/// Scenario: reading is switched on and its notice shown, and the webview asks the real `desktop_voice_reading_start` command, over IPC on Tauri's mock runtime, to read agent `1` as listed by deck process `a`. After the same-build deck restarted, it answers that the agent is gone and asks the successor for nothing but its listing; a row held with no process is gone too. Without the restart the same request is not answered gone (control).
-#[test]
-fn handshake_013_a_reading_start_after_a_restart_reads_nothing() {
-    use tauri::ipc::{CallbackFn, InvokeBody};
-    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
-    use tauri::webview::InvokeRequest;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("a runtime for the scripted deck");
-    let _selection = runtime.block_on(crate::dto::SELECTION_LOCK.lock());
-    let _settings = crate::settings::IsolatedSettingsEnv::new();
-    let mut settings = crate::settings::DesktopSettings::default();
-    settings.voice = Some(crate::settings::VoiceSettings {
-        reading: crate::settings::ReadingConsent::On,
-        reading_notice: crate::settings::ReadingNotice::Shown,
-        ..Default::default()
-    });
-    crate::settings::save_to(&crate::settings::settings_path(), None, &settings)
-        .expect("reading switched on");
-    for (restarted, held) in [(false, Some("a")), (true, Some("a")), (false, None)] {
-        let deck = {
-            let _entered = runtime.enter();
-            RestartingDeck::start("g7-reading", "a")
-        };
-        let _local = select(&deck);
-        if restarted {
-            deck.restart_as("b");
-        }
-        let app = mock_builder()
-            .manage(DesktopState::default())
-            .manage(crate::VoiceState::default())
-            .invoke_handler(tauri::generate_handler![crate::desktop_voice_reading_start])
-            .build(crate::app_context())
-            .expect("a mock app");
-        let main = tauri::WebviewWindowBuilder::new(
-            &app,
-            crate::pr_browser::MAIN_WEBVIEW_LABEL,
-            tauri::WebviewUrl::default(),
-        )
-        .build()
-        .expect("the main webview");
-        let answer = get_ipc_response(
-            &main,
-            InvokeRequest {
-                cmd: "desktop_voice_reading_start".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: "tauri://localhost".parse().expect("the app origin"),
-                body: InvokeBody::Json(serde_json::json!({
-                    "deckId": crate::dto::deck_wire_id(&deck.endpoint()),
-                    "agentId": "1",
-                    "agentLabel": "planner",
-                    "onSentence": "__CHANNEL__:1",
-                    "incarnation": held,
-                })),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        )
-        .map(|body| {
-            body.deserialize::<serde_json::Value>()
-                .expect("a JSON answer")
-        });
-        let kind = answer
-            .as_ref()
-            .ok()
-            .and_then(|answer| answer["kind"].as_str().map(str::to_string));
-        let gone = kind.as_deref() == Some("gone");
-        if restarted || held.is_none() {
-            assert!(gone, "restarted={restarted} held={held:?}: {answer:?}");
-            assert_eq!(
-                deck.received_by("b")
-                    .into_iter()
-                    .filter(|op| op != "list-agents")
-                    .collect::<Vec<_>>(),
-                Vec::<String>::new(),
-                "only the successor's listing is read"
-            );
-        } else {
-            assert!(answer.is_ok() && !gone, "control: {answer:?}");
-        }
-    }
 }
 
 /// Scenario: the New agent dialog starts a plain agent on deck process `a`, and the deck restarts as the same build right after answering the start. The start's result names `a` — the process that minted the id the dialog then waits for and opens — not the restarted deck answering now; with no restart it names `a` too (control). An orchestration launch's result names the process its run's handle is bound to.

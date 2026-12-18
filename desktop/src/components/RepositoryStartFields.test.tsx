@@ -4,9 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
 import { fixtureSubstrateApi } from "../lib/substrate";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
-import type { NewAgentVoiceChannel, VoiceDispatchTarget } from "../lib/voiceActions";
 import type { ConnectionView } from "../types";
-import { FORM_MOVED_ON, NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
+import { NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
 import { NO_COMMAND, NO_REPOSITORY } from "./RepositoryStartFields";
 
 const CLUSTER = "deck-cluster";
@@ -23,7 +22,7 @@ function runtimeWith(runAction: NewAgentRuntime["runAction"] = vi.fn(async () =>
   } satisfies NewAgentRuntime;
 }
 
-async function open(runtime: NewAgentRuntime, props: { draft?: NewAgentDraft; voice?: NewAgentVoiceChannel } = {}) {
+async function open(runtime: NewAgentRuntime, props: { draft?: NewAgentDraft } = {}) {
   const onClose = vi.fn();
   const view = render(<NewAgentDialog runtime={runtime} onClose={onClose} onAppeared={vi.fn()} onNotAppeared={vi.fn()} {...props} />);
   await waitFor(() => expect(screen.getByTestId("new-agent-command")).not.toHaveValue(""));
@@ -95,25 +94,5 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     unmount();
     await open(runtimeWith(), { draft });
     expect(screen.getByTestId("new-agent-repository")).toHaveValue("https://github.com/acme/widgets");
-  });
-
-  /** PRD #2662 M9a review 2: "start" said to the form on screen is the same approval as pressing Start. */
-  it("lets voice name the agent and start it, as the Start button would", async () => {
-    const runtime = runtimeWith();
-    const voice: NewAgentVoiceChannel = { current: undefined };
-    await open(runtime, { voice });
-    const emptyForm = voice.current?.newAgent.form;
-    expect(voice.current?.startNewAgent({ declaredForm: emptyForm } as VoiceDispatchTarget)).toMatch(/^Nothing was started: Give the repository/);
-    type("new-agent-repository", "https://github.com/acme/widgets");
-    const declaredForm = voice.current?.newAgent.form;
-    expect(declaredForm).toMatchObject({ deckId: CLUSTER, modes: [], withheldModes: [] });
-    expect(voice.current?.nameNewAgent({ text: "widgets fix", declaredForm } as VoiceDispatchTarget)).toBeUndefined();
-    await waitFor(() => expect(screen.getByTestId("new-agent-name")).not.toHaveValue(""));
-    expect(screen.getByTestId("new-agent-approval")).toBeVisible();
-    const formOfAnotherDeck: VoiceDispatchTarget["declaredForm"] = { deckId: "another-deck", path: declaredForm!.path };
-    expect(voice.current?.startNewAgent({ declaredForm: formOfAnotherDeck } as VoiceDispatchTarget)).toBe(FORM_MOVED_ON);
-    expect(runtime.runAction).not.toHaveBeenCalled();
-    expect(voice.current?.startNewAgent({ declaredForm } as VoiceDispatchTarget)).toBeUndefined();
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: CLUSTER, repository: expect.objectContaining({ url: "https://github.com/acme/widgets" }) })));
   });
 });

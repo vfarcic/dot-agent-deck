@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
-import { requestSubstrateSleep, requestSubstrateTest } from "../lib/settingsRequests";
 import { fixtureSubstrateApi, ONLY_IN_A_CLUSTER, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
 import { SubstratePanel } from "./SubstratePanel";
 
@@ -12,9 +11,6 @@ const BUILD: SubstrateDeckChoice = { id: "deck-build", label: "build-box" };
 function bridge(api: SubstrateApi | undefined, decks: SubstrateDeckChoice[] = [LOCAL]): SettingsBridge {
   return {
     testEndpoint: vi.fn(),
-    secretStatus: vi.fn(),
-    storeSecret: vi.fn(),
-    forgetSecret: vi.fn(),
     substrate: api,
     substrateDecks: decks,
   };
@@ -136,39 +132,6 @@ describe("Settings → Substrate (PRD #2662)", () => {
     errors.mockRestore();
   });
 
-  /** Scenario: "test the Substrate connection" is said before the section shows; the check runs once the deck's settings are in. */
-  it("runs a check asked for before it was on screen", async () => {
-    const api = fixtureSubstrateApi();
-    const test = vi.spyOn(api, "test");
-    requestSubstrateTest();
-    await renderPanel(bridge(api));
-    await act(async () => {});
-
-    expect(test).toHaveBeenCalledWith("deck-local");
-    expect(screen.getByTestId("substrate-report")).toBeVisible();
-  });
-
-  /** Scenario: "let agents sleep after ten minutes" is said before the section shows (PRD #2662 M4, substrate/sleep/012); once the deck's settings are in, sleep_after is saved as 10m and the row says set. "Keep agents awake" saves off, and a value the deck refuses shows its reason on the row. */
-  it("saves a sleep delay asked for by voice", async () => {
-    const api = fixtureSubstrateApi();
-    const set = vi.spyOn(api, "set");
-    requestSubstrateSleep("10m");
-    await renderPanel(bridge(api));
-    await act(async () => {});
-
-    expect(set).toHaveBeenCalledWith("deck-local", "sleep_after", "10m");
-    expect(row("sleep_after")).toHaveTextContent("10m");
-    expect(within(row("sleep_after")).getByText("set", { exact: true })).toBeVisible();
-    expect(screen.getByText("Saved sleep_after.")).toBeVisible();
-
-    await act(async () => { requestSubstrateSleep("off"); });
-    expect(set).toHaveBeenLastCalledWith("deck-local", "sleep_after", "off");
-    expect(row("sleep_after")).toHaveTextContent("off");
-
-    await act(async () => { requestSubstrateSleep("10s"); });
-    expect(within(row("sleep_after")).getByRole("alert")).toHaveTextContent("sleep_after was not saved: it is shorter than a minute");
-  });
-
   /** Scenario: the deck withholds the saved image because it is not valid; the row shows the placeholder, and editing it starts from an empty field rather than the placeholder (MD1 fix round 3, R3-L5). */
   it("starts an edit of a withheld value empty", async () => {
     const api = fixtureSubstrateApi();
@@ -206,14 +169,14 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(row("image")).toHaveTextContent(pinned("img-build"));
   });
 
-  /** Scenario: the app lists the selected deck first; the panel opens on it, and a check asked for by voice runs on that deck, not on another one the app also shows. */
+  /** Scenario: the app lists the selected deck first; the panel opens on it, and Test connection runs the check on that deck, not on another one the app also shows. */
   it("opens on the first deck it is given and checks that one", async () => {
     const api = fixtureSubstrateApi();
     const settings = vi.spyOn(api, "settings");
     const test = vi.spyOn(api, "test");
-    requestSubstrateTest();
     await renderPanel(bridge(api, [BUILD, LOCAL]));
     await act(async () => {});
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
 
     expect(settings).toHaveBeenCalledWith("deck-build");
     expect(settings).not.toHaveBeenCalledWith("deck-local");
@@ -374,55 +337,6 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(screen.queryByLabelText("New value for image")).not.toBeInTheDocument();
     expect(row("image")).toHaveTextContent(pinned("img-pending"));
     expect(screen.getByText("Saved image.")).toBeVisible();
-  });
-
-  /** Scenario: "test the Substrate connection" is said while the shown deck answers that it is not in a cluster; choosing another deck afterwards does not run that check on it. */
-  it("drops a check asked for on a deck that cannot be checked", async () => {
-    const api = outsideACluster(fixtureSubstrateApi(), ["deck-local"]);
-    const test = vi.spyOn(api, "test");
-    requestSubstrateTest();
-    await renderPanel(bridge(api, [LOCAL, BUILD]));
-    await act(async () => {});
-    expect(screen.getByTestId("substrate-unsupported")).toBeVisible();
-
-    await act(async () => { fireEvent.change(screen.getByLabelText("Deck"), { target: { value: "deck-build" } }); });
-
-    expect(row("image")).toBeVisible();
-    expect(test).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("substrate-report")).not.toBeInTheDocument();
-  });
-
-  /** Scenario: a check is asked for by voice while a setting's edit is open; cancelling the edit does not start it. */
-  it("drops a check asked for while an edit is open", async () => {
-    const api = fixtureSubstrateApi();
-    const test = vi.spyOn(api, "test");
-    await renderPanel(bridge(api));
-    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
-
-    await act(async () => { requestSubstrateTest(); });
-    await act(async () => { fireEvent.click(within(row("image")).getByRole("button", { name: "Cancel" })); });
-
-    expect(test).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: a check is asked for by voice while one is already running; only the running check happens, and no second one starts when it answers. */
-  it("drops a check asked for while one is running", async () => {
-    const api = fixtureSubstrateApi();
-    const real = api.test.bind(api);
-    let release: () => void = () => {};
-    const test = vi.spyOn(api, "test").mockImplementationOnce(
-      (deck) => new Promise((resolve) => { release = () => resolve(real(deck)); }),
-    );
-    await renderPanel(bridge(api));
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
-    expect(test).toHaveBeenCalledTimes(1);
-
-    await act(async () => { requestSubstrateTest(); });
-    await act(async () => { release(); });
-    await act(async () => {});
-
-    expect(screen.getByTestId("substrate-report")).toBeVisible();
-    expect(test).toHaveBeenCalledTimes(1);
   });
 
   /** Scenario: editing a setting shows its description under the field, as the TUI shows the selected setting's, without hovering. */

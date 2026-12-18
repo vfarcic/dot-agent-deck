@@ -1152,41 +1152,6 @@ mod sleep_tests {
     use spec::spec;
     use std::time::Duration;
 
-    /// The delays the desktop's `set_agent_sleep` voice row offers
-    /// (`SLEEP_DELAYS` in `desktop/src-tauri/src/voice/outcome.rs`, whose own
-    /// test pins it to this list), with the duration each one means.
-    const VOICE_SLEEP_DELAYS: [(&str, Option<u64>); 7] = [
-        ("off", None),
-        ("1m", Some(60)),
-        ("5m", Some(300)),
-        ("10m", Some(600)),
-        ("15m", Some(900)),
-        ("30m", Some(1800)),
-        ("1h", Some(3600)),
-    ];
-
-    /// Scenario: Take each delay the desktop's "let agents sleep after…"
-    /// voice command can save, as the Substrate section saves it, and set it
-    /// as `sleep_after`. Every one is accepted as written and means the
-    /// delay its spoken name says, so a spoken choice never reaches the deck
-    /// as a value it refuses.
-    #[spec("substrate/sleep/012")]
-    #[test]
-    fn sleep_012_every_spoken_delay_is_a_sleep_after_the_deck_accepts() {
-        for (value, secs) in VOICE_SLEEP_DELAYS {
-            assert_eq!(
-                validate_value("sleep_after", value).as_deref(),
-                Ok(value),
-                "{value}"
-            );
-            assert_eq!(
-                parse_sleep_after(value),
-                Ok(secs.map(Duration::from_secs)),
-                "{value}"
-            );
-        }
-    }
-
     /// Scenario: Parse `sleep_after` values, read a settings file with none, set it through the same edit `substrate set` makes, and set it to `off`. The default is five minutes, durations in seconds, minutes and hours parse, anything under a minute or not a duration is refused with a reason, `off` turns sleep off, and the edited file shows and applies the new value.
     #[spec("substrate/sleep/007")]
     #[test]

@@ -1,12 +1,11 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { comparableWords, fleetControlsOnScreen, fleetPromptProblem, fleetPromptText } from "./FleetView";
-import { useFleetView } from "../hooks/useFleetView";
+import { fleetPromptProblem, fleetPromptText } from "./FleetView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { clampAfter, clampText } from "../lib/displayText";
 import * as limits from "../lib/fleetLimits";
-import { DECK, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import { normalizeFleetViews } from "../lib/bridge";
 
 /* Every call FleetView makes to the policy pass is recorded, with what it was given. */
@@ -59,25 +58,6 @@ describe("desktop/fleet-view — view text is bounded before it is preprocessed 
     expect(clampText("abc", 3)).toBe("abc");
   });
 
-  /// Scenario: a ChoicePicker option is megabytes long. Voice compares no more than the sendable bound of it, and the cut text ends in a marker no spoken words compare as, so saying its start never matches it whole.
-  it("voice compares a megabyte option only to the sendable bound, and never as whole", () => {
-    const option = `merge ${"a".repeat(TWO_MIB)}`;
-    const compared = comparableWords(option);
-    expect(codePoints(compared)).toBeLessThanOrEqual(limits.FLEET_LIMITS.sentText + 2);
-    expect(compared.endsWith(" …")).toBe(true);
-    expect(comparableWords(compared.slice(0, -2))).not.toBe(compared);
-  });
-
-  /// Scenario: a PromptButton's text is longer than the catalog's bound. Voice fills the same bounded template the button draws, so what voice would press is what the button shows.
-  it("voice fills the same bounded template the button draws", () => {
-    const views = fleetViews(messagesWith([{ id: "long", component: "PromptButton", agent: "dispatcher", text: "y".repeat(limits.FLEET_LIMITS.text + 50) }]));
-    const [control] = fleetControlsOnScreen(views.dispatchers as never, () => undefined);
-    expect(control.text).toBe(`${"y".repeat(limits.FLEET_LIMITS.text)}…`);
-    render(<AgentOverview runtime={fleetRuntime(views)} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-    expect(within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole("button", { name: control.text }).textContent).toBe(control.text);
-  });
-
   /// Scenario: the desktop's admission refused a dispatcher's view, so the listing carries no view and a short reason. Fleet shows that the deck could not draw the view and why, on that dispatcher's row, and draws nothing of the refused messages.
   it("a view the desktop refused is shown as a note with its reason", () => {
     const listed = fleetViews();
@@ -127,12 +107,10 @@ function longestBuilt(run: () => void): number {
 }
 
 describe("desktop/fleet-view — a fill is bounded before it is built (round 9 of the 2026-11-28 review, S3)", () => {
-  /// Scenario: an admitted view repeats a TextField's placeholder 500 times in one button, starting from `ab`. The user pastes 2 MiB into the field. Fleet draws without throwing, keeps the paste in the field, and the button is disabled and says the text is too long; voice's list of buttons has no text for it, and a voice press is refused rather than throwing.
-  it("a 2 MiB paste into a field a button repeats 500 times renders, enumerates and refuses without throwing", async () => {
+  /// Scenario: an admitted view repeats a TextField's placeholder 500 times in one button, starting from `ab`. The user pastes 2 MiB into the field. Fleet draws without throwing, keeps the paste in the field, and the button is disabled and says the text is too long, and nothing is sent.
+  it("a 2 MiB paste into a field a button repeats 500 times renders and refuses without throwing", async () => {
     const paste = "z".repeat(TWO_MIB);
     const views = repeatingViews();
-    const [before] = fleetControlsOnScreen(views.dispatchers as never, () => undefined);
-    expect(before.text, "the view as admitted fills to 1000 characters and is sendable").toBe("ab".repeat(REPEATS));
 
     const runtime = fleetRuntime(views);
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
@@ -145,23 +123,10 @@ describe("desktop/fleet-view — a fill is bounded before it is built (round 9 o
     expect(button?.title).toBe(limits.FLEET_TOO_LONG);
     expect(within(view()).getByTestId("fleet-view-unsendable-fill").textContent).toBe(limits.FLEET_TOO_LONG);
     expect(codePoints(button?.textContent ?? "")).toBe(limits.FLEET_LIMITS.sentText + 1);
-
-    const held = new Map<string, unknown>([["/x", paste]]);
-    let controls: ReturnType<typeof fleetControlsOnScreen> = [];
-    expect(() => { controls = fleetControlsOnScreen(views.dispatchers as never, () => held); }).not.toThrow();
-    expect(controls).toHaveLength(1);
-    expect(controls[0].text, "voice treats the button as the mouse does: nothing to send").toBeUndefined();
-    expect(controls[0].values, "what the field holds is passed on whole, never cut").toEqual({ "/x": paste });
-
-    const { result } = renderHook(() => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }));
-    act(() => { result.current.setValueFor(DECK)(PANE, "/x", paste); });
-    let said: unknown;
-    await act(async () => { said = await result.current.voice.pressFleetControl?.("zz"); });
-    expect(typeof said).toBe("string");
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
   });
 
-  /// Scenario: the same view with a 4000-character edit in the field. The button is too long to send and says so, and neither the drawing nor voice's list of buttons ever builds the two-million-character expansion: no string the fill builds is longer than a drawing of it reads.
+  /// Scenario: the same view with a 4000-character edit in the field. The button is too long to send and says so, and the drawing never builds the two-million-character expansion: no string the fill builds is longer than a drawing of it reads.
   it("a 4000-character edit does not build the 2,000,000-character expansion", () => {
     const edit = "q".repeat(limits.FLEET_LIMITS.sentText);
     const held = new Map<string, unknown>([["/x", edit]]);
@@ -170,7 +135,6 @@ describe("desktop/fleet-view — a fill is bounded before it is built (round 9 o
     expect(longestBuilt(() => {
       expect(fleetPromptText(REPEATING, held)).toBeUndefined();
       expect(fleetPromptProblem(REPEATING, held)).toBe(limits.FLEET_TOO_LONG);
-      expect(fleetControlsOnScreen(views.dispatchers as never, () => held)[0].text).toBeUndefined();
     })).toBeLessThanOrEqual(bound);
 
     const runtime = fleetRuntime(views);

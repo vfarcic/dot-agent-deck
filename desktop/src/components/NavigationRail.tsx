@@ -3,11 +3,11 @@ import { LayoutList, Settings2 } from "lucide-react";
 import type { ConnectionView } from "../types";
 import type { RailScreen, ShellOverlayState } from "../hooks/useShellOverlays";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { type AppControls } from "../lib/appControls";
 import logoUrl from "../assets/logo.svg";
 
 /** What the rail's entries dispatch against — the registry members they need, and no more. */
-export type RailContext = Pick<VoiceActionContext, "navigate" | "openOverlay" | "closeOverlays">;
+export type RailContext = Pick<AppControls, "navigate" | "openOverlay">;
 
 /**
  * Issue #1197 — the app's ONE navigation rail.
@@ -34,8 +34,8 @@ export function NavigationRail({ screen, overlays, context, connection, update }
           scripts/brand-icons.sh — edit the master and rerun that, never this copy. */}
       <img className="brand-mark" src={logoUrl} alt="DOT Deck" width={36} height={36} />
       <nav>
-        <RailButton icon={LayoutList} label="Dashboard" active={screen === "overview" && !overlayOpen} onClick={() => VOICE_ACTIONS.openOverview.run(context)} testId="open-overview" />
-        <RailButton icon={Settings2} label="Settings" active={overlays.settings} onClick={() => VOICE_ACTIONS.openSettings.run(context)} testId="open-settings" />
+        <RailButton icon={LayoutList} label="Dashboard" active={screen === "overview" && !overlayOpen} onClick={() => context.navigate({ kind: "overview" })} testId="open-overview" />
+        <RailButton icon={Settings2} label="Settings" active={overlays.settings} onClick={() => context.openOverlay("settings")} testId="open-settings" />
       </nav>
       <div className="rail-bottom">
         {update}

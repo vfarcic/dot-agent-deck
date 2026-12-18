@@ -54,7 +54,7 @@ Every process the tasks start inherits these, and every one is an override the c
 
 ## Agents' hooks run this build
 
-An agent reports to the deck by running the hook command its own config holds, and that command names an absolute path — the installed release, for example `/opt/homebrew/bin/dot-agent-deck hook --agent claude-code` — so the `PATH` prepend above cannot reach it. Before PRD #1497 a sandbox agent therefore reported through the release: its status still reached the sandbox daemon, because the hook inherits the sandbox's `DOT_AGENT_DECK_SOCKET`, but anything the release predates was dropped. Measured on macOS against 0.45.1: the turn's reply that voice reading summarises never arrived, and reading stayed silent for 15 minutes.
+An agent reports to the deck by running the hook command its own config holds, and that command names an absolute path — the installed release, for example `/opt/homebrew/bin/dot-agent-deck hook --agent claude-code` — so the `PATH` prepend above cannot reach it. Before PRD #1497 a sandbox agent therefore reported through the release: its status still reached the sandbox daemon, because the hook inherits the sandbox's `DOT_AGENT_DECK_SOCKET`, but anything the release predates was dropped. Measured on macOS against 0.45.1: the turn's final reply never arrived in 15 minutes.
 
 The deck now writes each Claude Code, Codex and Devin hook command as
 
