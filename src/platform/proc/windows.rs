@@ -840,10 +840,10 @@ fn creation_time(pid: u32) -> Option<u64> {
 }
 
 /// The Job Object `dot-agent-deck wrap` puts itself in before it starts the
-/// agent (PRD #164 item 6), so the agent and every process it starts cannot
-/// outlive the wrapper: the job kills what is left in it once its last handle
-/// closes, which happens when the wrapper exits by any route, `TerminateProcess`
-/// included. Nobody else holds a handle to it.
+/// agent (PRD #164 item 6), so the agent, and what it starts without asking to
+/// break away, does not outlive the wrapper: the job kills what is left in it
+/// once its last handle closes, which happens when the wrapper exits by any
+/// route, `TerminateProcess` included. Nobody else holds a handle to it.
 ///
 /// The wrapper joins it itself, so the agent is born in it (job membership is
 /// inherited at `CreateProcess`), which leaves none of the post-spawn window

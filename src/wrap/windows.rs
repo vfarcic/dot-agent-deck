@@ -3,12 +3,15 @@
 //! The same contract as the Unix runtime in the parent module, met with what
 //! Windows has:
 //!
-//! - **Codex cannot outlive the wrapper.** Before it starts anything the wrapper
-//!   joins a kill-on-close Job Object of its own
+//! - **Codex does not outlive the wrapper.** Before it starts anything the
+//!   wrapper joins a kill-on-close Job Object of its own
 //!   ([`crate::platform::proc::join_wrap_job`]), so the child is born in it, and
 //!   whatever is left in it dies when the wrapper exits by any route. That
 //!   stands in for the Unix runtime's process group, signal forwarding and
-//!   backstop process.
+//!   backstop process. A process started with a request to break away (a
+//!   daemon, through [`crate::platform::detach`]) leaves the job, as it leaves
+//!   a Unix wrapper's process group; and when the job cannot be made, the
+//!   wrapper says so on stderr and runs the child without one.
 //! - **The exit code is the child's, all 32 bits** ([`std::process::exit`]), so
 //!   a status such as `0xC000013A` is not cut to a byte.
 //! - **No stream is a console:** the child gets three pipes, copied to the

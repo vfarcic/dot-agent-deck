@@ -4,7 +4,7 @@
 //!
 //! `wrap`'s inner console is a pseudoconsole `portable-pty` creates; this
 //! module covers only the console the wrapper itself was started on, so the
-//! wrapper's own code holds no `unsafe`.
+//! Windows wrapper's own module (`src/wrap/windows.rs`) holds no `unsafe`.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, RawHandle};
