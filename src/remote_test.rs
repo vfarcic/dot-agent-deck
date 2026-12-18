@@ -762,7 +762,7 @@ fn report(
 
 /// Say why `what` (a platform or a deck binary the run learned, naming the
 /// row) was not recorded in the row `name`: it moved or went while the test
-/// ran, or the deck list could not be written.
+/// ran, or the deck list could not be read or written.
 fn say_unrecorded(
     out: &mut dyn std::io::Write,
     name: &str,
@@ -1349,8 +1349,9 @@ fn proxy_probe_with(
     // Review R5 and re-check C1: a Windows row that records no deck asks the
     // host for one, as `remote add` does, and runs the proxy through what it
     // finds, which `report` records. A path `remote add` would refuse fails
-    // the test with its refusal; nothing found runs the deck `connect` runs
-    // for the row, Scoop's default, and records nothing.
+    // the test with its refusal; no deck found, or no answer the test can
+    // read, runs the deck `connect` runs for the row, Scoop's default, and
+    // records nothing.
     let mut found = entry.clone();
     if host == crate::remote::HostPlatform::Windows && entry.windows_binary.is_none() {
         let args = match args_for(crate::remote::WHERE_DECK) {
@@ -1504,8 +1505,8 @@ enum DeckLookup {
     Found(crate::remote::WindowsBinaryPath),
     /// A path `remote add` refuses, with its refusal.
     Unusable(String),
-    /// Nothing usable: the exec failed, timed out or overflowed, or found no
-    /// deck.
+    /// Nothing usable: the exec could not start, timed out, printed more than
+    /// [`WHERE_DECK_CAP`] or exited non-zero, or found no deck.
     Nothing,
 }
 
