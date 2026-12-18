@@ -1123,6 +1123,28 @@ pub const HARNESS_TURN_METADATA_KEY: &str = "harness_turn";
 /// `synthetic` inbox items.
 pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
 
+/// Issue #2888: `AgentEvent.metadata` key marking a `Thinking` that opens a
+/// turn the agent took a deck message into, on an agent whose events the
+/// daemon does not label as a deck message's: OpenCode 2.x. Claude Code's
+/// such turns open with a prompt the daemon labels itself
+/// ([`crate::inbox_prompt::is_deck_message`];
+/// [`crate::injected_prompt::opens_deck_message_turn`] reads both).
+///
+/// Set by the hook CLI from the deck's OpenCode plugin's `turn_origin: "deck"`
+/// (`crate::opencode_manage`): the plugin marks a prompt that carries a deck
+/// message's framed block, which OpenCode 2.x reports before the turn's busy
+/// status, and the busy status of a turn whose queue holds a deck message and
+/// otherwise only OpenCode's own `synthetic` items. Additive, and no
+/// privilege, for the reasons [`HARNESS_TURN_METADATA_KEY`] gives: an older
+/// daemon ignores it and reads the turn as a new one, and its one effect is
+/// that the turn continues the chain of turns before it. It labels nothing:
+/// a card's `✉` label comes from the daemon, never from this mark.
+pub const DECK_TURN_METADATA_KEY: &str = "deck_turn";
+
+/// The one [`DECK_TURN_METADATA_KEY`] value the hook CLI sets: a deck message
+/// OpenCode queued.
+pub const DECK_TURN_OPENCODE_QUEUED: &str = "opencode_deck_message";
+
 /// Issue #2846: `AgentEvent.metadata` key on a Claude Code `Stop`: the prompts
 /// the agent has scheduled for itself (`ScheduleWakeup`, `CronCreate`), as
 /// comma-separated [`crate::injected_prompt::scheduled_prompt_key`]s. Claude
