@@ -15244,7 +15244,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_live_segments.rs`, `tests/support/live_segments.rs`).
 - **Agent:** native test executable with the reviewed F2 Python composer and real installed helper/editor; no real agent or credential.
-- **Asserts:** The unresolved live segment holds human keys and sends none into its replacement. The fence's retirement companion is `inbox/probe/036`.
+- **Asserts:** The unresolved live segment holds human keys and sends none into its replacement.
 - **S-21 authority:** `tests/e2e_probe_delivery.rs` queues mail while the real Codex helper has exited but its return is held, observes no notice, then requires one actual hand-over after the composer completes E1.
 - **Does not assert:** A deck line accepted through a live segment or U-R. On the pre-Q35-20 base, the live request/epoch contracts are intentionally RED at the missing operations; later assertions await the coder's GREEN run. S-21's post-check delivery assertions await Q35-21.
 - **Platform coverage:** Linux.
@@ -15256,14 +15256,6 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Asserts:** A native candidate latched during CPR prevents a first probe; immediate retry and post-CPR/quiet-timeout requests write nothing, and a retry after the real 30-second refusal backoff reports refused rather than not_due without bytes or arm publication. Replacement admits a fresh probe. Counted native FIFO overflow does not age into permission; exemption-ledger saturation alone admits a first probe, while an actual native hazard refuses it.
 - **S-21 authority:** `tests/e2e_probe_delivery.rs` requires the real snapshot and attached TUI to name CannotCheck after a native candidate arrives behind an outstanding CPR, with no automatic check or notice written.
 - **Does not assert:** C1, artificial exhaustion of u64 numbering, or measured availability. Nor that a spawn into the pane straight after its stop is admitted at once: the live-segments fixture's `Fixture::replace()` retries the exact `Duplicate pane id: live-segments` refusal for up to 10 seconds, because the stop's reply can arrive before its pane-cleanup hold is dropped (#1218); any other refusal fails at once. On the pre-Q35-20 base, the live request/epoch contracts are intentionally RED at the missing operations; later assertions await the coder's GREEN run. The standalone helper/lifecycle controls can already pass. S-21's card-authority assertions await Q35-21.
-- **Platform coverage:** Linux.
-
-##### inbox/probe/036 — Retirement ends held typing and a Full waiter together.
-
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_input_fence.rs`, `tests/support/input_fence.rs`), the existing native recorder and real attach connections.
-- **Agent:** native test executable with the real installed generation; no real agent or credential.
-- **Asserts:** `probe_036_retirement_settles_typing_and_full_waiter_once`: typing filling the fence is held and a second connection waits Full; the agent exits and the generation is replaced; both connections end, the old release is not reported ok, no predecessor byte reaches the successor, and the successor takes only its own fresh keys. PRD #2875 removed the deck's held answer this test also carried; what is left overlaps `inbox/probe/023`.
-- **Does not assert:** A live probe arm interleaving, a public per-ticket callback count, or partial-write fault injection. This recorder control uses the existing explicit fence and release operations; it does not depend on the missing live probe-request or epoch operations.
 - **Platform coverage:** Linux.
 
 ##### inbox/probe/046 — The attached real TUI displays and clears live held typing, then reports retirement loss.
@@ -16867,14 +16859,14 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/model/001 — A pending question round-trips through JSON and is additive on the snapshot.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none.
-- **Asserts:** a question with every optional field set is read back unchanged; a `false` keyboard-only flag is not written; a snapshot without the key decodes with no question, writes no key, and carries one when set — the `PROTOCOL_VERSION`-free additive-field rung.
+- **Asserts:** a question with every optional field set is read back unchanged; a snapshot without the key decodes with no question, writes no key, and carries one when set — the `PROTOCOL_VERSION`-free additive-field rung.
 - **Does not assert:** the daemon filling the field (`question/state/006`).
 - **Platform coverage:** mac+linux.
 
-##### question/model/002 — Values from a newer build decode as Unknown and are never answerable.
+##### question/model/002 — Values from a newer build decode as Unknown.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none.
-- **Asserts:** an unknown kind, channel, option role and refusal code each decode to `Unknown` instead of failing the whole question; an `Unknown` option is refused as keyboard-only and an `Unknown` channel as unsupported.
+- **Asserts:** an unknown kind, channel and option role each decode to `Unknown` instead of failing the whole question, and a known role beside them still decodes as itself.
 - **Does not assert:** a client's rendering of an unknown kind (desktop task).
 - **Platform coverage:** mac+linux.
 
@@ -16888,35 +16880,35 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/model/004 — A form with more questions than the deck shows is keyboard-only.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none (an OpenCode `question.asked` of nine questions built by the deck's own parser).
-- **Asserts:** after an event's sanitizing the card shows the first eight questions with the channel `unsupported`, no client answer to the eight is accepted (`unsupported`), and a reply naming eight answers forged past the daemon is never turned into OpenCode's reply.
+- **Asserts:** after an event's sanitizing the card shows the first eight questions with the channel `unsupported`.
 - **Does not assert:** the desktop's keyboard-only row for such a form (`question/desktop/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/model/005 — A Codex form with a question of more than nine options is keyboard-only.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none (a Codex `request_user_input` built by the deck's own parser).
-- **Asserts:** a form whose second question has ten options shows all ten with the channel `unsupported`, offers no option, and refuses an answer picking option 10, or one picking only options 1–9, as `unsupported`; `answer_keys` types nothing for option 10; a form of nine options per question stays on `keys` and types `9` for the ninth, with Codex's appended None of the above tenth and keyboard-only.
+- **Asserts:** a form whose second question has ten options shows all ten with the channel `unsupported`; a form of nine options per question stays on `keys`, with Codex's appended None of the above tenth.
 - **Does not assert:** Codex's own UI (digits `1`–`9` only, read from Codex 0.160.0's `request_user_input` source, not measured live); the desktop's keyboard-only row (`question/desktop/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/model/006 — A question with more than sixteen options of its own makes its whole form keyboard-only.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none (a Claude Code `AskUserQuestion`, an OpenCode `question.asked` and a Pi `select` dialog built by the deck's own parsers).
-- **Asserts:** a form whose second question has seventeen options is shown with the channel `unsupported`, offers no option, and refuses an answer picking option 1 or option 16 as `unsupported`, for Claude Code and OpenCode; a Pi select of seventeen is the same; at sixteen options each stays held and answerable, Claude Code 2.1.337's Type something. and Chat about this, the newest Claude Code's Type something else and OpenCode's Type your own answer still listed after the sixteenth, Claude Code's free-text option still answerable on both; every agent's appended options fit `MAX_APPENDED_OPTIONS` on each release its table names.
+- **Asserts:** a form whose second question has seventeen options is shown with the channel `unsupported`, for Claude Code and OpenCode; a Pi select of seventeen is the same; at sixteen options each stays held, with Claude Code 2.1.337's Type something. and Chat about this, the newest Claude Code's Type something else and OpenCode's Type your own answer still listed after the sixteenth; every agent's appended options fit `MAX_APPENDED_OPTIONS` on each release its table names.
 - **Does not assert:** that any agent sends a question of more than sixteen options; the desktop's keyboard-only row (`question/desktop/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/model/007 — A form with an option the deck cannot read is keyboard-only.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none (a Codex `request_user_input`, a Claude Code `AskUserQuestion` and an OpenCode `question.asked` built by the deck's own parsers).
-- **Asserts:** a form whose second question lists an option with no label between two labelled ones is shown with the channel `unsupported`, the option after it keeping index 3, offers no option, and refuses an answer picking option 1, 2 or 3, for all three agents; a reply forged past the daemon is not turned into Claude Code's decision or OpenCode's reply; `sanitized` makes a held question whose option indices have a gap keyboard-only.
+- **Asserts:** a form whose second question lists an option with no label between two labelled ones is shown with the channel `unsupported`, the option after it keeping index 3, for all three agents; `sanitized` gives a held question whose option indices have a gap the `unsupported` channel.
 - **Does not assert:** that any agent sends an option without a label; the desktop's keyboard-only row (`question/desktop/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/model/008 — The mark for an option the agent may leave out is additive.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none.
-- **Asserts:** an option marked `maybe_hidden` is written with the key and read back unchanged, and sanitizing keeps it; an unmarked option writes no key, and a question without the key reads every option unmarked; a deserializer without the field (an older build's option) reads the marked question's numbers, labels, roles and keyboard-only flags as before.
+- **Asserts:** an option marked `maybe_hidden` is written with the key and read back unchanged, and sanitizing keeps it; an unmarked option writes no key, and a question without the key reads every option unmarked; a deserializer without the field (an older build's option) reads the marked question's numbers, labels and roles as before.
 - **Does not assert:** the producer setting the mark (`question/detect/019`).
 - **Platform coverage:** mac+linux.
 
@@ -16925,15 +16917,15 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/detect/001 — A Claude Code permission request for a Bash command becomes a held Permission question.
 - **Layer:** L1/fast unit (`src/hook.rs`, the hook CLI's event builder on a captured Claude Code 2.1.289 payload, `tests/fixtures/agent-questions/claude-permission-bash.json`).
 - **Agent:** none (captured payload).
-- **Asserts:** the event is a `PermissionRequest` carrying a deck-minted question: options Yes (allow once), "Yes, and always allow access to /work/proj from this project" (always, its scope naming the directory and the session destination from the first `permission_suggestions` entry) and No (deny); channel held; the tool and its detail; and nothing held without a pane id.
-- **Version coverage:** with versions supplied directly to the permission builder, Yes, the suggested always grant and No validate and map to hook decisions on 2.2 and 3.0 as well as the supported minimum; auto mode stays keyboard-only, and the lower hook-version bound is preserved. Held hook ingestion does not probe a version (`question/detect/021`).
+- **Asserts:** the event is a `PermissionRequest` carrying a deck-minted question: options Yes (allow once), "Yes, and always allow access to /work/proj from this project" (always, its directory filled from the first `permission_suggestions` entry), "Yes, and switch to auto mode" and No (deny); channel held; the tool and its detail; and nothing held without a pane id.
+- **Version coverage:** with versions supplied directly to the permission builder (2.1.135, 2.1.136, 2.2, 3.0 and unknown), the question stays held with its four options: a held question does not depend on the version. Held hook ingestion does not probe a version (`question/detect/021`).
 - **Does not assert:** that Claude Code draws exactly these labels — they come from the option table and are pinned by `question/live/*`.
 - **Platform coverage:** mac+linux.
 
 ##### question/detect/002 — A Claude Code permission request suggesting accept-edits names that option.
 - **Layer:** L1/fast unit (`src/hook.rs`, captured Write payload).
 - **Agent:** none (captured payload).
-- **Asserts:** option 2 reads "Yes, and switch to accept edits for this session", as an always option with a scope.
+- **Asserts:** option 2 reads "Yes, and switch to accept edits for this session", as an always option.
 - **Does not assert:** the label for any other suggestion kind, which M1 did not see.
 - **Platform coverage:** mac+linux.
 
@@ -16941,30 +16933,31 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Layer:** L1/fast unit (`src/hook.rs`, `claude-ask-user-question-form.json`, reconstructed in the observed shape).
 - **Agent:** none.
 - **Asserts:** both questions with their prompts, headers and options, the second multi-select, and each followed by "Type something else" (free text) alone when the version is unknown; channel held; the tool named so its own `ToolEnd` clears it.
-- **Version coverage:** through the hook, with 2.1.337, 2.1.339, 2.1.346 or 2.2 installed, each question ends with an answerable "Type something else", because the hook builds a held form without the version; the question builder given 2.1.337 follows each with "Type something." (free text, answerable) and "Chat about this" (keyboard-only), the options Claude Code drew through 2.1.337 (issue #2805).
+- **Version coverage:** through the hook, with 2.1.337, 2.1.339, 2.1.346 or 2.2 installed, each question ends with "Type something else" (free text), because the hook builds a held form without the version; the question builder given 2.1.337 follows each with "Type something." (free text) and "Chat about this" (a choice), the options Claude Code drew through 2.1.337 (issue #2805).
 - **Does not assert:** that a real two-question form's payload matches the reconstruction (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/detect/004 — Claude Code's plan approval is a keys-channel question and not held.
 - **Layer:** L1/fast unit (`src/hook.rs`, captured `ExitPlanMode` payload).
 - **Agent:** none.
-- **Asserts:** a Plan question on the keys channel, its third option keyboard-only, and the hook not holding it (a hook decision does not dismiss the plan dialog).
+- **Asserts:** a Plan question on the keys channel with three options, and the hook not holding it (a hook decision does not dismiss the plan dialog).
+- **Version coverage:** 2.1.136, later 2.1 patches and an unknown version keep the keys channel; 2.1.135 and newer minors or majors turn it `unsupported`.
 - **Does not assert:** the keys the dialog takes.
 - **Platform coverage:** mac+linux.
 
 ##### question/detect/005 — Codex's `request_user_input` form rides its `ToolStart`.
 - **Layer:** L1/fast unit (`src/hook.rs`, captured Codex 0.160.0 `PreToolUse`).
 - **Agent:** none.
-- **Asserts:** the event stays a `ToolStart` and carries a Choice question whose id and tool use id are the call's `tool_use_id`; each question ends in a keyboard-only "None of the above"; none is multi-select.
+- **Asserts:** the event stays a `ToolStart` and carries a Choice question whose id and tool use id are the call's `tool_use_id`; each question ends in Codex's "None of the above"; none is multi-select; a newer minor turns the channel `unsupported`.
 - **Does not assert:** what the agent draws on screen.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/006 — A Codex approval is answered by `1`, `p` and `3`, and Codex's `Interrupt` reads as Idle.
+##### question/detect/006 — A Codex approval lists its three options on the keys channel, and Codex's `Interrupt` reads as Idle.
 - **Layer:** L1/fast unit (`src/hook.rs`, reconstructed Codex `PermissionRequest`).
 - **Agent:** none.
-- **Asserts:** a Permission question on the keys channel whose options map to the keys `1`, `p` and `3`, the always option's scope naming the command; `Interrupt` maps to Idle.
-- **Version coverage:** 0.160.0, later patches and an unknown version retain answerable options; older versions and newer minors/majors have unsupported channels and keyboard-only options, refused by validation.
-- **Does not assert:** that Codex accepts those keys (`question/live/*`).
+- **Asserts:** a Permission question on the keys channel with options numbered 1, 2 and 3 and the command as its detail; `Interrupt` maps to Idle.
+- **Version coverage:** 0.160.0, later patches and an unknown version keep the keys channel; older versions and newer minors/majors have unsupported channels.
+- **Does not assert:** that Codex draws exactly these options (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
 ##### question/detect/007 — The OpenCode plugin holds a question with the deck through `await-answer` and posts nothing to OpenCode.
@@ -16981,10 +16974,10 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** a real Pi (`question/live/*`); the JS half where Node is older than 23.6, which prints `SKIP:`.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/009 — A Devin permission request uses the docs-derived table, Allow once and Deny only.
+##### question/detect/009 — A Devin permission request uses the docs-derived table.
 - **Layer:** L1/fast unit (`src/hook.rs`).
 - **Agent:** none (Devin is not logged in on any measured host).
-- **Asserts:** a Permission question on the keys channel with Devin's eight documented options, of which only Allow once and Deny are answerable.
+- **Asserts:** a Permission question on the keys channel with Devin's eight documented options, Allow once first and Deny last; a newer minor turns the channel `unsupported`.
 - **Does not assert:** anything about a real Devin: the table is documentation-derived and untested.
 - **Platform coverage:** mac+linux.
 
@@ -17044,10 +17037,10 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** the daemon holding and answering the child's question (`question/hold/019` does that for a child's permission prompt, on the same path); a real OpenCode subagent.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/018 — A Claude Code Bash prompt lists the auto-mode option Claude draws, keyboard-only, so its numbers match the screen.
+##### question/detect/018 — A Claude Code Bash prompt lists the auto-mode option Claude draws, so its numbers match the screen.
 - **Layer:** L1/fast unit (`src/hook.rs`, `tests/fixtures/agent-questions/claude-permission-bash-auto-mode.json`, reconstructed from Claude Code 2.1.296's hook schema and its Bash dialog's code, not captured live; and the captured `claude-permission-bash.json`).
 - **Agent:** none.
-- **Asserts:** a Bash `PermissionRequest` in the `default` mode with no suggestion is Yes (1), "Yes, and switch to auto mode" (2, keyboard-only, no scope) and No (3), the numbers Claude draws; beside an `addDirectories` suggestion the always option keeps its scope and the auto-mode option sits between it and No; the auto-mode option is listed in `acceptEdits` mode and not in `plan`, `auto`, `bypassPermissions` or `dontAsk`, nor for a Write.
+- **Asserts:** a Bash `PermissionRequest` in the `default` mode with no suggestion is Yes (1), "Yes, and switch to auto mode" (2) and No (3), the numbers Claude draws; beside an `addDirectories` suggestion the auto-mode option sits between the always option and No; the auto-mode option is listed in `acceptEdits` mode and not in `plan`, `auto`, `bypassPermissions` or `dontAsk`, nor for a Write.
 - **Does not assert:** that a given account's Claude Code draws the option — the payload does not say whether auto mode is available; `question/live/001` checks the numbering against a real Claude Code.
 - **Platform coverage:** mac+linux.
 
@@ -17064,11 +17057,11 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Asserts:** Claude Code's `PermissionRequest` names no call and fingerprints its input like the call's `PreToolUse`, and unlike another command's; applied to state, the question ties to that call, survives the other call's `PostToolUse` on Needs Input, and clears on its own. OpenCode's `permission.asked` puts `tool.callID` in `tool.use_id`, a `tool.execute.after` carries its `call_id` as `tool_use_id`, and only the matching call's end clears it.
 - **Does not assert:** live agents running parallel calls; Codex's `PreToolUse` and `PermissionRequest` inputs agreeing.
 - **Platform coverage:** mac+linux.
-##### question/detect/021 — The hook CLI discovers the agent version before offering typed answers.
+##### question/detect/021 — The hook CLI discovers the agent version before choosing a keys channel.
 - **Layer:** L2 real-binary subprocess (`tests/e2e_question_versions.rs`), lane 1.
 - **Agent:** none (version-only shell stand-ins for Codex and Claude Code; a socket stand-in captures and releases the hook's question).
-- **Asserts:** separate hook processes reuse the version probe for an unchanged executable and probe again after a same-size edit; failed probes keep the unknown-version fallback, are reused briefly and are retried after cache expiry; a successful probe also expires when an unchanged launcher delegates to an upgraded target; Codex 0.160.99 remains answerable, 0.161.0 is unsupported with keyboard-only options, and an unparseable version keeps the unknown-version fallback; Claude 2.2 plan approval becomes keyboard-only while its held Bash, Write and form answers remain answerable without running a version command.
-- **Does not assert:** the version of a running process when PATH or the installed agent changed; rendering; a real agent accepting an answer.
+- **Asserts:** separate hook processes reuse the version probe for an unchanged executable and probe again after a same-size edit; failed probes keep the unknown-version fallback, are reused briefly and are retried after cache expiry; a successful probe also expires when an unchanged launcher delegates to an upgraded target; Codex 0.160.99 keeps the keys channel, 0.161.0 is unsupported, and an unparseable version keeps the unknown-version fallback; Claude 2.2 plan approval becomes unsupported while its Bash, Write and form questions stay held without running a version command.
+- **Does not assert:** the version of a running process when PATH or the installed agent changed; rendering.
 - **Platform coverage:** mac+linux.
 
 #### question/state

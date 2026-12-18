@@ -355,8 +355,6 @@ fn question() -> PendingQuestion {
                 label: "Yes".into(),
                 description: None,
                 role: OptionRole::AllowOnce,
-                keyboard_only: false,
-                scope: None,
                 maybe_hidden: false,
             }],
         }],

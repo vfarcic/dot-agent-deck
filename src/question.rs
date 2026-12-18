@@ -154,15 +154,6 @@ pub struct QuestionOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub role: OptionRole,
-    /// The deck cannot pick this one — its keys are unknown, or the channel
-    /// cannot express it. Shown, never sendable.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub keyboard_only: bool,
-    /// For [`OptionRole::AllowAlways`]: what "always" covers, for the
-    /// confirmation the client shows first. May embed untrusted path or
-    /// pattern text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
     /// PR #1698: the agent may or may not draw this option, on something the
     /// payload does not say — Claude Code's "Yes, and switch to auto mode".
     /// Where it is left out, every option after it is drawn one number lower
@@ -181,7 +172,7 @@ pub enum OptionRole {
     Choice,
     /// The user's own words: the answer carries text.
     FreeText,
-    /// Deserialize-only; never answerable.
+    /// A role this build does not know. Deserialize-only.
     #[serde(other)]
     Unknown,
 }
@@ -200,13 +191,6 @@ pub enum AnswerChannel {
     /// Deserialize-only; treated as unsupported.
     #[serde(other)]
     Unknown,
-}
-
-impl QuestionOption {
-    /// Whether a client may send this option, ignoring the channel.
-    pub fn answerable(&self) -> bool {
-        !self.keyboard_only && self.role != OptionRole::Unknown
-    }
 }
 
 /// A line the daemon writes down a question connection: `held` once it holds
@@ -335,10 +319,10 @@ impl PendingQuestion {
         // deck appends, so a cut here only ever comes from a producer that
         // did not.
         let shown_options = MAX_OPTIONS + MAX_APPENDED_OPTIONS;
-        let mut keyboard_only = self.questions.len() > MAX_QUESTIONS;
+        let mut unsupported = self.questions.len() > MAX_QUESTIONS;
         let mut questions = Vec::new();
         for question in self.questions.into_iter().take(MAX_QUESTIONS) {
-            keyboard_only |= question.options.len() > shown_options;
+            unsupported |= question.options.len() > shown_options;
             let options: Vec<QuestionOption> = question
                 .options
                 .into_iter()
@@ -348,8 +332,6 @@ impl PendingQuestion {
                     label: clean(&option.label, MAX_LABEL_BYTES, false),
                     description: clean_opt(option.description, MAX_DESCRIPTION_BYTES),
                     role: option.role,
-                    keyboard_only: option.keyboard_only,
-                    scope: clean_opt(option.scope, MAX_DESCRIPTION_BYTES),
                     maybe_hidden: option.maybe_hidden,
                 })
                 .collect();
@@ -367,7 +349,7 @@ impl PendingQuestion {
             // for an entry it could not read — so the whole form is
             // keyboard-only (PR #1698 review), whether or not the producer
             // already said so.
-            keyboard_only |= options
+            unsupported |= options
                 .iter()
                 .enumerate()
                 .any(|(i, o)| o.index != i as u32 + 1);
@@ -392,7 +374,7 @@ impl PendingQuestion {
             questions,
             raised_at_ms: self.raised_at_ms,
             tool,
-            channel: if keyboard_only {
+            channel: if unsupported {
                 AnswerChannel::Unsupported
             } else {
                 self.channel
@@ -422,17 +404,6 @@ impl PendingQuestion {
         };
         bare(self) == bare(other)
     }
-
-    /// Whether the question's channel is held or keys and any option is
-    /// [`QuestionOption::answerable`]: what the producers' tables mark, kept
-    /// on the wire after PRD #2875 removed the deck's answering.
-    pub fn has_answerable_option(&self) -> bool {
-        matches!(self.channel, AnswerChannel::Held | AnswerChannel::Keys)
-            && self
-                .questions
-                .iter()
-                .any(|q| q.options.iter().any(QuestionOption::answerable))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -440,14 +411,12 @@ impl PendingQuestion {
 // ---------------------------------------------------------------------------
 
 /// The table options for `menu` that apply under `when`, as question options
-/// numbered from `first_index`. When answers are typed, a table that does not
-/// cover `version` lists its options keyboard-only. Held hook decisions and
-/// plugin replies keep their answerability independently of menu keystrokes.
+/// numbered from `first_index`. Whether the table covers `version` decides
+/// the channel ([`channel_for`]), not the options.
 fn table_options(
     tables: Option<&QuestionTables>,
     menu: MenuKind,
     version: Option<(u64, u64, u64)>,
-    channel: AnswerChannel,
     first_index: u32,
     when: &dyn Fn(TableWhen) -> bool,
     fill: &dyn Fn(&str) -> String,
@@ -455,30 +424,21 @@ fn table_options(
     let Some(tables) = tables else {
         return Vec::new();
     };
-    let covered = version.is_none_or(|v| v >= tables.verified_from)
-        && (channel != AnswerChannel::Keys || tables.covers(version));
     tables
         .menu(menu)
         .iter()
         .filter(|option| when(option.when) && option.drawn_on(version))
         .enumerate()
-        .map(|(i, option)| table_option(option, first_index + i as u32, covered, fill))
+        .map(|(i, option)| table_option(option, first_index + i as u32, fill))
         .collect()
 }
 
-fn table_option(
-    option: &TableOption,
-    index: u32,
-    covered: bool,
-    fill: &dyn Fn(&str) -> String,
-) -> QuestionOption {
+fn table_option(option: &TableOption, index: u32, fill: &dyn Fn(&str) -> String) -> QuestionOption {
     QuestionOption {
         index,
         label: fill(option.label),
         description: None,
         role: option.role,
-        keyboard_only: option.keyboard_only || !covered,
-        scope: option.scope.map(fill),
         maybe_hidden: option.maybe_hidden,
     }
 }
@@ -531,8 +491,6 @@ fn payload_options(question: &Value) -> PayloadOptions {
                 label,
                 description: str_field(option, "description").map(str::to_string),
                 role: OptionRole::Choice,
-                keyboard_only: false,
-                scope: None,
                 maybe_hidden: false,
             })
         })
@@ -589,153 +547,22 @@ fn claude_suggestion_when(suggestions: Option<&Value>) -> Option<(TableWhen, Val
 
 /// PRD #1631 (audit A2): the ONE permission update Claude Code's "always"
 /// option stands for — the first `permission_suggestions` entry, whose kind
-/// also chooses the option's label. The held hook sends exactly this update
-/// as `updatedPermissions` ([`claude_decision`]), and the confirmation the user
-/// answers is written from it ([`claude_update_scope`]), so what is confirmed
-/// and what is granted are the same thing. A later suggestion is never sent:
-/// nothing on screen or in the confirmation describes it.
+/// chooses the option's label and whose values fill it.
 pub fn claude_always_update(suggestions: Option<&Value>) -> Option<Value> {
     suggestions?.as_array()?.first().cloned()
 }
 
-/// Where a Claude Code permission update is kept, as the end of a sentence —
-/// `None` for a destination this build does not know, which the caller treats
-/// as "cannot describe it".
-fn claude_destination(update: &Value) -> Option<&'static str> {
-    Some(match str_field(update, "destination")? {
-        "session" => "for the rest of this session",
-        "localSettings" => "in this project's local settings, for later sessions too",
-        "projectSettings" => "in this project's shared settings, for everyone working in it",
-        "userSettings" => "in your user settings, for every project",
-        _ => return None,
-    })
-}
-
-/// A Claude Code permission mode in words, for the label and the confirmation.
-/// `None` for a mode this build does not know.
-fn claude_mode(mode: &str) -> Option<(&'static str, &'static str)> {
+/// A Claude Code permission mode in words, for the label. `None` for a mode
+/// this build does not know.
+fn claude_mode(mode: &str) -> Option<&'static str> {
     Some(match mode {
-        "acceptEdits" => (
-            "accept edits",
-            "accept-edits mode: file edits without asking",
-        ),
-        "bypassPermissions" => (
-            "bypass permissions",
-            "bypass-permissions mode: every tool without asking",
-        ),
-        "plan" => ("plan mode", "plan mode"),
-        "default" => ("the default mode", "the default permission mode"),
-        "dontAsk" => (
-            "don't ask",
-            "don't-ask mode: anything not already allowed is denied",
-        ),
+        "acceptEdits" => "accept edits",
+        "bypassPermissions" => "bypass permissions",
+        "plan" => "plan mode",
+        "default" => "the default mode",
+        "dontAsk" => "don't ask",
         _ => return None,
     })
-}
-
-/// Whether `text` can be shown in a confirmation exactly as it is granted:
-/// non-empty, already trimmed, nothing [`PendingQuestion::sanitized`] would
-/// strip (control or bidi characters), and no `,` — the separator the scope
-/// joins its targets with, so a target containing one would read as two.
-fn scope_part_is_exact(text: &str) -> bool {
-    !text.is_empty()
-        && text.trim() == text
-        && !text.contains(',')
-        && crate::untrusted_text::strip_control_and_bidi(text, false) == text
-}
-
-/// PRD #1631 (audit A2): whether an "always" scope reaches the card exactly as
-/// written — within [`MAX_DESCRIPTION_BYTES`] and unchanged by
-/// [`PendingQuestion::sanitized`] — so the confirmation shows all of it.
-fn scope_shown_whole(scope: &str) -> bool {
-    scope.len() <= MAX_DESCRIPTION_BYTES && clean(scope, MAX_DESCRIPTION_BYTES, false) == scope
-}
-
-/// PRD #1631 (audit A2): give each "always" option the scope its producer
-/// wrote from what the answer will grant, or — when there is none that can be
-/// shown whole — make it keyboard-only with nothing to confirm.
-fn settle_always_scope(options: &mut [QuestionOption], scope: Option<String>) {
-    // A keyboard-only option is never sent, so it grants nothing to confirm:
-    // Claude's "switch to auto mode" stays without the suggestion's scope.
-    for option in options
-        .iter_mut()
-        .filter(|o| o.role == OptionRole::AllowAlways && !o.keyboard_only)
-    {
-        match &scope {
-            Some(scope) => option.scope = Some(scope.clone()),
-            None => {
-                option.keyboard_only = true;
-                option.scope = None;
-            }
-        }
-    }
-}
-
-/// PRD #1631 (audit A2): what one Claude Code permission update grants, in
-/// words, for the "always allow" confirmation — written from the update's own
-/// `type`, `mode`, `destination`, `directories` and `rules`, never from a
-/// table. `None` when the update is anything this build cannot describe
-/// faithfully (an unknown type, mode or destination, a rule that is not an
-/// allow, an empty list) or cannot show COMPLETELY: a target the snapshot's
-/// sanitizing would alter or that reads ambiguously
-/// ([`scope_part_is_exact`]), or a whole sentence longer than
-/// [`MAX_DESCRIPTION_BYTES`], which the snapshot would cut. The option is then
-/// keyboard-only, and [`claude_decision`] refuses to send it — so no grant
-/// ever reaches past what the confirmation displayed.
-pub fn claude_update_scope(update: &Value) -> Option<String> {
-    let scope = claude_update_scope_words(update)?;
-    scope_shown_whole(&scope).then_some(scope)
-}
-
-fn claude_update_scope_words(update: &Value) -> Option<String> {
-    let destination = claude_destination(update)?;
-    let list = |key: &str| -> Option<Vec<&str>> {
-        let items: Vec<&str> = update
-            .get(key)?
-            .as_array()?
-            .iter()
-            .map(|item| item.as_str().filter(|s| scope_part_is_exact(s)))
-            .collect::<Option<_>>()?;
-        (!items.is_empty()).then_some(items)
-    };
-    match str_field(update, "type")? {
-        "addDirectories" => Some(format!(
-            "access to {} {destination}",
-            list("directories")?.join(", ")
-        )),
-        "setMode" => {
-            let (_, words) = claude_mode(str_field(update, "mode")?)?;
-            Some(format!("switching to {words}, {destination}"))
-        }
-        "addRules" => {
-            if str_field(update, "behavior")? != "allow" {
-                return None;
-            }
-            let rules = update
-                .get("rules")?
-                .as_array()?
-                .iter()
-                .map(|rule| {
-                    let tool = str_field(rule, "toolName").filter(|t| scope_part_is_exact(t))?;
-                    Some(match str_field(rule, "ruleContent") {
-                        Some(content) if scope_part_is_exact(content) => {
-                            format!("{tool}({content})")
-                        }
-                        Some(_) => return None,
-                        None => tool.to_string(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            if rules.is_empty() {
-                return None;
-            }
-            Some(format!(
-                "{} without asking, {destination}",
-                rules.join(", ")
-            ))
-        }
-        _ => None,
-    }
 }
 
 /// Fill a Claude permission label's `{dir}` / `{mode}` placeholders from the
@@ -752,7 +579,7 @@ fn claude_suggestion_fill(suggestion: &Value, template: &str) -> String {
         })
         .unwrap_or_default();
     let mode = str_field(suggestion, "mode")
-        .map(|mode| claude_mode(mode).map_or(mode, |(label, _)| label))
+        .map(|mode| claude_mode(mode).unwrap_or(mode))
         .unwrap_or_default();
     template.replace("{dir}", &dirs).replace("{mode}", mode)
 }
@@ -779,10 +606,8 @@ fn claude_offers_auto_mode(tool_name: &str, permission_mode: Option<&str>) -> bo
 ///   [observed on 2.1.289].
 /// - any other tool → [`QuestionKind::Permission`]: Yes, the "always" option
 ///   named by the payload's first `permission_suggestions` entry when there is
-///   one — its scope written from that entry, or keyboard-only when it cannot
-///   be described — then, for `Bash` in the `default` or `acceptEdits`
-///   `permission_mode`, Claude's keyboard-only "Yes, and switch to auto mode",
-///   and No; held.
+///   one, then, for `Bash` in the `default` or `acceptEdits`
+///   `permission_mode`, Claude's "Yes, and switch to auto mode", and No; held.
 ///
 /// `version` is the Claude Code version when known, probed by the hook.
 #[allow(clippy::too_many_arguments)]
@@ -800,7 +625,7 @@ pub fn claude_permission_request(
     let no_fill = |s: &str| s.to_string();
     match tool_name {
         "AskUserQuestion" => {
-            let mut keyboard_only = false;
+            let mut unsupported = false;
             let questions = tool_input
                 .and_then(|input| input.get("questions"))
                 .and_then(Value::as_array)
@@ -809,15 +634,13 @@ pub fn claude_permission_request(
                         .iter()
                         .map(|question| {
                             let payload = payload_options(question);
-                            keyboard_only |=
-                                !own_options_fit(payload.listed) || !payload.all_read();
+                            unsupported |= !own_options_fit(payload.listed) || !payload.all_read();
                             let next = payload.listed as u32 + 1;
                             let mut options = payload.options;
                             options.extend(table_options(
                                 tables,
                                 MenuKind::ChoiceAppended,
                                 version,
-                                AnswerChannel::Held,
                                 next,
                                 &|_| true,
                                 &no_fill,
@@ -848,7 +671,7 @@ pub fn claude_permission_request(
                         detail: None,
                         use_id: None,
                     }),
-                    channel: if keyboard_only {
+                    channel: if unsupported {
                         AnswerChannel::Unsupported
                     } else {
                         AnswerChannel::Held
@@ -860,15 +683,7 @@ pub fn claude_permission_request(
             }
         }
         "ExitPlanMode" => {
-            let options = table_options(
-                tables,
-                MenuKind::Plan,
-                version,
-                AnswerChannel::Keys,
-                1,
-                &|_| true,
-                &no_fill,
-            );
+            let options = table_options(tables, MenuKind::Plan, version, 1, &|_| true, &no_fill);
             BuiltQuestion {
                 question: PendingQuestion {
                     id,
@@ -901,11 +716,10 @@ pub fn claude_permission_request(
                 None => template.to_string(),
             };
             let auto_mode = claude_offers_auto_mode(tool_name, permission_mode);
-            let mut options = table_options(
+            let options = table_options(
                 tables,
                 MenuKind::Permission,
                 version,
-                AnswerChannel::Held,
                 1,
                 &|when| {
                     when == TableWhen::Always
@@ -913,12 +727,6 @@ pub fn claude_permission_request(
                         || (when == TableWhen::AutoModeOffer && auto_mode)
                 },
                 &fill,
-            );
-            // The confirmation names exactly what the decision will send, or
-            // the option cannot be sent at all (audit A2).
-            settle_always_scope(
-                &mut options,
-                suggestion_value.as_ref().and_then(claude_update_scope),
             );
             BuiltQuestion {
                 question: PendingQuestion {
@@ -954,30 +762,22 @@ pub fn claude_permission_request(
 /// answered by keys from Codex's command-approval table. Never held: a running
 /// `PermissionRequest` hook hides Codex's prompt from a keyboard user
 /// [observed on 0.160.0].
-///
-/// `command` is the whole command the call runs, not `tool_detail`'s first
-/// line or cut: the "don't ask again" option's confirmation names it
-/// ([`codex_prefix_scope`]), and that option is keyboard-only when there is
-/// none or it cannot be shown whole (audit A2).
 pub fn codex_permission_request(
     id: String,
     tool_name: &str,
     tool_detail: Option<String>,
-    command: Option<&str>,
     raised_at_ms: i64,
     version: Option<(u64, u64, u64)>,
 ) -> PendingQuestion {
     let tables = agent_tables(&AgentType::Codex);
-    let mut options = table_options(
+    let options = table_options(
         tables,
         MenuKind::Permission,
         version,
-        AnswerChannel::Keys,
         1,
         &|_| true,
         &|s: &str| s.to_string(),
     );
-    settle_always_scope(&mut options, command.and_then(codex_prefix_scope));
     PendingQuestion {
         id,
         kind: QuestionKind::Permission,
@@ -999,25 +799,6 @@ pub fn codex_permission_request(
     }
 }
 
-/// PRD #1631 (audit A2, Codex): the confirmation for Codex's "don't ask again
-/// for commands that start with the prefix shown", from the table's scope
-/// template filled with the WHOLE command — the prefix Codex grants is cut
-/// from it. `None` when the command is empty or untrimmed, or the sentence
-/// cannot be shown whole ([`scope_shown_whole`]: too long, or a line break,
-/// control or bidi character the snapshot would strip).
-pub fn codex_prefix_scope(command: &str) -> Option<String> {
-    if command.is_empty() || command.trim() != command {
-        return None;
-    }
-    let template = agent_tables(&AgentType::Codex)?
-        .menu(MenuKind::Permission)
-        .iter()
-        .find(|o| o.role == OptionRole::AllowAlways)?
-        .scope?;
-    let scope = template.replace("{detail}", command);
-    scope_shown_whole(&scope).then_some(scope)
-}
-
 /// PRD #1631: Codex's `request_user_input` tool, from its `PreToolUse` →
 /// a [`QuestionKind::Choice`] form answered by one digit per question. The id
 /// is the call's `tool_use_id`, so its `PostToolUse` clears exactly this form.
@@ -1037,7 +818,7 @@ pub fn codex_request_user_input(
     version: Option<(u64, u64, u64)>,
 ) -> Option<PendingQuestion> {
     let tables = agent_tables(&AgentType::Codex);
-    let mut keyboard_only = false;
+    let mut unsupported = false;
     let questions = tool_input?
         .get("questions")?
         .as_array()?
@@ -1046,14 +827,13 @@ pub fn codex_request_user_input(
             let payload = payload_options(question);
             // Past nine options of its own the form is keyboard-only, which
             // also covers past MAX_OPTIONS ([`own_options_fit`]).
-            keyboard_only |= payload.listed > CODEX_DIGIT_OPTIONS as usize || !payload.all_read();
+            unsupported |= payload.listed > CODEX_DIGIT_OPTIONS as usize || !payload.all_read();
             let next = payload.listed as u32 + 1;
             let mut options = payload.options;
             options.extend(table_options(
                 tables,
                 MenuKind::ChoiceAppended,
                 version,
-                AnswerChannel::Keys,
                 next,
                 &|_| true,
                 &|s: &str| s.to_string(),
@@ -1080,7 +860,7 @@ pub fn codex_request_user_input(
             detail: None,
             use_id: tool_use_id.map(str::to_string),
         }),
-        channel: if keyboard_only {
+        channel: if unsupported {
             AnswerChannel::Unsupported
         } else {
             channel_for(tables, version, AnswerChannel::Keys)
@@ -1095,9 +875,9 @@ pub fn codex_request_user_input(
 // ---------------------------------------------------------------------------
 
 /// PRD #1631: a Devin `PermissionRequest` → a [`QuestionKind::Permission`]
-/// whose options come from a table built from Devin's documentation. Only
-/// Allow once and Deny are answerable, by keys that no logged-in Devin has
-/// verified. Not held: whether a running hook hides Devin's prompt is unknown.
+/// whose options come from a table built from Devin's documentation, which no
+/// logged-in Devin has verified. Not held: whether a running hook hides
+/// Devin's prompt is unknown.
 pub fn devin_permission_request(
     id: String,
     tool_name: &str,
@@ -1110,7 +890,6 @@ pub fn devin_permission_request(
         tables,
         MenuKind::Permission,
         version,
-        AnswerChannel::Keys,
         1,
         &|_| true,
         &|s: &str| s.to_string(),
@@ -1203,17 +982,15 @@ impl std::fmt::Display for AntigravityUnbound {
 /// the same kind, and the same command or path as the signal's cleaned copy
 /// would show it. Anything else is an [`AntigravityUnbound`] and no question.
 ///
-/// Display and authorization stay apart (audit, CWE-451): when the original
-/// command or path cannot be shown faithfully — more than one line, control
-/// characters, whitespace the card would fold, or longer than the card shows
-/// ([`antigravity_shown_whole`]) — the grant options are keyboard-only and
-/// only the deny can be sent. The "always" options are answerable only for a
-/// command whose prefix `agy` is known to draw whole
-/// ([`antigravity_prefix`], on the original command).
+/// When the original command or path cannot be shown faithfully — more than
+/// one line, control characters, whitespace the card would fold, or longer
+/// than the card shows ([`antigravity_shown_whole`]) — the card names the
+/// signal's cleaned copy instead (audit, CWE-451).
 ///
 /// `version` is the release the pane's own `agy` drew in its header; `None`
-/// (not seen, or two different ones) leaves every option keyboard-only, since
-/// the measured digits are those of the measured release only.
+/// (not seen, or two different ones) makes the channel
+/// [`AnswerChannel::Unsupported`], since the measured menu is that of the
+/// measured release only.
 pub fn antigravity_permission(
     id: String,
     prompt: &str,
@@ -1250,51 +1027,18 @@ pub fn antigravity_permission(
     }
     let faithful = antigravity_shown_whole(lead, subject);
     // What the card names: the original when it can be shown whole, else the
-    // signal's cleaned copy, which nothing is then granted on.
+    // signal's cleaned copy.
     let shown = if faithful {
         subject
     } else {
         &prompt[lead.len()..]
     };
-    let mut options = table_options(
-        tables,
-        menu,
-        version,
-        AnswerChannel::Keys,
-        1,
-        &|_| true,
-        &|s: &str| s.replace("{detail}", shown),
-    );
-    if !faithful {
-        for option in options
-            .iter_mut()
-            .filter(|o| matches!(o.role, OptionRole::AllowOnce | OptionRole::AllowAlways))
-        {
-            // Never sent, so there is nothing to confirm either.
-            option.keyboard_only = true;
-            option.scope = None;
-        }
-    }
-    // Two "always" options with two scopes: each keeps its own filled
-    // template, and both go keyboard-only together when the prefix cannot be
-    // trusted or either confirmation cannot be shown whole.
-    let always_confirmable = faithful
-        && antigravity_prefix(subject).is_some()
-        && options
-            .iter()
-            .filter(|o| o.role == OptionRole::AllowAlways)
-            .all(|o| o.scope.as_deref().is_some_and(scope_shown_whole));
-    if !always_confirmable {
-        settle_always_scope(&mut options, None);
-    }
+    let options = table_options(tables, menu, version, 1, &|_| true, &|s: &str| {
+        s.replace("{detail}", shown)
+    });
     let channel = match version {
         Some(_) => channel_for(tables, version, AnswerChannel::Keys),
-        None => {
-            for option in &mut options {
-                option.keyboard_only = true;
-            }
-            AnswerChannel::Unsupported
-        }
+        None => AnswerChannel::Unsupported,
     };
     Ok(PendingQuestion {
         id,
@@ -1342,27 +1086,6 @@ pub fn antigravity_prompt_lead(tool: &str) -> Option<&'static str> {
     }
 }
 
-/// PRD #211 (audit A2, Antigravity): the prefix `agy`'s "always allow"
-/// options grant, when the deck can be sure of it — `command` itself.
-///
-/// Measured on 1.5.9, every one-command line drew the whole command as the
-/// prefix (`rm -f probe.txt` → `commands that start with 'rm -f probe.txt'`).
-/// What `agy` draws for a pipeline, a chain, a quoted argument or a
-/// substitution was not measured, so anything but a plain command of words
-/// is `None`, and the "always" options are keyboard-only. Evaluated on the
-/// original command from `agy`'s hook, never on a display copy.
-pub fn antigravity_prefix(command: &str) -> Option<&str> {
-    let plain = !command.is_empty()
-        && command.trim() == command
-        && command.chars().count()
-            < crate::status_osc::MAX_MESSAGE_CHARS - ANTIGRAVITY_COMMAND_PROMPT.len()
-        && command
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " -_./=:@%+~".contains(c))
-        && !command.contains("  ");
-    plain.then_some(command)
-}
-
 // ---------------------------------------------------------------------------
 // Producers: OpenCode (the plugin's `await-answer` child)
 // ---------------------------------------------------------------------------
@@ -1396,16 +1119,14 @@ pub fn opencode_permission_asked(props: &Value, raised_at_ms: i64) -> Option<Pen
         .map(str::to_string)
         .or_else(|| Some(patterns("patterns")).filter(|p| !p.is_empty()));
     let tables = agent_tables(&AgentType::OpenCode);
-    let mut options = table_options(
+    let options = table_options(
         tables,
         MenuKind::Permission,
         None,
-        AnswerChannel::Held,
         1,
         &|_| true,
         &|s: &str| s.to_string(),
     );
-    settle_always_scope(&mut options, opencode_always_scope(props));
     Some(PendingQuestion {
         id,
         kind: QuestionKind::Permission,
@@ -1430,33 +1151,6 @@ pub fn opencode_permission_asked(props: &Value, raised_at_ms: i64) -> Option<Pen
     })
 }
 
-/// PRD #1631 (audit A2, OpenCode): what OpenCode's "Allow always" grants —
-/// EVERY pattern in `permission.asked`'s `always`, which the `always` reply
-/// approves together — as the confirmation's sentence, from the table's scope
-/// template with the patterns joined by `, `. `None` when the list is empty, a
-/// pattern is not exact ([`scope_part_is_exact`]), or the sentence cannot be
-/// shown whole ([`scope_shown_whole`]); the option is then keyboard-only and
-/// [`opencode_reply`] refuses to send `always`, so no grant reaches a pattern
-/// the confirmation did not show.
-pub fn opencode_always_scope(props: &Value) -> Option<String> {
-    let patterns: Vec<&str> = props
-        .get("always")?
-        .as_array()?
-        .iter()
-        .map(|p| p.as_str().filter(|p| scope_part_is_exact(p)))
-        .collect::<Option<_>>()?;
-    if patterns.is_empty() {
-        return None;
-    }
-    let template = agent_tables(&AgentType::OpenCode)?
-        .menu(MenuKind::Permission)
-        .iter()
-        .find(|o| o.role == OptionRole::AllowAlways)?
-        .scope?;
-    let scope = template.replace("{patterns}", &patterns.join(", "));
-    scope_shown_whole(&scope).then_some(scope)
-}
-
 /// PRD #1631: OpenCode's `question.asked` properties → a held
 /// [`QuestionKind::Choice`] form. Each question gets OpenCode's own
 /// "Type your own answer" option unless it says `custom: false`. A question
@@ -1466,14 +1160,14 @@ pub fn opencode_always_scope(props: &Value) -> Option<String> {
 pub fn opencode_question_asked(props: &Value, raised_at_ms: i64) -> Option<PendingQuestion> {
     let id = str_field(props, "id")?.to_string();
     let tables = agent_tables(&AgentType::OpenCode);
-    let mut keyboard_only = false;
+    let mut unsupported = false;
     let questions = props
         .get("questions")?
         .as_array()?
         .iter()
         .map(|question| {
             let payload = payload_options(question);
-            keyboard_only |= !own_options_fit(payload.listed) || !payload.all_read();
+            unsupported |= !own_options_fit(payload.listed) || !payload.all_read();
             let next = payload.listed as u32 + 1;
             let mut options = payload.options;
             if question.get("custom").and_then(Value::as_bool) != Some(false) {
@@ -1481,7 +1175,6 @@ pub fn opencode_question_asked(props: &Value, raised_at_ms: i64) -> Option<Pendi
                     tables,
                     MenuKind::ChoiceAppended,
                     None,
-                    AnswerChannel::Held,
                     next,
                     &|_| true,
                     &|s: &str| s.to_string(),
@@ -1504,7 +1197,7 @@ pub fn opencode_question_asked(props: &Value, raised_at_ms: i64) -> Option<Pendi
         questions,
         raised_at_ms,
         tool: None,
-        channel: if keyboard_only {
+        channel: if unsupported {
             AnswerChannel::Unsupported
         } else {
             AnswerChannel::Held
@@ -1544,8 +1237,6 @@ pub fn opencode_form_asked(props: &Value, raised_at_ms: i64) -> Option<PendingQu
         label: FORM_FREE_TEXT_LABEL.to_string(),
         description: None,
         role: OptionRole::FreeText,
-        keyboard_only: false,
-        scope: None,
         maybe_hidden: false,
     };
     let choice = |index: u32, label: &str| QuestionOption {
@@ -1553,11 +1244,9 @@ pub fn opencode_form_asked(props: &Value, raised_at_ms: i64) -> Option<PendingQu
         label: label.to_string(),
         description: None,
         role: OptionRole::Choice,
-        keyboard_only: false,
-        scope: None,
         maybe_hidden: false,
     };
-    let mut keyboard_only = false;
+    let mut unsupported = false;
     let title = str_field(form, "title").or_else(|| str_field(props, "title"));
     let questions = fields
         .iter()
@@ -1569,14 +1258,14 @@ pub fn opencode_form_asked(props: &Value, raised_at_ms: i64) -> Option<PendingQu
                     .and_then(Value::as_array)
                     .is_some_and(|when| !when.is_empty())
             {
-                keyboard_only = true;
+                unsupported = true;
             }
             let custom = field.get("custom").and_then(Value::as_bool) == Some(true);
             let (options, multi_select) = match kind {
                 "boolean" => (vec![choice(1, "Yes"), choice(2, "No")], false),
                 "string" | "multiselect" if field.get("options").is_some() => {
                     let payload = payload_options(field);
-                    keyboard_only |= !own_options_fit(payload.listed) || !payload.all_read();
+                    unsupported |= !own_options_fit(payload.listed) || !payload.all_read();
                     let next = payload.listed as u32 + 1;
                     let mut options = payload.options;
                     if custom {
@@ -1584,35 +1273,26 @@ pub fn opencode_form_asked(props: &Value, raised_at_ms: i64) -> Option<PendingQu
                     }
                     // An `options` key with no entry the deck could read and
                     // no custom value leaves nothing to answer with: keep the
-                    // field as one keyboard-only option, as for a kind the
-                    // deck cannot express, so the form stays on the card
+                    // field as one option on an unsupported channel, as for a
+                    // kind the deck cannot express, so the form stays on the card
                     // rather than being dropped by
                     // [`PendingQuestion::sanitized`].
                     if options.is_empty() {
-                        keyboard_only = true;
-                        options.push(QuestionOption {
-                            keyboard_only: true,
-                            ..free_text(1)
-                        });
+                        unsupported = true;
+                        options.push(free_text(1));
                     }
                     (options, kind == "multiselect")
                 }
                 "string" | "number" | "integer" => (vec![free_text(1)], false),
                 // A field the deck cannot express (`external`, a kind newer
-                // than this build) keeps one keyboard-only option, so the
-                // form stays on the card as keyboard-only rather than being
+                // than this build) keeps one option, so the form stays on
+                // the card as keyboard-only rather than being
                 // dropped as a question with nothing to show
                 // ([`PendingQuestion::sanitized`] refuses one with no
                 // options; audit I2).
                 _ => {
-                    keyboard_only = true;
-                    (
-                        vec![QuestionOption {
-                            keyboard_only: true,
-                            ..free_text(1)
-                        }],
-                        false,
-                    )
+                    unsupported = true;
+                    (vec![free_text(1)], false)
                 }
             };
             Question {
@@ -1632,7 +1312,7 @@ pub fn opencode_form_asked(props: &Value, raised_at_ms: i64) -> Option<PendingQu
         questions,
         raised_at_ms,
         tool: None,
-        channel: if keyboard_only {
+        channel: if unsupported {
             AnswerChannel::Unsupported
         } else {
             AnswerChannel::Held
@@ -1676,8 +1356,6 @@ pub fn pi_dialog(dialog: &PiDialog, raised_at_ms: i64) -> Option<PendingQuestion
         label: label.to_string(),
         description: None,
         role,
-        keyboard_only: false,
-        scope: None,
         maybe_hidden: false,
     };
     let (kind, prompt, options) = match dialog.kind.as_str() {
@@ -1739,10 +1417,6 @@ pub fn pi_dialog(dialog: &PiDialog, raised_at_ms: i64) -> Option<PendingQuestion
     })
 }
 
-// ---------------------------------------------------------------------------
-// The keys channel
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1754,8 +1428,6 @@ mod tests {
             label: label.to_string(),
             description: None,
             role,
-            keyboard_only: false,
-            scope: None,
             maybe_hidden: false,
         }
     }
@@ -1769,10 +1441,7 @@ mod tests {
                 header: None,
                 options: vec![
                     option(1, "Yes", OptionRole::AllowOnce),
-                    QuestionOption {
-                        scope: Some("commands like touch".to_string()),
-                        ..option(2, "Always", OptionRole::AllowAlways)
-                    },
+                    option(2, "Always", OptionRole::AllowAlways),
                     option(3, "No", OptionRole::Deny),
                 ],
                 multi_select: false,
@@ -1801,10 +1470,7 @@ mod tests {
                         option(1, "Red", OptionRole::Choice),
                         option(2, "Green", OptionRole::Choice),
                         option(3, "Type something.", OptionRole::FreeText),
-                        QuestionOption {
-                            keyboard_only: true,
-                            ..option(4, "Chat about this", OptionRole::Choice)
-                        },
+                        option(4, "Chat about this", OptionRole::Choice),
                     ],
                     multi_select: false,
                 },
@@ -1842,12 +1508,6 @@ mod tests {
         let json = serde_json::to_string(&question).unwrap();
         let back: PendingQuestion = serde_json::from_str(&json).unwrap();
         assert_eq!(back, question);
-        // A keyboard-only flag of `false` is not written at all.
-        assert!(
-            !serde_json::to_string(&permission(AnswerChannel::Held))
-                .unwrap()
-                .contains("keyboard_only")
-        );
 
         let snapshot = serde_json::json!({"status": "Idle", "tool_count": 0});
         let decoded: crate::state::SessionSnapshot =
@@ -1866,12 +1526,11 @@ mod tests {
     }
 
     /// Scenario: A question from a newer build names a kind, a channel and an
-    /// option role this build has never heard of. It still decodes, each
-    /// unknown value reads as Unknown, and the Unknown option is never
-    /// answerable, nor is anything on an Unknown channel.
+    /// option role this build has never heard of. It still decodes, and each
+    /// unknown value reads as Unknown.
     #[spec("question/model/002")]
     #[test]
-    fn question_model_002_unknown_values_decode_and_are_never_answerable() {
+    fn question_model_002_unknown_values_decode_as_unknown() {
         let json = serde_json::json!({
             "id": "q-new",
             "kind": "survey",
@@ -1889,9 +1548,7 @@ mod tests {
         assert_eq!(question.kind, QuestionKind::Unknown);
         assert_eq!(question.channel, AnswerChannel::Unknown);
         assert_eq!(question.questions[0].options[0].role, OptionRole::Unknown);
-        assert!(!question.questions[0].options[0].answerable());
-        assert!(question.questions[0].options[1].answerable());
-        assert!(!question.has_answerable_option());
+        assert_eq!(question.questions[0].options[1].role, OptionRole::Choice);
     }
 
     /// Scenario: A hostile producer sends a question whose text carries escape
@@ -1995,8 +1652,7 @@ mod tests {
             MAX_QUESTIONS,
             "the first eight are shown"
         );
-        assert_eq!(shown.channel, AnswerChannel::Unsupported, "keyboard-only");
-        assert!(!shown.has_answerable_option());
+        assert_eq!(shown.channel, AnswerChannel::Unsupported);
     }
 
     /// Scenario: Codex asks a form whose second question has ten options, one
@@ -2024,16 +1680,14 @@ mod tests {
 
         let wide = form(10);
         assert_eq!(wide.questions[1].options[9].label, "Option 10", "shown");
-        assert_eq!(wide.channel, AnswerChannel::Unsupported, "keyboard-only");
-        assert!(!wide.has_answerable_option(), "nothing is offered");
+        assert_eq!(wide.channel, AnswerChannel::Unsupported);
 
         let nine = form(9);
         assert_eq!(nine.channel, AnswerChannel::Keys);
-        assert!(
-            nine.questions[1].options[9].keyboard_only,
+        assert_eq!(
+            nine.questions[1].options[9].label, "None of the above",
             "the tenth row is Codex's own None of the above"
         );
-        assert!(nine.has_answerable_option());
     }
 
     /// Scenario: Claude Code's `AskUserQuestion`, an OpenCode form and a Pi
@@ -2100,20 +1754,10 @@ mod tests {
                 wide.questions[1].options[0].label, "Option 1",
                 "{agent}: shown"
             );
-            assert_eq!(
-                wide.channel,
-                AnswerChannel::Unsupported,
-                "{agent}: keyboard-only"
-            );
-            assert!(!wide.has_answerable_option(), "{agent}: nothing is offered");
+            assert_eq!(wide.channel, AnswerChannel::Unsupported, "{agent}");
         }
         let wide_pi = pi(17);
-        assert_eq!(
-            wide_pi.channel,
-            AnswerChannel::Unsupported,
-            "pi: keyboard-only"
-        );
-        assert!(!wide_pi.has_answerable_option(), "pi: nothing is offered");
+        assert_eq!(wide_pi.channel, AnswerChannel::Unsupported, "pi");
 
         let full = claude(16);
         assert_eq!(full.channel, AnswerChannel::Held);
@@ -2125,12 +1769,10 @@ mod tests {
         assert_eq!(labels.len(), 18, "{labels:?}");
         assert_eq!(labels[15], "Option 16");
         assert_eq!(labels[16..], ["Type something.", "Chat about this"]);
-        assert!(full.questions[1].options[16].answerable());
         let newest = claude_on(16, None);
         assert_eq!(newest.channel, AnswerChannel::Held);
         assert_eq!(newest.questions[1].options.len(), 17);
         assert_eq!(newest.questions[1].options[16].label, "Type something else");
-        assert!(newest.questions[1].options[16].answerable());
 
         let full = opencode(16);
         assert_eq!(full.channel, AnswerChannel::Held);
@@ -2139,7 +1781,7 @@ mod tests {
 
         let full = pi(16);
         assert_eq!(full.channel, AnswerChannel::Held);
-        assert!(full.has_answerable_option());
+        assert_eq!(full.questions[0].options.len(), 16);
 
         // The room sanitizing leaves for appended options covers every
         // agent's on every release its table names, so a question at sixteen
@@ -2235,21 +1877,16 @@ mod tests {
                 .find(|o| o.label == "Gamma")
                 .expect("Gamma is shown");
             assert_eq!(gamma.index, 3, "{agent}: Gamma keeps the agent's number");
-            assert_eq!(
-                form.channel,
-                AnswerChannel::Unsupported,
-                "{agent}: keyboard-only"
-            );
-            assert!(!form.has_answerable_option(), "{agent}: nothing is offered");
+            assert_eq!(form.channel, AnswerChannel::Unsupported, "{agent}");
         }
 
         // Sanitizing is the backstop: options numbered with a gap, from a
-        // producer that dropped one without saying so, are keyboard-only.
+        // producer that dropped one without saying so, turn the channel
+        // unsupported.
         let mut gap = permission(AnswerChannel::Held);
         gap.questions[0].options[1].index = 4;
         let gap = gap.sanitized().expect("still shown");
         assert_eq!(gap.channel, AnswerChannel::Unsupported);
-        assert!(!gap.has_answerable_option());
     }
 
     /// Scenario: A question with an option the agent may leave out is written
@@ -2265,7 +1902,6 @@ mod tests {
         marked.questions[0].options.insert(
             2,
             QuestionOption {
-                keyboard_only: true,
                 maybe_hidden: true,
                 ..option(3, "Yes, and switch to auto mode", OptionRole::AllowAlways)
             },
@@ -2297,32 +1933,25 @@ mod tests {
         assert!(read.questions[0].options.iter().all(|o| !o.maybe_hidden));
 
         // An older build's option, without the field, reads the marked one as
-        // before: same number, label, role, keyboard-only flag.
+        // before: same number, label and role.
         #[derive(Deserialize)]
         struct OlderOption {
             index: u32,
             label: String,
             role: OptionRole,
-            #[serde(default)]
-            keyboard_only: bool,
         }
         let older: Vec<OlderOption> = serde_json::from_value(options.clone()).unwrap();
-        let seen: Vec<(u32, &str, OptionRole, bool)> = older
+        let seen: Vec<(u32, &str, OptionRole)> = older
             .iter()
-            .map(|o| (o.index, o.label.as_str(), o.role, o.keyboard_only))
+            .map(|o| (o.index, o.label.as_str(), o.role))
             .collect();
         assert_eq!(
             seen,
             vec![
-                (1, "Yes", OptionRole::AllowOnce, false),
-                (2, "Always", OptionRole::AllowAlways, false),
-                (
-                    3,
-                    "Yes, and switch to auto mode",
-                    OptionRole::AllowAlways,
-                    true
-                ),
-                (4, "No", OptionRole::Deny, false),
+                (1, "Yes", OptionRole::AllowOnce),
+                (2, "Always", OptionRole::AllowAlways),
+                (3, "Yes, and switch to auto mode", OptionRole::AllowAlways),
+                (4, "No", OptionRole::Deny),
             ]
         );
     }
@@ -2352,7 +1981,7 @@ mod tests {
 
     /// PRD #211: an Antigravity command approval bound to its `PreToolUse`
     /// gets the measured four-option menu, with the command filled into both
-    /// "always" labels and their confirmations.
+    /// "always" labels.
     #[test]
     fn antigravity_command_approval_offers_its_measured_menu_and_digits() {
         let q = antigravity_permission(
@@ -2380,7 +2009,6 @@ mod tests {
                 "No, cancel",
             ]
         );
-        assert!(options.iter().all(QuestionOption::answerable));
         let indices: Vec<u32> = options.iter().map(|o| o.index).collect();
         assert_eq!(indices, [1, 2, 3, 4]);
     }
@@ -2404,9 +2032,8 @@ mod tests {
     }
 
     /// PRD #211: what was not measured is not offered — the folder-trust
-    /// dialog and other tools raise no question, a command whose prefix the
-    /// deck cannot be sure of keeps its "always" options keyboard-only, and
-    /// a newer `agy` than the tables cover is answered at the keyboard.
+    /// dialog and other tools raise no question, and a newer `agy` than the
+    /// tables cover gets the unsupported channel.
     #[test]
     fn antigravity_unmeasured_prompts_are_not_answered() {
         for prompt in ["Trust this folder?", "Approve WebFetch: https://x"] {
@@ -2420,19 +2047,6 @@ mod tests {
             antigravity_permission("q".into(), "Approve Bash: ", Some(&bash("")), 1, AGY),
             Err(AntigravityUnbound::TextMismatch)
         );
-        let command = "rm -f a.txt && rm -f b.txt";
-        let chained = antigravity_permission(
-            "q".into(),
-            &signalled(ANTIGRAVITY_COMMAND_PROMPT, command),
-            Some(&bash(command)),
-            1,
-            AGY,
-        )
-        .unwrap();
-        let options = &chained.questions[0].options;
-        assert!(options[0].answerable() && options[3].answerable());
-        assert!(options[1].keyboard_only && options[2].keyboard_only);
-        assert!(options[1].scope.is_none());
         let newer = antigravity_permission(
             "q".into(),
             "Approve Bash: ls",
@@ -2442,7 +2056,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(newer.channel, AnswerChannel::Unsupported);
-        assert!(!newer.has_answerable_option());
     }
 
     /// PRD #211 (audit, CWE-345): the OSC signal never decides the question by
@@ -2482,12 +2095,12 @@ mod tests {
         );
     }
 
-    /// PRD #211 (audit, CWE-451): the original command decides what can be
-    /// granted, never the signal's cleaned copy. A multi-line command, one
-    /// with control characters, and one whose dangerous suffix lies past what
-    /// the card shows are each offered no grant key — only the deny.
+    /// PRD #211 (audit, CWE-451): a multi-line command, one with control
+    /// characters, one with whitespace the card would fold, and one whose
+    /// dangerous suffix lies past what the card shows are each named by the
+    /// signal's cleaned copy, not passed off as the original command.
     #[test]
-    fn antigravity_unfaithful_commands_grant_nothing() {
+    fn antigravity_unfaithful_commands_are_named_by_the_signal() {
         let long = format!("echo {} ; rm -rf ./valuable", "a".repeat(320));
         for command in [
             "echo harmless\nrm -rf ./valuable",
@@ -2498,27 +2111,21 @@ mod tests {
             let prompt = signalled(ANTIGRAVITY_COMMAND_PROMPT, command);
             let q = antigravity_permission("q".into(), &prompt, Some(&bash(command)), 1, AGY)
                 .unwrap_or_else(|why| panic!("{command:?}: {why}"));
-            let options = &q.questions[0].options;
-            for option in options {
-                let grants = matches!(option.role, OptionRole::AllowOnce | OptionRole::AllowAlways);
-                assert_eq!(option.keyboard_only, grants, "{command:?}: {option:?}");
-            }
-            assert!(options.iter().all(|o| o.scope.is_none()), "{command:?}");
             assert_ne!(q.tool.as_ref().unwrap().detail.as_deref(), Some(command));
+            assert_eq!(
+                q.tool.as_ref().unwrap().detail.as_deref(),
+                Some(&prompt[ANTIGRAVITY_COMMAND_PROMPT.len()..]),
+                "{command:?}"
+            );
         }
-        // The always-allow prefix is judged on the original command: this one
-        // reads as a plain command once its newline is folded, and is not.
-        assert!(antigravity_prefix("echo harmless rm -rf ./valuable").is_some());
-        assert!(antigravity_prefix("echo harmless\nrm -rf ./valuable").is_none());
     }
 
     /// PRD #211 (audit suggestion): with no release the pane's own `agy` drew
-    /// — none seen, or two different ones — nothing is answered by key.
+    /// — none seen, or two different ones — the channel is unsupported.
     #[test]
     fn antigravity_unverified_release_is_keyboard_only() {
         let q = antigravity_permission("q".into(), "Approve Bash: ls", Some(&bash("ls")), 1, None)
             .unwrap();
         assert_eq!(q.channel, AnswerChannel::Unsupported);
-        assert!(!q.has_answerable_option());
     }
 }

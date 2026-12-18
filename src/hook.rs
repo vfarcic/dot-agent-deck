@@ -703,7 +703,9 @@ pub fn handle_hook(agent: &str) -> ExitCode {
     // PRD #1631: a Claude Code question this hook can hold is HELD — the
     // hook keeps its connection to the daemon open while Claude Code's dialog
     // is up, so the card shows the question for as long as it is asked. It
-    // prints nothing: the question is answered in Claude Code itself.
+    // prints nothing: the question is answered in Claude Code itself. Only a
+    // question on the held channel is held; issue #2901 is holding every
+    // Claude permission question whatever its channel.
     if !matches!(agent, "opencode" | "codex" | "devin") && is_held_claude_question(&event) {
         exit_when_orphaned();
         hold_question(&event, Some(CLAUDE_HOLD_DEADLINE));
@@ -1337,7 +1339,8 @@ fn exit_when_orphaned() {
 
 /// Whether this Claude Code hook event carries a question the hook holds: a
 /// `PermissionRequest` whose question is on the held channel (not a plan
-/// approval, which is not held), from a deck pane.
+/// approval, which is not held), from a deck pane. One whose channel turned
+/// `Unsupported` goes unheld (issue #2901).
 fn is_held_claude_question(event: &AgentEvent) -> bool {
     event.event_type == EventType::PermissionRequest
         && event.pane_id.is_some()
@@ -1520,11 +1523,10 @@ pub fn handle_await_answer(agent: &str, question_arg: Option<&str>, ack: bool) -
     let raw = match question_arg {
         Some(arg) => arg.to_string(),
         None if ack => {
-            let mut first = String::new();
-            if std::io::stdin().read_line(&mut first).is_err() {
-                return ExitCode::SUCCESS;
+            match read_first_line_capped(std::io::stdin().lock(), MAX_HOOK_STDIN_BYTES) {
+                Some(first) => first.trim().to_string(),
+                None => return ExitCode::SUCCESS,
             }
-            first.trim().to_string()
         }
         None => match read_stdin() {
             Some(s) => s,
@@ -1667,10 +1669,39 @@ fn producer_event(
     }
 }
 
+/// The most bytes a hook or `await-answer` reads from its stdin: an agent's
+/// hook payload, or the plugin's or extension's description of a question.
+///
+/// The payloads that can grow are tool payloads: a `PreToolUse` `Write`
+/// carries the whole file, and a `PostToolUse` carries the tool's response,
+/// which can hold a file's content (base64 for a binary one, about 4/3 of its
+/// size before JSON escaping). The captured hook payloads in
+/// `tests/fixtures/agent-questions/` are each under 4 KiB, and no measured
+/// payload sets the number: 64 MiB is eight times the daemon's own hook-line
+/// cap ([`crate::bounded_read::MAX_HOOK_LINE_BYTES`]), chosen so that a tool
+/// payload several megabytes long still passes while an endless stream costs
+/// at most 64 MiB. Past it the input is refused, not cut: a truncated JSON
+/// payload would not parse anyway.
+const MAX_HOOK_STDIN_BYTES: u64 = 64 * 1024 * 1024;
+
 fn read_stdin() -> Option<String> {
-    let mut buf = String::new();
-    std::io::stdin().read_to_string(&mut buf).ok()?;
-    Some(buf)
+    read_stdin_capped(std::io::stdin().lock(), MAX_HOOK_STDIN_BYTES)
+}
+
+/// All of `reader` as text, or `None` when it is not UTF-8 or is longer than
+/// `max_bytes` ([`crate::bounded_read::read_capped`]).
+fn read_stdin_capped(reader: impl std::io::Read, max_bytes: u64) -> Option<String> {
+    crate::bounded_read::read_capped(reader, max_bytes, "hook stdin").ok()
+}
+
+/// The first line of `reader`, with its newline if it had one, or `None` when
+/// it cannot be read, is not UTF-8, or runs past `max_bytes` before ending.
+/// At most `max_bytes + 1` bytes are read, so an endless line costs no more.
+fn read_first_line_capped(reader: impl std::io::BufRead, max_bytes: u64) -> Option<String> {
+    let mut line = String::new();
+    let mut capped = reader.take(max_bytes.saturating_add(1));
+    std::io::BufRead::read_line(&mut capped, &mut line).ok()?;
+    (line.len() as u64 <= max_bytes).then_some(line)
 }
 
 fn map_event_type(hook_event_name: &str) -> Option<EventType> {
@@ -2366,21 +2397,13 @@ fn hook_question(
             )
             .question,
         ),
-        (AgentType::Codex, "PermissionRequest") => {
-            // The whole command, for the "don't ask again" confirmation:
-            // `tool_detail` is its first line, cut at 120 bytes.
-            let command = tool_input
-                .and_then(|input| input.get("command"))
-                .and_then(codex_shell_command);
-            Some(crate::question::codex_permission_request(
-                id(),
-                tool_name?,
-                tool_detail,
-                command.as_deref(),
-                now,
-                version_probe(),
-            ))
-        }
+        (AgentType::Codex, "PermissionRequest") => Some(crate::question::codex_permission_request(
+            id(),
+            tool_name?,
+            tool_detail,
+            now,
+            version_probe(),
+        )),
         (AgentType::Codex, "PreToolUse") if tool_name == Some("request_user_input") => {
             crate::question::codex_request_user_input(tool_use_id, tool_input, now, version_probe())
         }
@@ -7223,13 +7246,6 @@ mod question_tests {
                 OptionRole::Deny
             ]
         );
-        assert!(q.questions[0].options[2].keyboard_only);
-        // The confirmation says what is sent: the suggestion's destination
-        // is `session`, whatever Claude's own label says.
-        assert_eq!(
-            q.questions[0].options[1].scope.as_deref(),
-            Some("access to /work/proj for the rest of this session")
-        );
         let tool = q.tool.as_ref().unwrap();
         assert_eq!(tool.name, "Bash");
         assert_eq!(tool.detail.as_deref(), Some("touch created_m1.txt"));
@@ -7253,33 +7269,23 @@ mod question_tests {
             )
             .question
         };
-        for version in [Some((2, 1, 136)), Some((2, 2, 0)), Some((3, 0, 0)), None] {
+        for version in [
+            Some((2, 1, 135)),
+            Some((2, 1, 136)),
+            Some((2, 2, 0)),
+            Some((3, 0, 0)),
+            None,
+        ] {
             let q = with_version(version);
-            assert_eq!(q.channel, AnswerChannel::Held);
-            for index in [0, 1, 3] {
-                assert!(
-                    q.questions[0].options[index].answerable(),
-                    "{version:?}: option {}",
-                    index + 1
-                );
-            }
-            assert!(
-                q.questions[0].options[2].keyboard_only,
-                "auto mode stays keyboard-only"
-            );
+            assert_eq!(q.channel, AnswerChannel::Held, "{version:?}");
+            assert_eq!(q.questions[0].options.len(), 4, "{version:?}");
         }
-        let old = with_version(Some((2, 1, 135)));
-        assert!(
-            !old.has_answerable_option(),
-            "the pre-existing lower bound still applies"
-        );
     }
 
     /// Scenario: Claude Code 2.1.296 asks to run a Bash command in the default
     /// permission mode with no suggestion, and draws Yes, "Yes, and switch to
     /// auto mode" and No. The deck lists the same three options with the same
-    /// numbers — the auto-mode one keyboard-only, since the hook cannot switch
-    /// modes — so "3" is No, as on screen. In another mode, or for another
+    /// numbers, so "3" is No, as on screen. In another mode, or for another
     /// tool, Claude draws no such option and neither does the deck.
     #[spec("question/detect/018")]
     #[test]
@@ -7294,14 +7300,8 @@ mod question_tests {
         let numbers: Vec<u32> = options.iter().map(|o| o.index).collect();
         assert_eq!(numbers, vec![1, 2, 3], "the numbers Claude draws");
         assert_eq!(options[0].role, OptionRole::AllowOnce);
-        assert!(!options[0].keyboard_only);
-        assert!(
-            options[1].keyboard_only,
-            "the hook cannot switch Claude's mode, so the deck never picks it"
-        );
-        assert_eq!(options[1].scope, None);
+        assert_eq!(options[1].role, OptionRole::AllowAlways);
         assert_eq!(options[2].role, OptionRole::Deny);
-        assert!(!options[2].keyboard_only);
 
         // Beside a suggestion, the "always" option comes first, then auto
         // mode, then No — Claude's own order.
@@ -7317,12 +7317,6 @@ mod question_tests {
                 "No"
             ]
         );
-        assert_eq!(
-            q.questions[0].options[1].scope.as_deref(),
-            Some("access to /work/proj for the rest of this session"),
-            "the auto-mode option does not take the suggestion's scope"
-        );
-        assert_eq!(q.questions[0].options[2].scope, None);
 
         // Not offered outside the default and accept-edits modes, nor for a
         // tool whose dialog has no such option.
@@ -7412,7 +7406,6 @@ mod question_tests {
             ]
         );
         assert_eq!(q.questions[0].options[1].role, OptionRole::AllowAlways);
-        assert!(q.questions[0].options[1].scope.is_some());
     }
 
     /// Scenario: A two-question `AskUserQuestion` form, the second
@@ -7420,7 +7413,7 @@ mod question_tests {
     /// followed by the newest Claude Code's own "Type something else" (free
     /// text) whatever release is installed; the builder given 2.1.337 follows
     /// each instead with "Type something." (free text) and "Chat about this"
-    /// (keyboard-only).
+    /// (a choice).
     #[spec("question/detect/003")]
     #[test]
     fn question_detect_003_claude_ask_user_question_form() {
@@ -7442,7 +7435,6 @@ mod question_tests {
         let appended = &q.questions[1].options[3..];
         assert_eq!(appended.len(), 1);
         assert_eq!(appended[0].role, OptionRole::FreeText);
-        assert!(!appended[0].keyboard_only);
         assert_eq!(q.tool.as_ref().unwrap().name, "AskUserQuestion");
         // The hook builds a held form without the version (PR #2228), so
         // even a release that draws the old options gets the newest ones.
@@ -7456,9 +7448,7 @@ mod question_tests {
             assert!(
                 newer.questions.iter().all(|q| {
                     let last = q.options.last().unwrap();
-                    last.label == "Type something else"
-                        && last.role == OptionRole::FreeText
-                        && last.answerable()
+                    last.label == "Type something else" && last.role == OptionRole::FreeText
                 }),
                 "{version:?}: {newer:?}"
             );
@@ -7484,12 +7474,11 @@ mod question_tests {
         );
         let appended = &older.questions[1].options[3..];
         assert_eq!(appended[0].role, OptionRole::FreeText);
-        assert!(appended[0].answerable());
-        assert!(appended[1].keyboard_only);
+        assert_eq!(appended[1].role, OptionRole::Choice);
     }
 
-    /// Scenario: Claude Code's plan approval is on the keys channel and not held, with its third option keyboard-only.
-    /// Verified patches keep their options offered, while versions below the supported minimum or past the verified minor are keyboard-only.
+    /// Scenario: Claude Code's plan approval is on the keys channel and not held.
+    /// Verified patches keep the keys channel, while versions below the supported minimum or past the verified minor turn it unsupported.
     #[spec("question/detect/004")]
     #[test]
     fn question_detect_004_claude_plan_is_keys_and_not_held() {
@@ -7500,7 +7489,6 @@ mod question_tests {
         assert_eq!(q.kind, QuestionKind::Plan);
         assert_eq!(q.channel, AnswerChannel::Keys);
         assert_eq!(q.questions[0].options.len(), 3);
-        assert!(q.questions[0].options[2].keyboard_only);
         assert!(
             !is_held_claude_question(&event),
             "a plan approval must not be held"
@@ -7515,18 +7503,19 @@ mod question_tests {
         ] {
             let q = question_for_version(AgentType::ClaudeCode, &payload, version);
             assert_eq!(
-                q.has_answerable_option(),
-                covered,
+                q.channel,
+                if covered {
+                    AnswerChannel::Keys
+                } else {
+                    AnswerChannel::Unsupported
+                },
                 "Claude plan {version:?}"
             );
-            assert_eq!(q.questions[0].options[0].keyboard_only, !covered);
-            assert_eq!(q.questions[0].options[1].keyboard_only, !covered);
-            assert!(q.questions[0].options[2].keyboard_only);
         }
     }
 
-    /// Scenario: Codex's captured two-question form stays a ToolStart carrying a Choice question whose id names its tool call, with appended keyboard-only notes.
-    /// The verified version is answered by keys; a newer minor leaves the form keyboard-only.
+    /// Scenario: Codex's captured two-question form stays a ToolStart carrying a Choice question whose id names its tool call, with Codex's appended "None of the above".
+    /// The verified version is on the keys channel; a newer minor turns it unsupported.
     #[spec("question/detect/005")]
     #[test]
     fn question_detect_005_codex_request_user_input_form() {
@@ -7545,7 +7534,6 @@ mod question_tests {
             vec!["Red", "Green", "Blue", "None of the above"]
         );
         assert_eq!(labels(&q, 1), vec!["Small", "Large", "None of the above"]);
-        assert!(q.questions[1].options[2].keyboard_only);
         assert!(q.questions.iter().all(|q| !q.multi_select));
         let newer = question_for_version(
             AgentType::Codex,
@@ -7553,11 +7541,10 @@ mod question_tests {
             Some((0, 161, 0)),
         );
         assert_eq!(newer.channel, AnswerChannel::Unsupported);
-        assert!(!newer.has_answerable_option());
     }
 
-    /// Scenario: A Codex permission prompt offers its three options on a covered version, and its keyboard-denial Interrupt reads as Idle.
-    /// Older versions and newer minors or majors are keyboard-only, while verified patches and an unknown version keep the options offered.
+    /// Scenario: A Codex permission prompt lists its three options on the keys channel on a covered version, and its keyboard-denial Interrupt reads as Idle.
+    /// Older versions and newer minors or majors turn the channel unsupported, while verified patches and an unknown version keep it.
     #[spec("question/detect/006")]
     #[test]
     fn question_detect_006_codex_permission_keys_and_interrupt() {
@@ -7568,19 +7555,8 @@ mod question_tests {
             q.tool.as_ref().unwrap().detail.as_deref(),
             Some("touch codex_b.txt")
         );
-        let offered: Vec<u32> = q.questions[0]
-            .options
-            .iter()
-            .filter(|o| o.answerable())
-            .map(|o| o.index)
-            .collect();
-        assert_eq!(offered, vec![1, 2, 3]);
-        assert!(
-            q.questions[0].options[1]
-                .scope
-                .as_deref()
-                .is_some_and(|s| s.contains("touch codex_b.txt"))
-        );
+        let listed: Vec<u32> = q.questions[0].options.iter().map(|o| o.index).collect();
+        assert_eq!(listed, vec![1, 2, 3]);
         assert_eq!(map_event_type("Interrupt"), Some(EventType::Idle));
 
         // A newer patch of the verified minor is covered, but a different
@@ -7597,7 +7573,6 @@ mod question_tests {
                 "q-version".into(),
                 "shell",
                 Some("touch codex_b.txt".into()),
-                Some("touch codex_b.txt"),
                 1,
                 version,
             );
@@ -7610,18 +7585,11 @@ mod question_tests {
                 },
                 "Codex {version:?}"
             );
-            assert!(
-                q.questions[0]
-                    .options
-                    .iter()
-                    .all(|o| o.keyboard_only != covered)
-            );
-            assert_eq!(q.has_answerable_option(), covered);
         }
     }
 
-    /// Scenario: Devin's docs-derived permission table offers Allow once and Deny, leaving the unverified grant and edit options keyboard-only.
-    /// A newer minor makes the whole prompt keyboard-only.
+    /// Scenario: Devin's docs-derived permission table lists its eight options on the keys channel.
+    /// A newer minor turns the channel unsupported.
     #[spec("question/detect/009")]
     #[test]
     fn question_detect_009_devin_permission_is_docs_derived() {
@@ -7633,17 +7601,11 @@ mod question_tests {
         });
         let q = question_for(AgentType::Devin, &payload);
         assert_eq!(q.channel, AnswerChannel::Keys);
-        let answerable: Vec<&str> = q.questions[0]
-            .options
-            .iter()
-            .filter(|o| o.answerable())
-            .map(|o| o.label.as_str())
-            .collect();
-        assert_eq!(answerable, vec!["Allow once", "Deny"]);
         assert_eq!(q.questions[0].options.len(), 8);
+        assert_eq!(labels(&q, 0)[0], "Allow once");
+        assert_eq!(labels(&q, 0)[7], "Deny");
         let newer = question_for_version(AgentType::Devin, &payload, Some((3000, 12, 0)));
         assert_eq!(newer.channel, AnswerChannel::Unsupported);
-        assert!(newer.questions[0].options.iter().all(|o| o.keyboard_only));
     }
 
     /// Scenario: A Pi extension's `select`, `confirm` and `input` dialogs, as
@@ -7752,11 +7714,11 @@ mod question_tests {
         assert_eq!(q.questions[0].header.as_deref(), Some("Set up the release"));
     }
 
-    /// PRD #2050: a form the deck cannot answer whole — a field shown only
-    /// `when` another has a value, or one it cannot express — is shown but
-    /// keyboard-only, so the card says it is answered in OpenCode.
+    /// PRD #2050: a form the deck cannot show whole — a field shown only
+    /// `when` another has a value, or one it cannot express — is shown on the
+    /// unsupported channel.
     #[test]
-    fn an_opencode_2_form_the_deck_cannot_express_is_keyboard_only() {
+    fn an_opencode_2_form_the_deck_cannot_express_is_unsupported() {
         for field in [
             serde_json::json!({"key": "a", "type": "string", "when": [{"key": "b", "op": "eq", "value": true}]}),
             serde_json::json!({"key": "a", "type": "external", "url": "https://example.com"}),
@@ -7771,7 +7733,7 @@ mod question_tests {
             let q = crate::question::opencode_form_asked(&props, 0).unwrap();
             assert_eq!(q.channel, AnswerChannel::Unsupported, "{field}");
             // What the card is given: the form survives sanitizing, still
-            // keyboard-only (audit I2: an `external` field once left a
+            // unsupported (audit I2: an `external` field once left a
             // question with no options, which dropped the whole form).
             let shown = q
                 .sanitized()
@@ -7781,6 +7743,42 @@ mod question_tests {
         }
         let empty = serde_json::json!({"id": "frm_9", "form": {"id": "frm_9", "fields": []}});
         assert!(crate::question::opencode_form_asked(&empty, 0).is_none());
+    }
+
+    /// A hook's stdin and `await-answer --ack`'s first line are read up to a
+    /// cap: input at the cap is read whole, input past it is refused rather
+    /// than cut, and an endless stream is refused after reading one byte past
+    /// the cap instead of all of it.
+    #[test]
+    fn hook_stdin_reads_are_capped() {
+        let at_cap = "x".repeat(16);
+        assert_eq!(
+            read_stdin_capped(at_cap.as_bytes(), 16).as_deref(),
+            Some(at_cap.as_str())
+        );
+        assert_eq!(read_stdin_capped("x".repeat(17).as_bytes(), 16), None);
+        assert_eq!(read_stdin_capped(std::io::repeat(b'x'), 16), None);
+
+        let line = "{\"a\":1}\n";
+        assert_eq!(
+            read_first_line_capped(format!("{line}rest").as_bytes(), 8).as_deref(),
+            Some(line),
+            "only the first line is read"
+        );
+        assert_eq!(
+            read_first_line_capped("{\"a\":12}\n".as_bytes(), 8),
+            None,
+            "a first line one byte past the cap is refused"
+        );
+        assert_eq!(
+            read_first_line_capped(std::io::BufReader::new(std::io::repeat(b'x')), 8),
+            None,
+            "a line that never ends is refused"
+        );
+        assert_eq!(
+            read_first_line_capped("no newline".as_bytes(), 64).as_deref(),
+            Some("no newline")
+        );
     }
 
     /// The OpenCode half of `await-answer`: OpenCode's captured `question.asked`
@@ -7813,10 +7811,6 @@ mod question_tests {
         assert_eq!(event.event_type, EventType::PermissionRequest);
         assert_eq!(event.tool_detail.as_deref(), Some("touch oc_a.txt"));
         assert_eq!(labels(&q, 0), vec!["Allow once", "Allow always", "Reject"]);
-        assert_eq!(
-            q.questions[0].options[1].scope.as_deref(),
-            Some("requests matching touch *")
-        );
         assert!(opencode_question_event(r#"{"session_id":"s","event":"session.idle"}"#).is_none());
     }
 

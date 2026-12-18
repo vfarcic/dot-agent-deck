@@ -12224,11 +12224,8 @@ async fn handle_attach_stream(
                         }
                     }
                     // PRD #127 M2.2: a STREAM_IN frame is a *user* keystroke —
-                    // record it as the pane's human input, keyed by `pane_id_env`.
-                    // That record is what tells whether a human has typed into
-                    // the pane since an agent's question arrived
-                    // (`crate::agent_pty::AgentPtyRegistry::user_typed_since_question`,
-                    // PRD #1631).
+                    // record it as the pane's human input, keyed by `pane_id_env`
+                    // (the human-input sequence, PRD #1631).
                     //
                     // Issue #424 H1 (both reviewers): recorded BEFORE the writer is
                     // released, and the `write_user` above records it too (the pane

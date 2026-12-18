@@ -117,11 +117,11 @@ fn question_live_002_claude_whole_multiselect_form() {
     for question in &q.questions {
         let appended: Vec<_> = question.options[3..]
             .iter()
-            .map(|o| (o.label.as_str(), o.role, o.keyboard_only))
+            .map(|o| (o.label.as_str(), o.role))
             .collect();
         assert_eq!(
             appended,
-            [("Type something else", OptionRole::FreeText, false)],
+            [("Type something else", OptionRole::FreeText)],
             "Claude Code appends only its free-text option (issue #2805)"
         );
     }

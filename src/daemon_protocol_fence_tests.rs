@@ -423,23 +423,20 @@ async fn probe_011_a_connection_shut_for_writing_while_full_gives_up_its_place()
     pane.stop();
 }
 
-/// Scenario: Close a pane's fence, note the human-input counter, and from an attached connection send an empty frame; note it again and send a key. Each frame, though nothing reaches the PTY until the fence is released, counts as the person's input as soon as it is accepted: the counter has moved past each mark while the key is still held, so an answer typed for a question asked before either is refused (R-U3-01).
+/// Scenario: Close a pane's fence, note the pane's human-input sequence, and from an attached connection send an empty frame; note it again and send a key. Each frame, though nothing reaches the PTY until the fence is released, counts as the person's input as soon as it is accepted: the pane's sequence has moved past each mark while the key is still held (R-U3-01).
 #[spec("inbox/probe/011")]
 #[tokio::test(flavor = "multi_thread")]
 async fn probe_011_a_held_frame_is_human_input_at_acceptance() {
     let pane = FencedPane::new("probe-011-held-clock").await;
     assert!(pane.gate().fence());
     let mut client = pane.attach().await;
-    let typed_since = |mark: u64| {
-        pane.registry
-            .user_typed_since_question(pane.pane, "q", None, Some(mark))
-    };
-    let mark = pane.registry.human_input_counter();
+    let typed_since = |mark: u64| pane.registry.human_input_seq_for_test(pane.pane) > mark;
+    let mark = pane.registry.human_input_seq_for_test(pane.pane);
     write_frame(&mut client, KIND_STREAM_IN, b"").await.unwrap();
     pane.until("the empty frame counts", || typed_since(mark))
         .await;
     assert_eq!(pane.gate().status().held_ops, 0, "an empty frame settles");
-    let mark = pane.registry.human_input_counter();
+    let mark = pane.registry.human_input_seq_for_test(pane.pane);
     write_frame(&mut client, KIND_STREAM_IN, b"k")
         .await
         .unwrap();

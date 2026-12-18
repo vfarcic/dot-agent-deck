@@ -1215,9 +1215,6 @@ pub struct DesktopQuestionOption {
     pub description: Option<String>,
     /// `allow_once`, `allow_always`, `deny`, `choice`, `free_text` or `unknown`.
     pub role: String,
-    /// For `allow_always`: what "always" covers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
 }
 
 /// PRD #1631: [`DesktopPendingQuestion`] from the daemon's question.
@@ -1256,11 +1253,6 @@ pub(crate) fn map_pending_question(
                         OptionRole::Unknown => "unknown",
                     }
                     .to_string(),
-                    scope: option
-                        .scope
-                        .as_deref()
-                        .map(safe_display_text)
-                        .filter(|scope| !scope.is_empty()),
                 })
                 .collect(),
         })

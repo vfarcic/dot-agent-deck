@@ -12,8 +12,6 @@ type PendingQuestionOptionDto = {
   description?: string;
   /** `allow_once`, `allow_always`, `deny`, `choice`, `free_text` or `unknown`. */
   role: string;
-  /** For `allow_always`: what "always" covers. */
-  scope?: string;
 };
 
 /** One question of a pending question. */

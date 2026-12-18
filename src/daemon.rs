@@ -2328,7 +2328,7 @@ async fn ingest_hook_line(
 ///
 /// An event is ingested holding the question lifecycle of the pane it lands
 /// on (PRD #1631, audit R1–R3 —
-/// [`crate::agent_pty::QuestionAnswers::lock_lifecycle`]): any event can
+/// [`crate::agent_pty::QuestionLifecycles::lock_lifecycle`]): any event can
 /// raise, replace or clear the pane's question, so none may land between a
 /// question transition's check and its commit. That is the pane the event
 /// names, or — for one that names none — the pane of the session it resolves
@@ -2360,12 +2360,12 @@ where
             None => state.read().await.session_pane(&event.session_id),
         };
         let lifecycle = match pane.as_deref() {
-            Some(pane_id) => Some(registry.question_answers().lock_lifecycle(pane_id).await),
+            Some(pane_id) => Some(registry.question_lifecycles().lock_lifecycle(pane_id).await),
             None => None,
         };
         if event.pane_id.is_none() {
             registry
-                .question_answers()
+                .question_lifecycles()
                 .barrier("ingest:paneless_resolved")
                 .await;
         }
@@ -2872,7 +2872,7 @@ where
     // every hold this sees is already published (audit R3): the one kept is
     // the pending question's own registration, by id AND generation.
     if let Some(pane_id) = question_pane.as_deref() {
-        let pending = note_pending_question(&state, registry, pane_id);
+        let pending = state.pending_question_on_pane(pane_id);
         let keep = pending.as_ref().map(|q| (q.id.clone(), q.revision));
         let reason = if keep.is_some() {
             crate::question::ReleaseReason::Superseded
@@ -2896,26 +2896,6 @@ where
         });
     }
     Ok(true)
-}
-
-/// PRD #1631 (audit A4/N1/T1): record which question is pending on `pane_id`
-/// now, as `state` has it — which registration, and the human-input sequence
-/// when it arrived, for the keys channel's "did a human type into the pane
-/// since?". Called after every change to the pane's
-/// pending question, under the pane's question lifecycle and the `AppState`
-/// write lock that made it. Returns the pending question.
-pub(crate) fn note_pending_question(
-    state: &crate::state::AppState,
-    registry: &AgentPtyRegistry,
-    pane_id: &str,
-) -> Option<crate::question::PendingQuestion> {
-    let pending = state.pending_question_on_pane(pane_id);
-    registry.question_answers().note_pending(
-        pane_id,
-        pending.as_ref().map(|q| (q.id.as_str(), q.revision)),
-        registry.human_input_counter(),
-    );
-    pending
 }
 
 /// PRD #1631 (audit A4): stamp the question `event` raises with the daemon's
@@ -3107,10 +3087,10 @@ where
         "Received question"
     );
     let mut holding = None;
-    if let (Some(id), true, Some(agent_id)) = (&question_id, hold, &attested_agent) {
+    if let (Some(id), true, Some(_)) = (&question_id, hold, &attested_agent) {
         match Arc::clone(conn.holds).try_acquire_owned() {
             Ok(budget) => {
-                holding = Some((id.clone(), agent_id.clone(), budget));
+                holding = Some((id.clone(), budget));
             }
             Err(_) => {
                 // No budget: the event still applies, without its question,
@@ -3137,7 +3117,7 @@ where
     // Issue #2795: the events ahead of this one of its session or pane were
     // applied before it got here; the turn is handed back once it is applied.
     let turn = conn.turn;
-    let Some((id, agent_id, _budget)) = holding else {
+    let Some((id, _budget)) = holding else {
         ingest_hook_event(state, event_tx, registry, event, unproven, attested_agent).await;
         drop(turn);
         return Some(QuestionReply::released(
@@ -3145,8 +3125,7 @@ where
             ReleaseReason::NotHeld,
         ));
     };
-    let Some(hold) =
-        register_and_publish_held(state, event_tx, registry, &pane_id, &agent_id, event).await
+    let Some(hold) = register_and_publish_held(state, event_tx, registry, &pane_id, event).await
     else {
         return Some(QuestionReply::released(&id, ReleaseReason::NotHeld));
     };
@@ -3203,7 +3182,7 @@ async fn write_question_reply<W>(
 }
 
 /// PRD #1631 (audit R1/R3): register a hold for the question `event` raises on
-/// `pane_id` as `agent_id`'s, and publish it — both under one acquisition of
+/// `pane_id`, and publish it — both under one acquisition of
 /// the pane's question lifecycle, with the event stamped with the generation
 /// this registration captured. Returns the hold when the question is then
 /// pending at that revision; otherwise the registration is forgotten, still
@@ -3213,14 +3192,13 @@ pub async fn register_and_publish_held(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
-    agent_id: &str,
     event: AgentEvent,
 ) -> Option<crate::agent_pty::QuestionHold> {
     let id = event.question()?.id;
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
-    let hold = registry.question_holds().hold(pane_id, agent_id, &id);
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
+    let hold = registry.question_holds().hold(pane_id, &id);
     registry
-        .question_answers()
+        .question_lifecycles()
         .barrier("question_signal:registered")
         .await;
     ingest_event_in_lifecycle(
@@ -3271,12 +3249,12 @@ async fn drop_held_question(
     generation: u64,
     why: &'static str,
 ) {
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
     if !registry.question_holds().forget(pane_id, id, generation) {
         return;
     }
     registry
-        .question_answers()
+        .question_lifecycles()
         .barrier("drop_held_question:forgotten")
         .await;
     let revision = Some(generation);
@@ -3304,9 +3282,7 @@ async fn drop_held_question(
     // The fallback for an event the card refused.
     let cleared = {
         let mut guard = state.write().await;
-        let cleared = guard.clear_pending_question_revision(pane_id, id, revision);
-        note_pending_question(&guard, registry, pane_id);
-        cleared
+        guard.clear_pending_question_revision(pane_id, id, revision)
     };
     info!(
         pane_id = %escape_id_for_log(pane_id),
@@ -4347,30 +4323,30 @@ async fn report_status_updates(
     }
 }
 
-/// PRD #211 (audit suggestion): the release of `agent_type` whose answer
-/// digits a permission question of generation `agent_id` may offer, as
+/// PRD #211 (audit suggestion): the release of `agent_type` whose menu a
+/// permission question of generation `agent_id` is read by, as
 /// `(major, minor, patch)`: the one that generation drew in its own start-up
-/// header ([`answer_release`]).
+/// header ([`question_release`]).
 fn pane_agent_release(
     registry: &AgentPtyRegistry,
     agent_id: &str,
     agent_type: &crate::event::AgentType,
 ) -> Option<(u64, u64, u64)> {
-    answer_release(
+    question_release(
         registry.spawn_agent_type(agent_id).as_ref(),
         registry.latched_release(agent_id, agent_type),
     )
 }
 
 /// PRD #211: [`pane_agent_release`] from what the generation was spawned as
-/// and the release it latched. `None`, so every answer is keyboard-only, when
-/// it latched none (no header the release scanner read, or two different
+/// and the release it latched. `None`, so the question's channel is
+/// unsupported, when it latched none (no header the release scanner read, or two different
 /// ones: the agent on the daemon's PATH is not evidence of what runs in the
 /// pane), and always for a generation spawned as a shell, whatever its
 /// session latched: an `agy` resumed there (`agy --conversation=<id>`) fires
 /// no `SessionStart` and draws its header where the deck does not read it, so
 /// nothing tells that its release is the one latched before.
-fn answer_release(
+fn question_release(
     spawned_as: Option<&crate::event::AgentType>,
     latched: Option<crate::doorbell_activation::LatchedRelease>,
 ) -> Option<(u64, u64, u64)> {
@@ -4434,7 +4410,7 @@ async fn report_status_update(
     // question lifecycle, which a hook event's ingest holds, so a call that
     // was being ingested when the signal was read is in by now if it was
     // waiting for the lifecycle — not read from the state before it.
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
     let (session_id, question, prompting) = {
         let state = state.read().await;
         let session_id = state
@@ -4666,7 +4642,7 @@ async fn rebuild_antigravity_permission_question(
             .clone();
         Some((session_id, prompt))
     };
-    let lifecycle = registry.question_answers().lock_lifecycle(pane_id).await;
+    let lifecycle = registry.question_lifecycles().lock_lifecycle(pane_id).await;
     let (session_id, prompt, question) = {
         let state = state.read().await;
         let Some((session_id, prompt)) = unasked(&state) else {
@@ -23353,10 +23329,7 @@ mod question_hold_tests {
         let first_generation = {
             // The registration in place now is the first one; a late forget
             // naming it is what a superseded handler would do.
-            let probe = deck
-                .registry
-                .question_holds()
-                .hold("pane-probe", &a.id, "q-probe");
+            let probe = deck.registry.question_holds().hold("pane-probe", "q-probe");
             probe.generation - 1
         };
         let mut second = deck.hold(&a, "q-again").await;
@@ -23408,13 +23381,13 @@ mod question_hold_tests {
         let old_revision = deck.pending(&a).await.unwrap().revision;
         let (cleaned, resume_cleanup) = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .arm_barrier("drop_held_question:forgotten");
         drop(first);
         cleaned.await.expect("the old cleanup let go of its hold");
         let (registered, resume_registration) = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .arm_barrier("question_signal:registered");
         let second = deck.hold(&a, "q-late").await;
         // Audit R3: the replacement cannot reach its registration while the
@@ -23465,7 +23438,7 @@ mod question_hold_tests {
         let a = deck.agent("pane-r1").await;
         let (registered, resume) = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .arm_barrier("question_signal:registered");
         let first = deck.hold_with(&a, "q-r1", "touch first").await;
         registered
@@ -23515,7 +23488,7 @@ mod question_hold_tests {
         let late = {
             let lifecycle = deck
                 .registry
-                .question_answers()
+                .question_lifecycles()
                 .lock_lifecycle(&a.pane)
                 .await;
             ingest_event_in_lifecycle(
@@ -24226,17 +24199,11 @@ mod late_question_tests {
         let mut asked = fx.event(EventType::PermissionRequest);
         asked.session_id = NEW.into();
         asked.set_question(&claude_bash("q-bash", "touch x"));
-        let mut held = register_and_publish_held(
-            &fx.state,
-            &fx.event_tx,
-            &fx.registry,
-            PANE,
-            &fx.agent_id,
-            asked,
-        )
-        .await
-        .expect("the live question is held")
-        .rx;
+        let mut held =
+            register_and_publish_held(&fx.state, &fx.event_tx, &fx.registry, PANE, asked)
+                .await
+                .expect("the live question is held")
+                .rx;
         let live = fx
             .state
             .read()
@@ -24589,9 +24556,9 @@ mod held_confirmation_deadline_tests;
 mod hook_event_order_tests;
 
 #[cfg(test)]
-mod antigravity_answer_release_tests {
-    //! PRD #211: an Antigravity permission question offers deck answers only
-    //! in a generation spawned as `agy` ([`answer_release`]).
+mod antigravity_question_release_tests {
+    //! PRD #211: an Antigravity permission question is on the keys channel
+    //! only in a generation spawned as `agy` ([`question_release`]).
     use super::*;
     use crate::doorbell_activation::LatchedRelease;
     use crate::event::AgentType;
@@ -24618,40 +24585,28 @@ mod antigravity_answer_release_tests {
     }
 
     /// A generation spawned as a shell, whose `agy` session latched release
-    /// 1.5.9, still gets a question whose every option, the grants and Deny
-    /// alike, is answered at the keyboard; a generation spawned as `agy`
-    /// with the same release keeps the options the deck can answer.
+    /// 1.5.9, still gets a question on the unsupported channel, its options
+    /// listed; a generation spawned as `agy` with the same release gets the
+    /// keys channel.
     #[test]
-    fn a_shell_generation_gets_keyboard_only_answers_whatever_release_it_latched() {
-        let shell = question(answer_release(None, agy_1_5_9()));
+    fn a_shell_generation_gets_an_unsupported_channel_whatever_release_it_latched() {
+        let shell = question(question_release(None, agy_1_5_9()));
         assert_eq!(shell.channel, AnswerChannel::Unsupported);
-        let options = &shell.questions[0].options;
-        assert!(!options.is_empty());
-        assert!(
-            options.iter().all(|o| o.keyboard_only),
-            "every answer keyboard-only in a shell: {options:?}"
-        );
+        assert!(!shell.questions[0].options.is_empty());
 
-        let spawned = question(answer_release(Some(&AgentType::Antigravity), agy_1_5_9()));
+        let spawned = question(question_release(Some(&AgentType::Antigravity), agy_1_5_9()));
         assert_eq!(spawned.channel, AnswerChannel::Keys);
-        assert!(
-            spawned.questions[0]
-                .options
-                .iter()
-                .any(|o| !o.keyboard_only),
-            "a generation spawned as agy keeps answerable options"
-        );
     }
 
     /// Spawned as `agy` but with no release latched, or two different ones,
-    /// the answers are keyboard-only too.
+    /// there is no release to read the menu by either.
     #[test]
-    fn without_a_known_release_the_answers_are_keyboard_only() {
+    fn without_a_known_release_there_is_no_release_for_the_question() {
         let agy = Some(&AgentType::Antigravity);
-        assert_eq!(answer_release(agy, None), None);
-        assert_eq!(answer_release(agy, Some(LatchedRelease::Unseen)), None);
-        assert_eq!(answer_release(agy, Some(LatchedRelease::Conflict)), None);
-        assert_eq!(answer_release(agy, agy_1_5_9()), Some((1, 5, 9)));
+        assert_eq!(question_release(agy, None), None);
+        assert_eq!(question_release(agy, Some(LatchedRelease::Unseen)), None);
+        assert_eq!(question_release(agy, Some(LatchedRelease::Conflict)), None);
+        assert_eq!(question_release(agy, agy_1_5_9()), Some((1, 5, 9)));
     }
 }
 
@@ -25108,7 +25063,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-a")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25432,7 +25387,11 @@ mod status_signal_park_tests {
             .write_user_bytes(&pane, &agent, b"say hi\r")
             .await
             .unwrap();
-        let held = deck.registry.question_answers().lock_lifecycle(&pane).await;
+        let held = deck
+            .registry
+            .question_lifecycles()
+            .lock_lifecycle(&pane)
+            .await;
         let _first = deck.hook(0, "pre-invocation.json").await;
         deck.until_in_flight(0).await;
         deck.registry
@@ -25551,7 +25510,7 @@ mod status_signal_park_tests {
         deck.thinking(1).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-c")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25619,7 +25578,7 @@ mod status_signal_park_tests {
         deck.thinking(1).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-e")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25715,7 +25674,7 @@ mod status_signal_park_tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-park-h")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;
@@ -25813,7 +25772,7 @@ mod status_signal_park_tests {
             deck.thinking(1).await;
             let held = deck
                 .registry
-                .question_answers()
+                .question_lifecycles()
                 .lock_lifecycle("agy-hold-a")
                 .await;
             assert!(
@@ -25902,7 +25861,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-cancel-a")
             .await;
         deck.signal(0, IDLE);
@@ -25946,7 +25905,7 @@ mod status_signal_park_tests {
         let first = deck.registry.status_reader_epoch(&agent);
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-cancel-b")
             .await;
         deck.signal(0, IDLE);
@@ -25997,7 +25956,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let held = deck
             .registry
-            .question_answers()
+            .question_lifecycles()
             .lock_lifecycle("agy-order-a")
             .await;
         let _call = deck.hook(0, "pre-tool-use-run-command.json").await;

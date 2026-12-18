@@ -207,37 +207,6 @@ fn probe_023_retirement_discards_held_and_full_waiting_bytes() {
     f.expect_stable_input(b"fresh-successor|");
     assert_eq!(f.previous_input(), b"");
 }
-
-// tester: S-20 begin
-/// Scenario: Hold typing in a full fence while another attach connection waits for capacity, then retire and replace the recorder. Each old connection must finish, no old byte may reach the successor, and the successor must accept only its own fresh keys.
-#[spec("inbox/probe/036")]
-#[test]
-fn probe_036_retirement_settles_typing_and_full_waiter_once() {
-    let mut f = Fixture::questions();
-    let mut typing = f.connect();
-    let mut waiting = f.connect();
-    f.hook_event("session_start", None);
-    f.fence();
-    typing.send(&vec![b'H'; CAP]);
-    f.wait_held(1, 0);
-    waiting.send(b"FULL-WAITER-NEVER");
-    f.wait_held(1, 1);
-    f.expect_stable_input(b"");
-    f.command("exit");
-    f.wait_exit();
-    f.replace();
-    typing.wait_end();
-    waiting.wait_end();
-    assert_ne!(f.old_release()["ok"], true);
-    assert!(f.previous_input().is_empty());
-    let mut successor = f.connect();
-    successor.send(b"SUCCESSOR-ONLY");
-    f.expect_input(b"SUCCESSOR-ONLY");
-    f.expect_stable_input(b"SUCCESSOR-ONLY");
-}
-
-// tester: S-20 end
-
 // S-16's oracle is OSC syntax plus the script's query history, not the
 // production tokenizer or the paste-mode tracker's parity with vt100.
 // It observes actual PTY input and the native sequence exposed to helpers.

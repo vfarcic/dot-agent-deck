@@ -30,8 +30,6 @@ fn question(id: &str, tool: Option<(&str, Option<&str>)>) -> PendingQuestion {
         label: label.to_string(),
         description: None,
         role,
-        keyboard_only: false,
-        scope: None,
         maybe_hidden: false,
     };
     PendingQuestion {
@@ -288,7 +286,6 @@ async fn question_state_005_a_newer_question_supersedes_and_releases_the_older()
         &event_tx,
         &registry,
         PANE,
-        "agent-1",
         asking(EventType::PermissionRequest, &question("q-old", None)),
     )
     .await
@@ -301,7 +298,6 @@ async fn question_state_005_a_newer_question_supersedes_and_releases_the_older()
         &event_tx,
         &registry,
         PANE,
-        "agent-1",
         asking(EventType::PermissionRequest, &question("q-new", None)),
     )
     .await

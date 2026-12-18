@@ -272,10 +272,8 @@ pub struct AgentSpec {
     pub first_hook: FirstHook,
     /// PRD #1631: the options this agent draws on screen but never reports in
     /// a payload — its permission and plan menus, and the free-text entries it
-    /// appends to a multiple-choice list — with the keys that pick each where
-    /// the deck answers by keys. Read by the producers that build a
-    /// [`crate::question::PendingQuestion`] and by the daemon's keys channel
-    /// ([`crate::question::answer_keys`]). `None` for an agent with no such
+    /// appends to a multiple-choice list. Read by the producers that build a
+    /// [`crate::question::PendingQuestion`]. `None` for an agent with no such
     /// menus (Pi, whose dialogs report their own options) and the placeholder.
     pub questions: Option<&'static QuestionTables>,
     /// PRD #211: the agent writes its own status to its terminal as an OSC
@@ -2253,11 +2251,12 @@ pub type StrandedLineRecogniser =
 #[derive(Debug)]
 pub struct QuestionTables {
     /// The oldest version these tables are known to describe. A version below
-    /// it lists the table's options keyboard-only and refuses the keys channel.
-    /// An unknown version is treated as covered; lane-2 tests verify the menu.
+    /// it turns the keys channel `Unsupported`
+    /// ([`crate::question::AnswerChannel`]). An unknown version is treated as
+    /// covered; lane-2 tests verify the menu.
     pub verified_from: (u64, u64, u64),
-    /// The newest version the tables were verified on. Typed answers are
-    /// covered through this major.minor, including later patches.
+    /// The newest version the tables were verified on. The keys channel is
+    /// kept through this major.minor, including later patches.
     pub verified_on: (u64, u64, u64),
     pub menus: &'static [MenuTable],
 }
@@ -2272,8 +2271,9 @@ impl QuestionTables {
             .unwrap_or(&[])
     }
 
-    /// Whether typed answers are covered for `version`. Unknown versions keep
-    /// the table's answers; hook decisions do not use this keystroke bound.
+    /// Whether the keys channel is kept for `version`: within
+    /// [`Self::verified_from`] and [`Self::verified_on`]'s major.minor.
+    /// Unknown versions are covered.
     pub fn covers(&self, version: Option<(u64, u64, u64)>) -> bool {
         version.is_none_or(|v| {
             v >= self.verified_from && (v.0, v.1) <= (self.verified_on.0, self.verified_on.1)
@@ -2323,17 +2323,9 @@ pub struct TableOption {
     /// filled from the payload.
     pub label: &'static str,
     pub role: crate::question::OptionRole,
-    /// What the keys channel types to pick this option, with no Enter after it.
-    /// `None` where the agent is answered another way, or where the keys are
-    /// unknown.
-    pub keys: Option<&'static str>,
-    /// The deck shows this option but cannot pick it.
-    pub keyboard_only: bool,
     /// The agent may or may not draw this option, on something its payload
     /// does not say ([`crate::question::QuestionOption::maybe_hidden`]).
     pub maybe_hidden: bool,
-    /// For an "always" option: what it covers, for the confirmation.
-    pub scope: Option<&'static str>,
     pub when: TableWhen,
     /// The first agent release that draws this option; `None` for every
     /// release from the oldest ([`TableOption::drawn_on`]).
@@ -2358,36 +2350,19 @@ impl TableOption {
     }
 }
 
-const fn table_option(
-    label: &'static str,
-    role: crate::question::OptionRole,
-    keys: Option<&'static str>,
-) -> TableOption {
+const fn table_option(label: &'static str, role: crate::question::OptionRole) -> TableOption {
     TableOption {
         label,
         role,
-        keys,
-        keyboard_only: false,
         maybe_hidden: false,
-        scope: None,
         when: TableWhen::Always,
         drawn_from: None,
         drawn_until: None,
     }
 }
 
-const fn keyboard_only(mut option: TableOption) -> TableOption {
-    option.keyboard_only = true;
-    option
-}
-
 const fn maybe_hidden(mut option: TableOption) -> TableOption {
     option.maybe_hidden = true;
-    option
-}
-
-const fn scoped(mut option: TableOption, scope: &'static str) -> TableOption {
-    option.scope = Some(scope);
     option
 }
 
@@ -2421,9 +2396,9 @@ use crate::question::OptionRole::{AllowAlways, AllowOnce, Choice, Deny, FreeText
 /// Claude Code, verified on 2.1.289 (PRD #1631 M1 and follow-up b), and its
 /// `AskUserQuestion` appended options on 2.1.346 (issue #2805). The
 /// `PermissionRequest` hook it rests on is installed from 2.1.136
-/// ([`crate::hooks_manage::PERMISSION_REQUEST_MIN_CLAUDE_VERSION`]). Permission
-/// and choice answers go through the held hook, so they name no keys; plan
-/// approval is answered by keys because a hook decision does not dismiss it.
+/// ([`crate::hooks_manage::PERMISSION_REQUEST_MIN_CLAUDE_VERSION`]). Its
+/// permission and choice prompts are held by the hook; its plan approval is
+/// not, because a hook decision does not dismiss it.
 pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (2, 1, 136),
     verified_on: (2, 1, 346),
@@ -2431,13 +2406,7 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Yes", AllowOnce, None),
-                // The "always" options carry no `scope` here: what "always"
-                // grants is the permission update the hook sends, so the
-                // producer writes the confirmation's sentence from that update
-                // itself (`crate::question::claude_update_scope`) and makes
-                // the option keyboard-only when it cannot describe it.
-                //
+                table_option("Yes", AllowOnce),
                 // The labels are Claude Code's own on-screen text, kept short
                 // on purpose: the `setMode` label drops the two parentheticals
                 // Claude draws ("(auto-approve file edits and common file
@@ -2451,23 +2420,18 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
                     table_option(
                         "Yes, and always allow access to {dir} from this project",
                         AllowAlways,
-                        None,
                     ),
                     TableWhen::SuggestionAddDirectories,
                 ),
                 // `{mode}` is filled per mode; only "accept edits" was seen.
                 when(
-                    table_option(
-                        "Yes, and switch to {mode} for this session",
-                        AllowAlways,
-                        None,
-                    ),
+                    table_option("Yes, and switch to {mode} for this session", AllowAlways),
                     TableWhen::SuggestionSetMode,
                 ),
                 // Label and index unverified: M1 saw only the two suggestion
                 // kinds above.
                 when(
-                    table_option("Yes, and don't ask again", AllowAlways, None),
+                    table_option("Yes, and don't ask again", AllowAlways),
                     TableWhen::SuggestionOther,
                 ),
                 // Read from 2.1.296's own bundle (PR #1698): its Bash prompt
@@ -2479,17 +2443,11 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
                 // in those two modes for Bash, marked as one Claude may leave
                 // out: where it does, No is drawn one number lower than the
                 // deck's, so a client takes No by name, not number.
-                // Keyboard-only: picking it switches Claude's mode on Claude's
-                // side, which a hook decision cannot do.
                 when(
-                    maybe_hidden(keyboard_only(table_option(
-                        "Yes, and switch to auto mode",
-                        AllowAlways,
-                        None,
-                    ))),
+                    maybe_hidden(table_option("Yes, and switch to auto mode", AllowAlways)),
                     TableWhen::AutoModeOffer,
                 ),
-                table_option("No", Deny, None),
+                table_option("No", Deny),
             ],
         },
         MenuTable {
@@ -2503,17 +2461,17 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
                 // same index, by its newer label and leaves out "Chat about
                 // this". Through 2.1.337 [observed on 2.1.289]:
                 drawn_until(
-                    table_option("Type something.", FreeText, None),
+                    table_option("Type something.", FreeText),
                     CLAUDE_TYPE_SOMETHING_ELSE_FROM,
                 ),
                 drawn_until(
-                    keyboard_only(table_option("Chat about this", Choice, None)),
+                    table_option("Chat about this", Choice),
                     CLAUDE_TYPE_SOMETHING_ELSE_FROM,
                 ),
                 // From 2.1.339 [observed on 2.1.346, issue #2805]: the
                 // free-text option is relabelled and "Chat about this" is gone.
                 drawn_from(
-                    table_option("Type something else", FreeText, None),
+                    table_option("Type something else", FreeText),
                     CLAUDE_TYPE_SOMETHING_ELSE_FROM,
                 ),
             ],
@@ -2521,13 +2479,9 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Plan,
             options: &[
-                // `1` is inferred from `2` [observed].
-                scoped(
-                    table_option("Yes, auto-accept edits", AllowAlways, Some("1")),
-                    "file edits for the rest of this session (auto-accept)",
-                ),
-                table_option("Yes, manually approve edits", AllowOnce, Some("2")),
-                keyboard_only(table_option("Tell Claude what to change", FreeText, None)),
+                table_option("Yes, auto-accept edits", AllowAlways),
+                table_option("Yes, manually approve edits", AllowOnce),
+                table_option("Tell Claude what to change", FreeText),
             ],
         },
     ],
@@ -2542,32 +2496,24 @@ pub static CODEX_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Yes, proceed", AllowOnce, Some("1")),
-                scoped(
-                    table_option(
-                        "Yes, and don't ask again for commands that start with the prefix shown",
-                        AllowAlways,
-                        Some("p"),
-                    ),
-                    "commands that start with the prefix Codex shows for `{detail}`",
+                table_option("Yes, proceed", AllowOnce),
+                table_option(
+                    "Yes, and don't ask again for commands that start with the prefix shown",
+                    AllowAlways,
                 ),
-                table_option("No, and tell Codex what to do differently", Deny, Some("3")),
+                table_option("No, and tell Codex what to do differently", Deny),
             ],
         },
         MenuTable {
             menu: MenuKind::ChoiceAppended,
             // Its notes are typed after Tab, which is not measured.
-            options: &[keyboard_only(table_option(
-                "None of the above",
-                FreeText,
-                None,
-            ))],
+            options: &[table_option("None of the above", FreeText)],
         },
     ],
 };
 
-/// OpenCode, verified on 1.18.34 (PRD #1631 M1 and follow-up d). Answered
-/// through the plugin's reply API, so no keys.
+/// OpenCode, verified on 1.18.34 (PRD #1631 M1 and follow-up d). Its
+/// questions are held by the plugin.
 pub static OPEN_CODE_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (1, 18, 34),
     verified_on: (1, 18, 34),
@@ -2575,38 +2521,34 @@ pub static OPEN_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Allow once", AllowOnce, None),
-                scoped(
-                    table_option("Allow always", AllowAlways, None),
-                    "requests matching {patterns}",
-                ),
-                table_option("Reject", Deny, None),
+                table_option("Allow once", AllowOnce),
+                table_option("Allow always", AllowAlways),
+                table_option("Reject", Deny),
             ],
         },
         MenuTable {
             menu: MenuKind::ChoiceAppended,
-            options: &[table_option("Type your own answer", FreeText, None)],
+            options: &[table_option("Type your own answer", FreeText)],
         },
     ],
 };
 
 /// Devin 3000.11.3, from its documentation only: no logged-in Devin has run
-/// it, so every entry here — the labels, their order and both keys — is
-/// UNVERIFIED. Only Allow once and Deny are answerable.
+/// it, so every entry here — the labels and their order — is UNVERIFIED.
 pub static DEVIN_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (3000, 11, 3),
     verified_on: (3000, 11, 3),
     menus: &[MenuTable {
         menu: MenuKind::Permission,
         options: &[
-            table_option("Allow once", AllowOnce, Some("\r")),
-            keyboard_only(table_option("Allow for session", AllowAlways, None)),
-            keyboard_only(table_option("Allow for project", AllowAlways, None)),
-            keyboard_only(table_option("Allow for project (local)", AllowAlways, None)),
-            keyboard_only(table_option("Allow globally", AllowAlways, None)),
-            keyboard_only(table_option("Edit command", FreeText, None)),
-            keyboard_only(table_option("Describe change to command", FreeText, None)),
-            table_option("Deny", Deny, Some("\x1b")),
+            table_option("Allow once", AllowOnce),
+            table_option("Allow for session", AllowAlways),
+            table_option("Allow for project", AllowAlways),
+            table_option("Allow for project (local)", AllowAlways),
+            table_option("Allow globally", AllowAlways),
+            table_option("Edit command", FreeText),
+            table_option("Describe change to command", FreeText),
+            table_option("Deny", Deny),
         ],
     }],
 };
@@ -2626,24 +2568,16 @@ pub static ANTIGRAVITY_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Yes, run command", AllowOnce, Some("1")),
-                scoped(
-                    table_option(
-                        "Yes, and always allow in this conversation for commands that start with '{detail}'",
-                        AllowAlways,
-                        Some("2"),
-                    ),
-                    "commands that start with '{detail}', for the rest of this conversation",
+                table_option("Yes, run command", AllowOnce),
+                table_option(
+                    "Yes, and always allow in this conversation for commands that start with '{detail}'",
+                    AllowAlways,
                 ),
-                scoped(
-                    table_option(
-                        "Yes, and always allow for commands that start with '{detail}' (Persist to settings.json)",
-                        AllowAlways,
-                        Some("3"),
-                    ),
-                    "commands that start with '{detail}', in every later conversation too (saved to Antigravity's settings.json)",
+                table_option(
+                    "Yes, and always allow for commands that start with '{detail}' (Persist to settings.json)",
+                    AllowAlways,
                 ),
-                table_option("No, cancel", Deny, Some("4")),
+                table_option("No, cancel", Deny),
             ],
         },
         MenuTable {
@@ -2651,8 +2585,8 @@ pub static ANTIGRAVITY_QUESTIONS: QuestionTables = QuestionTables {
             // existing file [observed].
             menu: MenuKind::FileCreation,
             options: &[
-                table_option("Yes, allow creation", AllowOnce, Some("1")),
-                table_option("No, deny creation", Deny, Some("2")),
+                table_option("Yes, allow creation", AllowOnce),
+                table_option("No, deny creation", Deny),
             ],
         },
     ],

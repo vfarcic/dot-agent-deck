@@ -3091,9 +3091,10 @@ impl AgentBus {
     /// the row [`crate::release_scanner::ANTIGRAVITY_HEADER`] reads, so
     /// [`Self::header_since_mark`] read none. Such a resume is not detected:
     /// it keeps the reader, its epoch and the earlier invocation's release,
-    /// when one was read. That release authorises no answer: a permission
-    /// question in a generation spawned as a shell is keyboard-only whatever
-    /// release was latched (`daemon::answer_release`). This does not
+    /// when one was read. That release is not applied to questions: a
+    /// permission question in a generation spawned as a shell is on the
+    /// unsupported channel whatever release was latched
+    /// (`daemon::question_release`). This does not
     /// authenticate the process.
     fn shell_agent_hook(
         &self,
@@ -5800,9 +5801,8 @@ pub struct TurnSeen {
 #[derive(Default)]
 struct PaneInputState {
     /// PRD #1631 (audit N1): a sequence number for HUMAN input, ordering it
-    /// against a question's arrival and the deck's own answer keys without a
-    /// clock. [`Self::input_seq`] is the counter, global and monotonic, and
-    /// moves only on a human keystroke; [`Self::human_input_seq`] holds, per
+    /// against other events without a clock. [`Self::input_seq`] is the
+    /// counter, global and monotonic, and moves only on a human keystroke; [`Self::human_input_seq`] holds, per
     /// pane, the counter value of that pane's last one, so "has a human typed
     /// since X" is `human_input_seq > X`, read under the same lock that records
     /// the keystroke. Only bytes written through [`PaneWriter`]'s `Write` impl (the
@@ -8301,8 +8301,9 @@ impl Drop for AdmissionFreeze<'_> {
 ///
 /// **Owned, not global (audit A5).** A question id is the producer's own
 /// (OpenCode's request id, a Codex `tool_use_id`) or minted by it, so two panes
-/// can carry the same one. A hold is therefore keyed by its pane and records
-/// the agent its provenance gate attested. Each registration also gets a
+/// can carry the same one. A hold is therefore keyed by its pane and the
+/// question id; the agent the provenance gate attested is stamped on the
+/// question's event, not on the hold. Each registration also gets a
 /// unique generation, and [`Self::forget`] removes a hold only when the
 /// generation matches — so a superseded handler whose connection closes late
 /// cannot drop the hold that replaced it.
@@ -8314,7 +8315,7 @@ impl Drop for AdmissionFreeze<'_> {
 /// other question's revision from the same counter ([`Self::mint_revision`]),
 /// so one number names one registration, and one content, on a pane.
 /// Registration, publication and reconciliation all run under the pane's
-/// question lifecycle ([`QuestionAnswers::lock_lifecycle`]).
+/// question lifecycle ([`QuestionLifecycles::lock_lifecycle`]).
 #[derive(Default)]
 pub struct HeldQuestions {
     holds: Mutex<HashMap<(String, String), HeldQuestion>>,
@@ -8334,11 +8335,10 @@ pub struct QuestionHold {
 }
 
 impl HeldQuestions {
-    /// Register a hold for `question_id` raised on `pane_id` by `agent_id` —
-    /// the agent the provenance gate attested, not one the event claims. A
-    /// hold already registered for the same pane and id is released as
-    /// superseded: one question is one connection.
-    pub fn hold(&self, pane_id: &str, _agent_id: &str, question_id: &str) -> QuestionHold {
+    /// Register a hold for `question_id` raised on `pane_id`. A hold already
+    /// registered for the same pane and id is released as superseded: one
+    /// question is one connection.
+    pub fn hold(&self, pane_id: &str, question_id: &str) -> QuestionHold {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let previous = self.holds.lock().unwrap().insert(
@@ -8393,7 +8393,7 @@ impl HeldQuestions {
     /// IS that registration: its id and its generation both match (audit R3),
     /// so a same-id registration the pending question does not name is let go
     /// rather than kept on the strength of its id. Called under the pane's
-    /// question lifecycle ([`QuestionAnswers::lock_lifecycle`]), so a hold
+    /// question lifecycle ([`QuestionLifecycles::lock_lifecycle`]), so a hold
     /// registered here is always already published, and the pending question
     /// is the registration to keep. Returns how many were released.
     pub fn release_pane_except(
@@ -8457,15 +8457,8 @@ impl HeldQuestions {
     }
 }
 
-/// PRD #1631: what the daemon keeps per pane about the question pending there.
-///
-/// - **When the question arrived.** [`Self::note_pending`] records, per pane,
-///   the pending question's id and revision and the human-input sequence
-///   number at the moment the daemon first saw that revision (audit N1), so
-///   [`AgentPtyRegistry::user_typed_since_question`] can tell whether a human
-///   typed into the pane after it.
-/// - **One question transition at a time per pane** — the question lifecycle
-///   ([`Self::lock_lifecycle`]), below.
+/// PRD #1631: one question transition at a time per pane — the question
+/// lifecycle ([`Self::lock_lifecycle`]), below.
 ///
 /// # The question lifecycle (audit R1–R3)
 ///
@@ -8493,32 +8486,23 @@ impl HeldQuestions {
 /// map, these maps, the registry's inner state). The lifecycle is never
 /// awaited with the `AppState` lock held.
 #[derive(Default)]
-pub struct QuestionAnswers {
+pub struct QuestionLifecycles {
     lifecycles: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    raised: Mutex<HashMap<String, RaisedQuestion>>,
     #[cfg(test)]
     barriers: Mutex<HashMap<&'static str, QuestionBarrier>>,
 }
 
-/// See [`QuestionAnswers::arm_barrier`]: the "reached" sender and the
+/// See [`QuestionLifecycles::arm_barrier`]: the "reached" sender and the
 /// "resume" receiver of one armed barrier.
 #[cfg(test)]
 type QuestionBarrier = (oneshot::Sender<()>, oneshot::Receiver<()>);
-
-/// The question pending on a pane, as [`QuestionAnswers::note_pending`] saw it
-/// arrive.
-struct RaisedQuestion {
-    id: String,
-    revision: Option<u64>,
-    input_seq: u64,
-}
 
 /// Per-pane lifecycle locks kept before idle ones are pruned, so this only
 /// matters to a very long-lived daemon.
 const QUESTION_LIFECYCLES_PRUNE_AT: usize = 256;
 
 /// One pane's question lifecycle, held — see
-/// [`QuestionAnswers::lock_lifecycle`]. Dropping it lets the next transition
+/// [`QuestionLifecycles::lock_lifecycle`]. Dropping it lets the next transition
 /// on the pane in.
 pub struct QuestionLifecycle {
     pane_id: String,
@@ -8532,7 +8516,7 @@ impl QuestionLifecycle {
     }
 }
 
-impl QuestionAnswers {
+impl QuestionLifecycles {
     /// Take `pane_id`'s question lifecycle — see the type's "question
     /// lifecycle" section for what must hold it and the lock order. Waits
     /// while another transition on the pane holds it.
@@ -8553,59 +8537,6 @@ impl QuestionAnswers {
             pane_id: pane_id.to_string(),
             _held: lock.lock_owned().await,
         }
-    }
-
-    /// Record that `pending` — a question id and its revision — is the question
-    /// pending on `pane_id` now (`None`: nothing is), first seen when the
-    /// human-input sequence stood at `input_seq`. The record is kept from the
-    /// first time a revision is seen, so a later event repeating the same
-    /// question does not move it. Every path that changes a pane's pending
-    /// question calls this after it, under the pane's question lifecycle and
-    /// the `AppState` lock that applied the change.
-    pub fn note_pending(
-        &self,
-        pane_id: &str,
-        pending: Option<(&str, Option<u64>)>,
-        input_seq: u64,
-    ) {
-        let mut raised = self.raised.lock().unwrap();
-        match pending {
-            None => {
-                raised.remove(pane_id);
-            }
-            Some((id, revision)) => {
-                if raised
-                    .get(pane_id)
-                    .is_none_or(|seen| seen.id != id || seen.revision != revision)
-                {
-                    raised.insert(
-                        pane_id.to_string(),
-                        RaisedQuestion {
-                            id: id.to_string(),
-                            revision,
-                            input_seq,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    /// The human-input sequence number when the daemon first saw `question_id`
-    /// at `revision` pending on `pane_id`, or `None` when it has no record of
-    /// that registration there.
-    pub fn raised_input_seq(
-        &self,
-        pane_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-    ) -> Option<u64> {
-        self.raised
-            .lock()
-            .unwrap()
-            .get(pane_id)
-            .filter(|seen| seen.id == question_id && seen.revision == revision)
-            .map(|seen| seen.input_seq)
     }
 
     /// Test seam: make the next [`Self::barrier`] named `name` report that it
@@ -8746,8 +8677,8 @@ pub struct AgentPtyRegistry {
     /// question's answer, by question id — see [`HeldQuestions`].
     question_holds: HeldQuestions,
     /// PRD #1631 (audit A4): per-agent answer serialization — see
-    /// [`QuestionAnswers`].
-    question_answers: QuestionAnswers,
+    /// [`QuestionLifecycles`].
+    question_lifecycles: QuestionLifecycles,
     /// Total number of explicit `KIND_DETACH` frames the daemon has observed
     /// across all attach-stream connections. Plain socket close (implicit
     /// detach) does *not* increment this — only the M2.5 explicit-detach
@@ -8790,7 +8721,7 @@ pub struct AgentPtyRegistry {
     /// [`Self::watch_restore_session`].
     restore_watches: Mutex<HashMap<String, Option<(String, String)>>>,
     /// Issue #424 F1 + PRD #1631: what each pane's input box is holding — the
-    /// human-input sequence [`Self::user_typed_since_question`] reads, and each
+    /// human-input sequence the discard notice reads ([`Self::input_discarded`]), and each
     /// pane's input stream, whose paste framing and turn clock
     /// [`Self::pane_input_hold`] reports.
     /// Both are recorded by the daemon from the bytes it writes, never asserted
@@ -10726,7 +10657,8 @@ struct RegistryInner {
     /// dropped by `close_agent`.
     cleanup_holds: HashSet<String>,
     /// Issue #584: one-shot waiters for "this AGENT's PTY reached EOF", keyed by
-    /// registry id.
+    /// registry id. Only tests wait on them now (PRD #2875 removed the
+    /// production waiter); they are kept as a test seam.
     ///
     /// The sibling of [`DelegationTracker::close_waiters`]: a wait that is
     /// really about a target's liveness must not be expressed as a poll (issue
@@ -11519,7 +11451,7 @@ impl AgentPtyRegistry {
             dispatch_mutexes: Mutex::new(HashMap::new()),
             dispatch_order_mutexes: Mutex::new(HashMap::new()),
             question_holds: HeldQuestions::default(),
-            question_answers: QuestionAnswers::default(),
+            question_lifecycles: QuestionLifecycles::default(),
             detach_count: AtomicU64::new(0),
             change_notify: Arc::new(Notify::new()),
             shutting_down: AtomicBool::new(false),
@@ -11625,39 +11557,17 @@ impl AgentPtyRegistry {
         &self.question_holds
     }
 
-    /// PRD #1631 (audit A4): per-pane question state — see [`QuestionAnswers`].
-    pub fn question_answers(&self) -> &QuestionAnswers {
-        &self.question_answers
+    /// PRD #1631 (audit A4): per-pane question lifecycles — see
+    /// [`QuestionLifecycles`].
+    pub fn question_lifecycles(&self) -> &QuestionLifecycles {
+        &self.question_lifecycles
     }
 
-    /// PRD #1631 (audit A4/N1): whether a HUMAN keystroke reached `pane_id`
-    /// after the daemon first saw `question_id` at `revision` pending there, and
-    /// after `committed` — a human-input sequence number the caller read
-    /// earlier ([`Self::human_input_counter`]). Sequence numbers, not clocks:
-    /// only a person's keystroke moves the sequence. With no record of when the
-    /// question arrived, any human keystroke ever counts; every question the
-    /// daemon ingests has one.
-    pub fn user_typed_since_question(
-        &self,
-        pane_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        committed: Option<u64>,
-    ) -> bool {
-        let human = self.pane_input.lock().unwrap().human_input_seq(pane_id);
-        let baseline = committed
-            .or_else(|| {
-                self.question_answers
-                    .raised_input_seq(pane_id, question_id, revision)
-            })
-            .unwrap_or_default();
-        human > baseline
-    }
-
-    /// PRD #1631 (audit N1): the human-input counter now — what a question
-    /// arriving now is compared against.
-    pub fn human_input_counter(&self) -> u64 {
-        self.pane_input.lock().unwrap().input_seq
+    /// The human-input sequence value of `pane_id`'s last human keystroke,
+    /// `0` when it has had none.
+    #[cfg(test)]
+    pub(crate) fn human_input_seq_for_test(&self, pane_id: &str) -> u64 {
+        self.pane_input.lock().unwrap().human_input_seq(pane_id)
     }
 
     /// PRD #1666: this daemon's inbox. Held here because the hook loop, the
@@ -13482,6 +13392,9 @@ impl AgentPtyRegistry {
     ///
     /// Waiters are keyed by registry id, which is generation-scoped and never
     /// reused, so this can never be satisfied by a successor on the same pane.
+    ///
+    /// Only tests call this now (PRD #2875 removed the production waiter); it
+    /// is kept as a test seam.
     pub fn agent_exit_signal(&self, agent_id: &str) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
         let mut inner = self.inner.lock();

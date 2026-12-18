@@ -958,7 +958,7 @@ const DOCS_PENDING_QUESTION: PendingQuestionDto = {
     multiSelect: false,
     options: [
       { index: 1, label: "Yes, proceed", role: "allow_once" },
-      { index: 2, label: "Yes, and don't ask again for commands that start with the prefix shown", role: "allow_always", scope: `commands that start with the prefix Codex shows for \`${DOCS_QUESTION_COMMAND}\`` },
+      { index: 2, label: "Yes, and don't ask again for commands that start with the prefix shown", role: "allow_always" },
       { index: 3, label: "No, and tell Codex what to do differently", role: "deny" },
     ],
   }],
@@ -1669,8 +1669,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
             multiSelect: false,
             options: [
               { index: 1, label: "Yes, run command", role: "allow_once" },
-              { index: 2, label: "Yes, and always allow in this conversation for commands that start with 'rm -f probe.txt'", role: "allow_always", scope: "this conversation" },
-              { index: 3, label: "Yes, and always allow for commands that start with 'rm -f probe.txt' (Persist to settings.json)", role: "allow_always", scope: "settings.json" },
+              { index: 2, label: "Yes, and always allow in this conversation for commands that start with 'rm -f probe.txt'", role: "allow_always" },
+              { index: 3, label: "Yes, and always allow for commands that start with 'rm -f probe.txt' (Persist to settings.json)", role: "allow_always" },
               { index: 4, label: "No, cancel", role: "deny" },
             ],
           }],
