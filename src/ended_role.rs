@@ -112,20 +112,50 @@ pub const REASON_COMMAND_EXITED: &str = "its command exited (code {code})";
 pub const REASON_CONNECTION_ENDED: &str = "the deck's connection to its pane ended";
 /// Why the role ended, when the deck cannot say how.
 pub const REASON_UNKNOWN: &str = "its pane ended";
+/// Why the role ended, for a Substrate agent the deck lost for good (its
+/// host restarted, its sandbox went, its link failed), whatever its pane's
+/// command did as the deck let it go: the `Substrate · link lost` its card
+/// wears, said as a reason.
+pub const REASON_LINK_LOST: &str = "its Substrate link was lost";
 /// One line naming the role and why it ended: `{role}` and `{reason}`.
 pub const HEADLINE: &str = "{role} exited: {reason}";
+/// [`HEADLINE`] for a role the deck lost ([`REASON_LINK_LOST`]): its command
+/// did not exit, the deck lost its agent.
+pub const HEADLINE_LINK_LOST: &str = "{role} ended: {reason}";
 
 impl EndedRole {
     /// Why the role ended, in the words both clients show.
+    ///
+    /// PRD #2662 M9a (Qodo 27): a role whose Substrate link was lost reads
+    /// [`REASON_LINK_LOST`] rather than how its pane's command ended, which
+    /// is only how the deck let the pane go. Worded from the fields already on
+    /// the wire, so a client older than these words shows the command's.
     pub fn reason(&self) -> String {
+        if self.link_lost() {
+            return REASON_LINK_LOST.to_string();
+        }
         reason_words(self.termination.as_ref())
     }
 
-    /// `<role> exited: <reason>`.
+    /// `<role> exited: <reason>`, or `<role> ended: <reason>` for a role the
+    /// deck lost.
     pub fn headline(&self) -> String {
-        HEADLINE
+        let template = if self.link_lost() {
+            HEADLINE_LINK_LOST
+        } else {
+            HEADLINE
+        };
+        template
             .replace("{role}", &self.role_name)
             .replace("{reason}", &self.reason())
+    }
+
+    /// Whether the deck lost this role's Substrate link for good, as its
+    /// `Substrate · link lost` mark says ([`placement_at_end`]).
+    fn link_lost(&self) -> bool {
+        self.placement
+            .as_ref()
+            .is_some_and(|placement| placement.link == crate::agent_pty::LinkView::Failed)
     }
 
     /// This record with every producer-supplied string made safe for one line
@@ -314,6 +344,48 @@ mod tests {
         assert_eq!(placement_at_end(None), None);
     }
 
+    /// PRD #2662 M9a (Qodo 27): a role whose Substrate link was lost says so
+    /// in its reason and headline, though its pane's command exited as the
+    /// deck let it go; a Substrate role that ended any other way, a start
+    /// that failed for good and a local role keep their command's words.
+    #[test]
+    fn a_role_whose_substrate_link_was_lost_says_so_not_that_its_command_exited() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let exited = || {
+            Some(PaneTermination::PaneCommandExited {
+                code: 1,
+                reported_by: TerminationSource::Deck,
+            })
+        };
+        let at = |link| {
+            let mut ended = role(exited());
+            ended.placement = placement_at_end(Some(PlacementView {
+                link,
+                ..PlacementView::default()
+            }));
+            ended
+        };
+        let lost = at(LinkView::Failed);
+        assert_eq!(lost.reason(), "its Substrate link was lost");
+        assert_eq!(
+            lost.headline(),
+            "reviewer ended: its Substrate link was lost"
+        );
+        let mut unsettled = lost.clone();
+        unsettled.termination = None;
+        assert_eq!(unsettled.reason(), REASON_LINK_LOST);
+        for other in [LinkView::Connected, LinkView::StartFailed] {
+            let ended = at(other);
+            assert_eq!(ended.reason(), "its command exited (code 1)", "{other:?}");
+            assert_eq!(
+                ended.headline(),
+                "reviewer exited: its command exited (code 1)",
+                "{other:?}"
+            );
+        }
+        assert_eq!(role(exited()).reason(), "its command exited (code 1)");
+    }
+
     /// PRD #2662 M3: the ended role's placement rides the record additively:
     /// absent for a local role, read back when present, and a record from a
     /// daemon that predates it reads as local.
@@ -351,5 +423,7 @@ mod tests {
             REASON_CONNECTION_ENDED
         );
         assert_eq!(words["reasons"]["unknown"], REASON_UNKNOWN);
+        assert_eq!(words["reasons"]["link_lost"], REASON_LINK_LOST);
+        assert_eq!(words["headlineLinkLost"], HEADLINE_LINK_LOST);
     }
 }

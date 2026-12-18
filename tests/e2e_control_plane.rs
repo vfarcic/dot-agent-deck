@@ -1210,7 +1210,7 @@ fn pane_001_every_role_is_marked_on_its_card_and_pane_after_clear() {
     check_role("orchestrator");
 }
 
-/// Scenario: Attach the TUI to a team on a cluster deck and wait for the worker's link to its sandbox to be up. The worker's sandbox host then restarts, taking the agent with it, so the deck cannot carry the link on: the worker ends, its Exited card says Substrate · link lost and why, and the daemon's listing carries the same mark for the desktop.
+/// Scenario: Attach the TUI to a team on a cluster deck and wait for the worker's link to its sandbox to be up. The worker's sandbox host then restarts, taking the agent with it, so the deck cannot carry the link on: the worker ends, and its Exited card says Substrate · link lost, that its Substrate link was lost (not that its command exited), and why. The daemon's listing carries the same mark for the desktop.
 #[spec("substrate/pane/002")]
 #[cfg(target_os = "linux")]
 #[test]
@@ -1255,17 +1255,22 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
         "worker",
     ));
     let lost = |grid: &str| {
-        let mut rows = grid.lines().map(sidebar).skip_while(|line| {
+        let rows = grid.lines().map(sidebar).skip_while(|line| {
             !(line.contains(" worker  Substrate · link lost ") && line.contains("Exited"))
         });
-        rows.next().is_some()
-            && rows
-                .take(4)
+        let rows: Vec<String> = rows.take(5).collect();
+        !rows.is_empty()
+            && rows[1..]
+                .iter()
+                .any(|line| line.contains("its Substrate link was lost"))
+            && rows[1..]
+                .iter()
                 .any(|line| line.contains("the agent host restarted"))
+            && !rows.iter().any(|line| line.contains("its command exited"))
     };
     assert!(
         tui.wait_for_grid_predicate_within(substrate::LIMIT, lost),
-        "once the worker's host restarted, its ended card says Substrate · link lost and why:\n{}",
+        "once the worker's host restarted, its ended card says Substrate · link lost, that its link was lost, and why:\n{}",
         tui.snapshot_grid()
     );
     let listing = plane.person(json!({"op":"list-agents"}));

@@ -45805,7 +45805,8 @@ mod tests {
     /// Scenario: draw the ended card of a Substrate role whose link the deck
     /// lost for good, 60 columns wide. Its title keeps the role's
     /// `Substrate · link lost` mark after its name, in front of `Exited`, and
-    /// the body still says why it ended (PRD #2662 M3).
+    /// the body says its Substrate link was lost, then why (PRD #2662 M3,
+    /// M9a).
     #[test]
     fn an_ended_substrate_role_card_says_its_link_was_lost() {
         let ended = ended_substrate_reviewer(
@@ -45814,7 +45815,7 @@ mod tests {
         );
         insta::assert_snapshot!(ended_card_text(&ended, 60, 6, false), @r"
         ┌ 2 reviewer  Substrate · link lost ─────────────── Exited ┐
-        │its command exited (code 1)                               │
+        │its Substrate link was lost                               │
         │Last output:                                              │
         │[dot-agent-deck] the agent host could not be reached with…│
         │                                                          │
@@ -45876,7 +45877,7 @@ mod tests {
             assert!(
                 lines
                     .next()
-                    .is_some_and(|l| l.contains("its command exited (code 1)")),
+                    .is_some_and(|l| l.contains("its Substrate link was lost")),
                 "{terminal}: the reason stays first: {card}"
             );
             assert!(
@@ -45886,9 +45887,9 @@ mod tests {
                 "{terminal}: the whole mark on the next row: {card}"
             );
             assert_eq!(
-                card.matches("Substrate").count(),
+                card.matches("Substrate ·").count(),
                 1,
-                "{terminal}: shown once: {card}"
+                "{terminal}: the mark shown once: {card}"
             );
         }
     }

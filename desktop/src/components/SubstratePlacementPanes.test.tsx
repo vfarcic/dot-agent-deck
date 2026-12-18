@@ -122,8 +122,8 @@ const LOST_CODER: EndedRole = {
   roleName: "coder",
   orchestrationId: "o-1",
   orchestrationName: "mixed",
-  reason: "its command exited (code 1)",
-  headline: "coder exited: its command exited (code 1)",
+  reason: "its Substrate link was lost",
+  headline: "coder ended: its Substrate link was lost",
   lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it"],
   placement: "Substrate · link lost",
 };
@@ -133,7 +133,7 @@ describe("an ended Substrate role keeps its mark (PRD #2662 M3)", () => {
   /// the deck no longer lists the agent, so only the ended role says where it ran. The card's status line carries
   /// Substrate · link lost beside its Exited reason, and a local ended role's card carries no mark.
   it("marks the card of an ended Substrate role link lost on the Cards view", () => {
-    const local: EndedRole = { ...LOST_CODER, paneId: "pane-8", agentId: "8", roleName: "reviewer", placement: undefined };
+    const local: EndedRole = { ...LOST_CODER, paneId: "pane-8", agentId: "8", roleName: "reviewer", reason: "its command exited (code 1)", headline: "reviewer exited: its command exited (code 1)", placement: undefined };
     const cards = [card("7", "coder"), card("8", "reviewer")];
     render(<AgentCardsDeckBody deckId="deck-a" cards={cards} needsYouOnly={false} controls={{} as never} endedRoles={[LOST_CODER, local]} placementOf={() => undefined} />);
     const badges = screen.getAllByTestId("agent-card-placement");

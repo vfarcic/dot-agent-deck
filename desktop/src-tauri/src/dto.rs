@@ -4747,6 +4747,12 @@ mod tests {
         assert_eq!(badge(Some(LinkView::Failed)), "Substrate · link lost");
         assert_eq!(badge(Some(LinkView::Connected)), "Substrate");
         assert!(badge(None).is_null());
+        // PRD #2662 M9a (Qodo 27): and the reason and headline its row shows
+        // say the link was lost, as the TUI's card does.
+        let lost =
+            serde_json::to_value(DesktopEndedRole::from(ended(Some(LinkView::Failed)))).unwrap();
+        assert_eq!(lost["reason"], "its Substrate link was lost");
+        assert_eq!(lost["headline"], "coder ended: its Substrate link was lost");
     }
 
     /// Two daemons on the dashboard: the selected one differs from the owner.

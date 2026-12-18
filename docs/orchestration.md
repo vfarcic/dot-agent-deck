@@ -235,7 +235,7 @@ The role's `command` starts the agent through a launcher. Add an [`agent`](orche
 
 ### A role card says "Exited"
 
-The role's command ended on its own: a launcher that fails in that directory, a binary missing from the daemon's `PATH`, or an agent that exits while loading. The desktop row and the TUI card say **Exited**, why (such as `its command exited (code 1)`) and the pane's **Last output**. The desktop app hides exited rows until you press **Show all**; a group whose roles have all exited has no **Close** button, so close it from the TUI ([Closing Agents](closing-agents.md)).
+The role's command ended on its own: a launcher that fails in that directory, a binary missing from the daemon's `PATH`, or an agent that exits while loading. The desktop row and the TUI card say **Exited**, why (such as `its command exited (code 1)`, or `its Substrate link was lost` for a role in Substrate whose sandbox the deck lost) and the pane's **Last output**. The desktop app hides exited rows until you press **Show all**; a group whose roles have all exited has no **Close** button, so close it from the TUI ([Closing Agents](closing-agents.md)).
 
 Run the role's `command` yourself in the orchestration's directory to see the error and fix it, then have the orchestrator run `dot-agent-deck pane restart <role>`, or start the orchestration again.
 

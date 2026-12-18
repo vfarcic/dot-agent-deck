@@ -3557,7 +3557,7 @@ describe("an orchestration role whose agent exited (issue #1965)", () => {
     const local = snapshot.endedRoles![1]!;
     snapshot.endedRoles = [
       local,
-      { ...local, paneId: "5", agentId: "5", roleIndex: 2, roleName: "lost-coder", headline: "lost-coder exited: its command exited (code 1)", placement: "Substrate · link lost" },
+      { ...local, paneId: "5", agentId: "5", roleIndex: 2, roleName: "lost-coder", reason: "its Substrate link was lost", headline: "lost-coder ended: its Substrate link was lost", placement: "Substrate · link lost" },
       { ...local, paneId: "6", agentId: "6", roleIndex: 3, roleName: "done-reviewer", headline: "done-reviewer exited: its command exited (code 1)", placement: "Substrate" },
     ];
     renderOverview({ snapshot });

@@ -146,7 +146,7 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 | `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
 | `Substrate · blocked` | The agent tried to reach a site it may not reach; its card says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
 | `Substrate · start failed` | The agent never started, for example because the cluster has no room for it or its repository could not be cloned. The card says `Did not start:` and why ([When an agent does not start](#when-an-agent-does-not-start)). Close it and start a new one. |
-| `Substrate · link lost` | The deck cannot reach the agent again after it started, for example because its sandbox restarted. The agent ends, the deck asks the cluster to delete the sandbox, and the pane's last line says why. Start a new agent to carry on. |
+| `Substrate · link lost` | The deck cannot reach the agent again after it started, for example because its sandbox restarted. The agent ends: its ended card in the TUI and its row in the desktop app say **Exited** and `its Substrate link was lost`, the deck asks the cluster to delete the sandbox, and the pane's last line says why. Start a new agent to carry on. |
 
 ### When an agent does not start
 

@@ -943,10 +943,10 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
 /**
  * PRD #2662 M3 — the `link-lost` scene's ended roles: every role, each
  * ended when its sandbox's host restarted, in the daemon's words, and
- * marked as the daemon marks them. A restarted host ends the remote pane's
- * command with code 1, so the daemon's reason and headline are the
- * command-exited ones, and the host restart is in the last output: the
- * record `substrate/pane/002` lists, and its TUI card shows the same.
+ * marked as the daemon marks them: the reason and headline the daemon
+ * crate words for a role whose Substrate link was lost
+ * (`EndedRole::reason`), and the host restart in the last output, as
+ * `substrate/pane/002`'s TUI card shows them.
  */
 function substrateTeamEndedRoles(): EndedRole[] {
   return SUBSTRATE_TEAM_ROLES.map((seat, index) => ({
@@ -957,8 +957,8 @@ function substrateTeamEndedRoles(): EndedRole[] {
     orchestrationId: "checkout-team-instance",
     orchestrationName: "checkout-team",
     displayTitle: "checkout-team",
-    reason: "its command exited (code 1)",
-    headline: `${seat.name} exited: its command exited (code 1)`,
+    reason: "its Substrate link was lost",
+    headline: `${seat.name} ended: its Substrate link was lost`,
     lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it"],
     placement: "Substrate · link lost",
   }));
