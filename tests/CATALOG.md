@@ -22733,7 +22733,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/019 — A pane restart the map cannot keep fails.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
 - **Agent:** a shell stand-in in an in-process agent host.
-- **Asserts:** with the state directory read-only, restarting the pane fails saying the actor map could not be written, the saved entry is unchanged, and nothing new starts on the host.
+- **Asserts:** with the state directory read-only, restarting the pane fails saying the actor map could not be written, the saved entry is unchanged while the directory still refuses writes, no entry names the restart once it takes them again (the ended agent's own entry may be on its way out, as its session's cleanup forgets it), and nothing new starts on the host.
 - **Does not assert:** a first start the map cannot keep (`substrate/restart/029` for the id half).
 - **Platform coverage:** Unix.
 
@@ -22923,8 +22923,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none.
 - **Asserts:** an agent adopted with twenty unconfirmed message ids keeps the sixteen most recent; they are dropped when a new run of the agent starts, and an agent forgotten after its close keeps none.
-- **Does not assert:** that the registry drops them when it restarts the pane (`start_saved` calls the same drop on a successful restart).
+- **Does not assert:** that the registry drops them when it restarts the pane; `substrate/restart/048` does.
 - **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/048 — A pane restart drops the adopted run's unconfirmed messages.
+- **Layer:** L0 unit (`src/agent_pty.rs`, `deck_network_tests`), against a launch whose policy is written to memory and an actor map in a temporary directory.
+- **Agent:** none (`/bin/cat` stand-in; no host is reached).
+- **Asserts:** a daemon that adopts an agent whose actor-map entry names two unconfirmed message ids keeps them for it; after a successful restart of the agent's pane on the same session, it keeps none, the entry's generation has moved past 1, and the entry's unconfirmed list, read again from the pane's inbox, is empty, so a later deck restart would not name them.
+- **Does not assert:** what either client shows for the restarted agent; that a refused pane restart keeps them (`start_saved` drops them only when the start succeeds).
+- **Platform coverage:** Linux and macOS (the module is `cfg(unix)`).
 
 #### substrate/live
 

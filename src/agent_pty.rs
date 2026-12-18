@@ -45731,4 +45731,78 @@ mod deck_network_tests {
         );
         tokio::task::block_in_place(|| next.shutdown_all());
     }
+
+    /// Scenario: the deck's daemon is replaced while an agent in Substrate holds two deck messages it had not confirmed, and the next daemon takes the agent back still naming them. A person then restarts the agent's pane and the new run starts; the messages were sent to the run before it, so the deck no longer keeps them for the agent, and the actor map's list of unconfirmed messages, read again, does not name them. (Recheck 5 of M9a, F2.)
+    #[spec("substrate/restart/048")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_048_a_pane_restart_drops_the_adopted_run_s_unconfirmed_messages() {
+        use crate::substrate::cluster_state::{ClusterState, SavedHost};
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("deck-state");
+        let pane = "restart-048";
+        let key = "48".repeat(32);
+        let unconfirmed = vec![
+            "m-oj4hazfz-0123456789abcdef".to_string(),
+            "m-oj4hazfz-fedcba9876543210".to_string(),
+        ];
+        let saved_launch = |recorder: &Arc<Recorder>| {
+            launch(recorder)
+                .with_session_key(key.clone())
+                .with_saved_host(SavedHost::Actor {
+                    name: "deck-1-p-restart-048".into(),
+                })
+        };
+
+        let first = Arc::new(AgentPtyRegistry::new());
+        let state = ClusterState::open(&state_dir).unwrap();
+        first.set_cluster_state(Arc::clone(&state));
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let id = spawn_remote(&first, pane, None, saved_launch(&recorder));
+        // The host was reached, and the agent had not confirmed two deck
+        // messages, as the actor map holds them when a daemon leaves it.
+        state
+            .update(&key, |kept| {
+                kept.started = true;
+                kept.boot_id = Some("boot-048".into());
+                kept.unconfirmed = unconfirmed.clone();
+            })
+            .unwrap();
+        tokio::task::block_in_place(|| first.shutdown_all());
+        drop(first);
+        drop(state);
+
+        let next = Arc::new(AgentPtyRegistry::new());
+        next.deck_network()
+            .use_settings_path(dir.path().join("substrate.toml"));
+        let state = ClusterState::open(&state_dir).unwrap();
+        next.set_cluster_state(Arc::clone(&state));
+        let actor = Arc::new(Recorder::new(&[], &[], None));
+        next.adopt_next_on(saved_launch(&actor));
+        tokio::task::block_in_place(|| next.adopt_saved_agents());
+        assert!(next.remote_launch_of(&id).is_some(), "the agent is adopted");
+        assert_eq!(
+            state.adopted_unconfirmed(&key),
+            unconfirmed,
+            "the adopted run's unconfirmed messages are kept"
+        );
+
+        restart(&next, pane, "git.example.com")
+            .await
+            .expect("the pane restarts on the session the agent runs in");
+        assert!(
+            state.adopted_unconfirmed(&key).is_empty(),
+            "a new run keeps none of the adopted run's messages: {:?}",
+            state.adopted_unconfirmed(&key)
+        );
+        next.keep_unconfirmed(pane);
+        let saved = state.agents();
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0].generation > 1, "{saved:?}");
+        assert!(
+            saved[0].unconfirmed.is_empty(),
+            "a later restart would name the adopted run's messages: {:?}",
+            saved[0].unconfirmed
+        );
+        tokio::task::block_in_place(|| next.shutdown_all());
+    }
 }

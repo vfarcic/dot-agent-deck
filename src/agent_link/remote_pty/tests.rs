@@ -4099,10 +4099,21 @@ fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
         .build()
         .unwrap();
     let restarted = runtime.block_on(registry.respawn_agent_for_pane("r019", &command));
+    // Read while the map still refuses writes: the refused restart ends the
+    // session, and its cleanup forgets the entry once a write is taken again.
+    let kept = state.agents();
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let error = restarted.expect_err("the restart fails").to_string();
     assert!(error.contains("actor map could not be written"), "{error}");
-    assert_eq!(state.agents(), saved);
+    assert_eq!(kept, saved);
+    // The ended agent's entry, on its way out of the map, or none: never one
+    // naming the restart.
+    let after = state.agents();
+    assert!(
+        after.iter().all(|a| (a.agent_id.as_str(), a.generation)
+            == (saved[0].agent_id.as_str(), saved[0].generation)),
+        "{after:?}"
+    );
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         std::fs::read_to_string(&started).unwrap().lines().count(),
