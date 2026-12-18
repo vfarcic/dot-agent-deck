@@ -818,8 +818,9 @@ pub struct SubstrateSettingsView {
     /// The settings file on the daemon's machine.
     pub file: String,
     pub entries: Vec<SettingEntry>,
-    /// Stored values the daemon refuses, as `key: reason`, and a file it
-    /// could not read.
+    /// Stored values the daemon refuses, as `key: reason`, a file it could
+    /// not read, sandboxes it could not delete, and the certificate-request
+    /// warning (PRD #2662 M9b).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
 }

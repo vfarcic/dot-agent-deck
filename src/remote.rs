@@ -2115,12 +2115,15 @@ pub enum RemoteAddError {
         "A remote named '{name}' already exists. Use `dot-agent-deck remote remove {name}` first or pick a different name."
     )]
     DuplicateName { name: String },
+    /// PRD #2662 M9b: a deck in a cluster has the name.
+    #[error(
+        "A deck in a cluster is already named '{name}'. Names are unique across remote decks and decks in clusters: use `dot-agent-deck remote remove {name}` first or pick a different name."
+    )]
+    NameHeldByClusterDeck { name: String },
     #[error("Invalid remote name: {0}.")]
     InvalidName(crate::deck_list::DeckNameError),
     #[error("Invalid remote address: {0}.")]
     InvalidAddress(crate::remote_tunnel::SshArgumentError),
-    #[error("Remote type 'kubernetes' is not yet implemented; planned in PRD #81.")]
-    KubernetesNotYetImplemented,
     #[error("Unsupported remote type '{kind}'. Supported: ssh.")]
     UnsupportedType { kind: String },
     #[error("Invalid --version '{input}': must look like '0.24.5' or 'v0.24.5'.")]
@@ -2800,7 +2803,6 @@ pub fn add_reporting_to(
     // 1. Type validation.
     match opts.remote_type.as_str() {
         "ssh" => {}
-        "kubernetes" => return Err(RemoteAddError::KubernetesNotYetImplemented),
         other => {
             return Err(RemoteAddError::UnsupportedType {
                 kind: other.to_string(),
@@ -2829,11 +2831,18 @@ pub fn add_reporting_to(
     //    short-circuits without bothering the remote (and lets the
     //    `duplicate_name_rejected` test assert the fake recorded zero
     //    commands).
-    let registry = RemotesFile::load(remotes_path)?;
-    if registry.remotes.iter().any(|r| r.name == opts.name) {
-        return Err(RemoteAddError::DuplicateName {
-            name: opts.name.clone(),
-        });
+    match crate::cluster_link::registry::name_holder(remotes_path, &opts.name)? {
+        Some(crate::cluster_link::registry::NameHolder::Remote) => {
+            return Err(RemoteAddError::DuplicateName {
+                name: opts.name.clone(),
+            });
+        }
+        Some(crate::cluster_link::registry::NameHolder::ClusterDeck) => {
+            return Err(RemoteAddError::NameHeldByClusterDeck {
+                name: opts.name.clone(),
+            });
+        }
+        None => {}
     }
 
     let target = SshTarget::parse(&opts.target, opts.port, opts.key.clone());

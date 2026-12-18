@@ -184,6 +184,19 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "card_catalog",
+    // PRD #2662 M9b, argued rather than added quietly. The desktop opens a
+    // deck in a Kubernetes cluster through this module's supervised
+    // `kubectl port-forward` and pinned TLS link, as the second kind of
+    // `TunnelLease`, and lists the decks from its registry
+    // (`cluster-decks.toml`, the USER config `remote add --kubernetes`
+    // writes). A desktop-side copy would be a second link to keep in step
+    // with the one the TUI's `connect` and the deck's listener use. Checked
+    // against this rule's lines: the module resolves no project, reads no
+    // project state file (its files are that registry, and the deck's own
+    // link certificates, which only the daemon's listener reads), names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "cluster_link",
     "config",
     "daemon_attach",
     "daemon_client",

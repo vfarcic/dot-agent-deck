@@ -189,6 +189,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 ] }
 # PRD #2662: the SPIFFE ID in the deck's router certificate, for the readiness
 # check's report. rustls's own certificate parser, already in the lockfile.
+# PRD #2662 M9b audit L4: the link's key copies are erased when dropped.
+# Already in the tree through rustls-pki-types; `serde` lets a Secret's
+# fields be read straight into erasing strings.
+zeroize = { version = "1", features = ["serde"] }
 rustls-webpki = { version = "0.103", default-features = false, features = [
   "std",
 ] }

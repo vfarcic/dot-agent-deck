@@ -237,6 +237,7 @@ fn check_002_report_order_totals_and_router_classification() {
             "control_api",
             "atespace",
             "credentials",
+            "certificate_requests",
             "router_identity",
             "router",
             "router_scope",

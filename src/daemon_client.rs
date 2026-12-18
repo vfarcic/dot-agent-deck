@@ -392,6 +392,11 @@ pub enum Endpoint {
     /// stored shape; today it exists so the *type* distinction is real and the
     /// local-only operations have something to refuse.
     Remote(RemoteEndpoint),
+    /// PRD #2662 M9b: a deck installed in a Kubernetes cluster, reached
+    /// through this computer's `kubectl port-forward`
+    /// ([`crate::cluster_link`]). Nothing on this machine is its process, so
+    /// it refuses every local-only operation, as a remote deck does.
+    Cluster(crate::cluster_link::registry::ClusterDeckEntry),
 }
 
 impl Endpoint {
@@ -409,7 +414,7 @@ impl Endpoint {
     pub fn as_local(&self) -> Option<&LocalEndpoint> {
         match self {
             Self::Local(local) => Some(local),
-            Self::Remote(_) => None,
+            Self::Remote(_) | Self::Cluster(_) => None,
         }
     }
 
@@ -438,6 +443,9 @@ impl Endpoint {
             Self::Remote(remote) => Err(EndpointError::RemoteAddressIsTheTunnels {
                 deck: remote.describe(),
             }),
+            Self::Cluster(deck) => Err(EndpointError::RemoteAddressIsTheTunnels {
+                deck: deck.name.clone(),
+            }),
         }
     }
 
@@ -452,7 +460,7 @@ impl Endpoint {
     pub fn presence(&self) -> EndpointPresence {
         match self {
             Self::Local(_) => LOCAL_ENDPOINT_PRESENCE,
-            Self::Remote(_) => EndpointPresence::Elsewhere,
+            Self::Remote(_) | Self::Cluster(_) => EndpointPresence::Elsewhere,
         }
     }
 
@@ -468,6 +476,7 @@ impl Endpoint {
         match self {
             Self::Local(local) => local.path().to_string_lossy().into_owned(),
             Self::Remote(remote) => remote.describe(),
+            Self::Cluster(deck) => deck.name.clone(),
         }
     }
 

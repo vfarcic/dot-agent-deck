@@ -2,7 +2,7 @@ import { AGENT_IDENTITY_UNKNOWN } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
-import type { DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
+import type { ClusterDeckDto, DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
@@ -424,6 +424,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const openWebPage = useMemo(() => (typeof bridge.openWebPage === "function" ? (url: string) => bridge.openWebPage!(url) : undefined), [bridge]);
   // Issue #2663: a bridge without the deck-list event leaves it absent, and the
   // settings show the deck list they loaded and saved.
+  const subscribeClusterDecks = useMemo(() => (typeof bridge.subscribeClusterDecks === "function" ? (listener: (decks: ClusterDeckDto[]) => void) => bridge.subscribeClusterDecks!(listener) : undefined), [bridge]);
   const subscribeDeckList = useMemo(() => (typeof bridge.subscribeDeckList === "function" ? (listener: (settings: DesktopSettingsDto) => void) => bridge.subscribeDeckList!(listener) : undefined), [bridge]);
   const starPromptChoose = useMemo(() => (typeof bridge.starPromptChoose === "function" ? (choice: StarChoice) => bridge.starPromptChoose!(choice) : undefined), [bridge]);
   // PRD #211: the Antigravity notice, on the same terms.
@@ -863,6 +864,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),
+    ...(subscribeClusterDecks ? { subscribeClusterDecks } : {}),
     testEndpoint,
     ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
     renameDeck,

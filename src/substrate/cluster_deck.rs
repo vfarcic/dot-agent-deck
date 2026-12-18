@@ -58,6 +58,33 @@ pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Subst
 /// ([`Install::entries`]).
 pub const FIXED_AT_INSTALL: &str = "is fixed when the deck is installed in its cluster";
 
+/// How long reading the mounted Kubernetes CA and token may take before the
+/// deck gives up on them (PRD #2662 M9b re-audit R3): a regular file on a
+/// stalled mount can block its read for as long as the mount stalls.
+pub const KUBERNETES_FILES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `work` on a thread of its own, waited for at most `limit`: `None` when it
+/// did not finish in time (or the thread could not start).
+///
+/// Not tokio's blocking pool, on purpose: a runtime shutting down waits for
+/// every task in that pool, so a read stuck on a stalled mount would hold
+/// the daemon's exit for as long as the mount stalls. A detached thread
+/// holds nothing when the process exits. A read that never returns keeps
+/// its thread until the process exits.
+pub(crate) async fn read_detached<T: Send + 'static>(
+    limit: std::time::Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("deck-file-read".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .ok()?;
+    tokio::time::timeout(limit, rx).await.ok()?.ok()
+}
+
 /// The directory a cluster deck reads: [`CLUSTER_DIR`], or in an `e2e` build
 /// the one [`CLUSTER_DIR_ENV`] names.
 pub fn cluster_dir() -> PathBuf {
@@ -232,17 +259,23 @@ impl ClusterDeck {
         })
     }
 
-    /// A Kubernetes API client with the token and CA read now.
+    /// A Kubernetes API client with the token and CA read now, within
+    /// [`KUBERNETES_FILES_TIMEOUT`] ([`read_detached`]).
     pub async fn kubernetes(self: &Arc<Self>) -> Result<KubeClient, String> {
         let deck = Arc::clone(self);
-        let (ca, token) = tokio::task::spawn_blocking(move || {
+        let (ca, token) = read_detached(KUBERNETES_FILES_TIMEOUT, move || {
             Ok::<_, String>((
                 read(&deck.path(KUBERNETES_CA_FILE))?,
                 deck.token(KUBERNETES_TOKEN_FILE)?,
             ))
         })
         .await
-        .map_err(|_| "reading the deck's Kubernetes token did not finish".to_string())??;
+        .ok_or_else(|| {
+            format!(
+                "reading the deck's Kubernetes CA and token did not finish within {}s",
+                KUBERNETES_FILES_TIMEOUT.as_secs()
+            )
+        })??;
         KubeClient::new(&self.install.kubernetes_api, &ca, token)
     }
 }
@@ -439,6 +472,42 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use spec::spec;
+
+    /// Scenario: The deck reads its mounted Kubernetes files while the mount is stalled, so the read never returns. The deck stops waiting at its limit and goes on, and the daemon's runtime then shuts down at once rather than waiting for the stuck read.
+    #[spec("substrate/check/011")]
+    #[test]
+    fn check_011_a_stalled_mounted_file_read_is_bounded_and_holds_no_shutdown() {
+        let (stall, stalled) = std::sync::mpsc::channel::<()>();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let read = runtime.block_on(super::read_detached(
+            std::time::Duration::from_millis(200),
+            move || {
+                let _ = stalled.recv();
+            },
+        ));
+        assert_eq!(read, None, "a read that did not finish is no answer");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let (dropped, shut_down) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            let _ = dropped.send(());
+        });
+        let prompt = shut_down
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        drop(stall);
+        assert!(
+            prompt,
+            "the runtime shut down without waiting for the stuck read"
+        );
+    }
+
     use super::*;
     use spec::spec;
 

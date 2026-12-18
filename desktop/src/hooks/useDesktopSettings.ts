@@ -9,7 +9,7 @@
  * changing at all.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, isOlderSettings, newestSettingsRevision, type ClusterDeckDto, type DesktopSettingsDto } from "../lib/bridge";
 import { PartialSettingsSaveError } from "../lib/settingsError";
 import type { SaveOutcome } from "../lib/settingsContract";
 import type { DeckRuntimeState } from "../types";
@@ -23,6 +23,11 @@ export interface DesktopSettingsState {
   path?: string;
   /** False until the first load resolves, so the UI can avoid claiming a value it has not read. */
   loaded: boolean;
+  /**
+   * PRD #2662 M9b: the decks in Kubernetes clusters the CLI registered, as the
+   * last load read them. The app does not edit them.
+   */
+  clusterDecks?: readonly ClusterDeckDto[];
   /**
    * Whether `settings` holds a document somebody actually has — read from disk,
    * or changed in this session — rather than the placeholder this hook seeds
@@ -177,7 +182,7 @@ function rebaseUnsavedEdit(disk: DesktopSettingsDto, base: DesktopSettingsDto, s
 }
 
 export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsState {
-  const { getSettings, saveSettings, subscribeDeckList } = runtime;
+  const { getSettings, saveSettings, subscribeDeckList, subscribeClusterDecks } = runtime;
   const [settings, setSettings] = useState<DesktopSettingsDto>(DEFAULT_DESKTOP_SETTINGS);
   // The document as last COMMITTED to the screen (issue #828). A save sends it
   // as the `base` its edit was made against, so the Rust side writes only what
@@ -198,6 +203,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     rendered.current = settings;
   }, [settings]);
   const [path, setPath] = useState<string>();
+  const [clusterDecks, setClusterDecks] = useState<readonly ClusterDeckDto[]>();
   const [loaded, setLoaded] = useState(false);
   // Whether a document actually came back, which `loaded` does NOT answer:
   // `loaded` is true once the read has SETTLED, failure included. The two part
@@ -385,6 +391,11 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     let answered = 0;
     // Whether a read's path has been taken.
     let pathTaken = false;
+    // PRD #2662 M9b: the decks in clusters are ordered on their own, by send
+    // order. A read's list is taken only when the read was sent after the
+    // last list taken; a change event outranks every read sent before it, so
+    // a reply to an older read never puts back a list the event replaced.
+    let clusterOrder = 0;
     const load = () => {
       const order = ++readsSent.current;
       // Taken when the read is sent, as it always was: a save accepted before
@@ -404,6 +415,10 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
           if (newerFile || !pathTaken) {
             pathTaken = true;
             setPath(snapshot.path);
+          }
+          if (snapshot.path !== undefined && order > clusterOrder) {
+            clusterOrder = order;
+            setClusterDecks(snapshot.clusterDecks);
           }
           if (newerFile) {
             fileRevision.current = stamped ?? fileRevision.current;
@@ -473,11 +488,33 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
         })
         .catch(() => undefined);
     }
+    // PRD #2662 M9b: the decks in clusters, again whenever their file changes
+    // while the app is open. Once the listener is in place the settings are
+    // read again, as for the deck list: a change announced before it was
+    // installed reached no one, and the backend announces each change once.
+    let stopClusters: (() => void) | undefined;
+    if (subscribeClusterDecks) {
+      subscribeClusterDecks((decks) => {
+        if (cancelled) return;
+        clusterOrder = readsSent.current;
+        setClusterDecks(decks);
+      })
+        .then((unsubscribe) => {
+          if (cancelled) {
+            unsubscribe();
+            return;
+          }
+          stopClusters = unsubscribe;
+          load();
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
       stop?.();
+      stopClusters?.();
     };
-  }, [getSettings, subscribeDeckList, takeNewer, adoptDeckList, recoveryFor]);
+  }, [getSettings, subscribeDeckList, subscribeClusterDecks, takeNewer, adoptDeckList, recoveryFor]);
 
   const save = useCallback((next: DesktopSettingsDto, from?: DesktopSettingsDto) => {
     // Applied first, written behind it. PRD #743 requires the appearance change
@@ -621,5 +658,5 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
   // here, because it is monotonic (false to true, never back) and every write
   // to it is paired with a `setSettings` in the same call, so the render that
   // observes the new value is one React was already going to perform.
-  return { settings, path, loaded, chosen: read || edited.current, saveError: saveFailure ?? documentProblem, problem: documentProblem, save, apply };
+  return { settings, path, clusterDecks, loaded, chosen: read || edited.current, saveError: saveFailure ?? documentProblem, problem: documentProblem, save, apply };
 }

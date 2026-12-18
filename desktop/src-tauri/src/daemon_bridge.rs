@@ -469,6 +469,12 @@ impl DaemonLinks {
     pub(crate) async fn disconnected_reason(&self, endpoint: &Endpoint) -> DisconnectedReason {
         match endpoint {
             Endpoint::Local(local) => dot_agent_deck::daemon_start::probe_local(local).await,
+            // PRD #2662 M9b: why its `kubectl port-forward` is not up, a
+            // missing `kubectl` included, or that it is being opened.
+            Endpoint::Cluster(deck) => cluster_disconnected_reason(
+                &deck.name,
+                self.tunnels.cluster_problem(endpoint).await,
+            ),
             Endpoint::Remote(_) => self
                 .stored_reasons()
                 .get(&endpoint.identity())
@@ -2288,6 +2294,17 @@ pub(crate) async fn start_deck_daemon(endpoint: &Endpoint) -> StartOutcome {
             )
             .await
         }
+        // PRD #2662 M9b: its cluster runs it, and the app does not start it.
+        Endpoint::Cluster(deck) => {
+            StartOutcome::Failed(dot_agent_deck::daemon_start::StartProblem {
+                failure: dot_agent_deck::daemon_start::StartFailure::StartFailed,
+                message: format!(
+                    "{} runs in its cluster, which starts it: the app does not start it.",
+                    deck.name
+                ),
+                detail: None,
+            })
+        }
         Endpoint::Remote(remote) => {
             let remote = remote.clone();
             let lookup = endpoint.clone();
@@ -2315,6 +2332,20 @@ pub(crate) async fn start_deck_daemon(endpoint: &Endpoint) -> StartOutcome {
             })
         }
     }
+}
+
+/// PRD #2662 M9b: why the deck in a cluster named `name` is not connected:
+/// `problem`, what its link last said (a missing `kubectl`, a forward that
+/// ended), or that it is being opened. The client offers Reconnect.
+pub(crate) fn cluster_disconnected_reason(
+    name: &str,
+    problem: Option<String>,
+) -> DisconnectedReason {
+    DisconnectedReason::Unknown(dot_agent_deck::daemon_start::StartProblem {
+        failure: dot_agent_deck::daemon_start::StartFailure::CheckFailed,
+        message: problem.unwrap_or_else(|| format!("Opening {name} through kubectl port-forward.")),
+        detail: None,
+    })
 }
 
 /// Start `endpoint`'s daemon and return what it did with the deck's snapshot
@@ -2436,6 +2467,15 @@ pub(crate) async fn reconnect_and_snapshot(
 ) -> Result<DesktopSnapshot, String> {
     scope.still_in_fleet()?;
     let endpoint = scope.endpoint();
+    // PRD #2662 M9b review P2-2: a deck in a cluster keeps its transport up
+    // through its own supervised forward, so a held lease never reads as
+    // dead and would be reused with the keys it opened with. The person's
+    // Reconnect drops it, so the next establishment opens afresh: the client
+    // Secret read again (new keys after a rotation) and a new forward. A
+    // routine handshake does not come through here, and keeps the lease.
+    if matches!(endpoint, Endpoint::Cluster(_)) {
+        state.tunnels.release(endpoint).await;
+    }
     state.daemon.invalidate(endpoint).await;
     let snapshot = snapshot_of(endpoint, &state.daemon).await;
     if let Err(left) = scope.still_in_fleet() {
@@ -4166,6 +4206,58 @@ mod tests {
     /// told to list afresh; the other deck's held link is the same object
     /// afterwards, no handshake was spent on it and its watcher was told nothing
     /// (issue #1994, PR #2322 review).
+    /// Scenario: The desktop holds the connection to a deck in a cluster, whose link keys were since replaced, and the person presses Reconnect on its banner. The held connection is let go, so the deck is opened afresh, reading the client Secret again and starting a new kubectl port-forward; a routine request for the deck before that reuses the held connection.
+    #[spec::spec("cluster/link/009")]
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
+    )]
+    async fn link_009_reconnect_opens_a_cluster_deck_afresh() {
+        use dot_agent_deck::cluster_link::kubectl::KUBECTL_ENV;
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let _decks = crate::cluster_decks::tests::LIST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var(KUBECTL_ENV, "/nonexistent/dot-agent-deck-test/kubectl") };
+        let deck = crate::cluster_decks::tests::deck("team", "abcdefgh");
+        crate::cluster_decks::set(vec![deck.clone()]);
+        let id = crate::cluster_decks::endpoint_id(&deck).expect("a deck id is an endpoint id");
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings {
+            endpoints: Some(crate::settings::EndpointSettings {
+                remote: Vec::new(),
+                selection: crate::settings::Selection::One(id),
+            }),
+            ..crate::settings::DesktopSettings::default()
+        });
+        let endpoint = Endpoint::Cluster(deck);
+        let state = crate::terminal::DesktopState::default();
+        let held = state.tunnels.insert_stand_in(&endpoint).await;
+
+        let again = state.tunnels.acquire(&endpoint).await.expect("held");
+        assert!(
+            Arc::ptr_eq(&held, &again),
+            "a routine request reuses the held connection"
+        );
+        drop(again);
+
+        let scope = crate::dto::DeckScope::resolve(Some(&deck_wire_id(&endpoint)))
+            .expect("the cluster deck is observed");
+        let _ = reconnect_and_snapshot(&scope, &state).await;
+        assert_eq!(
+            Arc::strong_count(&held),
+            1,
+            "Reconnect let the held connection go, so the deck is opened afresh"
+        );
+        assert_eq!(state.tunnels.held().await, 0);
+
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        crate::cluster_decks::set(Vec::new());
+        unsafe { std::env::remove_var(KUBECTL_ENV) };
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn reconnecting_one_deck_re_handshakes_that_deck_and_leaves_the_other_held() {

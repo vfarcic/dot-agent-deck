@@ -681,6 +681,12 @@ impl DeckRef<'_> {
 pub enum AddDeckError {
     #[error("A remote named '{name}' already exists.")]
     DuplicateName { name: String },
+    /// PRD #2662 M9b: a deck in a cluster has the name; names are unique
+    /// across both lists ([`crate::cluster_link::registry::name_holder`]).
+    #[error(
+        "A deck in a cluster is already named '{name}'. Names are unique across remote decks and decks in clusters."
+    )]
+    NameHeldByClusterDeck { name: String },
     #[error("A remote with id '{id}' already exists.")]
     DuplicateId { id: String },
     #[error("Invalid remote name: {0}.")]
@@ -698,6 +704,9 @@ impl From<AddDeckError> for crate::remote::RemoteAddError {
         use crate::remote::RemoteAddError;
         match error {
             AddDeckError::DuplicateName { name } => RemoteAddError::DuplicateName { name },
+            AddDeckError::NameHeldByClusterDeck { name } => {
+                RemoteAddError::NameHeldByClusterDeck { name }
+            }
             AddDeckError::InvalidName(reason) => RemoteAddError::InvalidName(reason),
             AddDeckError::InvalidAddress(reason) => RemoteAddError::InvalidAddress(reason),
             AddDeckError::Config(error) => RemoteAddError::Registry(error),
@@ -1067,6 +1076,31 @@ where
     Ok(value)
 }
 
+/// Run `f` holding the lock every [`edit`] of the registry at `remotes`
+/// holds, in this process and across processes.
+///
+/// PRD #2662 M9b recheck P2-4: the list of decks in clusters beside the
+/// registry (`crate::cluster_link::registry`) is checked and written under
+/// it, as [`add`] and [`rename`] check that list under it, so a remote deck
+/// and a deck in a cluster cannot both take one name, however their writers
+/// interleave. `f` must not call [`edit`]: the in-process lock is not
+/// reentrant.
+pub fn while_locked<T>(remotes: &Path, f: impl FnOnce() -> T) -> Result<T, RemoteConfigError> {
+    let _guard = EDIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = &publish_path(remotes)?;
+    let dir = registry_dir(path);
+    crate::platform::fsperm::create_owner_only_dir(dir).map_err(|source| {
+        RemoteConfigError::Io {
+            path: dir.display().to_string(),
+            source,
+        }
+    })?;
+    let _lock = acquire_edit_lock(path)?;
+    Ok(f())
+}
+
 /// Append `entry`, refusing a name or [`deck_id`] already in the file.
 ///
 /// The name is checked with [`validate_deck_name`] and the address with
@@ -1085,6 +1119,13 @@ pub fn add(path: &Path, mut entry: RemoteEntry) -> Result<RemoteEntry, AddDeckEr
         let existing = document.entries()?;
         if existing.iter().any(|row| row.name == entry.name) {
             return Err(AddDeckError::DuplicateName {
+                name: entry.name.clone(),
+            });
+        }
+        if crate::cluster_link::registry::name_holder(path, &entry.name)?
+            == Some(crate::cluster_link::registry::NameHolder::ClusterDeck)
+        {
+            return Err(AddDeckError::NameHeldByClusterDeck {
                 name: entry.name.clone(),
             });
         }
@@ -1228,7 +1269,10 @@ pub fn rename(
         if current.name == new_name {
             return Ok(current.clone());
         }
-        if entries.iter().any(|row| row.name == new_name) {
+        if entries.iter().any(|row| row.name == new_name)
+            || crate::cluster_link::registry::name_holder(path, new_name)?
+                == Some(crate::cluster_link::registry::NameHolder::ClusterDeck)
+        {
             return Err(RenameDeckError::DuplicateName {
                 name: new_name.to_string(),
             });

@@ -2529,6 +2529,10 @@ struct UiState {
     /// PRD #92 F1 widened this from 2 to 3 options; Detach remains the
     /// default so the existing muscle memory does not become destructive.
     quit_confirm_selected: usize,
+    /// PRD #2662 M9b: whether this TUI is attached to a deck in a cluster,
+    /// asked once of the deck. Its cluster keeps it running, so the quit
+    /// dialog offers Detach and Cancel, and no Stop.
+    deck_in_cluster: Option<bool>,
     /// PRD #1790: what Stop's restart does to each agent, by this build's
     /// forecast over the local state directory, shown in the quit dialog;
     /// empty until it is read, and when nothing could be read.
@@ -3187,6 +3191,7 @@ impl UiState {
             config_gen_exists: None,
             config_gen_selected: 0,
             quit_confirm_selected: 0,
+            deck_in_cluster: None,
             quit_forecast: Vec::new(),
             quit_forecast_slot: None,
             forecasts_live: false,
@@ -9266,7 +9271,9 @@ fn handle_quit_confirm_key(key: KeyEvent, ui: &mut UiState, managed_agents_count
     // PRD #92 F1: Stop joins the dialog as a third option. Order is
     // Detach (0, default) / Stop (1) / Cancel (2). Detach stays the
     // default so the existing muscle memory does not become destructive.
-    const QUIT_OPTION_COUNT: usize = 3;
+    // PRD #2662 M9b: a deck in a cluster offers Detach (0) / Cancel (1).
+    let on_cluster = ui.deck_in_cluster == Some(true);
+    let quit_option_count: usize = if on_cluster { 2 } else { 3 };
     match key.code {
         // Ctrl+C from inside the dialog: skip the explicit KIND_DETACH
         // frame and just exit. The daemon treats the socket close as
@@ -9279,14 +9286,14 @@ fn handle_quit_confirm_key(key: KeyEvent, ui: &mut UiState, managed_agents_count
             Action::Continue
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if ui.quit_confirm_selected + 1 < QUIT_OPTION_COUNT {
+            if ui.quit_confirm_selected + 1 < quit_option_count {
                 ui.quit_confirm_selected += 1;
             }
             Action::Continue
         }
         KeyCode::Enter => match ui.quit_confirm_selected {
             0 => Action::DetachAndQuit,
-            1 => {
+            1 if !on_cluster => {
                 // PRD #92 F1 Stop: if no managed agents, proceed directly;
                 // otherwise step through the secondary y/n dialog so the
                 // user has to confirm the destructive action explicitly.
@@ -14936,6 +14943,9 @@ fn dispatch_action(
         // ===== PRD #80 M5: modal button actions =====
         // quit-confirm [Stop]: resolve like Enter-on-Stop — straight to
         // shutdown with no managed agents, else the secondary Stop dialog.
+        // PRD #2662 M9b: a deck in a cluster offers no Stop; a stale click
+        // stops nothing.
+        Action::RequestStop if ui.deck_in_cluster == Some(true) => {}
         Action::RequestStop => {
             let count = snapshot
                 .sessions
@@ -20128,6 +20138,9 @@ fn handle_key_event(
     frame_area: Rect,
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
+    if ui.deck_in_cluster.is_none() {
+        ui.deck_in_cluster = Some(pane.deck_in_cluster());
+    }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
     // dismissal happens HERE, at the top of the funnel, before the key has been
     // classified and before any handler can return — so it is structurally
@@ -24764,6 +24777,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
     sources: &FrameSources,
 ) -> Result<(), B::Error> {
     let protocol_refusal = sources.snapshot.protocol_refusal;
+    // PRD #2662 M9b: why the link to a deck in a cluster is down, if it is.
+    let link_problem = crate::cluster_link::connection::current_problem();
     let embedded_panes = sources
         .pane
         .as_any()
@@ -24776,6 +24791,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
             sources.features.experimental,
             sources.show_hook_notice,
             protocol_refusal.is_some(),
+            link_problem.as_deref(),
         );
         // PRD #144: the bottom bar wraps to more rows when its buttons do not
         // fit one, so its actual height is reserved before the layout pass.
@@ -24811,6 +24827,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
             &sources.features,
             &sources.snapshot.hook_binary_notices,
             protocol_refusal,
+            link_problem.as_deref(),
         );
     })?;
     record_flushed_confirmation(ui, completed.buffer);
@@ -25330,7 +25347,7 @@ type QuitForecastSlot =
 /// PRD #1790: start reading the quit dialog's forecast when it opens, take
 /// it once read, and forget it when the dialog closes.
 fn follow_quit_forecast(ui: &mut UiState) {
-    if ui.mode != UiMode::QuitConfirm {
+    if ui.mode != UiMode::QuitConfirm || ui.deck_in_cluster == Some(true) {
         ui.quit_forecast_slot = None;
         ui.quit_forecast.clear();
         return;
@@ -25464,6 +25481,7 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
             area,
             ui.quit_confirm_selected,
             &ui.quit_forecast,
+            ui.deck_in_cluster == Some(true),
         ));
     }
     if ui.mode == UiMode::CloseConfirm {
@@ -26732,7 +26750,6 @@ fn render_stats_bar(frame: &mut Frame, stats: &DashboardStats, area: Rect) {
         format!("{} tools", stats.total_tools),
         text_primary(),
     ));
-
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
@@ -28108,6 +28125,7 @@ fn render_quit_confirm(
     area: Rect,
     selected: usize,
     forecast: &[(String, crate::interrupted_work::ComesBack)],
+    on_cluster: bool,
 ) -> ConfirmDrawing {
     // PRD #1790: under the choices, what Stop's restart does to each agent.
     // The popup widens, up to the terminal, to show each agent's forecast on
@@ -28167,11 +28185,20 @@ fn render_quit_confirm(
     // PRD #92 F1: Stop joins as a third option (index 1) to restore the
     // pre-daemon "user gesture that takes everything down". Detach stays
     // the default so existing muscle memory does not become destructive.
-    let options = [
-        ("Detach", "leave agents running on the daemon"),
-        ("Stop", "shut down agents and daemon"),
-        ("Cancel", "return to dashboard"),
-    ];
+    // PRD #2662 M9b: a deck in a cluster is kept running by its cluster, so
+    // it offers no Stop.
+    let options: &[(&str, &str)] = if on_cluster {
+        &[
+            ("Detach", "leave the deck running in its cluster"),
+            ("Cancel", "return to dashboard"),
+        ]
+    } else {
+        &[
+            ("Detach", "leave agents running on the daemon"),
+            ("Stop", "shut down agents and daemon"),
+            ("Cancel", "return to dashboard"),
+        ]
+    };
 
     let mut text = vec![
         Line::from(""),
@@ -28197,6 +28224,11 @@ fn render_quit_confirm(
             format!("{indent}  {cursor} {label:<7} \u{2014} {desc}"),
             style,
         ));
+    }
+    // The dialog's rows stay those of three choices, so the buttons keep the
+    // blank row above the key hint (`QUIT_CONFIRM.rows`).
+    if on_cluster {
+        text.push(Line::from(""));
     }
     if !forecast_lines.is_empty() {
         text.push(Line::from(""));
@@ -28228,11 +28260,15 @@ fn render_quit_confirm(
     // PRD #80 M5: explicit clickable buttons ALONGSIDE the option list above.
     // Drawn on the blank row just above the keyboard hint. [Stop] resolves
     // like Enter-on-Stop (see Action::RequestStop).
-    let buttons = [
+    let all_buttons = [
         Button::new("Detach", "", Action::DetachAndQuit, true),
         Button::new("Stop", "", Action::RequestStop, true),
         Button::new("Cancel", "", Action::DismissModal, true),
     ];
+    let buttons: Vec<_> = all_buttons
+        .into_iter()
+        .filter(|button| !(on_cluster && matches!(button.action, Action::RequestStop)))
+        .collect();
     let btn_row = Rect {
         x: column.x + 1,
         y: popup_area.y + popup_area.height.saturating_sub(3),
@@ -28241,7 +28277,7 @@ fn render_quit_confirm(
     };
     ConfirmDrawing {
         buttons: render_confirm_buttons(frame, &buttons, btn_row),
-        choices: QUIT_CONFIRM.choices(column, 0, options.map(|(label, _)| label), selected),
+        choices: QUIT_CONFIRM.choices(column, 0, options.iter().map(|(label, _)| *label), selected),
     }
 }
 
@@ -33058,6 +33094,47 @@ struct FooterRows {
     experimental: Option<Rect>,
     hook_notice: Option<Rect>,
     protocol_refusal: Option<Rect>,
+    /// PRD #2662 M9b review P2-4: why the link to a deck in a cluster is
+    /// down, on rows of its own across the whole width, as the other
+    /// connection problems here are, so a busy deck's counts cannot push it
+    /// off screen.
+    link_problem: Option<Rect>,
+}
+
+/// The most rows a link problem takes ([`FooterRows::link_problem`]).
+const LINK_PROBLEM_ROWS: usize = 3;
+
+/// The lines a link problem is shown in at `width` columns, at most
+/// `rows`. Escaped again at the seam that writes to the terminal, whatever
+/// path the text took to get here. A problem cut short ends its last line in
+/// `…`, so a reader can tell there was more.
+fn link_problem_lines(problem: &str, width: u16, rows: usize) -> Vec<String> {
+    let text = crate::untrusted_text::escape_control_and_bidi(problem);
+    let mut lines = substrate_view::wrapped("⚠ ", "  ", &text, width as usize);
+    if lines.len() > rows {
+        lines.truncate(rows);
+        if let Some(last) = lines.last_mut() {
+            let keep = usize::from(width).saturating_sub(1);
+            *last = format!("{}…", last.chars().take(keep).collect::<String>());
+        }
+    }
+    lines
+}
+
+/// The rows a link problem may take of `height` rows left: at most
+/// [`LINK_PROBLEM_ROWS`], and at most half of them, so a small terminal
+/// keeps room for its layout and its button bar.
+fn link_problem_room(height: u16) -> usize {
+    LINK_PROBLEM_ROWS.min(usize::from(height) / 2)
+}
+
+/// The bottom `rows` of `area`, taken from it; `None` for no rows.
+fn take_footer_rows(area: &mut Rect, rows: u16) -> Option<Rect> {
+    (rows > 0).then(|| {
+        let chunks = Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).split(*area);
+        *area = chunks[0];
+        chunks[1]
+    })
 }
 
 impl FooterRows {
@@ -33074,20 +33151,21 @@ impl FooterRows {
         experimental: bool,
         hook_notice: bool,
         protocol_refusal: bool,
+        link_problem: Option<&str>,
     ) -> (Rect, Self) {
         let mut area = full;
-        let mut take = |wanted: bool| {
-            wanted.then(|| {
-                let chunks =
-                    Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).split(area);
-                area = chunks[0];
-                chunks[1]
-            })
-        };
+        let experimental = take_footer_rows(&mut area, u16::from(experimental));
+        let hook_notice = take_footer_rows(&mut area, u16::from(hook_notice));
+        let protocol_refusal = take_footer_rows(&mut area, u16::from(protocol_refusal));
+        let link_rows = link_problem.map_or(0, |problem| {
+            link_problem_lines(problem, full.width, link_problem_room(area.height)).len()
+        });
+        let link_problem = take_footer_rows(&mut area, link_rows as u16);
         let rows = FooterRows {
-            experimental: take(experimental),
-            hook_notice: take(hook_notice),
-            protocol_refusal: take(protocol_refusal),
+            experimental,
+            hook_notice,
+            protocol_refusal,
+            link_problem,
         };
         (area, rows)
     }
@@ -33100,7 +33178,22 @@ impl FooterRows {
         features: &Features,
         hook_notices: &[crate::hook_binary::HookBinaryNotice],
         protocol_refusal: Option<crate::state::ProtocolRefusal>,
+        link_problem: Option<&str>,
     ) {
+        if let (Some(problem), Some(area)) = (link_problem, self.link_problem) {
+            let lines: Vec<Line> = link_problem_lines(problem, area.width, area.height.into())
+                .into_iter()
+                .map(|line| {
+                    Line::styled(
+                        line,
+                        Style::default()
+                            .fg(palette::status_color(&SessionStatus::Error))
+                            .add_modifier(Modifier::BOLD),
+                    )
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), area);
+        }
         if let Some(area) = self.experimental {
             render_experimental_footer(frame, features, area);
         }
@@ -33443,7 +33536,21 @@ pub fn render_quit_confirm_forecast_to_buffer(
 ) -> ratatui::buffer::Buffer {
     draw_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        render_quit_confirm(frame, frame_area, selected, forecast);
+        render_quit_confirm(frame, frame_area, selected, forecast, false);
+    })
+}
+
+/// PRD #2662 M9b: [`render_quit_confirm_to_buffer`] on a deck in a cluster,
+/// which offers Detach and Cancel.
+#[doc(hidden)]
+pub fn render_quit_confirm_on_cluster_to_buffer(
+    selected: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_quit_confirm(frame, frame_area, selected, &[], true);
     })
 }
 
@@ -52788,6 +52895,210 @@ mod tests {
         assert_eq!(ui.quit_confirm_selected, 2);
     }
 
+    /// Scenario: On a TUI attached to a deck in a cluster, press Ctrl+C to open the quit dialog. It offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its second choice is Cancel, Down stops there, and Enter on it returns to the dashboard rather than stopping the deck; the plain dialog still has Stop in the middle.
+    #[spec("cluster/shutdown/002")]
+    #[test]
+    fn shutdown_002_the_quit_dialog_on_a_cluster_deck_offers_detach_and_no_stop() {
+        let rows = |buffer: ratatui::buffer::Buffer| {
+            let area = *buffer.area();
+            (0..area.height)
+                .map(|y| {
+                    (0..area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let on_cluster = rows(render_quit_confirm_on_cluster_to_buffer(0, 90, 24));
+        assert!(on_cluster.contains("> Detach"), "{on_cluster}");
+        assert!(
+            on_cluster.contains("leave the deck running in its cluster"),
+            "{on_cluster}"
+        );
+        assert!(
+            on_cluster.contains("Up/Down: navigate  Enter: confirm"),
+            "the key hint is whole:\n{on_cluster}"
+        );
+        assert!(
+            on_cluster.contains("[Detach]") && on_cluster.contains("[Cancel]"),
+            "{on_cluster}"
+        );
+        assert!(on_cluster.contains("Cancel"), "{on_cluster}");
+        assert!(
+            !on_cluster.contains("Stop"),
+            "no Stop on a deck in a cluster:\n{on_cluster}"
+        );
+        let machine = rows(render_quit_confirm_to_buffer(0, 90, 24));
+        assert!(machine.contains("Stop"), "{machine}");
+
+        let mut ui = default_ui();
+        ui.deck_in_cluster = Some(true);
+        ui.mode = UiMode::QuitConfirm;
+        ui.quit_confirm_selected = 0;
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        handle_quit_confirm_key(down, &mut ui, 3);
+        handle_quit_confirm_key(down, &mut ui, 3);
+        assert_eq!(ui.quit_confirm_selected, 1, "two choices");
+        let result = handle_quit_confirm_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut ui,
+            3,
+        );
+        assert!(matches!(result, Action::Continue), "{result:?}");
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// The dashboard with eight agents, one in each status, as link_008 and
+    /// link_013 draw it.
+    fn eight_agents() -> AppState {
+        let mut state = AppState::default();
+        for (i, status) in [
+            SessionStatus::Working,
+            SessionStatus::Thinking,
+            SessionStatus::Compacting,
+            SessionStatus::WaitingForInput,
+            SessionStatus::Error,
+            SessionStatus::Waiting,
+            SessionStatus::Idle,
+            SessionStatus::Working,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut session = make_session(status);
+            session.session_id = format!("agent-{i}");
+            session.tool_count = 6;
+            state.sessions.insert(session.session_id.clone(), session);
+        }
+        state
+    }
+
+    /// The whole frame, footer rows included, at `width` × `height`, as its
+    /// rows of text, and the link problem's reserved area.
+    fn draw_with_link_problem(
+        state: &AppState,
+        width: u16,
+        height: u16,
+        problem: Option<&str>,
+    ) -> (Vec<String>, Option<Rect>) {
+        let mut ui = UiState::default();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let filtered = filter_sessions(state, &ui);
+        let features = Features::test_with(false);
+        let (area, footer) =
+            FooterRows::reserve(Rect::new(0, 0, width, height), false, false, false, problem);
+        let bar_rows = bottom_bar_rows(&ui, area.width, area.height);
+        terminal
+            .draw(|frame| {
+                let noop = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                let tab_view = ActiveTabView::Dashboard {
+                    exclude_pane_ids: vec![],
+                    zoomed: false,
+                };
+                let tab_bar = TabBarInfo {
+                    show: false,
+                    labels: vec!["Dashboard".into()],
+                    active_index: 0,
+                    orchestration_statuses: vec![],
+                };
+                let layout = compute_frame_layout(area, &tab_view, &tab_bar, &[], None, bar_rows);
+                render_frame(
+                    frame,
+                    state,
+                    &mut ui,
+                    &filtered,
+                    0,
+                    false,
+                    &noop,
+                    &tab_view,
+                    &tab_bar,
+                    &layout,
+                    Utc::now(),
+                );
+                footer.render(frame, &features, &[], None, problem);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        (rows, footer.link_problem)
+    }
+
+    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Above the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
+    #[spec("cluster/link/008")]
+    #[test]
+    fn link_008_the_tui_states_an_ended_forward_at_80_and_120_columns() {
+        use crate::cluster_link::{connection::problem_of, kubectl::ForwardState};
+        let ended = problem_of(
+            "team-deck",
+            &ForwardState::Down {
+                reason: "kubectl port-forward exited; kubectl said: error: lost connection to pod"
+                    .into(),
+            },
+        )
+        .expect("an ended forward is a problem");
+        let state = eight_agents();
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for width in [80, 120] {
+            let shown = draw_with_link_problem(&state, width, 24, Some(&ended))
+                .0
+                .join("\n");
+            assert!(shown.contains("8 active"), "{shown}");
+            let flat = words(&shown);
+            assert!(
+                flat.contains("⚠ The connection to team-deck through kubectl port-forward ended"),
+                "{width} columns:\n{shown}"
+            );
+            assert!(
+                flat.contains("kubectl said: error: lost connection to pod"),
+                "{width} columns:\n{shown}"
+            );
+            assert!(
+                flat.contains("DOT Deck is starting it again."),
+                "{width} columns:\n{shown}"
+            );
+            let up = draw_with_link_problem(&state, width, 24, None).0.join("\n");
+            assert!(!up.contains("kubectl"), "{up}");
+        }
+        assert_eq!(
+            problem_of("team-deck", &ForwardState::Up { port: 41000 }),
+            None
+        );
+    }
+
+    /// Scenario: The TUI on a deck in a cluster whose forward ended with a long reason is drawn in terminals from one column by one row up to forty by ten. Nothing panics, the problem takes at most half of the rows so the rest of the frame keeps its room, and a problem cut short ends in an ellipsis.
+    #[spec("cluster/link/013")]
+    #[test]
+    fn link_013_the_link_problem_fits_a_tiny_frame() {
+        let problem = format!(
+            "The connection to team-deck through kubectl port-forward ended: kubectl port-forward exited; kubectl said: {}. DOT Deck is starting it again.",
+            "error: lost connection to pod ".repeat(8)
+        );
+        let state = eight_agents();
+        for width in [1u16, 2, 3, 5, 10, 20, 40] {
+            for height in [1u16, 2, 3, 4, 6, 10] {
+                let (rows, reserved) =
+                    draw_with_link_problem(&state, width, height, Some(&problem));
+                assert_eq!(rows.len(), usize::from(height));
+                let taken = reserved.map_or(0, |area| area.height);
+                assert!(
+                    taken <= height / 2,
+                    "{width}x{height}: the problem took {taken} rows"
+                );
+            }
+        }
+        let lines = link_problem_lines(&problem, 40, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].ends_with('…'), "{lines:?}");
+        assert!(lines[2].chars().count() <= 40, "{lines:?}");
+    }
+
     // -----------------------------------------------------------------------
     // PRD #92 F1 — Stop option in the Ctrl+C dialog
     //
@@ -59789,6 +60100,7 @@ mod tests {
             experimental,
             !hook_notices.is_empty(),
             false,
+            None,
         );
         let bar_rows = bottom_bar_rows(ui, area.width, area.height);
         let completed = terminal
@@ -59818,7 +60130,7 @@ mod tests {
                     &layout,
                     Utc::now(),
                 );
-                footer.render(frame, &features, hook_notices, None);
+                footer.render(frame, &features, hook_notices, None, None);
                 late(frame);
             })
             .unwrap();

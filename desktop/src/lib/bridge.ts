@@ -956,6 +956,31 @@ export interface DesktopSettingsSnapshotDto {
    * defaults over a document it could not read.
    */
   problem?: string;
+  /**
+   * PRD #2662 M9b: the decks in Kubernetes clusters the CLI registered
+   * (`dot-agent-deck remote add <name> --kubernetes`), which the Daemon
+   * selector lists after the ssh rows. Absent when there are none.
+   */
+  clusterDecks?: ClusterDeckDto[];
+}
+
+/** PRD #2662 M9b: a deck in a Kubernetes cluster, as the selector lists it. */
+export interface ClusterDeckDto {
+  /** What a selection names it by: `cluster-<deck id>`. */
+  id: string;
+  name: string;
+  context: string;
+  namespace: string;
+}
+
+/** The cluster decks in an event's payload: each row with its four strings, others dropped. */
+export function clusterDeckList(value: unknown): ClusterDeckDto[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((row: unknown) => {
+    if (typeof row !== "object" || row === null) return [];
+    const { id, name, context, namespace } = row as Record<string, unknown>;
+    return typeof id === "string" && typeof name === "string" && typeof context === "string" && typeof namespace === "string" ? [{ id, name, context, namespace }] : [];
+  });
 }
 
 /**
@@ -1216,6 +1241,14 @@ export interface DeckBridge {
    * bridge without it never changes the deck list behind the window's back.
    */
   subscribeDeckList?(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe>;
+  /**
+   * PRD #2662 M9b — the decks in clusters each time `cluster-decks.toml`
+   * changes outside this app (`desktop://cluster-decks-changed`): a deck
+   * registered with `remote add --kubernetes` or removed with `remote remove`
+   * in a terminal. The backend has already put the list into force when it
+   * fires. Optional.
+   */
+  subscribeClusterDecks?(listener: (decks: ClusterDeckDto[]) => void): Promise<Unsubscribe>;
   /**
    * Test one deck end to end and resolve with a **named state** (PRD #741 M10).
    *
@@ -5314,6 +5347,11 @@ export class TauriDeckBridge implements DeckBridge {
       throw new PartialSettingsSaveError(partial.message, written);
     }
     return this.afterSettingsWrite(normalizeDesktopSettings(raw));
+  }
+
+  async subscribeClusterDecks(listener: (decks: ClusterDeckDto[]) => void): Promise<Unsubscribe> {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<unknown>("desktop://cluster-decks-changed", (event) => listener(clusterDeckList(event.payload)));
   }
 
   async subscribeDeckList(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe> {

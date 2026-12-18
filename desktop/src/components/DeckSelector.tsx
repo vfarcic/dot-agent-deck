@@ -111,7 +111,7 @@ function noteIsProblem(connection: ConnectionView): boolean {
  */
 function chooseDeckSelection(settings: DesktopSettingsState, token: string): string | undefined {
   const section = settings.settings.endpoints;
-  const next = deckChoices(section).find((choice) => choice.token === token);
+  const next = deckChoices(section, settings.clusterDecks).find((choice) => choice.token === token);
   if (!next) return "That daemon is not in the Daemon selector any more.";
   /*
     The no-op guard, which is shared with `EndpointsPanel` since PRD #742 M6
@@ -147,7 +147,7 @@ export function DeckSelector({ settings, connection }: { settings: DesktopSettin
   // shells) must not share an id.
   const labelId = useId();
   const section = settings.settings.endpoints;
-  const choices = deckChoices(section);
+  const choices = deckChoices(section, settings.clusterDecks);
   const selection = parseSelection(section?.selection ?? LOCAL_ENDPOINT_SELECTION);
   const current = choices.find((choice) => sameSelection(choice.selection, selection));
   const note = deckStateNote(connection);

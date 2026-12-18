@@ -827,7 +827,9 @@ pub(crate) fn selection_fields(
 ) -> (&'static str, Option<String>, Option<String>) {
     let kind = match endpoint {
         Endpoint::Local(_) => "local",
-        Endpoint::Remote(_) => "remote",
+        // PRD #2662 M9b: a deck in a cluster is not on this machine either,
+        // and the webview tells it apart by its `clusterDeck` capability.
+        Endpoint::Remote(_) | Endpoint::Cluster(_) => "remote",
     };
     let local_only = endpoint
         .require_local("Replace daemon")
