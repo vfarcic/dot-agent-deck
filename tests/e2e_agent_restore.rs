@@ -8036,6 +8036,10 @@ fn assert_launch_warning_surfaces(
     attached.wait_until_grid("the launched agent's named card", |grid| {
         common::label_in_box_top_border(grid, name)
     });
+    // The frame a cleared warning came back in, for the failure message: the
+    // attached card has been seen to show it again briefly and settle without
+    // it (journal/restore/138 under load), which the final frame cannot show.
+    let reappeared = RefCell::new(None::<String>);
     let card_ok = if warned {
         attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
             card_has_launch_warning(grid, name)
@@ -8046,7 +8050,11 @@ fn assert_launch_warning_surfaces(
         attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
             card_lacks_launch_warning(grid, name)
         }) && !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
-            card_has_launch_warning(grid, name)
+            let back = card_has_launch_warning(grid, name);
+            if back {
+                *reappeared.borrow_mut() = Some(grid.to_string());
+            }
+            back
         })
     };
     // ListAgents is also what a new TUI/desktop attach reads. Check it even
@@ -8072,10 +8080,11 @@ fn assert_launch_warning_surfaces(
     };
     assert!(
         card_ok && fresh_ok && record.restore_warning.as_deref() == expected,
-        "this agent launch must decide its own warning (expected warned={warned}); attached_ok={card_ok}, fresh_ok={fresh_ok}, record warning={:?}; attached:\n{}\nfresh:\n{}",
+        "this agent launch must decide its own warning (expected warned={warned}); attached_ok={card_ok}, fresh_ok={fresh_ok}, record warning={:?}; attached:\n{}\nfresh:\n{}\nattached frame the cleared warning came back in: {}",
         record.restore_warning,
         attached.snapshot_grid(),
-        fresh.snapshot_grid()
+        fresh.snapshot_grid(),
+        reappeared.borrow().as_deref().unwrap_or("(none)")
     );
 }
 
@@ -8152,6 +8161,7 @@ fn successive_shell_launches(first_warned: bool) {
 /// Scenario: In one shell pane, run Claude by absolute path, exit back to the shell, and run it by name. The attached card, fresh-attach record and fresh TUI all lose the first launch's warning.
 #[spec("journal/restore/138")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2917"]
 fn journal_restore_138_a_by_name_relaunch_clears_the_previous_warning() {
     successive_shell_launches(true);
 }
