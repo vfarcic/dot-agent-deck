@@ -1304,7 +1304,7 @@ function docsFleet(): DeckSnapshot[] {
 
 /** Issue #2924: the remote daemons the landing page's hero (`docs-hero`) shows beside this machine's. */
 const HERO_BUILD_DAEMON_ID = "dev@build-box";
-const HERO_CI_DAEMON_ID = "ci@runner-7";
+const HERO_CI_DAEMON_ID = "ci@runner-4";
 
 /**
  * Issue #2924 — `?fixture=1&state=docs-hero`: the Dashboard the landing
@@ -1312,10 +1312,10 @@ const HERO_CI_DAEMON_ID = "ci@runner-7";
  * standalone agents; `dev@build-box` runs three standalone dispatched units
  * and two on-demand orchestrations, each listed under its orchestrator with
  * the worker instances the deck started for it (coder-1, coder-2, …); and
- * `ci@runner-7`, below the fold, runs a third orchestration and one agent, so
- * the counts in the header span three daemons. Every path is a neutral
- * `/home/dev` one, and the mix of states is what a busy deck shows: most
- * agents working or idle, a few that need you, one blocked.
+ * `ci@runner-4`, below the fold, runs a third orchestration and one agent, so
+ * the counts in the header span three daemons. The paths are made-up
+ * `/home/dev` and `/home/ci` ones, and the mix of states is what a busy deck
+ * shows: most agents working or idle, a few that need you, one blocked.
  */
 function docsHeroFleet(): DeckSnapshot[] {
   const STOREFRONT = "/home/dev/code/storefront";
