@@ -73,7 +73,18 @@ impl EventSource for UnixInternalEventSource {
         let timeout = PollTimeout::new(timeout);
 
         loop {
-            if let Err(e) = self.poll.poll(&mut self.events, timeout.leftover()) {
+            // dot-agent-deck patch (see VENDORED.md): bytes an earlier read left
+            // in the terminal raise no new edge, so ask for them. The kernel
+            // keeps the answer, so no early return below can lose it. Polling
+            // still comes first, without waiting, so the other tokens are
+            // served while input keeps coming.
+            let unread = unread_input(&self.tty_fd);
+            let wait = if unread {
+                Some(Duration::ZERO)
+            } else {
+                timeout.leftover()
+            };
+            if let Err(e) = self.poll.poll(&mut self.events, wait) {
                 // Mio will throw an interrupted error in case of cursor position retrieval. We need to retry until it succeeds.
                 // Previous versions of Mio (< 0.7) would automatically retry the poll call if it was interrupted (if EINTR was returned).
                 // https://docs.rs/mio/0.7.0/mio/struct.Poll.html#notes
@@ -84,7 +95,7 @@ impl EventSource for UnixInternalEventSource {
                 }
             };
 
-            if self.events.is_empty() {
+            if self.events.is_empty() && !unread {
                 // No readiness events = timeout
                 return Ok(None);
             }
@@ -98,12 +109,20 @@ impl EventSource for UnixInternalEventSource {
             // parser's queue holds the events in batch order; anything left in
             // it is returned by the next call before it polls.
             let mut deferred_err: Option<io::Error> = None;
-            for token in self.events.iter().map(|x| x.token()) {
+            // Unread bytes the batch does not name are older than what it does.
+            let named = self.events.iter().any(|x| x.token() == TTY_TOKEN);
+            let left = (unread && !named).then_some(TTY_TOKEN);
+            for token in left
+                .into_iter()
+                .chain(self.events.iter().map(|x| x.token()))
+            {
                 match token {
                     TTY_TOKEN => {
-                        // Events an earlier token in this batch queued (a
-                        // Resize) must not end the read below.
-                        let queued_before = self.parser.internal_events.len();
+                        // One read that takes bytes, at most `TTY_BUFFER_SIZE`,
+                        // whether or not they complete an event: what it leaves
+                        // is found above, next time round. The terminal
+                        // descriptor is blocking, so reading again here could
+                        // wait for the user's next key.
                         loop {
                             match self.tty_fd.read(&mut self.tty_buffer) {
                                 Ok(read_count) => {
@@ -112,6 +131,7 @@ impl EventSource for UnixInternalEventSource {
                                             &self.tty_buffer[..read_count],
                                             read_count == TTY_BUFFER_SIZE,
                                         );
+                                        break;
                                     }
                                 }
                                 Err(e) => {
@@ -125,22 +145,6 @@ impl EventSource for UnixInternalEventSource {
                                     }
                                 }
                             };
-
-                            // Stop where upstream returned, once these reads
-                            // have parsed an event, unless the terminal still
-                            // holds bytes: a read stops at the buffer's size,
-                            // and what it left behind raises no new edge, so it
-                            // would wait for the user's next key. The terminal
-                            // descriptor is blocking, so reading on until
-                            // `WouldBlock` would wait for that key too; asking
-                            // how much is waiting does not. Stopping before an
-                            // event, say halfway through a paste longer than the
-                            // buffer, would strand the rest the same way.
-                            if self.parser.internal_events.len() > queued_before
-                                && !unread_input(&self.tty_fd)
-                            {
-                                break;
-                            }
                         }
                     }
                     SIGNAL_TOKEN => {
@@ -193,7 +197,7 @@ impl EventSource for UnixInternalEventSource {
 
 // dot-agent-deck patch (see VENDORED.md): whether the terminal holds bytes
 // no read has taken yet. `FIONREAD` answers without blocking; when it fails,
-// this says none, and the read loop stops where upstream did.
+// this says none, and those bytes wait for the next edge.
 fn unread_input(fd: &FileDesc) -> bool {
     // SAFETY: `fd` owns or borrows the descriptor for the whole call.
     let fd = unsafe { rustix::fd::BorrowedFd::borrow_raw(fd.raw_fd()) };
@@ -293,7 +297,12 @@ impl Iterator for Parser {
 // dot-agent-deck patch (see VENDORED.md): the readiness-batch reproduction.
 #[cfg(all(test, not(feature = "libc")))]
 mod tests {
-    use std::{io::Write, os::unix::net::UnixStream, time::Duration};
+    use std::{
+        io::Write,
+        os::unix::net::UnixStream,
+        thread::{self, JoinHandle},
+        time::Duration,
+    };
 
     use rustix::fd::OwnedFd;
 
@@ -364,6 +373,70 @@ mod tests {
         assert_eq!(keys, typed);
     }
 
+    /// What [`keep_sending`] sends: far more than a socket holds unread, so
+    /// the sender is still sending until the source has read most of it.
+    const SENT: usize = 2 * 1024 * 1024;
+
+    /// Input that keeps coming: `SENT` keys from another thread.
+    fn keep_sending(mut w: UnixStream) -> JoinHandle<UnixStream> {
+        thread::spawn(move || {
+            // Fails when a test has seen enough and drops the source.
+            let _ = w.write_all(&[b'x'; SENT]);
+            w
+        })
+    }
+
+    fn is_key(event: &InternalEvent) -> bool {
+        matches!(event, InternalEvent::Event(Event::Key(_)))
+    }
+
+    /// Input that keeps coming must not hold back the events already read, nor
+    /// pile up: one call takes one read's worth, and the calls after it get
+    /// the rest, to the last key, with a zero timeout and nothing typed after.
+    #[test]
+    fn input_that_keeps_coming_is_delivered_one_read_at_a_time_and_whole() {
+        let (mut s, w) = source();
+        let sender = keep_sending(w);
+        let mut keys = 0;
+        while keys == 0 {
+            let event = s.try_read(Some(Duration::from_millis(200)));
+            keys += usize::from(matches!(event, Ok(Some(e)) if is_key(&e)));
+        }
+        let queued = s.parser.internal_events.len();
+        assert!(queued < TTY_BUFFER_SIZE, "{queued} events queued at once");
+        assert!(!sender.is_finished(), "the first key waited for the sender");
+
+        while !sender.is_finished() {
+            let event = s.try_read(Some(Duration::from_millis(200)));
+            keys += usize::from(matches!(event, Ok(Some(e)) if is_key(&e)));
+        }
+        let _open = sender.join().unwrap();
+        loop {
+            match s.try_read(Some(Duration::ZERO)) {
+                Ok(None) => break,
+                event => keys += usize::from(matches!(event, Ok(Some(e)) if is_key(&e))),
+            }
+        }
+        assert_eq!(keys, SENT);
+    }
+
+    /// A paste whose end has not come yet gives no event: the call must return
+    /// at its timeout rather than block in a read, and the paste must arrive
+    /// whole once its end does.
+    #[test]
+    fn an_unfinished_paste_does_not_hold_the_call_past_its_timeout() {
+        let body = "x".repeat(TTY_BUFFER_SIZE * 2 + 100);
+        let (mut s, mut w) = source();
+        w.write_all(format!("\x1b[200~{body}").as_bytes()).unwrap();
+        for _ in 0..4 {
+            let event = s.try_read(Some(Duration::from_millis(50)));
+            assert!(!matches!(event, Ok(Some(_))), "{event:?}");
+        }
+        w.write_all(b"\x1b[201~").unwrap();
+        let paste = (0..16).find_map(|_| s.try_read(Some(Duration::from_millis(200))).ok()?);
+        assert_eq!(paste, Some(InternalEvent::Event(Event::Paste(body))));
+    }
+
     /// Every case runs in one test, because a SIGWINCH reaches every live
     /// source in the process and would add a resize to a concurrent test's.
     #[test]
@@ -403,5 +476,40 @@ mod tests {
             delivered(&mut s),
             [Err("no terminal in this test".to_string()), key('a')]
         );
+
+        // A failed measurement between two reads of one burst: the error is
+        // returned, and what the first read left still arrives after it.
+        let (mut s, mut w) = source();
+        w.write_all(&[b'a'; TTY_BUFFER_SIZE + 45]).unwrap();
+        assert_eq!(s.try_read(Some(Duration::ZERO)).unwrap(), key('a').ok());
+        sigwinch();
+        let (mut keys, mut errors) = (1, 0);
+        loop {
+            match s.try_read(Some(Duration::ZERO)) {
+                Ok(Some(event)) => keys += usize::from(is_key(&event)),
+                Ok(None) => break,
+                Err(_) => errors += 1,
+            }
+        }
+        assert_eq!((keys, errors), (TTY_BUFFER_SIZE + 45, 1));
+
+        // A resize while input keeps coming: delivered after what was already
+        // read and at most one read more, not once the input stops.
+        TEST_TERMINAL_SIZE.with(|size| size.set(Some((80, 24))));
+        let (mut s, w) = source();
+        let sender = keep_sending(w);
+        assert_eq!(
+            s.try_read(Some(Duration::from_secs(5))).unwrap(),
+            key('x').ok()
+        );
+        sigwinch();
+        let mut before = 0;
+        while s.try_read(Some(Duration::from_millis(200))).unwrap() != resize().ok() {
+            before += 1;
+        }
+        assert!(before < TTY_BUFFER_SIZE * 2, "{before} keys came first");
+        assert!(!sender.is_finished(), "the resize waited for the sender");
+        drop(s);
+        sender.join().unwrap();
     }
 }
