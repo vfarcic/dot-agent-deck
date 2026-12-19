@@ -78,7 +78,7 @@ type Listing = Extract<DeckDirectoryListing, { kind: "listing" }>;
 type DirectoryRow = { kind: "up"; path: string } | { kind: "entry"; entry: DeckDirectoryEntry };
 
 /** #1247 — the part of a saved draft that hangs off its deck, replayed once that deck answers. */
-type Resume = Pick<NewAgentDraft, "browsing" | "directory" | "mode">;
+type Resume = Pick<NewAgentDraft, "browsing" | "directory" | "mode" | "modeTouched">;
 
 /**
  * What became of one listing request: it landed and is on screen, it failed,
@@ -489,6 +489,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       ...(browsing !== undefined ? { browsing } : {}),
       ...(directory ? { directory: { path: directory.path, displayPath: directory.displayPath } } : {}),
       mode: resume && !target ? resume.mode : pendingMode.current ?? mode,
+      // Issue #2895: whether that Mode was chosen (or restored as chosen), so a
+      // reopen pins only a choice and a default keeps following the directory.
+      modeTouched: resume && !target ? resume.modeTouched !== false : pendingMode.current !== undefined || modeChoice !== undefined,
       name,
       nameTouched: nameTouched.current,
       command,
@@ -736,7 +739,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     if (outcome.kind === "failed" || outcome.kind === "unsupported") {
       // Everything that hung off the directory goes with it, and each loss is
       // named: its Mode too, since a Mode is chosen for a directory.
-      const dropped = resume.directory ? [DRAFT_DIRECTORY_GONE, ...(resume.mode !== NO_MODE.id ? [DRAFT_MODE_GONE] : [])] : [];
+      const dropped = resume.directory ? [DRAFT_DIRECTORY_GONE, ...(resume.modeTouched !== false && resume.mode !== NO_MODE.id ? [DRAFT_MODE_GONE] : [])] : [];
       if (dropped.length > 0) setRestoreNotes((notes) => [...(notes ?? []), ...dropped]);
       // A deck that cannot list at all leaves the panel saying so, as a fresh
       // form on it does; listing its default directory would say the same twice.
@@ -744,7 +747,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       return;
     }
     if (outcome.kind === "listed" && resume.directory) {
-      confirmDirectory(outcome.listing.path, outcome.listing.displayPath, outcome.listing.inGitRepo === true, { deckId, mode: resume.mode });
+      confirmDirectory(outcome.listing.path, outcome.listing.displayPath, outcome.listing.inGitRepo === true, { deckId, mode: resume.modeTouched === false ? undefined : resume.mode });
     }
   };
 
@@ -798,6 +801,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             ...(saved.browsing !== undefined ? { browsing: saved.browsing } : {}),
             ...(saved.directory ? { directory: saved.directory } : {}),
             mode: saved.mode,
+            ...(saved.modeTouched !== undefined ? { modeTouched: saved.modeTouched } : {}),
           };
         } else if (initialDeckId !== undefined && initialDeckId !== saved.deckId) {
           if (saved.directory) notes.push(draftOtherDeck(savedName));
@@ -823,14 +827,18 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * restored draft's Mode, No mode included, waits in {@link pendingMode} and
    * wins over that default.
    */
-  const confirmDirectory = (path: string, displayPath: string, inGitRepo: boolean, restoring?: { deckId: string; mode: string }) => {
+  const confirmDirectory = (path: string, displayPath: string, inGitRepo: boolean, restoring?: { deckId: string; mode: string | undefined }) => {
     // A restore (#1247) runs from the reply to a request this render did not
     // make, so it names the deck it captured rather than reading `deck`.
     const deckId = restoring?.deckId ?? deck?.deckId;
     if (deckId === undefined || phase !== "idle") return;
     setTarget({ path, displayPath, inGitRepo });
-    if (!nameTouched.current) setName(directoryLabel(path));
-    if (restoring || isOrchestrationModeId(modeChoice)) setModeChoice(undefined);
+    const keptChoice = restoring || isOrchestrationModeId(modeChoice) ? undefined : modeChoice;
+    if (keptChoice !== modeChoice) setModeChoice(undefined);
+    // An untouched Name follows the Mode it keeps, as `selectMode` names it:
+    // `add a deck` keeps its own name across a change of directory (Greptile
+    // on PR #2909), every other mode takes the directory's.
+    if (!nameTouched.current) setName(keptChoice === ADD_DECK_KIND ? ADD_DECK_AGENT_NAME : directoryLabel(path));
     pendingMode.current = restoring?.mode;
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
