@@ -127,7 +127,10 @@ if [ "$workflow" = Release ] && [ "${#unacquired[@]}" -gt 0 ] && [ "${#other[@]}
       still+=("$entry")
     fi
   done
-  other=("${still[@]}")
+  # `still` may be empty, and before bash 4.4 (macOS's /bin/bash is 3.2, and
+  # xtask-linkage-check runs this script there) `"${still[@]}"` of an empty
+  # array is an unbound variable under `set -u`.
+  other=(${still[@]+"${still[@]}"})
 fi
 
 if [ "${#other[@]}" -eq 0 ]; then

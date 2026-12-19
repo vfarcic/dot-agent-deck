@@ -47,6 +47,13 @@
 
 set -euo pipefail
 export LC_ALL=C
+# Written for bash 3.2 as well as 5: `xtask-linkage-check` runs this script on
+# every machine its tests run on, and macOS's /bin/bash is 3.2. So no
+# associative arrays (`declare -A` is bash 4), and an array that may be empty
+# is expanded as `${a[@]+"${a[@]}"}`: before bash 4.4, `"${a[@]}"` of an empty
+# array is an unbound variable under `set -u`. And a `refuse` inside a
+# `( … )` is followed by `|| exit 1`: some bash 3.2 builds do not apply `set -e`
+# to a failed subshell, and would go on to publish.
 
 # What a release carries. The CLI matrix in release.yml's `build` job, the
 # collector it packages on its Linux legs, and finalize's manifest. Keep in
@@ -175,31 +182,40 @@ while IFS= read -r name; do
   grep -qxF "$name" <<<"$present" || missing+=("$name")
 done < <(expected_assets)
 if [ "${#missing[@]}" -gt 0 ]; then
-  (IFS=,; refuse "$tag lacks ${missing[*]}. It stays a draft until a rerun uploads them, or until a person publishes it without that platform (release-publish.yml's leave_out)")
+  (IFS=,; refuse "$tag lacks ${missing[*]}. It stays a draft until a rerun uploads them, or until a person publishes it without that platform (release-publish.yml's leave_out)") || exit 1
 fi
 
 # Every asset on the release, whether expected or not, carries provenance: the
 # release body says so of every asset (desktop-publish's note), and a file that
 # reached the release some other way is exactly the one to stop on.
-declare -A attested=()
+# Each digest is looked up once: byte-identical copies share one. The digests
+# looked up so far, space-separated, by answer.
+attested=" "
+not_attested=" "
 unattested=()
 while IFS=$'\x1f' read -r name digest; do
   if [[ ! "$digest" =~ ^sha256:[0123456789abcdef]{64}$ ]]; then
     unattested+=("$name (no digest)")
     continue
   fi
-  if [ -z "${attested[$digest]:-}" ]; then
-    count="$(gh api "repos/$repo/attestations/$digest" --jq '.attestations | length' 2>/dev/null)" || count=0
-    if [[ "$count" =~ ^[0123456789]+$ ]] && [ "$count" -gt 0 ]; then
-      attested[$digest]=yes
-    else
-      attested[$digest]=no
-    fi
-  fi
-  [ "${attested[$digest]}" = yes ] || unattested+=("$name")
+  case "$attested$not_attested" in
+    *" $digest "*) ;;
+    *)
+      count="$(gh api "repos/$repo/attestations/$digest" --jq '.attestations | length' 2>/dev/null)" || count=0
+      if [[ "$count" =~ ^[0123456789]+$ ]] && [ "$count" -gt 0 ]; then
+        attested="$attested$digest "
+      else
+        not_attested="$not_attested$digest "
+      fi
+      ;;
+  esac
+  case "$attested" in
+    *" $digest "*) ;;
+    *) unattested+=("$name") ;;
+  esac
 done < <(jq -r '.assets[] | [.name, (.digest // "")] | join("\u001f")' <<<"$release")
 if [ "${#unattested[@]}" -gt 0 ]; then
-  (IFS=,; refuse "no provenance attestation found for ${unattested[*]}; rerun release.yml's attest job")
+  (IFS=,; refuse "no provenance attestation found for ${unattested[*]}; rerun release.yml's attest job") || exit 1
 fi
 
 # The platforms left out that are in fact missing: those are what the release
@@ -262,7 +278,7 @@ jq -r '.body // ""' <<<"$release" \
 } > "$BODY_OUT"
 rm -f "$BODY_OUT.rest"
 
-for platform in "${not_carried[@]}"; do
+for platform in ${not_carried[@]+"${not_carried[@]}"}; do
   echo "published without $platform, left out by $by"
 done
 echo "PUBLISH $tag"
