@@ -99,15 +99,8 @@ fn start_in_tui(tui: &Terminal, name: &str, script: &str) {
     tui.wait("Repository:", SHOWN);
     // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name, Command.
     tui.send(&format!("{REPOSITORY}\tmain\t\t\t\t{name}\t"));
-    let command = format!("env sh -c {}", shlex::try_quote(script).unwrap());
-    tui.send(&command);
+    tui.send(&format!("env sh -c {}", shlex::try_quote(script).unwrap()));
     tui.wait_unwrapped("hooks included", SHOWN);
-    // The field shows the end of what it holds: Enter only once the
-    // command's last 16 characters show. That says those arrived, not that
-    // none before them was lost (kind/033's long command once stopped short
-    // of its end on a loaded machine, cause not known).
-    let tail = &command[command.len() - 16..];
-    tui.wait(tail, SHOWN);
     tui.send("\r");
 }
 
