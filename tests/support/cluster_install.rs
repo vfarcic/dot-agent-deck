@@ -12,23 +12,32 @@
 //! Secret. Nothing else differs from a person's install.
 //!
 //! Everything the install changes is undone by a cleanup script written
-//! before the first change ([`Install::cleanup_script`]): `helm uninstall`,
-//! the deck's actors and atespace, its SPIFFE ID in the router's allow-list,
-//! its entry in the credential provider's namespace policy, the roles in
-//! `ate-system`, and the namespace. [`Install`]'s drop runs it and deletes it
-//! once it succeeded; a run that failed or that nextest killed leaves it in
-//! `.substrate-kind/cleanup/`, beside the cluster's kubeconfig, to run by hand.
+//! before the first change ([`cleanup_script`], its body in
+//! `cluster_install_cleanup.sh`): `helm uninstall`, the deck's actors and
+//! atespace, its SPIFFE ID in the router's allow-list, its entry in the
+//! credential provider's namespace policy, the roles in `ate-system`, and the
+//! namespace. [`Install`]'s drop runs it and deletes it once it succeeded; a
+//! cleanup that failed fails the test, and a run that failed or that nextest
+//! killed leaves the script in `.substrate-kind/cleanup/`, beside the
+//! cluster's kubeconfig, to run by hand.
+//!
+//! The router's allow-list and the credential provider's policy are shared by
+//! every deck on the cluster, and other worktrees run KinD tests against the
+//! same cluster with state directories of their own. So the install's owner
+//! step and the cleanup's change to those two objects hold [`GrantLock`], a
+//! file lock named for the cluster's context in one directory per user on
+//! this machine ([`grant_lock_path`]), and the cleanup's changes carry a
+//! JSON-patch test of the value they read.
+//!
+//! The module is shared with the desktop crate's KinD test, which includes
+//! it by path beside `common` and `substrate_kind` modules of its own.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-
-use crate::common;
-use crate::substrate_kind::{KindCluster, kind_cluster, read_env};
+use super::common;
+use super::substrate_kind::{KindCluster, kind_cluster, read_env};
 
 /// The repository the stub git server serves, under its HTTPS name.
 pub const REPOSITORY: &str = "https://github.com/dot-deck/fixture.git";
@@ -63,6 +72,7 @@ pub struct Install {
     bin: PathBuf,
     script: PathBuf,
     runtime: PathBuf,
+    lock: PathBuf,
 }
 
 impl Install {
@@ -141,6 +151,7 @@ impl Install {
         let cleanups = cluster.kubeconfig.parent().unwrap().join("cleanup");
         std::fs::create_dir_all(&cleanups).unwrap();
         let script = cleanups.join(format!("cluster-install-{namespace}.sh"));
+        let lock = grant_lock_path(&cluster.context);
         let mut install = Self {
             cluster,
             namespace,
@@ -152,6 +163,7 @@ impl Install {
             bin,
             script,
             runtime,
+            lock,
         };
         let absent = install.kubectl(&["get", "namespace", &install.namespace.clone()]);
         assert!(
@@ -162,7 +174,12 @@ impl Install {
 
         // 1. prepare.
         let values = install.home.path().join("deck.yaml");
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
+        // The checkout's chart, from either crate that includes this file.
+        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .map(|dir| dir.join("charts/dot-agent-deck"))
+            .find(|chart| chart.join("Chart.yaml").is_file())
+            .expect("the checkout holds charts/dot-agent-deck");
         let mut args = install.target_args();
         args.extend(
             [
@@ -213,6 +230,9 @@ impl Install {
         args.extend(["--secret-namespace".into(), install.secret_namespace()]);
         let owner = install.cli(&prepend("cluster-deck", "owner-commands", &args));
         assert!(owner.status.success(), "owner-commands: {}", text(&owner));
+        // The router's allow-list and the provider's policy are shared: one
+        // KinD run at a time changes them.
+        let held = GrantLock::take(&install.lock);
         let editor = install.home.path().join("policy-editor.py");
         std::fs::write(&editor, POLICY_EDITOR).unwrap();
         let editor_command = format!(
@@ -239,6 +259,7 @@ impl Install {
                 &format!("--timeout={ROLLOUT}"),
             ]);
         }
+        drop(held);
 
         // 4. The e2e stand-in's one variable, and the test's own patch.
         let mut spec = patch.unwrap_or_else(|| serde_json::json!({}));
@@ -407,6 +428,21 @@ impl Install {
             .unwrap()
     }
 
+    /// `kubectl ate` against the KinD cluster, which must succeed; its
+    /// stdout.
+    pub fn ate(&self, args: &[&str]) -> String {
+        let out = Command::new(self.bin.join("kubectl-ate"))
+            .arg("--kubeconfig")
+            .arg(&self.cluster.kubeconfig)
+            .args(["--context", &self.cluster.context])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "kubectl ate {args:?}: {}", text(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     /// [`Self::kubectl`], which must succeed; its stdout.
     pub fn kubectl_ok(&self, args: &[&str]) -> String {
         let out = self.kubectl(args);
@@ -474,30 +510,22 @@ impl Install {
         } else {
             self.atespace()
         };
-        let q = |s: &str| shlex::try_quote(s).unwrap().into_owned();
-        let body = format!(
-            "#!/usr/bin/env bash\n\
-             # Undo the KinD install of deck {name} in namespace {ns} (PRD #2662 M9b tests).\n\
-             set -u\n\
-             BIN={bin}\nKC={kc}\nCTX={ctx}\nNS={ns_q}\nNAME={name_q}\nATESPACE={atespace}\nSPIFFE={spiffe}\n\
-             {cleanup}",
-            name = self.name,
-            ns = self.namespace,
-            bin = q(self.bin.to_str().unwrap()),
-            kc = q(self.cluster.kubeconfig.to_str().unwrap()),
-            ctx = q(&self.cluster.context),
-            ns_q = q(&self.namespace),
-            name_q = q(&self.name),
-            atespace = q(&atespace),
-            spiffe = q(&spiffe),
-            cleanup = CLEANUP,
-        );
+        let body = cleanup_script(&[
+            ("BIN", self.bin.to_str().unwrap()),
+            ("KC", self.cluster.kubeconfig.to_str().unwrap()),
+            ("CTX", &self.cluster.context),
+            ("NS", &self.namespace),
+            ("NAME", &self.name),
+            ("ATESPACE", &atespace),
+            ("SPIFFE", &spiffe),
+            ("LOCK", self.lock.to_str().unwrap()),
+        ]);
         std::fs::write(&self.script, body).unwrap();
     }
 
     /// The cleanup script's path.
     #[allow(dead_code)]
-    pub fn cleanup_script(&self) -> &Path {
+    pub fn script_path(&self) -> &Path {
         &self.script
     }
 }
@@ -512,16 +540,68 @@ impl Drop for Install {
             Ok(out) if out.status.success() => {
                 let _ = std::fs::remove_file(&self.script);
             }
-            Ok(out) => eprintln!(
+            Ok(out) => fail_or_warn(format!(
                 "cluster install cleanup failed; run {} again: {}",
                 self.script.display(),
                 text(&out)
-            ),
-            Err(e) => eprintln!(
+            )),
+            Err(e) => fail_or_warn(format!(
                 "cluster install cleanup did not run ({e}); run {}",
                 self.script.display()
-            ),
+            )),
         }
+    }
+}
+
+/// A cleanup that failed fails the test; while the test is already failing,
+/// a second panic would abort the process, so it is said instead.
+fn fail_or_warn(message: String) {
+    if std::thread::panicking() {
+        eprintln!("{message}");
+    } else {
+        panic!("{message}");
+    }
+}
+
+/// `s` as one shell word.
+pub fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The lock every KinD install test on this machine takes to change the
+/// objects all decks on the cluster with `context` share: one per user and
+/// cluster, so runs from different worktrees, each with its own KinD state
+/// directory, take the same one.
+pub fn grant_lock_path(context: &str) -> PathBuf {
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("/var/tmp/dad-substrate-kind-{uid}")).join(format!("{context}.lock"))
+}
+
+/// [`grant_lock_path`]'s lock, held until dropped. The cleanup script takes
+/// the same lock with `flock(1)`.
+pub struct GrantLock(#[allow(dead_code)] std::fs::File);
+
+impl GrantLock {
+    /// Wait up to fifteen minutes for the lock.
+    pub fn take(path: &Path) -> Self {
+        use std::os::fd::AsRawFd;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        // SAFETY: flock on a descriptor this process owns.
+        let taken = common::wait_until(Duration::from_secs(900), || unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
+        });
+        assert!(
+            taken,
+            "another KinD run held {} for fifteen minutes",
+            path.display()
+        );
+        Self(file)
     }
 }
 
@@ -565,226 +645,21 @@ if not done:
 open(path, "w").write("\n".join(out))
 "#;
 
-/// The cleanup script's body, after its variables. Each step tolerates what
-/// is already gone, so it can run again.
-const CLEANUP: &str = r#"export PATH="${BIN}:${PATH}"
-k() { kubectl --kubeconfig "${KC}" --context "${CTX}" "$@"; }
-ate() { kubectl-ate --kubeconfig "${KC}" --context "${CTX}" "$@"; }
-status=0
-# The deck first, so nothing starts another actor; its agents keep running.
-if helm --kubeconfig "${KC}" --kube-context "${CTX}" --namespace "${NS}" status "${NAME}" >/dev/null 2>&1; then
-  helm --kubeconfig "${KC}" --kube-context "${CTX}" --namespace "${NS}" uninstall "${NAME}" --wait --timeout 5m || status=1
-fi
-if [[ -n "${ATESPACE}" ]]; then
-  # The deck's actors, its templates, then its atespace.
-  for _ in $(seq 1 60); do
-    names="$(ate get actors -a "${ATESPACE}" -o json 2>/dev/null | python3 -c 'import json,sys
-try:
-    print(" ".join(a["metadata"]["name"] for a in json.load(sys.stdin).get("actors", [])))
-except Exception:
-    pass')"
-    [[ -z "${names}" ]] && break
-    for n in ${names}; do ate delete actor "${n}" -a "${ATESPACE}" >/dev/null 2>&1 || true; done
-    sleep 2
-  done
-  # Substrate refuses to delete an atespace that holds a template.
-  templates="$(ate get actor-templates -a "${ATESPACE}" -o json 2>/dev/null | python3 -c 'import json,sys
-try:
-    print(" ".join(t["metadata"]["name"] for t in json.load(sys.stdin).get("actorTemplates", [])))
-except Exception:
-    pass')"
-  for t in ${templates}; do ate delete actor-template "${t}" -a "${ATESPACE}" >/dev/null 2>&1 || true; done
-  if ate get atespace "${ATESPACE}" >/dev/null 2>&1; then
-    for _ in $(seq 1 30); do
-      ate delete atespace "${ATESPACE}" >/dev/null 2>&1 && break
-      sleep 2
-    done
-    ate get atespace "${ATESPACE}" >/dev/null 2>&1 && { echo "atespace ${ATESPACE} remains"; status=1; }
-  fi
-  # Its SPIFFE ID in the router's allow-list.
-  args="$(k -n ate-system get deployment atenet-router -o 'jsonpath={.spec.template.spec.containers[0].args}')"
-  idx="$(python3 -c 'import json,sys
-a = json.loads(sys.argv[1] or "[]")
-v = "--ingress-allowed-spiffe-ids=" + sys.argv[2]
-print(a.index(v) if v in a else "")' "${args}" "${SPIFFE}")"
-  if [[ -n "${idx}" ]]; then
-    k -n ate-system patch deployment atenet-router --type json --patch "[{\"op\":\"test\",\"path\":\"/spec/template/spec/containers/0/args/${idx}\",\"value\":\"--ingress-allowed-spiffe-ids=${SPIFFE}\"},{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/args/${idx}\"}]" >/dev/null || status=1
-    k -n ate-system rollout status deployment/atenet-router --timeout=300s >/dev/null || status=1
-  fi
-  # Its entry in the credential provider's namespace policy.
-  policy="$(k -n ate-system get configmap k8s-credential-provider-namespace-policy -o 'jsonpath={.data.namespace-policy\.yaml}')"
-  patch="$(python3 -c 'import json,sys
-text, atespace = sys.argv[1], sys.argv[2]
-out, skip, changed = [], False, False
-for line in text.split("\n"):
-    if line.strip() == "- atespace: " + atespace:
-        skip, changed = True, True
-        continue
-    if skip and line.startswith(" ") and not line.lstrip().startswith("- atespace:"):
-        continue
-    skip = False
-    out.append(line)
-new = "\n".join(out)
-if new.strip() == "policies:":
-    new = "policies: []"
-print(json.dumps({"data": {"namespace-policy.yaml": new}}) if changed else "")' "${policy}" "${ATESPACE}")"
-  if [[ -n "${patch}" ]]; then
-    k -n ate-system patch configmap k8s-credential-provider-namespace-policy --type merge --patch "${patch}" >/dev/null || status=1
-    k -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null || status=1
-    k -n ate-system rollout status deployment/k8s-credential-provider --timeout=300s >/dev/null || status=1
-  fi
-  # The roles the owner's step 5 and the certificate test made there.
-  k -n ate-system delete role,rolebinding "${ATESPACE}-policy-read" "${ATESPACE}-cert-grant" --ignore-not-found >/dev/null || status=1
-fi
-k delete namespace "${NS}" --ignore-not-found --wait=true --timeout=300s >/dev/null || status=1
-exit "${status}"
-"#;
+/// The cleanup script's body, after its variables.
+const CLEANUP: &str = include_str!("cluster_install_cleanup.sh");
 
-/// A program in a PTY, its screen parsed by vt100, for the TUI half.
-pub struct Terminal {
-    pub child: Box<dyn portable_pty::Child + Send + Sync>,
-    _master: Box<dyn MasterPty + Send>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    grid: Arc<Mutex<vt100::Parser>>,
-}
-
-impl Terminal {
-    /// Start the deck's binary with `args` in a 45×160 PTY, in `env` only.
-    pub fn new(args: &[&str], env: &[(String, String)], cwd: &Path) -> Self {
-        let (rows, cols) = (45, 160);
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .unwrap();
-        let mut command = CommandBuilder::new(common::contained_deck_binary());
-        command.args(args);
-        command.env_clear();
-        command.cwd(cwd);
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        let child = pair.slave.spawn_command(command).unwrap();
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let writer = pair.master.take_writer().unwrap();
-        let grid = Arc::new(Mutex::new(dot_agent_deck::vt_grid::parser(rows, cols, 0)));
-        let grid_thread = Arc::clone(&grid);
-        std::thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            while let Ok(size) = reader.read(&mut buffer) {
-                if size == 0 {
-                    break;
-                }
-                grid_thread.lock().unwrap().process(&buffer[..size]);
-            }
-        });
-        Self {
-            child,
-            _master: pair.master,
-            writer: Mutex::new(writer),
-            grid,
-        }
+/// The whole cleanup script for `vars` (`BIN`, `KC`, `CTX`, `NS`, `NAME`,
+/// `ATESPACE`, `SPIFFE` and `LOCK`; `ATESPACE` and `SPIFFE` empty while the
+/// deck's id is not known).
+pub fn cleanup_script(vars: &[(&str, &str)]) -> String {
+    let mut script = String::from(
+        "#!/usr/bin/env bash\n# Undo a KinD install of a deck (PRD #2662 M9b tests).\nset -u\n",
+    );
+    for (key, value) in vars {
+        script.push_str(&format!("{key}={}\n", quote(value)));
     }
-
-    /// The screen as it is now.
-    pub fn screen(&self) -> String {
-        self.grid.lock().unwrap().screen().contents()
-    }
-
-    pub fn send(&self, keys: &str) {
-        let mut writer = self.writer.lock().unwrap();
-        writer.write_all(keys.as_bytes()).unwrap();
-        writer.flush().unwrap();
-    }
-
-    /// Wait up to `limit` for `needle` on the screen.
-    pub fn wait(&self, needle: &str, limit: Duration) {
-        assert!(
-            common::wait_until(limit, || self.screen().contains(needle)),
-            "the TUI must show {needle:?}; screen:\n{}",
-            self.screen()
-        );
-    }
-
-    /// Wait up to `limit` for the screen with the line breaks taken out to
-    /// hold `needle`, for a sentence the TUI wraps.
-    pub fn wait_unwrapped(&self, needle: &str, limit: Duration) {
-        let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            common::wait_until(limit, || flat(self.screen()).contains(needle)),
-            "the TUI must show {needle:?}; screen:\n{}",
-            self.screen()
-        );
-    }
-
-    /// The pids of `kubectl port-forward` processes under this program.
-    pub fn port_forwards(&self) -> Vec<i32> {
-        let Some(root) = self.child.process_id() else {
-            return Vec::new();
-        };
-        descendants(root as i32)
-            .into_iter()
-            .filter(|pid| {
-                std::fs::read(format!("/proc/{pid}/cmdline"))
-                    .map(|c| {
-                        let c = String::from_utf8_lossy(&c);
-                        c.contains("kubectl") && c.contains("port-forward")
-                    })
-                    .unwrap_or(false)
-            })
-            .collect()
-    }
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if let Some(pid) = self.child.process_id() {
-            // SAFETY: portable-pty gives the child its own session and group;
-            // this kills only that group, which this test started.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.wait();
-    }
-}
-
-/// Every process under `root`, from `/proc`.
-pub fn descendants(root: i32) -> Vec<i32> {
-    let mut parents: Vec<(i32, i32)> = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // The fields after the command's closing parenthesis: state, ppid.
-        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
-            continue;
-        };
-        if let Some(ppid) = rest.split_whitespace().nth(1).and_then(|p| p.parse().ok()) {
-            parents.push((pid, ppid));
-        }
-    }
-    let mut found = vec![root];
-    let mut i = 0;
-    while i < found.len() {
-        let parent = found[i];
-        found.extend(
-            parents
-                .iter()
-                .filter(|(_, ppid)| *ppid == parent)
-                .map(|(pid, _)| *pid),
-        );
-        i += 1;
-    }
-    found.remove(0);
-    found
+    script.push_str(CLEANUP);
+    script
 }
 
 /// Read `pane` until `marker`, within `limit`; what was read.
@@ -809,7 +684,7 @@ pub async fn read_until(
 /// The body of a `start-agent` for a stand-in agent running `script` in the
 /// stub's repository, as both clients send it.
 pub fn start_body(script: &str, pane: &str) -> serde_json::Value {
-    let command = format!("env sh -c {}", shlex::try_quote(script).unwrap());
+    let command = format!("env sh -c {}", quote(script));
     serde_json::json!({"op":"start-agent", "command":command, "agent_type":"pi",
         "rows":40, "cols":160, "display_name":pane,
         "env":[["DOT_AGENT_DECK_PANE_ID",pane]],

@@ -409,10 +409,10 @@ mod tests {
         }
     }
 
-    /// Scenario: The list of decks in clusters is malformed, and a remote deck is added, renamed, or a deck in a cluster registered from the terminal. Each is refused with a message that names the cluster decks file and its path, not the remotes file, which is left as it was.
+    /// Scenario: The list of decks in clusters is malformed. A remote deck added through the shared deck-list writer (which `remote add` uses), a remote deck renamed through the shared rename helper (which the desktop uses), and a deck in a cluster registered are each refused with a message that names the cluster decks file and its path, not the remotes file, which is left as it was.
     #[spec("cluster/registry/012")]
     #[test]
-    fn registry_012_a_malformed_cluster_file_is_named_in_the_terminals_refusal() {
+    fn registry_012_a_malformed_cluster_file_is_named_in_the_refusals() {
         let dir = tempfile::tempdir().unwrap();
         let remotes = remotes_with_box(dir.path());
         let before = std::fs::read_to_string(&remotes).unwrap();

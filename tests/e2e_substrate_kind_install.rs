@@ -3,15 +3,18 @@
 
 //! PRD #2662 M9b: a deck installed into the developer KinD cluster
 //! (`scripts/substrate-kind.sh up`) the way a person installs one, then
-//! opened from this computer through `kubectl port-forward`, by the TUI in a
-//! PTY and by the desktop app's connection path
-//! (`remote_tunnel::EndpointConnection::open_cluster`).
+//! opened from this computer through `kubectl port-forward`: by the TUI in a
+//! PTY, and by the client library's cluster connection
+//! (`remote_tunnel::EndpointConnection::open_cluster`) for the requests a
+//! test makes itself. The desktop app's backend opening one is the desktop
+//! crate's `substrate/kind/032`.
 //!
 //! The agents are stand-ins (shell scripts) in the deck's own agent image,
 //! cloning the stub git server's repository with the dummy git Secret: no
 //! agent credential is used. Without the cluster or its fixtures the tests
 //! print `SKIP:` and return; with `DOT_AGENT_DECK_REQUIRE_REAL_E2E` set they
-//! fail instead.
+//! fail instead. `substrate/kind/034` and `substrate/kind/043` need no
+//! cluster: they check the install's cleanup script and the capture reader.
 
 dot_agent_deck_test_harness::link!();
 
@@ -26,10 +29,17 @@ mod repository;
 #[path = "support/cluster_install.rs"]
 mod cluster_install;
 
+#[path = "support/cluster_terminal.rs"]
+mod cluster_terminal;
+
+#[path = "support/loopback_capture.rs"]
+mod loopback_capture;
+
 use std::path::Path;
 use std::time::Duration;
 
 use cluster_install::*;
+use cluster_terminal::Terminal;
 use dot_agent_deck::daemon_client::DaemonClient;
 use dot_agent_deck::remote_tunnel::EndpointConnection;
 use spec::spec;
@@ -48,11 +58,12 @@ fn answering(ready: &str) -> String {
     )
 }
 
-/// Open the deck as the desktop app does, from this client's registry entry.
-fn desktop_connection(rt: &tokio::runtime::Runtime, install: &Install) -> EndpointConnection {
+/// Open the deck through the client library's cluster connection, from this
+/// client's registry entry, for requests the test makes itself.
+fn link_connection(rt: &tokio::runtime::Runtime, install: &Install) -> EndpointConnection {
     let entry = install.entry();
     rt.block_on(EndpointConnection::open_cluster(&entry))
-        .unwrap_or_else(|e| panic!("the desktop's path opens the deck: {e}"))
+        .unwrap_or_else(|e| panic!("the cluster connection opens the deck: {e}"))
 }
 
 /// The Substrate setting every test's agents need: the dummy git Secret.
@@ -90,17 +101,17 @@ fn start_in_tui(tui: &Terminal, name: &str, script: &str) {
     tui.send("\r");
 }
 
-/// Scenario: From an empty namespace on the KinD cluster, run `cluster-deck prepare`, the `helm` command it prints and, as the Substrate owner, every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor). Register the deck with `remote add --kubernetes`, open it with `connect` in a terminal and start an agent from the stub git server's repository through the New agent form, past the approval's words: its pane shows the cloned file. Then open the deck through the desktop app's connection path and start a second agent there, whose output shows the cloned file too.
+/// Scenario: From an empty namespace on the KinD cluster, run `cluster-deck prepare`, the `helm` command it prints and, as the Substrate owner, every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor). Register the deck with `remote add --kubernetes`, open it with `connect` in a terminal and start an agent from the stub git server's repository through the New agent form, past the approval's words. Its pane shows the cloned file and answers a typed line.
 #[spec("substrate/kind/031")]
 #[test]
-fn kind_031_a_first_install_opens_in_both_clients_and_starts_agents() {
+fn kind_031_a_first_install_opens_in_the_tui_and_starts_an_agent() {
     let Some(install) = Install::first("kind031", None) else {
         return;
     };
     register(&install);
     let rt = repository::runtime();
-    let desktop = desktop_connection(&rt, &install);
-    let address = desktop.connect_address().to_path_buf();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
     set_git_secret(&address, &install);
 
     let tui = Terminal::new(
@@ -115,39 +126,74 @@ fn kind_031_a_first_install_opens_in_both_clients_and_starts_agents() {
     tui.send("typed-in-the-tui\r");
     tui.wait("ANSWER:typed-in-the-tui", SHOWN);
 
-    let reply = repository::request(
-        &address,
-        start_body(&answering("KIND031-DESKTOP-READY"), "kind031-desktop"),
-    );
-    assert_eq!(reply["ok"], true, "the desktop's start: {reply}");
-    let id = reply["id"].as_str().unwrap().to_string();
-    let client = DaemonClient::new(address.clone());
-    let mut pane = rt.block_on(client.attach(&id)).unwrap();
-    let mut seen = String::new();
-    rt.block_on(read_until(
-        &mut pane,
-        &mut seen,
-        "KIND031-DESKTOP-READY",
-        FIRST_START,
-    ));
-    assert!(seen.contains("CLONED:pushed"), "{seen}");
-    rt.block_on(pane.write_input(b"typed-on-the-desktop\r"))
-        .unwrap();
-    rt.block_on(read_until(
-        &mut pane,
-        &mut seen,
-        "ANSWER:typed-on-the-desktop",
-        SHOWN,
-    ));
-
     let records = common::agent_records_on(&address);
-    assert_eq!(records.len(), 2, "both clients' agents run on the deck");
+    assert_eq!(records.len(), 1, "the TUI's agent runs on the deck");
+    let client = DaemonClient::new(address);
     for record in records {
         rt.block_on(client.stop_agent(&record.id)).unwrap();
     }
 }
 
-/// Scenario: Install a deck on KinD, open it with `connect` in a terminal and start an answering agent from the stub repository. Kill the terminal's `kubectl port-forward`: the TUI says the port-forward ended and that DOT Deck is starting it again, and a line typed afterwards is answered. Delete the deck's pod mid-work: a new pod starts, the pane says DOT Deck restarted, a line typed then is answered, and the deck lists the same agent under the same id.
+/// A stand-in agent for the restart contract, after `substrate/restart/003`'s:
+/// it counts its own launches, records each typed line it applies in a
+/// ledger, runs a deck command (`inbox fetch`) in the background on
+/// `command`, counting each run, and prints all of it between `REPORT-BEGIN`
+/// and `REPORT-END` on `report`. One line, since the New agent form's
+/// Command field is one: each line below ends its statement.
+fn restart_agent() -> String {
+    r#"stty -echo;
+printf '%s\n' "$$" >> "$HOME/kind033-launches";
+receipts="$HOME/kind033-receipts";
+result="$HOME/kind033-command-result";
+printf 'CLONED:'; cat pushed.txt; printf '\nKIND033-READY\n';
+while :; do
+IFS= read -r line || continue;
+case "$line" in
+command) ( printf 'run\n' >> "$HOME/kind033-command-runs"; printf 'COMMAND-STARTED\n'; "$DOT_AGENT_DECK_EXE" inbox fetch > "$HOME/kind033-command-output" 2>&1; printf 'COMMAND-EXIT:%s\n' "$?" > "$result" ) & ;;
+report) printf 'REPORT-BEGIN\n'; printf 'LAUNCHES:%s\n' "$(wc -l < "$HOME/kind033-launches" | tr -d ' ')"; printf 'RUNS:%s\n' "$(cat "$HOME/kind033-command-runs" 2>/dev/null | wc -l | tr -d ' ')"; test ! -f "$receipts" || cat "$receipts"; test ! -f "$result" || { printf 'COMMAND-OUTPUT-BEGIN\n'; cat "$HOME/kind033-command-output" "$result"; }; printf 'REPORT-END\n' ;;
+*) printf 'APPLIED:%s\n' "$line" >> "$receipts"; printf 'APPLIED:%s\n' "$line" ;;
+esac;
+done"#
+        .lines()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The deck's actors in its atespace, each as its name, uid and creation
+/// time, from `kubectl ate`.
+fn actor_identities(install: &Install) -> Vec<String> {
+    let out = install.ate(&["get", "actors", "-a", &install.atespace(), "-o", "json"]);
+    let listed: serde_json::Value = serde_json::from_str(&out)
+        .unwrap_or_else(|e| panic!("kubectl ate lists the actors as JSON ({e}): {out}"));
+    listed["actors"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|actor| {
+            let meta = &actor["metadata"];
+            format!(
+                "{} {} {}",
+                meta["name"], meta["uid"], meta["creationTimestamp"]
+            )
+        })
+        .collect()
+}
+
+/// The `report` of [`restart_agent`] on `pane`.
+fn restart_report(
+    rt: &tokio::runtime::Runtime,
+    pane: &mut dot_agent_deck::daemon_client::AttachConnection,
+) -> String {
+    rt.block_on(pane.write_input(b"report\n")).unwrap();
+    let mut seen = String::new();
+    rt.block_on(read_until(pane, &mut seen, "REPORT-END", SHOWN));
+    let seen = seen.replace("\r\n", "\n");
+    let begin = seen.rfind("REPORT-BEGIN\n").expect("the report begins");
+    seen[begin..].to_string()
+}
+
+/// Scenario: Install a deck on KinD, open it with `connect` in a terminal and start a counting stand-in agent through the New agent form. Kill the terminal's `kubectl port-forward`: the TUI says so and starts it again. Then type a line and start a deck command in the agent, type another line and delete the deck's pod at once: a new pod takes the same agent under the same id in the same actor, the pane says DOT Deck restarted, the agent's own counts show it was never launched again, each line arrived at most once, and the command ran once and ended with a truthful outcome.
 #[spec("substrate/kind/033")]
 #[test]
 fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
@@ -156,8 +202,8 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
     };
     register(&install);
     let rt = repository::runtime();
-    let desktop = desktop_connection(&rt, &install);
-    let address = desktop.connect_address().to_path_buf();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
     set_git_secret(&address, &install);
 
     let tui = Terminal::new(
@@ -166,13 +212,12 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
         install.home.path(),
     );
     tui.wait("No active agents", SHOWN);
-    start_in_tui(&tui, "kind033", &answering("KIND033-READY"));
+    start_in_tui(&tui, "kind033", &restart_agent());
     tui.wait("KIND033-READY", FIRST_START);
-    tui.send("before\r");
-    tui.wait("ANSWER:before", SHOWN);
     let records = common::agent_records_on(&address);
     assert_eq!(records.len(), 1);
     let agent = records[0].id.clone();
+    let client = DaemonClient::new(address.clone());
 
     // The forward drops; the client starts it again and says so.
     let forwards = tui.port_forwards();
@@ -189,19 +234,18 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
         }),
         "the TUI starts the port-forward again"
     );
-    assert!(
-        common::wait_until(SHOWN, || {
-            tui.send("after-drop\r");
-            common::wait_until(Duration::from_secs(5), || {
-                tui.screen().contains("ANSWER:after-drop")
-            })
-        }),
-        "a line typed after the forward came back is answered; screen:\n{}",
-        tui.screen()
-    );
 
-    // The pod is deleted mid-work.
-    let old = install.pod_uid();
+    // Typing and a deck command under way, and the pod deleted.
+    let actors = actor_identities(&install);
+    assert_eq!(actors.len(), 1, "the agent has one actor: {actors:?}");
+    let old_pod = install.pod_uid();
+    let mut old = rt.block_on(client.attach(&agent)).unwrap();
+    let mut seen = String::new();
+    rt.block_on(old.write_input(b"before-restart\ncommand\n"))
+        .unwrap();
+    rt.block_on(read_until(&mut old, &mut seen, "COMMAND-STARTED", SHOWN));
+    // Sent once while the pod is going: it may be lost, never repeated.
+    let _ = rt.block_on(old.write_input(b"crossing-restart\n"));
     install.kubectl_ok(&[
         "-n",
         &install.namespace,
@@ -210,6 +254,7 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
         &install.pod(),
         "--wait=false",
     ]);
+    drop(old);
     assert!(
         common::wait_until(BACK, || {
             install
@@ -223,7 +268,7 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
                     "jsonpath={.metadata.uid}",
                 ])
                 .stdout
-                .ne(old.as_bytes())
+                .ne(old_pod.as_bytes())
         }),
         "a new pod replaces the deleted one"
     );
@@ -231,22 +276,80 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
     tui.wait(repository::RESTART_NOTICE, BACK);
     assert!(
         common::wait_until(SHOWN, || {
-            tui.send("after-restart\r");
-            common::wait_until(Duration::from_secs(5), || {
-                tui.screen().contains("ANSWER:after-restart")
-            })
-        }),
-        "a line typed after the restart is answered; screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        common::wait_until(SHOWN, || {
             let now = common::agent_records_on(&address);
             now.len() == 1 && now[0].id == agent
         }),
         "the new pod lists the same agent under the same id"
     );
-    let client = DaemonClient::new(address);
+    assert!(
+        repository::reported_restart(&address, &agent).is_some(),
+        "the deck reports the agent taken back"
+    );
+    assert_eq!(
+        actor_identities(&install),
+        actors,
+        "the agent runs in the same actor"
+    );
+
+    let mut new = rt.block_on(client.attach(&agent)).unwrap();
+    rt.block_on(new.write_input(b"after-restart\n")).unwrap();
+    let mut after = String::new();
+    rt.block_on(read_until(
+        &mut new,
+        &mut after,
+        "APPLIED:after-restart",
+        SHOWN,
+    ));
+    let new = std::cell::RefCell::new(new);
+    let report = std::cell::RefCell::new(String::new());
+    assert!(
+        common::wait_until(SHOWN, || {
+            *report.borrow_mut() = restart_report(&rt, &mut new.borrow_mut());
+            report.borrow().contains("COMMAND-EXIT:")
+        }),
+        "the command ends: {}",
+        report.borrow()
+    );
+    let report = report.into_inner();
+    assert!(
+        report.contains("LAUNCHES:1\n"),
+        "the pod's restart did not launch the agent again:\n{report}"
+    );
+    assert!(
+        report.contains("RUNS:1\n"),
+        "the deck command ran once:\n{report}"
+    );
+    for (line, required) in [
+        ("before-restart", true),
+        ("crossing-restart", false),
+        ("after-restart", true),
+    ] {
+        let count = report
+            .lines()
+            .filter(|l| l.trim_end() == format!("APPLIED:{line}"))
+            .count();
+        assert!(
+            count <= 1 && (!required || count == 1),
+            "each typed line arrives at most once ({line}: {count}):\n{report}"
+        );
+    }
+    let command = report
+        .split_once("COMMAND-OUTPUT-BEGIN\n")
+        .expect("the report carries the command's output")
+        .1;
+    let (reply, code) = command
+        .rsplit_once("COMMAND-EXIT:")
+        .expect("the command's exit status");
+    let code = code.lines().next().unwrap_or("").trim();
+    let outcome = match code {
+        "0" => "success",
+        "1" if reply.contains("so no message was taken") => "known-not-sent",
+        "1" if reply.contains("marked as a possible repeat") => "uncertain",
+        other => panic!(
+            "the interrupted command must end in success, known-not-sent or uncertain delivery, not exit {other}:\n{report}"
+        ),
+    };
+    eprintln!("KIND033 COMMAND_OUTCOME {outcome}");
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }
 
@@ -322,15 +425,61 @@ fn secret_key_der(install: &Install, name: &str, key: &str) -> Vec<u8> {
     der
 }
 
-/// Whether `haystack` holds `needle`.
-fn holds(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+/// The capture sidecar's file, as it is now.
+fn read_capture(install: &Install) -> Vec<u8> {
+    install
+        .kubectl(&[
+            "-n",
+            &install.namespace,
+            "exec",
+            &install.pod(),
+            "-c",
+            "capture",
+            "--",
+            "cat",
+            "/capture/lo.pcap",
+        ])
+        .stdout
 }
 
-/// Scenario: Install a deck on KinD with a sidecar in its pod that captures every packet on the pod's loopback interface. Open it through the desktop app's connection path, start an answering agent and type a unique line, which the agent answers. The capture holds TLS records on the link's port, and neither the typed line, nor any protocol frame's text, nor the deck's or the client's private key.
+/// Open a connection from inside the pod to a closed loopback `port`, and
+/// wait until the capture holds its SYN: everything tcpdump saw before it is
+/// then in the file (`-U` writes each packet as it is processed). The SYN's
+/// place in the capture.
+fn fence(install: &Install, port: u16) -> usize {
+    let _ = install.kubectl(&[
+        "-n",
+        &install.namespace,
+        "exec",
+        &install.pod(),
+        "-c",
+        "capture",
+        "--",
+        "sh",
+        "-c",
+        &format!("nc -w 1 127.0.0.1 {port} </dev/null"),
+    ]);
+    let found = std::cell::Cell::new(None);
+    assert!(
+        common::wait_until(SHOWN, || {
+            found.set(
+                loopback_capture::segments(&read_capture(install))
+                    .iter()
+                    .find(|s| s.syn && s.destination.1 == port)
+                    .map(|s| s.index),
+            );
+            found.get().is_some()
+        }),
+        "the capture shows the fence connection to port {port}"
+    );
+    found.get().unwrap()
+}
+
+/// Scenario: Install a deck on KinD with a sidecar in its pod that captures every packet on the pod's loopback interface. Open the deck through the client library's cluster connection, start an answering agent, and between two fence connections that prove the capture covers it, type a unique line, which the agent answers. Every TCP stream on the loopback, reassembled, holds neither the typed line, nor any protocol frame's text, nor either private key or its scalar, and each link stream the capture saw from its start is TLS records throughout, carrying the exchange in both directions.
 #[spec("substrate/kind/042")]
 #[test]
 fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
+    use loopback_capture::{ec_private_scalar, holds, segments, streams, tls_records};
     if substrate_kind::kind_cluster().is_none() {
         return skip("no KinD Substrate cluster is configured (DAD_SUBSTRATE_KIND_KUBECONFIG)");
     }
@@ -351,8 +500,8 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
     };
     register(&install);
     let rt = repository::runtime();
-    let desktop = desktop_connection(&rt, &install);
-    let address = desktop.connect_address().to_path_buf();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
     set_git_secret(&address, &install);
 
     let reply = repository::request(&address, start_body(&answering("KIND042-READY"), "kind042"));
@@ -367,6 +516,7 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
         "KIND042-READY",
         FIRST_START,
     ));
+    let opened = fence(&install, 39998);
     let marker = format!("kind042-plaintext-{}", std::process::id());
     rt.block_on(pane.write_input(format!("{marker}\r").as_bytes()))
         .unwrap();
@@ -376,56 +526,47 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
         &format!("ANSWER:{marker}"),
         SHOWN,
     ));
-    // tcpdump writes each packet as it comes (-U), so the packets that
-    // carried the answer are in the file once it has any traffic.
-    let read_capture = || {
-        install
-            .kubectl(&[
-                "-n",
-                &install.namespace,
-                "exec",
-                &install.pod(),
-                "-c",
-                "capture",
-                "--",
-                "cat",
-                "/capture/lo.pcap",
-            ])
-            .stdout
+    let closed = fence(&install, 39999);
+    let capture = read_capture(&install);
+    let all = streams(&segments(&capture));
+
+    // The link's streams: TLS from their first byte, and carrying the marked
+    // exchange both ways between the fences.
+    let port = dot_agent_deck::cluster_link::LINK_PORT;
+    let link_streams: Vec<_> = all
+        .iter()
+        .filter(|s| s.destination.1 == port || s.source.1 == port)
+        .collect();
+    let whole: Vec<_> = link_streams
+        .iter()
+        .filter(|s| s.from_start && s.gaps == 0)
+        .collect();
+    assert!(
+        !whole.is_empty(),
+        "the capture saw a link connection from its start ({} link streams)",
+        link_streams.len()
+    );
+    for stream in &whole {
+        let records = tls_records(&stream.bytes).unwrap_or_else(|why| {
+            panic!(
+                "the link stream to port {} is not TLS throughout: {why}",
+                stream.destination.1
+            )
+        });
+        assert!(records > 0, "the link stream carries application data");
+    }
+    let fenced = |inbound: bool| {
+        whole.iter().any(|s| {
+            (s.destination.1 == port) == inbound
+                && s.carried.iter().any(|i| (opened..closed).contains(i))
+        })
     };
     assert!(
-        common::wait_until(SHOWN, || read_capture().len() > 4096),
-        "the sidecar captures the link's traffic"
+        fenced(true) && fenced(false),
+        "the link carried the typed line and its answer between the fences"
     );
-    let capture = read_capture();
-    assert!(
-        capture.len() > 4096,
-        "the sidecar captured the link's traffic"
-    );
-    let port = dot_agent_deck::cluster_link::LINK_PORT.to_be_bytes();
-    assert!(
-        holds(&capture, &port),
-        "the capture holds packets on the link's port"
-    );
-    assert!(
-        holds(&capture, &[0x17, 0x03, 0x03]),
-        "the capture holds TLS application data records"
-    );
-    assert!(!holds(&capture, marker.as_bytes()), "no typed line");
-    assert!(!holds(&capture, b"ANSWER:"), "no line the agent wrote");
-    for frame in [
-        &b"\"op\""[..],
-        b"start-agent",
-        b"KIND042-READY",
-        b"agent_records",
-    ] {
-        assert!(
-            !holds(&capture, frame),
-            "no protocol frame text ({})",
-            String::from_utf8_lossy(frame)
-        );
-    }
-    assert!(!holds(&capture, b"PRIVATE KEY"), "no PEM key");
+
+    // Nothing on any loopback stream, nor anywhere in the file, in the clear.
     let server = secret_key_der(
         &install,
         &dot_agent_deck::cluster_link::server_secret_name(&install.id),
@@ -436,11 +577,30 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
         &dot_agent_deck::cluster_link::client_secret_name(&install.id),
         dot_agent_deck::cluster_link::CLIENT_KEY_KEY,
     );
-    // The key's tail: the private scalar sits within it, and a run this long
-    // does not occur by chance.
+    let mut needles: Vec<(String, Vec<u8>)> = vec![
+        ("the typed line".into(), marker.clone().into_bytes()),
+        ("a line the agent wrote".into(), b"ANSWER:".to_vec()),
+        ("a PEM key".into(), b"PRIVATE KEY".to_vec()),
+    ];
+    for frame in ["\"op\"", "start-agent", "KIND042-READY", "agent_records"] {
+        needles.push((format!("protocol frame text {frame}"), frame.into()));
+    }
     for (which, der) in [("deck", &server), ("client", &client_key)] {
-        let tail = &der[der.len() - 32..];
-        assert!(!holds(&capture, tail), "no part of the {which}'s key");
+        let scalar = ec_private_scalar(der);
+        assert_eq!(scalar.len(), 32, "a P-256 private scalar");
+        needles.push((format!("the {which}'s private scalar"), scalar));
+        needles.push((format!("the {which}'s whole key"), der.clone()));
+    }
+    for (what, needle) in &needles {
+        assert!(!holds(&capture, needle), "the capture file holds {what}");
+        for stream in &all {
+            assert!(
+                !holds(&stream.bytes, needle),
+                "the loopback stream from port {} to port {} holds {what}",
+                stream.source.1,
+                stream.destination.1
+            );
+        }
     }
     rt.block_on(client.stop_agent(&id)).unwrap();
 }
@@ -464,7 +624,7 @@ fn certificate_line(address: &Path) -> serde_json::Value {
         .clone()
 }
 
-/// Scenario: Install a deck on KinD. Its connection check passes the certificate line. Then a Role in ate-system and a Role in the deck's own namespace each let the deck's account create PodCertificateRequests: the next check warns, naming both places, and the deck's Substrate settings list the same warning. An agent started afterwards still starts and answers.
+/// Scenario: Install a deck on KinD, whose connection check passes the certificate line. Add a Role and RoleBinding in ate-system and in the deck's own namespace that let the deck's account create PodCertificateRequests: the check then warns naming both places, and the deck's Substrate settings list the warning. An agent started afterwards still starts and answers a typed line.
 #[spec("substrate/kind/050")]
 #[test]
 fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
@@ -473,8 +633,8 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
     };
     register(&install);
     let rt = repository::runtime();
-    let desktop = desktop_connection(&rt, &install);
-    let address = desktop.connect_address().to_path_buf();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
     set_git_secret(&address, &install);
 
     let before = certificate_line(&address);
@@ -506,19 +666,26 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
             &account,
         ]);
     }
+    // Each grant reaches the deck's permission checks in its own time: wait
+    // for the warning that names both.
+    let deck_namespace = format!("in this deck's namespace {}", install.namespace);
     let after = std::cell::RefCell::new(serde_json::Value::Null);
     assert!(
         common::wait_until(SHOWN, || {
             *after.borrow_mut() = certificate_line(&address);
-            after.borrow()["state"] == "warn"
+            let after = after.borrow();
+            let message = after["message"].as_str().unwrap_or("");
+            after["state"] == "warn"
+                && message.contains(&deck_namespace)
+                && message.contains("in ate-system")
         }),
-        "the check warns once both grants exist: {}",
+        "the check warns naming both grants: {}",
         after.borrow()
     );
     let after = after.into_inner();
     let message = after["message"].as_str().unwrap();
     assert!(
-        message.contains(&format!("in this deck's namespace {}", install.namespace)),
+        message.contains(&deck_namespace),
         "the warning names the deck's namespace: {message}"
     );
     assert!(
@@ -545,5 +712,228 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
         "KIND050-READY",
         FIRST_START,
     ));
+    rt.block_on(pane.write_input(b"after-the-warning\r"))
+        .unwrap();
+    rt.block_on(read_until(
+        &mut pane,
+        &mut seen,
+        "ANSWER:after-the-warning",
+        SHOWN,
+    ));
     rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// What the cleanup script's stand-in cluster holds (`support/cluster_install_fake.py`).
+fn fake_cluster(fail_reads: bool, policy_races: u32) -> serde_json::Value {
+    serde_json::json!({
+        "release": true,
+        "atespace": true,
+        "actors": ["dot-agent-deck-fixture-a"],
+        "templates": ["template-a"],
+        "router_args": [
+            "--listen=:8443",
+            "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/dad-kind/sa/router",
+            "--ingress-allowed-spiffe-ids=spiffe://fixture/deck",
+        ],
+        "policy": "policies:\n- atespace: dot-agent-deck-fixture\n  allowedNamespaces:\n  - dad-secrets\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets",
+        "roles": true,
+        "namespace": true,
+        "fail_reads": fail_reads,
+        "policy_races": policy_races,
+    })
+}
+
+/// Run the install's cleanup script, as [`Install`] writes it, against the
+/// stand-in cluster `state`; its output and what the cluster holds after.
+fn run_cleanup(state: &serde_json::Value) -> (std::process::Output, serde_json::Value) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = common::harness_tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let fake = dir.path().join("fake.py");
+    std::fs::write(&fake, include_str!("support/cluster_install_fake.py")).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for tool in ["kubectl", "kubectl-ate", "helm"] {
+        symlink(&fake, bin.join(tool)).unwrap();
+    }
+    let state_file = dir.path().join("state.json");
+    std::fs::write(&state_file, state.to_string()).unwrap();
+    let lock = dir.path().join("grants.lock");
+    let script = cleanup_script(&[
+        ("BIN", bin.to_str().unwrap()),
+        ("KC", "fixture-kubeconfig"),
+        ("CTX", "fixture"),
+        ("NS", "dad-fixture"),
+        ("NAME", "deck"),
+        ("ATESPACE", "dot-agent-deck-fixture"),
+        ("SPIFFE", "spiffe://fixture/deck"),
+        ("LOCK", lock.to_str().unwrap()),
+    ]);
+    let out = std::process::Command::new("bash")
+        .args(["-c", &script])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", dir.path())
+        .env("FAKE_STATE", &state_file)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let after = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+    (out, after)
+}
+
+/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm. With every read failing, it exits non-zero naming what it could not read, and the atespace, the router's allow-list entry and the policy entry are left in place. With another writer changing the shared policy after each of the script's first two reads, it removes only its own entry and keeps theirs; with every read raced, it exits non-zero; and with nothing in the way it removes everything and a second run finds nothing to do.
+#[spec("substrate/kind/034")]
+#[test]
+fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes() {
+    let has = |tool: &str| {
+        std::process::Command::new("bash")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    if let Some(missing) = ["flock", "timeout", "python3"]
+        .into_iter()
+        .find(|t| !has(t))
+    {
+        // The KinD tooling runs on Linux, which has all three.
+        return skip(&format!("{missing} is not installed here"));
+    }
+    let (out, after) = run_cleanup(&fake_cluster(true, 0));
+    let said = text(&out);
+    assert!(
+        !out.status.success(),
+        "a failed read fails the cleanup: {said}"
+    );
+    assert!(said.contains("could not be listed"), "{said}");
+    assert!(
+        said.contains("atespace dot-agent-deck-fixture could not be read"),
+        "{said}"
+    );
+    assert!(
+        said.contains("the router's Deployment could not be read"),
+        "{said}"
+    );
+    assert!(
+        said.contains("the credential provider's namespace policy could not be read"),
+        "{said}"
+    );
+    assert_eq!(
+        after["atespace"], true,
+        "the atespace is not taken for gone"
+    );
+    assert!(
+        after["router_args"]
+            .to_string()
+            .contains("spiffe://fixture/deck")
+    );
+    assert!(
+        after["policy"]
+            .as_str()
+            .unwrap()
+            .contains("dot-agent-deck-fixture")
+    );
+
+    let (out, after) = run_cleanup(&fake_cluster(false, 2));
+    assert!(out.status.success(), "{}", text(&out));
+    let policy = after["policy"].as_str().unwrap();
+    assert!(!policy.contains("dot-agent-deck-fixture"), "{policy}");
+    for kept in ["dad-kind", "raced-1", "raced-0"] {
+        assert!(
+            policy.contains(kept),
+            "another writer's entry {kept} is kept: {policy}"
+        );
+    }
+
+    let (out, after) = run_cleanup(&fake_cluster(false, 9));
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("it changed under each of 5 attempts"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        after["policy"]
+            .as_str()
+            .unwrap()
+            .contains("dot-agent-deck-fixture")
+    );
+
+    let (out, after) = run_cleanup(&fake_cluster(false, 0));
+    assert!(out.status.success(), "{}", text(&out));
+    for gone in ["release", "atespace", "roles", "namespace"] {
+        assert_eq!(after[gone], false, "{gone} is removed: {after}");
+    }
+    assert_eq!(after["actors"], serde_json::json!([]));
+    assert_eq!(after["templates"], serde_json::json!([]));
+    assert_eq!(
+        after["router_args"],
+        serde_json::json!([
+            "--listen=:8443",
+            "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/dad-kind/sa/router",
+        ])
+    );
+    assert_eq!(
+        after["policy"],
+        "policies:\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets"
+    );
+    let (again, _) = run_cleanup(&after);
+    assert!(
+        again.status.success(),
+        "a second run finds nothing to do: {}",
+        text(&again)
+    );
+}
+
+/// Scenario: Build a loopback capture in memory, with a connection whose data arrives out of order, retransmitted and split mid-word, and check what `substrate/kind/042` relies on. The reassembled stream holds the word the raw file does not; a stream of TLS records parses and plaintext does not; and the private scalar read from a freshly made P-256 PKCS#8 key is found when split across two segments, while it is not the key's last 32 bytes.
+#[spec("substrate/kind/043")]
+#[test]
+fn kind_043_the_capture_reader_finds_split_plaintext_and_the_private_scalar() {
+    use loopback_capture::*;
+    let needle = b"SECRET-NEEDLE";
+    let (a, b) = needle.split_at(6);
+    let capture = synthetic_capture(&[
+        (40000, 7432, 99, true, &[]),
+        (40000, 7432, 100 + 3 + a.len() as u32, false, b),
+        (40000, 7432, 100, false, b"abc"),
+        (40000, 7432, 103, false, a),
+        (40000, 7432, 103, false, a),
+    ]);
+    assert!(!holds(&capture, needle), "the raw file splits the word");
+    let found = streams(&segments(&capture));
+    assert_eq!(found.len(), 1);
+    assert!(found[0].from_start && found[0].gaps == 0);
+    assert_eq!(found[0].bytes, b"abcSECRET-NEEDLE");
+
+    let mut tls = vec![22, 3, 1, 0, 2, 1, 1];
+    tls.extend_from_slice(&[23, 3, 3, 0, 3, 9, 9, 9, 23, 3, 3, 0, 9]);
+    assert_eq!(
+        tls_records(&tls),
+        Ok(2),
+        "the last record, cut short, counts too"
+    );
+    assert!(tls_records(b"{\"op\":\"hello\"}").is_err());
+
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let der = key.serialize_der();
+    let scalar = ec_private_scalar(&der);
+    assert_eq!(scalar.len(), 32);
+    assert_ne!(
+        &der[der.len() - 32..],
+        &scalar[..],
+        "the key's tail is its public point, not its scalar"
+    );
+    let (first, second) = scalar.split_at(16);
+    let capture = synthetic_capture(&[
+        (7432, 40001, 1, true, &[]),
+        (7432, 40001, 2, false, first),
+        (7432, 40001, 18, false, second),
+    ]);
+    assert!(!holds(&capture, &scalar));
+    assert!(
+        streams(&segments(&capture))
+            .iter()
+            .any(|s| holds(&s.bytes, &scalar)),
+        "the split scalar is found in the reassembled stream"
+    );
 }

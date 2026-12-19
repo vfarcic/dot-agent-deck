@@ -62,7 +62,8 @@ pub(crate) struct SubstratePieceDto {
     pub label: String,
     /// The CLI's mark: `ok  `, `FAIL`, `skip`, `note` or `warn`.
     pub mark: String,
-    /// `pass`, `fail`, `skipped` or `info`.
+    /// `pass`, `fail`, `skipped`, `info` or `warn`; a state this build does
+    /// not know is sent as `info`.
     pub state: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]

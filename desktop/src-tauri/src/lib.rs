@@ -4,6 +4,8 @@ mod agent_view;
 mod antigravity_notice;
 mod appearance;
 mod cluster_decks;
+#[cfg(all(test, unix))]
+mod cluster_kind_tests;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;
