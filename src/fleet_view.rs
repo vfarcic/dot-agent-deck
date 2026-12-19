@@ -805,8 +805,13 @@ pub fn catalog_text_at(version: u32) -> String {
         out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     }
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled{}.\n\n",
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages{}; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled{}.\n\n",
         MAX_VIEW_BYTES / 1024,
+        if version >= CATALOG_VERSION_HTML {
+            ", and not a deck target (`pr:<number>`, `issue:<number>`, `agent:<id>`), the form a page's buttons and badges use"
+        } else {
+            ""
+        },
         if version >= CATALOG_VERSION_HTML {
             format!(", and a page button's `data-fleet-prompt` up to the same {MAX_SENT_TEXT_CHARS}")
         } else {

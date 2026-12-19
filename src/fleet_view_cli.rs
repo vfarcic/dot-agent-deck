@@ -177,7 +177,6 @@ pub fn send_output(sent: crate::hook::Gated) -> CliOutput {
     send_output_for(crate::event::FleetViewSendKind::View, false, sent)
 }
 
-/// [`send_output`] for a send of `kind`; `json` prints a read view as JSON.
 /// What a `fleet_view_send` of `kind` sent, as its messages name it.
 fn sent_what(kind: crate::event::FleetViewSendKind) -> &'static str {
     use crate::event::FleetViewSendKind;
@@ -189,6 +188,7 @@ fn sent_what(kind: crate::event::FleetViewSendKind) -> &'static str {
     }
 }
 
+/// [`send_output`] for a send of `kind`; `json` prints a read view as JSON.
 pub fn send_output_for(
     kind: crate::event::FleetViewSendKind,
     json: bool,

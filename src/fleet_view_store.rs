@@ -675,6 +675,11 @@ pub struct FleetViewStore {
     /// reviewer N2, auditor S4).
     #[cfg(test)]
     turn_requests: std::sync::atomic::AtomicUsize,
+    /// TEST: how many section updates have finished merging and validating
+    /// a held page, so a test can tell where a merge ran (PRD #2737, audit
+    /// findings 1 and 2).
+    #[cfg(test)]
+    merges: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for FleetViewStore {
@@ -698,6 +703,12 @@ impl FleetViewStore {
     #[cfg(test)]
     pub(crate) fn turn_requests_for_test(&self) -> usize {
         self.turn_requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// TEST: how many section updates have merged and validated a page.
+    #[cfg(test)]
+    pub(crate) fn merges_for_test(&self) -> usize {
+        self.merges.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// TEST: hold the [`Self::serial`] turn, as a long Fleet operation would.
@@ -2476,6 +2487,12 @@ pub async fn store_sections(
                 )
             })
         });
+        #[cfg(test)]
+        if prepared.is_some() {
+            store
+                .merges
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let kept = store
             .turn(
                 gather_with_deliveries(registry, state),
@@ -3755,6 +3772,94 @@ mod tests {
             [
                 "<section id=\"a\"><p id=\"a1\">one</p></section><section id=\"b\">B</section><i id=\"c\">C</i>"
             ]
+        );
+    }
+
+    /// Scenario: While another Fleet operation holds the Fleet turn, a dispatcher sends a section update of the page the deck holds. The update merges and validates the page before it asks for the turn, and while it waits for the turn the store's lock is free and the held page is unchanged; once the turn is released, the update is kept as the next revision (PRD #2737, audit findings 1 and 2 of the 2026-12-19 review).
+    #[tokio::test]
+    async fn a_section_update_merges_before_its_turn_and_holds_no_lock_while_it_waits() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let agent = registry.insert_idle_member_for_test("p", "team-1", true);
+        registry
+            .set_authoring_kind(&agent, crate::authoring_seeds::AuthoringKind::Dispatcher)
+            .unwrap();
+        let view = serde_json::json!([
+            {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "root", "component": "Column", "children": ["page"]},
+                {"id": "page", "component": "HtmlPage", "html": "<section id=\"a\">old</section><section id=\"b\">kept</section>"}
+            ]}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-12-19T10:00:00Z"}}
+        ]);
+        let validated = crate::fleet_view::validate_view_at(
+            view.to_string().as_bytes(),
+            crate::fleet_view::CATALOG_VERSION_HTML,
+        )
+        .unwrap();
+        let deck = Deck {
+            agents: vec![LiveAgent {
+                pane_id: "p".into(),
+                agent_id: agent.clone(),
+                name: "dispatcher".into(),
+                status: "idle".into(),
+                cwd: None,
+                dispatcher: true,
+                orchestration_id: None,
+            }],
+            units: Vec::new(),
+        };
+        let store = registry.fleet_views();
+        {
+            let mut inner = store.lock();
+            assert_eq!(inner.publish(&deck, "p", &agent, validated), Some(1));
+            inner.slots.get_mut("p").unwrap().catalog_version =
+                crate::fleet_view::CATALOG_VERSION_HTML;
+        }
+        let held = store.hold_turn_for_test().await;
+        let asked = store.turn_requests_for_test();
+        let update = tokio::spawn({
+            let (registry, state, agent) = (registry.clone(), state.clone(), agent.clone());
+            async move {
+                store_sections(
+                    &registry,
+                    &state,
+                    "p",
+                    &agent,
+                    "<section id=\"a\">new</section>",
+                )
+                .await
+            }
+        });
+        // Until the update asks for the turn; bounded in steps, not time.
+        let mut steps = 0;
+        while store.turn_requests_for_test() == asked {
+            steps += 1;
+            assert!(steps < 100_000, "the update never asked for the turn");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            store.merges_for_test(),
+            1,
+            "the page was merged and validated before the update had the turn"
+        );
+        {
+            let inner = store
+                .try_lock()
+                .expect("the store's lock is free while the update waits for its turn");
+            let stored = inner.slots["p"].view.as_ref().unwrap();
+            assert_eq!(stored.revision, 1, "nothing is kept before the turn");
+        }
+        drop(held);
+        let reply = update.await.unwrap();
+        assert!(reply.accepted, "{reply:?}");
+        assert_eq!(reply.revision, Some(2));
+        let inner = store.lock();
+        let stored = inner.slots["p"].view.as_ref().unwrap();
+        assert_eq!(
+            page_htmls(&stored.view.messages),
+            ["<section id=\"a\">new</section><section id=\"b\">kept</section>"]
         );
     }
 
