@@ -2367,7 +2367,9 @@ fn manually_open_held_team(tui: &common::TuiDeck, title: &str) {
     tui.wait_for_in_grid("Select Directory");
     tui.send_keys(b" ");
     tui.wait_for_in_grid("No mode");
-    tui.send_keys(b"\x1b[C");
+    // Issue #2895: the repository opens the form on dispatcher; one Right
+    // reaches No mode, the next the held team's orchestration.
+    tui.send_keys(b"\x1b[C\x1b[C");
     tui.wait_for_in_grid("held-team-207");
     tui.send_keys(b"\r");
     tui.send_keys(&[0x7f; 128]); // Clear the suggested title with Backspace.
@@ -2844,6 +2846,8 @@ fn journal_restore_231_external_start_role_close_consumes_the_replaced_hold() {
     tui.wait_for_in_grid("Select Directory");
     tui.send_keys(b" ");
     tui.wait_for_in_grid("No mode");
+    // Issue #2895: the repository opens the form on dispatcher; Right → No mode.
+    tui.send_keys(b"\x1b[C");
     tui.send_keys(b"\r\r");
     tui.send_keys(b"exec sleep 120\r");
     assert!(
@@ -4784,7 +4788,8 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
     // `list-agents` and the Fleet view read) and only then rewrites the
     // launch record, synced, in `recover_dispatcher_kind`; both happen before
     // the unit's first prompt, but a loaded machine can let this test read
-    // the file between them.
+    // the file between them. It also waits for the newest record to be the
+    // restored generation's (#2909 met that lag too).
     // A record renamed away between the listing and the read is skipped:
     // the next poll lists its replacement.
     let newest_record = || {
@@ -4804,9 +4809,10 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
     assert!(
         common::wait_until(deadline, || {
             *kept.borrow_mut() = newest_record();
-            kept.borrow()["authoring_kind"] == "dispatcher"
+            let kept = kept.borrow();
+            kept["attempt"] != json!(attempt) && kept["authoring_kind"] == "dispatcher"
         }),
-        "issue #2835: within {deadline:?} the restored dispatcher's launch record must hold \
+        "issue #2835: within {deadline:?} the restored generation's launch record must hold \
          the kind it was recovered as; last record seen: {}",
         kept.borrow()
     );

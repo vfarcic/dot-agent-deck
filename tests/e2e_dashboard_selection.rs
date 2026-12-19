@@ -17,14 +17,15 @@ use common::TuiDeck;
 use spec::spec;
 
 /// Drive the new-pane dialog to open the (single) orchestration in the fixture.
-/// The Mode chip row begins `[No mode] [Orch: …]`, so ONE Right selects
-/// the orchestration; selecting an
+/// The Mode chip row begins `[dispatcher] [No mode] [Orch: …]` and the form
+/// opens on `dispatcher` in the harness's git work dir (issue #2895), so TWO
+/// Rights select the orchestration; selecting an
 /// orchestration HIDES the Command field, so a second Enter submits the form.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
-    deck.send_keys(b"\x1b[C"); // Right → [Orch: demo-orch]
+    deck.wait_for_string("No mode"); // form up, Mode field focused at "dispatcher"
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 → [Orch: demo-orch]
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // submit (Command hidden for an orchestration)
 }

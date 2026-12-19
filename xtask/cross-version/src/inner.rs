@@ -2967,10 +2967,15 @@ pub(crate) fn main_ui_drawn(grid: &str) -> bool {
 /// Drive the production new-pane flow to open the fixture's single
 /// orchestration against the deck's current directory.
 ///
-/// The mode-chip row is
-/// `[No mode] [Orch: xver] [schedule] …`, so ONE Right selects the
-/// orchestration; selecting one hides the Command field, so the second Enter
-/// submits.
+/// The mode-chip row comes in two orders, and the run meets both, since the
+/// setup TUI is the old build forward and the branch in reverse. Builds before
+/// issue #2895 draw `[No mode] [Orch: xver] [schedule] …` with No mode
+/// selected, so ONE Right selects the orchestration. From #2895 the row is
+/// `[dispatcher] [No mode] [Orch: xver] …`, and in a git repository, which the
+/// sandbox project is, the form opens on dispatcher (its title reads `New
+/// Agent — dispatcher mode`), so a first Right moves to No mode and a second
+/// selects the orchestration. Selecting one hides the Command field, so the
+/// second Enter submits.
 ///
 /// Every key is sent only once the screen shows the state that key is meant
 /// for, never after a fixed pause that assumes the previous key has taken
@@ -2988,6 +2993,11 @@ pub(crate) fn main_ui_drawn(grid: &str) -> bool {
 /// time it is the setup TUI (the reverse pairing). That prompt is answered with
 /// `a` once its approve label is on screen, as the person opening the
 /// orchestration would; the answer is `true` when it was.
+/// The form's title while its dispatcher chip is selected (`src/ui.rs`, issue
+/// #2895), which a build that opens on dispatcher draws and no other state of
+/// the form does.
+const DISPATCHER_FORM_TITLE: &str = "dispatcher mode";
+
 fn open_orchestration(deck: &pty::PtyDeck) -> Result<bool, String> {
     deck.send(b"\x0e"); // Ctrl+N -> directory picker
     // The picker's own footer (`render_dir_picker`); the dashboard draws none
@@ -3004,6 +3014,19 @@ fn open_orchestration(deck: &pty::PtyDeck) -> Result<bool, String> {
             "the new-pane form never appeared.\n=== grid ===\n{}",
             deck.grid()
         ));
+    }
+    // Issue #2895's form opens on dispatcher in a repository: step to No mode
+    // first, and wait for the title to drop its mode before the next key.
+    if deck.grid().contains(DISPATCHER_FORM_TITLE) {
+        deck.send(b"\x1b[C"); // Right -> [No mode]
+        if !deck.wait_for_grid(STEP_TIMEOUT, |g| {
+            g.contains("No mode") && !g.contains(DISPATCHER_FORM_TITLE)
+        }) {
+            return Err(format!(
+                "Right never moved the form off its dispatcher default.\n=== grid ===\n{}",
+                deck.grid()
+            ));
+        }
     }
     deck.send(b"\x1b[C"); // Right -> [Orch: xver]
     // Selecting an orchestration hides the Command field
@@ -4922,6 +4945,10 @@ mod quit_dialog_race_tests {
 
     const GATE_ENV: &str = "XVER_FAKE_TUI_GATE";
     const CHILD_TEST: &str = "inner::quit_dialog_race_tests::fake_tui_child";
+    /// Set: the fake draws issue #2895's form, `[dispatcher] [No mode] [Orch:
+    /// xver]` opening on dispatcher, as the branch does in a repository.
+    /// Unset: the older `[No mode] [Orch: xver]` opening on No mode.
+    const DISPATCHER_FIRST_ENV: &str = "XVER_FAKE_TUI_DISPATCHER_FIRST";
     /// What the fake's orchestrator pane shows when a `Ctrl+C` reached it — the
     /// `$ ^C` of the #1579 run's final grid.
     const PANE_GOT_CTRL_C: &str = "$ ^C";
@@ -4935,10 +4962,10 @@ mod quit_dialog_race_tests {
     enum Screen {
         Dashboard,
         Picker,
-        /// The new-pane form; `bool` is whether the orchestration chip is
-        /// selected (which hides the Command field), `Name` whether focus has
-        /// moved on to the Name field.
-        Form(bool),
+        /// The new-pane form, on the chip at this index of the row; the
+        /// orchestration chip, the last, hides the Command field. `Name` is
+        /// focus moved on to the Name field.
+        Form(usize),
         Name,
         Orchestration,
         Quit,
@@ -4960,6 +4987,18 @@ mod quit_dialog_race_tests {
             libc::cfmakeraw(&mut t);
             assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &t), 0, "tcsetattr");
         }
+        let dispatcher_first = std::env::var_os(DISPATCHER_FIRST_ENV).is_some();
+        // The title names the mode only while dispatcher is selected
+        // (`dispatcher_title` below); every other state reads `New Agent`.
+        let title = "New Agent";
+        let row = if dispatcher_first {
+            "Mode: [dispatcher] [No mode] [Orch: xver]"
+        } else {
+            "Mode: [No mode] [Orch: xver]"
+        };
+        // The orchestration chip is the last; the form opens on the first.
+        let orch_index = usize::from(dispatcher_first) + 1;
+        let dispatcher_title = "New Agent — dispatcher mode";
         let mut out = std::io::stdout().lock();
         let mut input = std::io::stdin().lock();
         let mut screen = Screen::Dashboard;
@@ -4969,18 +5008,13 @@ mod quit_dialog_race_tests {
             let (body, footer): (Vec<&str>, &str) = match screen {
                 Screen::Dashboard => (vec!["No active agents"], " COMMAND  [New Agent Ctrl+N]"),
                 Screen::Picker => (vec!["Pick a directory"], " COMMAND  Space: select"),
-                Screen::Form(false) => (
-                    vec!["Mode: [No mode] [Orch: xver]", "Command:"],
+                Screen::Form(i) if i == orch_index => (vec![title, row], " COMMAND  Enter: next"),
+                Screen::Form(0) if dispatcher_first => (
+                    vec![dispatcher_title, row, "Command:"],
                     " COMMAND  Enter: next",
                 ),
-                Screen::Form(true) => (
-                    vec!["Mode: [No mode] [Orch: xver]"],
-                    " COMMAND  Enter: next",
-                ),
-                Screen::Name => (
-                    vec!["Mode: [No mode] [Orch: xver]", "Name:"],
-                    " COMMAND  Enter: submit",
-                ),
+                Screen::Form(_) => (vec![title, row, "Command:"], " COMMAND  Enter: next"),
+                Screen::Name => (vec![title, row, "Name:"], " COMMAND  Enter: submit"),
                 Screen::Orchestration if typing => (vec!["┌orchestrator", &pane], " TYPING "),
                 Screen::Orchestration => (
                     vec!["┌orchestrator", &pane],
@@ -5005,13 +5039,17 @@ mod quit_dialog_race_tests {
             }
             screen = match (screen, key[0]) {
                 (Screen::Dashboard, 0x0e) => Screen::Picker,
-                (Screen::Picker, b' ') => Screen::Form(false),
-                (Screen::Form(_), 0x1b) => {
+                (Screen::Picker, b' ') => Screen::Form(0),
+                (Screen::Form(i), 0x1b) => {
                     let mut rest = [0u8; 2];
                     input.read_exact(&mut rest).unwrap();
-                    Screen::Form(rest == *b"[C")
+                    match &rest {
+                        b"[C" => Screen::Form((i + 1).min(orch_index)),
+                        b"[D" => Screen::Form(i.saturating_sub(1)),
+                        _ => Screen::Form(i),
+                    }
                 }
-                (Screen::Form(true), b'\r') => Screen::Name,
+                (Screen::Form(i), b'\r') if i == orch_index => Screen::Name,
                 (Screen::Name, b'\r') => {
                     // The submit: busy until the gate opens, reading nothing
                     // and redrawing nothing, then on the start role in
@@ -5047,12 +5085,19 @@ mod quit_dialog_race_tests {
 
     impl Fake {
         fn spawn(tag: &str) -> Self {
+            Self::spawn_with(tag, false)
+        }
+
+        fn spawn_with(tag: &str, dispatcher_first: bool) -> Self {
             let dir = std::env::temp_dir().join(format!("xver-1579-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("scratch dir");
             let gate = dir.join("spawns-returned");
             let exe = std::env::current_exe().expect("current_exe: this is a test binary");
-            let env = vec![(GATE_ENV.to_string(), gate.display().to_string())];
+            let mut env = vec![(GATE_ENV.to_string(), gate.display().to_string())];
+            if dispatcher_first {
+                env.push((DISPATCHER_FIRST_ENV.to_string(), "1".to_string()));
+            }
             let deck = pty::PtyDeck::spawn(pty::PtySpec {
                 label: "fake-tui",
                 bin: &exe,
@@ -5170,6 +5215,33 @@ mod quit_dialog_race_tests {
             !fake.deck.stream_text().contains(PANE_GOT_CTRL_C),
             "the Ctrl+C reached the orchestrator pane:\n{grid}"
         );
+    }
+
+    /// Issue #2895: a setup TUI whose form opens on dispatcher, as the branch
+    /// does in the sandbox's repository from that issue on, still has its
+    /// orchestration chip selected and opened by `open_orchestration` — one
+    /// Right to No mode, a second to the orchestration — rather than the run
+    /// aborting with the Command field still shown.
+    #[test]
+    fn open_orchestration_steps_past_a_dispatcher_default() {
+        let fake = Fake::spawn_with("dispatcher-first", true);
+        let gate = fake.gate.clone();
+        let opener = std::thread::spawn(move || {
+            let deadline = Instant::now() + STEP_TIMEOUT;
+            while !submitted_marker(&gate).exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::fs::write(&gate, b"").expect("open the gate");
+        });
+        let opened = open_orchestration(&fake.deck);
+        opener.join().unwrap();
+        opened.expect("the orchestration opens past the dispatcher default");
+        assert!(
+            submitted_marker(&fake.gate).exists(),
+            "the form was never submitted on the orchestration chip:\n{}",
+            fake.deck.grid()
+        );
+        assert_eq!(footer_mode(&fake.deck.grid()), Some(FooterMode::Typing));
     }
 }
 

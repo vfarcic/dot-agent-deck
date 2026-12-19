@@ -154,6 +154,7 @@ fn live_rename_scene(scene: &str) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the launch directory -> the form
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t"); // Mode -> Name
     deck.send_keys(&vec![BACKSPACE; LAUNCH_DIR.chars().count()]);
     deck.send_keys(RENAME_STARTED_AS.as_bytes());
@@ -587,6 +588,7 @@ fn open_pane(deck: &TuiDeck, agent: &Agent, command: &str, last_command: &str) {
     // The button bar also says "New Agent"; wait for the form's bordered
     // title so the keystrokes below cannot land on the picker.
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t"); // Mode -> Name
     deck.send_keys(&vec![BACKSPACE; LAUNCH_DIR.chars().count()]);
     deck.send_keys(agent.name.as_bytes());
@@ -1149,8 +1151,10 @@ fn docs_screenshot_generate_config() {
     });
 }
 
-/// Scenario: Choose the sandbox project's directory through Ctrl+N and show
-/// the New Agent form before starting any command.
+/// Scenario: Choose the sandbox project's directory, a git repository as a
+/// real project is, through Ctrl+N and show the New Agent form before
+/// starting any command: `dispatcher` leads the Mode row and is selected
+/// (issue #2895), with `No mode` beside it.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_new_agent() {
@@ -1163,7 +1167,11 @@ fn docs_screenshot_new_agent() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     capture(&deck, "new-agent", |grid| {
-        grid.contains("┌ New Agent") && grid.contains(DOCS_PROJECT_DIR) && grid.contains("No mode")
+        grid.contains("┌ New Agent")
+            && grid.contains(DOCS_PROJECT_DIR)
+            && grid.contains("[dispatcher]")
+            && grid.contains("No mode")
+            && grid.contains("dispatcher mode")
     });
 }
 
@@ -1521,7 +1529,9 @@ fn stage_orchestration() -> DashboardScene {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.wait_for_string("Orch: demo-loop");
     deck.send_keys(b"\r");
     deck.send_keys(&vec![0x7f; "demo-project-orchestrator-1".len()]);
@@ -4338,7 +4348,9 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the launch directory -> the form
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Mode -> the orchestration
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Mode -> the orchestration
     deck.wait_for_string(&format!("Orch: {ON_DEMAND_ORCHESTRATION}"));
     deck.send_keys(b"\r"); // -> Name
     // The suggested name carries the sandbox directory's random name.

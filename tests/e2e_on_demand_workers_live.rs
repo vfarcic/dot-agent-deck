@@ -126,7 +126,9 @@ exec cat
     wait_grid(&deck, deadline, "directory picker", "Select Directory");
     deck.send_keys(b" ");
     wait_grid(&deck, deadline, "mode picker", "No mode");
-    deck.send_keys(b"\x1b[C\r\r");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C\r\r");
     wait_grid(
         &deck,
         deadline,

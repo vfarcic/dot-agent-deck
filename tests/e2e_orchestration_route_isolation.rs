@@ -214,8 +214,9 @@ fn assert_pane_never_saw(socket: &Path, pane: &RolePane, label: &str, needle: &s
 
 /// Drive the production new-pane flow to open the fixture's single orchestration
 /// against the deck's CURRENT directory. The
-/// Mode chip row is `[No mode] [Orch: route-iso] [schedule]`, so ONE Right
-/// selects the orchestration; selecting an orchestration HIDES the Command
+/// Mode chip row is `[dispatcher] [No mode] [Orch: route-iso] [schedule]`,
+/// opening on dispatcher in the git work dir, so TWO Rights select the
+/// orchestration; selecting an orchestration HIDES the Command
 /// field, so the second Enter submits. Mirrors `e2e_session_save`'s
 /// `open_orchestration`.
 ///
@@ -226,7 +227,9 @@ fn open_orchestration_tab(deck: &TuiDeck, expect_same_cwd_warning: bool) {
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.send_keys(b" "); // Space → confirm the current dir → new-pane form
     deck.wait_for_string("No mode"); // form up, Mode field focused
-    deck.send_keys(b"\x1b[C"); // Right → [Orch: route-iso]
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 → [Orch: route-iso]
     deck.wait_for_string(ORCH_NAME);
     if expect_same_cwd_warning {
         deck.wait_until_grid("the same-cwd orchestration warning", |grid| {

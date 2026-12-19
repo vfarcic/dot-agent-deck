@@ -3239,6 +3239,7 @@ class FixtureDeckBridge implements DeckBridge {
         .filter((entry) => !needle || entry.displayName.toLowerCase().includes(needle))
         .map((entry) => ({ ...entry })),
       truncated: false,
+      ...(directory.inGitRepo ? { inGitRepo: true } : {}),
     };
   }
 

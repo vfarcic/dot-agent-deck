@@ -275,15 +275,18 @@ impl ContextPublications {
 
 /// Drive the new-pane dialog to open the (single) orchestration in the
 /// `remit-reassert-orchestration` fixture. The
-/// Mode chip row is `[No mode] [Orch: remit-reassert] [schedule]`, so ONE
-/// Right selects the orchestration; selecting an orchestration hides the
+/// Mode chip row is `[dispatcher] [No mode] [Orch: remit-reassert]
+/// [schedule]`, opening on dispatcher in the git work dir, so TWO Rights
+/// select the orchestration; selecting an orchestration hides the
 /// Command field, so a second Enter submits the form. Lands with the
 /// orchestrator (start) role focused in `PaneInput` mode.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // Space -> confirm current dir -> new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
-    deck.send_keys(b"\x1b[C"); // Right -> [Orch: remit-reassert]
+    deck.wait_for_string("No mode"); // form up, Mode field focused at "dispatcher"
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 -> [Orch: remit-reassert]
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // submit (Command hidden for an orchestration)
 }

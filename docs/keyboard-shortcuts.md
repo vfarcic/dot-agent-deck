@@ -178,7 +178,7 @@ Opened by `Ctrl+N` and by schedule authoring.
 | Key | Action |
 |---|---|
 | `Tab` / `Shift+Tab` | Next / previous field |
-| `Left` / `Right` or `h` / `l` | On **Mode**: cycle `No mode`, the directory's orchestrations, `schedule` and `dispatcher` |
+| `Left` / `Right` or `h` / `l` | On **Mode**: cycle `dispatcher`, `No mode`, the directory's orchestrations and `schedule`. The form opens on `dispatcher` in a git repository and on `No mode` otherwise |
 | `Enter` | Next field; on the last field, submit |
 | `Esc` | Cancel |
 | `Ctrl+C` | Open the quit dialog |
