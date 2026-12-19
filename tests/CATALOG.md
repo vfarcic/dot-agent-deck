@@ -15020,6 +15020,92 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real agent interrupted with Esc (`inbox/claude/059`); the default fifteen-minute bound; a dialog or a Blocked agent, which the busy bound never covers (`inbox/status/045`); that a turn still running behind a silent busy status is told apart on screen (the composer proof is what guards the write); the interrupt notice in other palettes or releases than the one measured (truecolor dark, 2.1.339).
 - **Platform coverage:** mac+linux.
 
+#### inbox/receivers
+
+##### inbox/receivers/001 — `inbox fetch` run by a pane's agent prints a waiting message once and settles it.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent itself runs the command, in its pane.
+- **Agent:** none (a script).
+- **Asserts:** with a two-line message posted, `inbox fetch` exits 0 and prints its block, named as delivery 1.1, with the body once; the message is acknowledged with one delivery; run again it exits 0, prints none of the body and adds no delivery.
+- **Does not assert:** `--json` (`/002`); an empty inbox (`/003`); the doorbell that tells an agent to fetch.
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/002 — `inbox fetch --json` hands the message over as JSON.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent itself runs the command, in its pane.
+- **Agent:** none (a script).
+- **Asserts:** the command exits 0 and prints one JSON object whose `messages` holds the one message, with its id and its block as `text`; the message is acknowledged with one delivery; run again it prints `{"messages":[]}`.
+- **Does not assert:** that no cap is printed (`inbox/codex/020`, and the unit tests in `src/inbox_cli.rs`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/003 — `inbox fetch` with nothing waiting says so and succeeds.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent itself runs the command, in its pane.
+- **Agent:** none (a script).
+- **Asserts:** with nothing posted, the plain command exits 0 and says no messages are waiting, and `--json` exits 0 and prints `{"messages":[]}`.
+- **Does not assert:** the rest of the sentence's wording.
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/004 — Claude Code's prompt hook answers a doorbell with the message.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts a relay, the test's own binary standing in for the agent's program, which starts `hook --agent claude-code` and writes the hook JSON to its stdin.
+- **Agent:** none (hook payloads shaped as Claude Code's).
+- **Asserts:** for a prompt that is the doorbell line, with a payload naming a transcript, the hook exits 0 and prints the message's block as `additionalContext` for `UserPromptSubmit`; once the transcript gains that context the message is acknowledged with one delivery.
+- **Does not assert:** that the message stays unsettled until then, or a blocked prompt (`inbox/claude/051`); that the doorbell is typed.
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/005 — Claude Code's waiter wakes it with the message.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts `inbox wait --agent claude-code` and `hook --agent claude-code` through the relay of `/004`.
+- **Agent:** none (hook payloads shaped as Claude Code's).
+- **Asserts:** a waiter armed before the message is posted ends with exit code 2, the message's block on stderr and nothing on stdout; the notification carrying that stderr, submitted through the prompt hook, gets the message acknowledged with one delivery.
+- **Does not assert:** which of several waiters wakes (`inbox/claude/006`); a waiter that outlives its Claude Code (`inbox/claude/007`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/006 — Codex's prompt hook answers a doorbell with the message.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts `hook --agent codex` through the relay of `/004`.
+- **Agent:** none (hook payloads shaped as Codex's).
+- **Asserts:** for a prompt that is the doorbell line, the hook exits 0 and prints the message's block as `additionalContext`; the message is acknowledged with one delivery.
+- **Does not assert:** the byte budget (`inbox/codex/018`); a payload naming a rollout (`inbox/codex/029`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/007 — Codex's turn-end hook goes on with the message.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts `hook --agent codex` through the relay of `/004`.
+- **Agent:** none (hook payloads shaped as Codex's).
+- **Asserts:** with a message waiting, `Stop` exits 0 and prints a `block` decision whose reason holds the message's block; the message is acknowledged with one delivery; the next `Stop` prints no decision.
+- **Does not assert:** the byte budget (`inbox/codex/019`); a payload naming a rollout (`inbox/codex/030`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/008 — Antigravity's prompt hook answers a doorbell with the message.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts `hook --agent antigravity` through the relay of `/004`.
+- **Agent:** none; the payload is `tests/fixtures/antigravity/pre-invocation.json`, captured from a real `agy`, with the doorbell line as its prompt.
+- **Asserts:** the hook exits 0 and prints the message's block in the nested `injectSteps` system message; the message is acknowledged with one delivery.
+- **Does not assert:** a later invocation of the same turn (`antigravity/inbox/001`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/009 — Antigravity's turn-end hook goes on with the message.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts `hook --agent antigravity` through the relay of `/004`.
+- **Agent:** none; the payload is `tests/fixtures/antigravity/stop.json`, captured from a real `agy`.
+- **Asserts:** with a message waiting, `Stop` exits 0 and prints a `continue` decision whose reason holds the message's block; the message is acknowledged with one delivery.
+- **Does not assert:** the limit on continued turns or an error `Stop` (`antigravity/inbox/002`, `/003`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/010 — The message stream delivers two messages and ends with the daemon.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The agent in the pane starts `inbox wait --agent opencode --stream` through the relay of `/004`, and the test speaks to it over its stdin and stdout as `src/inbox_receiver.js` does.
+- **Agent:** none (the test stands in for the OpenCode plugin's component).
+- **Asserts:** the stream registers; each of two messages posted in turn arrives on it, its hand-over is approved, and it is acknowledged with one delivery once the stream reports that the agent started on it; after the daemon is killed the command ends by itself with exit code 0.
+- **Does not assert:** the JavaScript that drives it, or a respawn (`inbox/opencode/*`, `inbox/pi/*`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/011 — A message a killed receiver took is offered again.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. Two streams as in `/010`, started one after the other by the same relay, as OpenCode starts its watcher again; the first is killed.
+- **Agent:** none.
+- **Asserts:** after a stream that was handed a message is killed before it reported anything, the stream that replaces it, which holds nothing of the first, is handed the message again, marked as a possible repeat; once acknowledged there it is settled with two deliveries.
+- **Does not assert:** a replacement that still holds the message (`inbox/opencode/005`), or no replacement (`inbox/boundary/021`).
+- **Platform coverage:** mac+linux+windows.
+
+##### inbox/receivers/012 — A fetch whose output nobody could read leaves the message for the next one.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/inbox_receivers.rs`): the built deck as `daemon serve` on a Unix socket or a Windows named pipe, with one pane whose agent is a shell or batch script; no LLM, no `e2e` feature gate. The test runs `inbox fetch` with the environment of the pane's agent and the reading end of its stdout closed; then the agent's own `inbox fetch`.
+- **Agent:** none.
+- **Asserts:** the first fetch fails and the message is not settled; the next one prints it and it is acknowledged.
+- **Does not assert:** what the failed fetch says.
+- **Platform coverage:** mac+linux+windows.
+
 #### inbox/probe
 
 The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an agent's input box through the agent's own Ctrl+G, and holding what a user types while a check runs. It is built a commit at a time: the daemon feeds the output hook every byte an agent writes (inbox/probe/004), moves the input epoch at the PTY writer's enqueue and notes the output's queries into it (inbox/probe/001, 045, 060), and nothing in the daemon reads what the probe computes or calls the rest of it yet.
