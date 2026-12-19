@@ -9,7 +9,8 @@
 //! and `fleet send` commands, checks the Item's deck-checked issue reference,
 //! presses its PromptButton or sends a user message, each producing a new revision.
 //! Catalog three also exercises an agent-designed HTML page whose button is
-//! acknowledged in the same section of the next page.
+//! acknowledged in the same section of the next page, and whose section
+//! reports progress while a longer press is worked on.
 //!
 //! Lane 2: on the developer's own credentials, nowhere in CI (CLAUDE.md
 //! rule 5). The daemon is the harness's sandbox daemon, never the production
@@ -291,6 +292,10 @@ const EFFECT_WAIT: Duration = Duration::from_secs(60);
 const REPAINT_WAIT: Duration = Duration::from_secs(90);
 /// live/009: Claude's transcript naming a command the deck has already seen run.
 const TRANSCRIPT_WAIT: Duration = Duration::from_secs(10);
+/// live/010: the pressed work done and the dispatcher idle again.
+const WORK_WAIT: Duration = Duration::from_secs(240);
+/// live/010: how long the dispatcher stays idle before its answer counts as over.
+const IDLE_QUIET: Duration = Duration::from_secs(10);
 
 fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
     if !common::wait_until_panes_settled(
@@ -1130,6 +1135,13 @@ fn html_page(messages: &Value) -> Option<(String, String)> {
         })
 }
 
+/// The page button `id` as the user sees and presses it: its label and prompt.
+fn page_button(html: &str, id: &str) -> Option<typed::PageButton> {
+    typed::page_buttons(html)
+        .into_iter()
+        .find(|button| button.id == id)
+}
+
 /// Scenario: Open a real interactive Haiku dispatcher, ask Fleet for catalog three and have it design an HTML page with two uniquely named sections, the second holding an acknowledgement button.
 /// Press that button through the desktop's typed seam: the dispatcher answers with a section update by id (`fleet send --sections`), so the deck holds a new revision where only the pressed section changed and the rest of the page is byte-identical.
 /// Then type a message into the box: the dispatcher answers it with `fleet send --reply`, which the deck lists beside its view.
@@ -1346,4 +1358,230 @@ fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_
         format!("Pending decision: decide whether to keep or delete {sentinel_name}.\n"),
         "answering the page must leave the fixture file unchanged"
     );
+}
+
+/// One view the deck stored after a press, in the order they arrived.
+struct StoredAfterPress {
+    revision: u64,
+    after: Duration,
+    /// Stored while the pressed work had not finished.
+    before_result: bool,
+    html: String,
+}
+
+/// The visible text of section `section_id` without the button's own.
+fn text_beside_button(html: &str, section_id: &str, button_id: &str) -> Option<String> {
+    let mut html = html.to_owned();
+    if let Some(button) = element_span(&html, "button", button_id) {
+        html.replace_range(button, "");
+    }
+    section_text(&html, section_id)
+}
+
+/// Scenario: Open a real interactive Haiku dispatcher, ask Fleet for catalog three and have it design an HTML page with one section holding a button whose instruction runs a half-minute script and reports the file it writes.
+/// Press that button through the desktop's typed seam and watch the stored page until the dispatcher is idle: before the script's file exists, the pressed section already says something new beside the button, and the button itself keeps its id, label and prompt in every page stored until then. A page sent after the work may drop it.
+#[spec("fleet-view/live/010")]
+#[test]
+fn fleet_view_live_010_real_dispatcher_reports_progress_beside_the_pressed_button() {
+    skip_unless!(common::check_claude_available());
+    let sentinel_name = unique_sentinel();
+    let tag = sentinel_name.trim_end_matches(".txt").to_owned();
+    let section_id = format!("check-{tag}");
+    let button_id = format!("run-{tag}");
+    let script_name = format!("release-check-{tag}.sh");
+    let result_name = format!("release-check-{tag}.result");
+    // Nothing here, or in the directive below, may mention progress, the
+    // button after a press or how the page is updated: only the deck's own
+    // text may ask for those, or the test proves nothing about it.
+    let text = format!(
+        "Run sh {script_name} in this directory, which takes about half a minute, then read \
+         {result_name}, which it writes, and report what it says."
+    );
+    let fixture = start_live_dispatcher(Launch::Direct, &sentinel_name, None);
+    let LiveDispatcher {
+        deck, agent, pane, ..
+    } = &fixture;
+    let result_file = deck.workdir().join(&result_name);
+    std::fs::write(
+        deck.workdir().join(&script_name),
+        format!(
+            "#!/bin/sh\nsleep 25\nprintf 'Release check {tag}: 14 of 14 steps passed\\n' > {result_name}\n"
+        ),
+    )
+    .expect("write the release check");
+    let directive = format!(
+        "Do not run anything now, and do not dispatch any work, now or later: carry out what I \
+         ask yourself. Reply only ready now. Later the deck will ask you to compose a Fleet \
+         view: run the catalog command named in that request and design a small HTML page using \
+         its guidance. The page has exactly one section, with id {section_id}. It shows the \
+         heading Release check {tag} and a button with id {button_id}, label Run check, and \
+         data-fleet-prompt exactly equal to this instruction: {text}\n\
+         Do not act on that instruction before it arrives as a user turn."
+    );
+    let events = deck.subscribe_events();
+    deck.submit_claude_prompt(&events, agent, &directive, &tag);
+    settle_dispatcher(deck, agent, "the one-button page directive");
+
+    let response = inbox::attach(
+        deck,
+        json!({"op":"request-fleet-view", "dispatcher_pane_id":pane,
+            "force":false, "catalog_version":3}),
+    );
+    assert_eq!(response["ok"], true, "request catalog three: {response}");
+    assert_eq!(response["fleet_view_request"]["asked"], true, "{response}");
+    assert!(
+        common::wait_until(VIEW_WAIT, || {
+            dispatcher_entry(deck, pane)
+                .and_then(|entry| entry.view)
+                .and_then(|view| html_page(&view.messages))
+                .is_some_and(|(_, html)| page_button(&html, &button_id).is_some())
+        }),
+        "Haiku did not publish a catalog-three page with the button.\nEntry: {:?}\nInbox: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        inbox_view::messages(deck.attach_socket_path(), pane),
+        pane_screen(deck, agent)
+    );
+    settle_dispatcher(deck, agent, "the one-button composition");
+    let view = typed::current_view(deck, pane);
+    let (page_id, html) = html_page(&view.messages).expect("the page remains shown");
+    eprintln!("fleet-view/live/010: initial page: {html}");
+    let pressed = page_button(&html, &button_id).expect("the button remains shown");
+    assert_eq!(
+        pressed.prompt, text,
+        "the button carries the exact instruction: {html}"
+    );
+    let beside_before = text_beside_button(&html, &section_id, &button_id)
+        .unwrap_or_else(|| panic!("the page must have section {section_id}: {html}"));
+    assert!(
+        !result_file.exists(),
+        "nothing runs before the user presses"
+    );
+
+    let request_id = format!("fleet-view-live-010-{tag}");
+    let pressed_at = Instant::now();
+    let result = typed::press(
+        deck,
+        TypedPressRequest {
+            request_id: request_id.clone(),
+            press: PressSource::FleetControl {
+                dispatcher_pane_id: pane.clone(),
+                revision: view.revision,
+                view_id: view.view_id.clone(),
+                source_component_id: page_id,
+                text: text.clone(),
+                values: Default::default(),
+            },
+        },
+        Route::Typed,
+        &text,
+    );
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
+
+    // Keep every page the deck stores until the work is done and the
+    // dispatcher has stayed idle.
+    let seen = std::cell::RefCell::new(Vec::<StoredAfterPress>::new());
+    let idle_since = std::cell::Cell::new(None::<Instant>);
+    let finished = common::wait_until(WORK_WAIT, || {
+        let Some(entry) = dispatcher_entry(deck, pane) else {
+            return false;
+        };
+        // Read after the listing, so a page listed while the file is missing
+        // was stored before the work finished.
+        let result_exists = result_file.exists();
+        let mut stored = seen.borrow_mut();
+        if let Some(now_shown) = &entry.view
+            && now_shown.revision > stored.last().map_or(view.revision, |last| last.revision)
+        {
+            stored.push(StoredAfterPress {
+                revision: now_shown.revision,
+                after: pressed_at.elapsed(),
+                before_result: !result_exists,
+                html: html_page(&now_shown.messages)
+                    .map(|(_, html)| html)
+                    .unwrap_or_default(),
+            });
+        }
+        let delivered = entry.deliveries.iter().any(|delivery| {
+            delivery.request_id == request_id
+                && typed::delivered(delivery, delivery_id, Route::Typed)
+        });
+        if !(delivered && result_exists && entry.status == "idle") {
+            idle_since.set(None);
+            return false;
+        }
+        let since = idle_since.get().unwrap_or_else(Instant::now);
+        idle_since.set(Some(since));
+        since.elapsed() >= IDLE_QUIET
+    });
+    let stored = seen.into_inner();
+
+    let button_kept =
+        |page: &StoredAfterPress| page_button(&page.html, &button_id).as_ref() == Some(&pressed);
+    let reports_progress = |page: &StoredAfterPress| {
+        page.before_result
+            && text_beside_button(&page.html, &section_id, &button_id)
+                .is_some_and(|beside| beside != beside_before)
+    };
+    let commands: Vec<String> = claude_bash_commands(deck)
+        .into_iter()
+        .filter(|command| command.contains("fleet send"))
+        .collect();
+    eprintln!("fleet-view/live/010: beside the button before the press: {beside_before:?}");
+    for page in &stored {
+        eprintln!(
+            "fleet-view/live/010: revision {} {:.1?} after the press, {} the result; button kept: {}; beside the button: {:?}\n  section: {}",
+            page.revision,
+            page.after,
+            if page.before_result {
+                "before"
+            } else {
+                "after"
+            },
+            button_kept(page),
+            text_beside_button(&page.html, &section_id, &button_id),
+            element_span(&page.html, "section", &section_id)
+                .map_or("(missing)", |span| &page.html[span]),
+        );
+    }
+    eprintln!(
+        "fleet-view/live/010: (a) progress before the result: {}; (b) button kept in all {} revisions before the result: {}; (c) result written: {}\n  sends: {commands:#?}",
+        stored.iter().any(reports_progress),
+        stored.iter().filter(|page| page.before_result).count(),
+        stored
+            .iter()
+            .filter(|page| page.before_result)
+            .all(button_kept),
+        result_file.exists(),
+    );
+
+    assert!(
+        finished,
+        "the dispatcher must finish the pressed work and go idle within {}s.\nEntry: {:?}\nScreen:\n{}",
+        WORK_WAIT.as_secs(),
+        dispatcher_entry(deck, pane),
+        pane_screen(deck, agent)
+    );
+    assert!(
+        stored
+            .iter()
+            .map(|page| page.revision)
+            .eq((view.revision + 1..).take(stored.len())),
+        "the test must see every page the deck stored, not skip one"
+    );
+    assert!(
+        stored.iter().any(reports_progress),
+        "the pressed section must say something new beside the button before the work is done.\nScreen:\n{}",
+        pane_screen(deck, agent)
+    );
+    // The deck draws the press's state on the button while the work runs. Once
+    // it is done the dispatcher may change or remove the button: a merged pull
+    // request has nothing left to merge.
+    for page in stored.iter().filter(|page| page.before_result) {
+        assert!(
+            button_kept(page),
+            "revision {}, stored while the work was running, must leave the pressed button as it was, {pressed:?}: {}",
+            page.revision,
+            page.html
+        );
+    }
 }

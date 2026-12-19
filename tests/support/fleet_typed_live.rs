@@ -76,3 +76,58 @@ pub fn delivered(delivery: &FleetDelivery, id: &str, route: Route) -> bool {
         && receipt["route"] == serde_json::to_value(route).unwrap()
         && (route == Route::Inbox || receipt["typed_state"] == "delivered")
 }
+
+/// A button of an agent-designed page that sends text when it is pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageButton {
+    pub id: String,
+    /// What the user reads on the button.
+    pub label: String,
+    /// The `data-fleet-prompt` text, as a browser hands it over.
+    pub prompt: String,
+}
+
+/// The buttons of `html` carrying `data-fleet-prompt`, in page order. A page
+/// button is pressed through the id of the `HtmlPage` holding it, not its own.
+pub fn page_buttons(html: &str) -> Vec<PageButton> {
+    let html = regex::Regex::new(r"(?s)<!--.*?-->")
+        .expect("comment pattern")
+        .replace_all(html, "");
+    let button = regex::Regex::new(
+        r#"(?is)<button\b(?P<attributes>(?:[^>"']|"[^"]*"|'[^']*')*)>(?P<body>.*?)</button\s*>"#,
+    )
+    .expect("button pattern");
+    let tag = regex::Regex::new(r"(?s)<[^>]*>").expect("tag pattern");
+    button
+        .captures_iter(&html)
+        .filter_map(|found| {
+            let attributes = &found["attributes"];
+            let label = decode_entities(&tag.replace_all(&found["body"], " "));
+            Some(PageButton {
+                id: attribute(attributes, "id").unwrap_or_default(),
+                label: label.split_whitespace().collect::<Vec<_>>().join(" "),
+                prompt: attribute(attributes, "data-fleet-prompt")?,
+            })
+        })
+        .collect()
+}
+
+fn attribute(attributes: &str, name: &str) -> Option<String> {
+    let found = regex::Regex::new(&format!(
+        r#"(?is)(?:^|\s){name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#
+    ))
+    .expect("attribute pattern")
+    .captures(attributes)?;
+    let value = found.get(1).or(found.get(2)).or(found.get(3))?;
+    Some(decode_entities(value.as_str()))
+}
+
+fn decode_entities(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
