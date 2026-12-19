@@ -581,6 +581,84 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(page.doc.querySelectorAll("[data-fleet-stage]"), "no button of the page carries the old press").toHaveLength(0);
   });
 
+  /*
+   * Round 5 (the auditor's R1 and R2, the reviewer's nit 1): a view counts as a press's unseen answer only if it arrived
+   * after the deck first saw the press delivered, and the newest press is the one the user pressed last, whether or not
+   * the deck's answer to it was read. The typed route cannot carry a press across a view change (the daemon fails a
+   * waiting typed press as view_replaced), but the inbox route can: a press queued in the dispatcher's inbox while the
+   * dispatcher works is delivered once it is idle, after the turn's own page update.
+   */
+  const inboxPress = (requestId: string, text: string, state: "queued" | "delivered") => pagePress(requestId, text, { state, route: "inbox", inboxReason: "no_input_signal", messageId: "m-b" });
+
+  /// Scenario: press a page button while the dispatcher works, so the press waits in its inbox; the dispatcher's turn ends with a page update, and the deck then delivers the press to the now idle dispatcher. When the dispatcher works on it, the button shows the working gear, and once it is idle again with no newer page, "Finished without an update".
+  it("desktop/fleet-view/049: a press delivered after a page update that came while it waited still shows its work", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const queued = listed(views, (row) => { row.deliveries = [inboxPress(requestId, "Ship B", "queued")]; });
+    await update(queued);
+    expect(page.element(B)).toHaveAttribute("data-fleet-stage", "waiting");
+    const updated = nextPage(queued, PAGE + '<p id="progress">Build 41 passed</p>');
+    await update(updated);
+    expect(page.element(B), "the press still waits across the page update").toHaveAttribute("data-fleet-stage", "waiting");
+    const taken = listed(updated, (row) => { row.status = "idle"; row.deliveries = [inboxPress(requestId, "Ship B", "delivered")]; });
+    await update(taken);
+    const working = listed(taken, (row) => { row.status = "working"; });
+    await update(working);
+    expectStage(page, B, "B", "working", /working/i);
+    await update(listed(working, (row) => { row.status = "idle"; }));
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
+  });
+
+  /// Scenario: the same press, queued while the dispatcher works and delivered after its page update; the dispatcher works on it and sends another page while working, then goes idle. The button shows the gear while it works and no mark once it is idle, since the dispatcher answered on its page.
+  it("desktop/fleet-view/049: a press delivered after a page update is answered by the next page", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const queued = listed(views, (row) => { row.deliveries = [inboxPress(requestId, "Ship B", "queued")]; });
+    await update(queued);
+    const updated = nextPage(queued, PAGE + '<p id="progress">Build 41 passed</p>');
+    await update(updated);
+    const taken = listed(updated, (row) => { row.status = "idle"; row.deliveries = [inboxPress(requestId, "Ship B", "delivered")]; });
+    await update(taken);
+    const working = listed(taken, (row) => { row.status = "working"; });
+    await update(working);
+    expectStage(page, B, "B", "working", /working/i);
+    const answered = nextPage(working, PAGE + WORKING_ON);
+    await update(answered);
+    expectStage(page, B, "B", "working", /working/i);
+    await update(listed(answered, (row) => { row.status = "idle"; }));
+    expectUnmarked(page, B);
+  });
+
+  /// Scenario: with the dispatcher idle, press one page button and have it delivered (it reads Delivered); then press another, whose answer from the deck is lost, and have the deck list that one delivered too. When the dispatcher works, the later press shows the working gear and the earlier one does not.
+  it("desktop/fleet-view/049: the press made last takes the gear even when the deck's answer to it was lost", async () => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    const C = "button:nth-of-type(3)";
+    await act(async () => { page.click(C); });
+    const first = lastRequest(runtime).requestId;
+    const one = listed(views, (row) => { row.deliveries = [delivered(first, "Ship C", "t-c")]; });
+    await update(one);
+    expectStage(page, C, "C", "delivered", /Delivered/);
+    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)", true));
+    await act(async () => { page.click("#a"); });
+    const second = lastRequest(runtime).requestId;
+    expect(second).not.toBe(first);
+    const both = listed(one, (row) => { row.deliveries = [delivered(first, "Ship C", "t-c"), delivered(second, "Ship A", "t-a")]; });
+    await update(both);
+    await update(listed(both, (row) => { row.status = "working"; }));
+    expectStage(page, "#a", "A", "working", /working/i);
+    expect(page.element(C), "the earlier press never reads working").not.toHaveAttribute("data-fleet-stage", "working");
+    expect(page.doc.querySelectorAll("[data-fleet-stage=working]"), "one button shows the gear").toHaveLength(1);
+  });
+
   /// Scenario: press a page button and have the deck list it delivered in a typed state this build does not know (state "delivered"); the dispatcher works on it, answers on its page and goes idle. When the dispatcher works again, the button stays unmarked, as for a press listed delivered.
   it("desktop/fleet-view/049: a press delivered in a typed state this build does not know is answered like a delivered one", async () => {
     const views = pageViews(PAGE);

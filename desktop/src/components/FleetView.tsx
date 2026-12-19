@@ -9,7 +9,7 @@ import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingComm
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButtonAt } from "../lib/fleetPage";
 import { newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
-import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetPageAnswers } from "../lib/fleetPageAnswer";
+import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetPageAnswers, fleetPageDeliveredView } from "../lib/fleetPageAnswer";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
@@ -1267,6 +1267,10 @@ export interface FleetPageButtonPress {
   /** The view (`viewId` and revision) the press was made in: a decision holds only within it. */
   view: string;
   answer: "sending" | "sent" | "uncertain" | "refused";
+  /** When the user pressed, in milliseconds since the epoch: which of a dispatcher's delivered presses is the latest (`fleetPageAnswers`). */
+  pressedAt?: number;
+  /** The view shown when a listing first showed the press delivered: a later view answers it (`fleetPageAnswers`). */
+  deliveredView?: string;
   /** When the deck answered that it took the press (`answer` `sent`), in milliseconds since the epoch. */
   sentAt?: number;
   /** Whether a listing of the deck has shown the press. */
@@ -1406,7 +1410,7 @@ function pageListedStageOf(press: PagePress, listed: FleetDelivery | undefined, 
  * on PR #2918): during the first stretch after the delivery in which the dispatcher is busy or waits on the user,
  * Working, across its own updates of the page, or needs-you while it asks the user something in its pane or stopped
  * with an error, whatever views arrived since. Once that stretch ends the press is answered for good (`answered`): a
- * view newer than the one it was made in is the dispatcher's answer and the mark goes; with none it finished without an
+ * view newer than the one it was first seen delivered in is the dispatcher's answer and the mark goes; with none it finished without an
  * update. A press the dispatcher was never seen busy on reads Delivered, or nothing once a newer view arrived. `view` is
  * the view shown now (`viewId` and revision).
  */
@@ -1414,11 +1418,13 @@ function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase:
   const stage = pageListedStageOf(press, listed, phase, listingAt);
   if (stage?.stage !== "delivered") return stage;
   const finished: PageStage = { stage: "finished-no-update", words: "Finished without an update: press Refresh", reason: "Finished without an update: the dispatcher stopped working without sending a new view. Press Refresh to ask it for one.", taken: true };
-  if (press.answered === true) return press.view !== view ? undefined : press.worked === true ? finished : { ...stage, taken: true };
+  /* Answered against the view it was first seen delivered in; until that is recorded, the view shown now is it. */
+  const since = fleetPageDeliveredView(press, view);
+  if (press.answered === true) return since !== view ? undefined : press.worked === true ? finished : { ...stage, taken: true };
   if (fleetDispatcherBusy(status)) return { stage: "working", words: "", reason: "Delivered: the dispatcher is working on it.", taken: true };
   const blocked = fleetDispatcherBlocked(status);
   if (blocked !== undefined) return { stage: "needs-you", ...blocked, taken: true };
-  if (press.view !== view) return undefined;
+  if (since !== view) return undefined;
   if (press.worked === true) return finished;
   return { ...stage, taken: true };
 }
@@ -1751,7 +1757,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     }
     now.setPageReview?.(node.id, undefined);
     const requestId = newFleetRequestId();
-    if (key !== undefined) changePress(key, () => ({ key, requestId, text, ...(decision !== undefined ? { decision } : {}), view: currentView, answer: "sending" }));
+    if (key !== undefined) changePress(key, () => ({ key, requestId, text, ...(decision !== undefined ? { decision } : {}), view: currentView, answer: "sending", pressedAt: Date.now() }));
     const answered = now.controls.press(now.dispatcher, node.id, text, {}, requestId, key !== undefined).then((why) => {
       const answer: PagePress["answer"] = why === undefined ? "sent" : why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED ? "uncertain" : "refused";
       if (key !== undefined) changePress(key, (press) => (press?.requestId === requestId ? { ...press, answer, ...(answer === "sent" ? { sentAt: Date.now() } : {}) } : press));

@@ -44,8 +44,10 @@ export interface FleetPageAnswerable {
   requestId: string;
   /** The view (`viewId` and revision) the press was made in. */
   view: string;
-  /** When the deck answered that it took the press, in milliseconds since the epoch: the latest of a dispatcher's delivered presses is the one it may be working on. */
-  sentAt?: number;
+  /** When the user pressed, in milliseconds since the epoch: the latest of a dispatcher's delivered presses is the one it may be working on. */
+  pressedAt?: number;
+  /** The view shown when a listing first showed the press delivered: a later view is the dispatcher's answer to it. */
+  deliveredView?: string;
   /** The settled stage a listing last showed, kept once the deck's ledger drops the press. */
   settled?: { stage: string };
   /** The dispatcher was seen busy or waiting on the user once the press was delivered. */
@@ -61,33 +63,49 @@ function delivered(press: FleetPageAnswerable, deliveries: readonly FleetDeliver
   return press.settled?.stage === "delivered";
 }
 
+/** The view a delivered press is answered against: the one shown when it was first seen delivered, or `view` when that is now. */
+export function fleetPageDeliveredView(press: FleetPageAnswerable, view: string): string {
+  return press.deliveredView ?? view;
+}
+
+/** Whether `press` was pressed after `other`: by `pressedAt` when both carry one, else `press` comes later in the map and counts as later. */
+function pressedLater(press: FleetPageAnswerable, other: FleetPageAnswerable): boolean {
+  return press.pressedAt === undefined || other.pressedAt === undefined || press.pressedAt >= other.pressedAt;
+}
+
 /**
  * One listing's word on a page's presses (`status` the dispatcher's, `view` its view now, as `viewId` NUL revision).
- * Only the newest of the delivered presses not yet answered (the one the deck took last, `sentAt`) may become `worked`:
+ * A delivered press records the view shown when it is first seen delivered (`deliveredView`): a view newer than that is
+ * the dispatcher's answer to it. On the typed route that is the view it was pressed in, since the deck fails a waiting
+ * typed press once the view changes; a press handed to the inbox can be delivered in a later view.
+ * Only the newest of the delivered presses not yet answered (the one pressed last, `pressedAt`) may become `worked`:
  * an earlier one never seen worked is answered when a later one is delivered, since the dispatcher's next turn is not
  * known to be about it. The newest is marked `worked` the first time the dispatcher is seen busy or waiting on the user,
  * and `answered` the first time it is seen otherwise after that. A delivered press never seen worked is answered too
- * when the dispatcher is seen otherwise with a view newer than the press's own shown: that view answered it unseen. An
- * answered press made in an older view than the one shown is dropped: nothing is left to draw. Answers `presses` itself
- * when nothing changed. A turn that falls wholly between two listings is not seen.
+ * when the dispatcher is seen otherwise with a view newer than its `deliveredView` shown: that view answered it unseen.
+ * An answered press whose `deliveredView` is older than the view shown is dropped: nothing is left to draw. Answers
+ * `presses` itself when nothing changed. A turn that falls wholly between two listings is not seen.
  */
 export function fleetPageAnswers<T extends FleetPageAnswerable>(presses: ReadonlyMap<string, T>, deliveries: readonly FleetDelivery[], status: string, view: string): ReadonlyMap<string, T> {
   const engaged = fleetDispatcherBusy(status) || fleetDispatcherBlocked(status) !== undefined;
   let newest: T | undefined;
   for (const press of presses.values()) {
     if (press.answered === true || !delivered(press, deliveries)) continue;
-    if (newest === undefined || (press.sentAt ?? -Infinity) >= (newest.sentAt ?? -Infinity)) newest = press;
+    if (newest === undefined || pressedLater(press, newest)) newest = press;
   }
   let next: Map<string, T> | undefined;
   for (const [key, press] of presses) {
     let kept: T | undefined = press;
     if (press.answered === true) {
-      if (press.view !== view) kept = undefined;
+      if (fleetPageDeliveredView(press, view) !== view) kept = undefined;
     } else if (delivered(press, deliveries)) {
-      const answered = press.view !== view ? undefined : { ...press, answered: true as const };
+      const since = fleetPageDeliveredView(press, view);
+      const seen = press.deliveredView === undefined ? { ...press, deliveredView: since } : press;
+      const answered = since !== view ? undefined : { ...seen, answered: true as const };
       if (press.worked !== true && press !== newest) kept = answered;
-      else if (engaged && press.worked !== true) kept = { ...press, worked: true };
-      else if (!engaged && (press.worked === true || press.view !== view)) kept = answered;
+      else if (engaged && press.worked !== true) kept = { ...seen, worked: true };
+      else if (!engaged && (press.worked === true || since !== view)) kept = answered;
+      else kept = seen;
     }
     if (kept === press) continue;
     next ??= new Map(presses);

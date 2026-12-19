@@ -323,24 +323,21 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   function own(record, key) { return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined; }
   /* Each marked button's own aria-describedby, given back when its mark goes. */
   var described = new Map();
-  /* Each marked button's own inline colours, given back when its mark goes, unless the page changed them since. */
+  /* Each marked button's own style attribute, as the page wrote it, given back whole when its mark goes (longhands included), unless its inline style changed since the deck painted it. */
   var painted = new Map();
   /* No transition, so a page's cannot hold its own colour on the button for its duration, and no background image over the colour. */
   var PAINT = ["background-color", "border-color", "border-style", "background-image", "transition"];
   function paint(el, fill) {
-    var was = PAINT.map(function (name) { return [el.style.getPropertyValue(name), el.style.getPropertyPriority(name)]; });
+    var was = el.getAttribute("style");
     var set = ["var(--deck-" + fill[0] + ")", "var(--deck-" + fill[1] + ")", fill[2], "none", "none"];
     PAINT.forEach(function (name, at) { el.style.setProperty(name, set[at], "important"); });
-    painted.set(el, { was: was, set: PAINT.map(function (name) { return el.style.getPropertyValue(name); }) });
+    painted.set(el, { was: was, set: el.getAttribute("style") });
   }
   function unpaint() {
     painted.forEach(function (entry, el) {
-      PAINT.forEach(function (name, at) {
-        if (el.style.getPropertyValue(name) !== entry.set[at]) return;
-        if (entry.was[at][0] === "") el.style.removeProperty(name);
-        else el.style.setProperty(name, entry.was[at][0], entry.was[at][1]);
-      });
-      if (el.getAttribute("style") === "") el.removeAttribute("style");
+      if (el.getAttribute("style") !== entry.set) return;
+      if (entry.was === null) el.removeAttribute("style");
+      else el.setAttribute("style", entry.was);
     });
     painted.clear();
   }
@@ -599,7 +596,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-0LI0BOKKXBcz0pSHkfdWqbghpG772HOaVwDfr047OYI='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-StwMKmTKqWE3Q8C6HTHiXrbyiqjIGjpkzTANvhABf4Y='";
 
 /**
  * The page's own content security policy, the first element of its head:

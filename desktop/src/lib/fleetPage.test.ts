@@ -513,6 +513,28 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     } finally { page.remove(); }
   });
 
+  /// Scenario: a page button carries its own inline transition duration, top border style and top border colour, written as longhands. The user presses it, so the deck paints it, and then the mark goes: the button has its own three longhands back, as the page wrote them.
+  it("desktop/fleet-view/049: a pressed button gets its own inline longhands back once the mark goes", () => {
+    const own = "transition-duration: 2s; border-top-style: dotted; border-top-color: rgb(1, 2, 3)"; // theme-invariant: the page's own inline edge, which the deck must give back, never drawn in the app's theme
+    const page = framedPage(`<button id="go" data-fleet-prompt="Ship it" style="${own}">Ship</button>`);
+    try {
+      const button = page.doc.querySelector<HTMLElement>("#go")!;
+      const longhands = () => ({
+        duration: button.style.getPropertyValue("transition-duration"),
+        style: button.style.getPropertyValue("border-top-style"),
+        colour: button.style.getPropertyValue("border-top-color"),
+      });
+      const before = longhands();
+      expect(before, "the page's own longhands are read as written").toEqual({ duration: "2s", style: "dotted", colour: "rgb(1, 2, 3)" }); // theme-invariant: the page's own inline colour read back, never drawn in the app's theme
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "waiting", words: "", text: "Ship it" }], holds: [], refs: {} });
+      expect(button, "the button is marked").toHaveAttribute("data-fleet-stage", "waiting");
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [], holds: [], refs: {} });
+      expect(button).not.toHaveAttribute("data-fleet-stage");
+      expect(longhands(), "the button's own inline longhands come back once the mark goes").toEqual(before);
+      for (const property of ["transition-duration", "border-top-style", "border-top-color"]) expect(button.style.getPropertyPriority(property), `${property} keeps its own priority`).toBe("");
+    } finally { page.remove(); }
+  });
+
   /// Scenario: the deck reads a page's target as the page's parse gives it, without ASCII whitespace at its ends, and checks it only when the whole key, its kind and `:` included, passes the deck's id rule.
   it("desktop/fleet-view/053: a target's key is read and checked by the deck's rules", () => {
     expect(fleetPageTargetKey(" \t pr:41 \n")).toBe("pr:41");
