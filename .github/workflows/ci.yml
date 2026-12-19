@@ -972,9 +972,9 @@ jobs:
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
       # Issue #324: `release_channel_vars_005` runs the Homebrew/Scoop tasks
       # through go-task itself, since go-task's built-in shell — not bash — is
-      # what executes them in release.yml's `finalize`. It skips where `task` is
-      # absent, so this installs it with the same pinned action and the same
-      # `3.x` spec as `finalize`, and DAD_REQUIRE_GO_TASK on the nextest step
+      # what executes them in release-publish.yml's `publish`. It skips where
+      # `task` is absent, so this installs it with the same pinned action and the
+      # same `3.x` spec as `publish`, and DAD_REQUIRE_GO_TASK on the nextest step
       # turns a skip into a failure — without it a missing install would read
       # as green.
       #

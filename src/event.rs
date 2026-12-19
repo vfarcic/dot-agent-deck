@@ -1124,9 +1124,10 @@ pub const HARNESS_TURN_METADATA_KEY: &str = "harness_turn";
 pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
 
 /// Issue #2888: `AgentEvent.metadata` key marking a `Thinking` that opens a
-/// turn the agent took a deck message into, on an agent whose events the
-/// daemon does not label as a deck message's: OpenCode 2.x. Claude Code's
-/// such turns open with a prompt the daemon labels itself
+/// turn the agent took a deck message into, on an agent whose turn can open
+/// with an event that carries no prompt for the daemon to label: OpenCode
+/// 2.x's busy status (its prompt, which comes first, is labelled since issue
+/// #2893). Claude Code's such turns open with a prompt the daemon labels itself
 /// ([`crate::inbox_prompt::is_deck_message`];
 /// [`crate::injected_prompt::opens_deck_message_turn`] reads both).
 ///

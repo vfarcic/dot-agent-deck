@@ -24,7 +24,7 @@
 //!   shells implement.
 //!
 //! Unix-only, like `pin_lockstep`: the validator needs a POSIX shell, and its
-//! one automation caller is release.yml's Ubuntu `finalize` job.
+//! one automation caller is release-publish.yml's Ubuntu `publish` job.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -365,7 +365,7 @@ fn run_task(dir: &Path, task: &str, version: &str, name: &str) -> Output {
 /// Greptile's finding on PR #1283: the tests above drive the validator under
 /// `bash`, but go-task runs the task bodies under its own interpreter, so this
 /// runs the Homebrew one through `task` itself, against a `dist/` shaped like
-/// the one release.yml's `finalize` assembles. It needs go-task on PATH
+/// the one release-publish.yml's `publish` downloads from the release. It needs go-task on PATH
 /// (devbox installs it) and skips without.
 #[test]
 fn release_channel_vars_005_homebrew_formula_runs_under_go_task_on_the_release_dist() {
