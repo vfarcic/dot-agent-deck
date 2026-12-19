@@ -31,7 +31,7 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 | A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No | No |
 | **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes | Yes, with what it asks |
 | **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified | Unverified |
-| The question and its options known, so it can be answered from the desktop app | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
+| The `QUESTION` badge and its notification while a question waits | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
 
 - **Claude Code**: Error and Blocked need the `StopFailure` hook (2.1.78 or newer), and the question and its options need the `PermissionRequest` hook (2.1.136 or newer; older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
 - **Codex** follows its hooks like Claude Code, once the deck's Codex hooks are trusted ([Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)); untrusted, the card shows only **Thinking** while the screen changes and **Idle** otherwise, so a waiting permission prompt reads **Idle**. Run Codex through a launcher only if it starts Codex without its shared background server ([Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one)).
@@ -42,7 +42,7 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 
 ### When a question waits
 
-You can answer a question the deck knows about (a permission prompt, a menu or a form) from the deck for as long as it waits: in the agent's pane or from the desktop app.
+When an agent asks something (a permission prompt, a menu or a form), its card says so until the question is settled. Answer it in the agent's pane, in the TUI or the desktop app.
 
 - The TUI card's title ends with `QUESTION` and its age, for example `QUESTION 12m`; the desktop tile shows the same badge.
 - After 10 minutes, the deck sends one notification, titled `Question waiting 10m`, naming the agent and its question.
@@ -56,8 +56,8 @@ Each client notifies on its own, so with both open you get two. Restarting a cli
 
 Limits:
 
-- **Claude Code:** the deck can answer for about 24 days of waiting; after that, answer in the pane. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so the hook gets the longer wait.
-- **An `agy` started from a shell inside a pane:** answer in the pane; start `agy` as the pane's command to answer from the deck.
+- **Claude Code:** the badge shows for about 24 days of waiting. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so the hook gets the longer wait.
+- **Devin:** after you deny a prompt, the badge may stay until you send Devin another prompt. Devin documents no signal for a denied prompt, and this has not been tested.
 - **More than 64 questions waiting at once:** the rest show **Needs Input** without the badge or notification.
 
 ### Work left running after a turn
