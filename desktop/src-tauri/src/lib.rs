@@ -48,6 +48,7 @@ mod settings;
 mod star_prompt;
 mod terminal;
 mod trust_review;
+mod whats_new;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
 // crate's shared upgrade procedure.
 mod upgrade;
@@ -6236,6 +6237,10 @@ pub fn run() {
             agent_permission::desktop_answer_agent_permission,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
+            whats_new::desktop_whats_new_launch,
+            whats_new::desktop_whats_new_notes,
+            whats_new::desktop_whats_new_dismiss,
+            whats_new::desktop_whats_new_ask,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,

@@ -31,6 +31,7 @@ pub const AREAS: &[Area] = &[
             "installation",
             "agent-hooks",
             "upgrading",
+            "whats-new",
             "session-management",
             "keyboard-shortcuts",
             "troubleshooting*",

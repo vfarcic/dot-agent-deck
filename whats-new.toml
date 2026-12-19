@@ -1,0 +1,36 @@
+# What's new after an upgrade (PRD #2905).
+#
+# The TUI, the desktop app and `dot-agent-deck whats-new` show these entries
+# after an upgrade. The file is embedded in the build (build.rs), so a change
+# here reaches users only in a release built from a tree that has it: the
+# entries for a release are merged by PR BEFORE the release is tagged.
+#
+# Only what a user should hear about after upgrading: new or changed features,
+# and removals. No bug fixes and no internal work.
+#
+# Format (checked by build.rs and `cargo test-fast`):
+#
+#   [[release]]           one per release, newest first
+#   version = "0.53.0"    SemVer without a leading `v`, or "unreleased"
+#                         ("unreleased" goes first and at most once; its
+#                         entries are shown under whichever version runs, and
+#                         the release step renames it to the released version)
+#
+#   [[release.entry]]     one per item, at least one per release
+#   kind = "new"          new | changed | removed
+#   text = "..."          one line, at most 160 characters
+#   page = "..."          the docs page that explains it: a slug from
+#                         docs/published.toml (what `dot-agent-deck docs <page>`
+#                         prints), e.g. "desktop/settings"
+#   instead = "..."       removed entries only, optional: what to use instead
+#
+# A change about one client says so in its own words, because every client
+# shows every entry.
+
+[[release]]
+version = "unreleased"
+
+[[release.entry]]
+kind = "removed"
+text = "Voice control is removed from the desktop app, with its Voice button and Settings → Voice."
+page = "desktop/settings"

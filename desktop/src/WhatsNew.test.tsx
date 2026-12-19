@@ -1,0 +1,444 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createFixtureSnapshot } from "./data/fixture";
+import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
+import { announceNewAgentStart, NOTICE_KEYS_ARM_MS } from "./lib/antigravityNotice";
+import { STAR_KEYS_ARM_MS } from "./lib/starPrompt";
+import { WHATS_NEW_TITLE, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./lib/whatsNew";
+import { WhatsNewDialog } from "./components/WhatsNewDialog";
+import type { DeckRuntimeState } from "./types";
+
+vi.mock("./components/TerminalViewport", () => ({
+  TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
+}));
+
+import { DeckShell } from "./App";
+
+/**
+ * PRD #2905 — the desktop's What's new dialog: after an upgrade, the list of
+ * what changed since the version last seen, shown once at startup (never on a
+ * first install), dismissed in one click, and reopened from Settings. The list
+ * and the record of what was seen are the crate's (`whats_new::launch`), one
+ * record shared with the TUI, so the webview only asks and reports.
+ */
+
+const CLASSIC: WhatsNewEntry = { kind: "removed", text: "The Classic layout is removed from the desktop app.", page: "desktop/settings", instead: null };
+const SCHEDULES: WhatsNewEntry = { kind: "new", text: "Schedules run on any deck.", page: "scheduling", instead: null };
+const GROUPS: WhatsNewEntry = { kind: "changed", text: "The dashboard groups agents by deck.", page: "dashboard", instead: null };
+const FILTERS: WhatsNewEntry = { kind: "removed", text: "The old filter syntax is removed.", page: "dashboard", instead: "the search box's filter chips" };
+
+/** Two releases, newest first, as the crate answers them: 0.53.0 with a new, a removed and a changed entry (file order), 0.52.0 with one removal that names what to use instead. */
+const NOTES: WhatsNewNotes = {
+  running: "0.53.0",
+  since: "0.51.0",
+  range: "since",
+  empty: "Nothing new since v0.51.0.",
+  releases: [
+    { version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] },
+    { version: "0.52.0", entries: [FILTERS] },
+  ],
+};
+
+const due = (notes: WhatsNewNotes | null = NOTES, problem: string | null = null): WhatsNewLaunch => ({ due: notes && structuredClone(notes), problem });
+
+function runtimeOf(extra: Partial<DeckRuntimeState> & Record<string, unknown>): DeckRuntimeState {
+  const deck = createFixtureSnapshot("connected");
+  const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
+  return {
+    mode: "live",
+    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
+    terminalData: {},
+    clearError: vi.fn(),
+    runAction: vi.fn(async () => ({ ok: true })),
+    sendTerminalInput: vi.fn(async () => undefined),
+    resizeTerminal: vi.fn(async () => undefined),
+    setShownTerminals: vi.fn(async () => undefined),
+    reconnect: vi.fn(async () => undefined),
+    setZoom: vi.fn(async (level: number) => level),
+    getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
+    saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
+    snapshot: deck,
+    fleet: [deck],
+    ...extra,
+  } as unknown as DeckRuntimeState;
+}
+
+/** The item of the dialog whose text is `text`. */
+function itemOf(dialog: HTMLElement, text: string): HTMLElement {
+  const item = within(dialog).getAllByRole("listitem").find((li) => li.textContent?.includes(text));
+  if (!item) throw new Error(`no What's new item reads ${JSON.stringify(text)}`);
+  return item;
+}
+
+/** Wait until a reminder's keys choose (`ms` after it is drawn). */
+async function keysReady(dialog: HTMLElement, ms: number): Promise<void> {
+  await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"), { timeout: ms * 5 });
+}
+
+/** One click on the dialog's Dismiss button, as a mouse makes it. */
+function dismiss(dialog: HTMLElement): void {
+  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }), { detail: 1 });
+}
+
+describe("the What's new dialog", () => {
+  /** Scenario: the dialog opens on two releases. It is titled What's new, lists v0.53.0 above v0.52.0, and in each release puts the new and changed items under New and changed and the removals in a Removed section of their own, a removal naming what to use instead. */
+  it("lists each release, newest first, with removals in their own section", () => {
+    render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={vi.fn()} onAsk={vi.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: WHATS_NEW_TITLE });
+    expect(dialog).toHaveAttribute("data-testid", "whats-new-dialog");
+    const releases = within(dialog).getAllByTestId("whats-new-release");
+    expect(releases.map((release) => within(release).getByRole("heading", { name: /^v\d/ }).textContent)).toEqual(["v0.53.0", "v0.52.0"]);
+
+    const [newest, older] = releases;
+    const changes = within(newest).getByTestId("whats-new-changes");
+    expect(changes).toHaveTextContent("New and changed");
+    expect(within(changes).getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringContaining(SCHEDULES.text), expect.stringContaining(GROUPS.text)]);
+    const removals = within(newest).getByTestId("whats-new-removals");
+    expect(removals).toHaveTextContent("Removed");
+    expect(within(removals).getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringContaining(CLASSIC.text)]);
+    expect(changes).not.toHaveTextContent(CLASSIC.text);
+
+    expect(within(older).queryByTestId("whats-new-changes")).toBeNull();
+    const olderRemovals = within(older).getByTestId("whats-new-removals");
+    expect(within(olderRemovals).getByRole("listitem")).toHaveTextContent(FILTERS.text);
+    expect(within(olderRemovals).getByRole("listitem")).toHaveTextContent(`Instead: ${FILTERS.instead}`);
+    expect(within(removals).getByRole("listitem")).not.toHaveTextContent("Instead:");
+  });
+
+  /** Scenario: the user clicks Dismiss once. The dialog reports the dismissal once and asks no agent anything. */
+  it("is dismissed in one click", () => {
+    const onDismiss = vi.fn();
+    const onAsk = vi.fn();
+    render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={onDismiss} onAsk={onAsk} />);
+    dismiss(screen.getByTestId("whats-new-dialog"));
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(onAsk).not.toHaveBeenCalled();
+  });
+
+  /** Scenario: every item, removals included, has an Ask your agent button; the user clicks it on the Classic layout removal, and the dialog hands exactly that item on, without dismissing. */
+  it("offers Ask your agent on every item", () => {
+    const onAsk = vi.fn();
+    const onDismiss = vi.fn();
+    render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={onDismiss} onAsk={onAsk} />);
+    const dialog = screen.getByTestId("whats-new-dialog");
+    for (const entry of [SCHEDULES, CLASSIC, GROUPS, FILTERS]) expect(within(itemOf(dialog, entry.text)).getByRole("button", { name: /Ask your agent/ })).toBeVisible();
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith(CLASSIC);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  /** Scenario: the dialog is opened on a list with no releases (reopened from Settings on a version that changed nothing), for a range after v0.52.0, for the running version only, and for every release. It says the crate's empty line for that range (`Nothing new since v0.52.0.` / `Nothing new in v0.53.0.` / `No What's new entries yet.`), the CLI's and the TUI's words, rather than showing an empty frame. */
+  it("says when there is nothing new, in the crate's words", () => {
+    for (const [notes, words] of [
+      [{ running: "0.53.0", since: "0.52.0", range: "since", empty: "Nothing new since v0.52.0.", releases: [] }, "Nothing new since v0.52.0."],
+      [{ running: "0.53.0", since: null, range: "running", empty: "Nothing new in v0.53.0.", releases: [] }, "Nothing new in v0.53.0."],
+      [{ running: "0.53.0", since: null, range: "all", empty: "No What's new entries yet.", releases: [] }, "No What's new entries yet."],
+    ] as const) {
+      const { unmount } = render(<WhatsNewDialog notes={structuredClone(notes) as WhatsNewNotes} onDismiss={vi.fn()} onAsk={vi.fn()} />);
+      const dialog = screen.getByTestId("whats-new-dialog");
+      expect(dialog).toHaveTextContent(words);
+      expect(within(dialog).queryAllByTestId("whats-new-release")).toEqual([]);
+      unmount();
+    }
+  });
+});
+
+describe("What's new in the app", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  /** Scenario: the app starts after an upgrade, and the crate's launch answers a due list. The dialog comes up over the dashboard; one click on Dismiss reports the dismissal to the runtime once and closes it for good. */
+  it("shows at startup when due, and Dismiss closes it", async () => {
+    const whatsNewLaunch = vi.fn(async () => due());
+    const whatsNewDismiss = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    expect(dialog).toHaveTextContent(CLASSIC.text);
+    dismiss(dialog);
+    await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
+    expect(whatsNewDismiss).toHaveBeenCalledOnce();
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+    expect(whatsNewLaunch).toHaveBeenCalledOnce();
+  });
+
+  /** Scenario: a launch with nothing due (a first install, or a list already dismissed), a launch the runtime cannot answer, and a runtime without the call. None shows the dialog. */
+  it("shows nothing when nothing is due", async () => {
+    for (const extra of [{ whatsNewLaunch: vi.fn(async () => due(null)) }, { whatsNewLaunch: vi.fn(async () => { throw new Error("unreadable"); }) }, {}]) {
+      const { unmount } = render(<DeckShell runtime={runtimeOf(extra)} initialView={{ kind: "overview" }} />);
+      if ("whatsNewLaunch" in extra) await waitFor(() => expect(extra.whatsNewLaunch).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+      unmount();
+    }
+  });
+
+  /** Scenario: the launch could not save the shared record, and says so in its answer. The app shows that sentence to the user once. */
+  it("says the launch's problem", async () => {
+    const problem = "Failed to write the What's new state at /home/dev/.config/dot-agent-deck/whats-new-state.json: permission denied";
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due(null, problem)) })} initialView={{ kind: "overview" }} />);
+    expect(await screen.findByText(problem)).toBeVisible();
+  });
+
+  /** Scenario: the user dismisses the dialog and the dismissal cannot be saved. The app says why instead of failing silently. */
+  it("says why a dismissal could not be saved", async () => {
+    const why = "Failed to write the What's new state: disk full";
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => { throw new Error(why); }) })} initialView={{ kind: "overview" }} />);
+    dismiss(await screen.findByTestId("whats-new-dialog"));
+    expect(await screen.findByText(why)).toBeVisible();
+  });
+
+  /** Scenario: the user clicks Ask your agent on the Classic layout removal. The runtime is asked once to start an agent about exactly that item (the crate starts the deck's default agent in the home folder, seeded to explain it with `dot-agent-deck docs desktop/settings`). */
+  it("asks the runtime to start an agent about the item", async () => {
+    const whatsNewAsk = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    await waitFor(() => expect(whatsNewAsk).toHaveBeenCalledExactlyOnceWith(CLASSIC));
+  });
+
+  /** Scenario: the user clicks Ask your agent and the agent cannot be started. The app says why. */
+  it("says why an agent could not be started", async () => {
+    const why = "The local deck is not running, so no agent was started.";
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk: vi.fn(async () => { throw new Error(why); }) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    fireEvent.click(within(itemOf(dialog, SCHEDULES.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    expect(await screen.findByText(why)).toBeVisible();
+  });
+  /** Scenario: the user clicks Ask your agent and the start takes a moment. While it is in flight the item's button is disabled, so a second click starts nothing; when the start succeeds, the app confirms that an agent was started. */
+  it("starts one agent per click and confirms it", async () => {
+    let started!: (agentId: string) => void;
+    const whatsNewAsk = vi.fn(() => new Promise<string>((resolve) => { started = resolve; }));
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    const ask = () => within(itemOf(dialog, SCHEDULES.text)).getByRole("button", { name: /Ask your agent/ });
+    fireEvent.click(ask(), { detail: 1 });
+    await waitFor(() => expect(ask()).toBeDisabled());
+    fireEvent.click(ask(), { detail: 1 });
+    expect(whatsNewAsk).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Started an agent/)).toBeNull();
+    await act(async () => { started("agent-7"); });
+    expect(await screen.findByText(/Started an agent/)).toBeVisible();
+    expect(whatsNewAsk).toHaveBeenCalledOnce();
+  });
+
+  /** Scenario: the user clicks Ask your agent on a machine whose home folder cannot be determined, and the runtime refuses rather than start an agent in `/`. The app shows the refusal, and says nothing was started rather than confirming a start. */
+  it("shows the refusal when the home folder is unknown", async () => {
+    const refusal = "Could not find your home folder, so no agent was started.";
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk: vi.fn(async () => { throw new Error(refusal); }) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    expect(await screen.findByText(refusal)).toBeVisible();
+    expect(screen.queryByText(/Started an agent/)).toBeNull();
+  });
+});
+
+describe("What's new among the startup dialogs", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  /** Scenario: the app starts with What's new and the star reminder both due. Only What's new comes up; once the user dismisses it, the star reminder follows. */
+  it("comes before the star reminder", async () => {
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, STAR_KEYS_ARM_MS)); });
+    expect(screen.queryByTestId("star-prompt-dialog")).toBeNull();
+    dismiss(dialog);
+    expect(await screen.findByTestId("star-prompt-dialog")).toBeVisible();
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+  });
+
+  /** Scenario: the app starts and What's new's launch has not answered yet. The star reminder's launch is not counted until it has, because a star launch counted first makes a first install read as an upgrade; once What's new answers, it is. A What's new launch that fails does not hold the star reminder back. */
+  it("counts the star launch only after What's new's launch", async () => {
+    let answer!: (launch: WhatsNewLaunch) => void;
+    const whatsNewLaunch = vi.fn(() => new Promise<WhatsNewLaunch>((resolve) => { answer = resolve; }));
+    const starPromptLaunch = vi.fn(async () => false);
+    const { unmount } = render(<DeckShell runtime={runtimeOf({ whatsNewLaunch, starPromptLaunch })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(whatsNewLaunch).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(starPromptLaunch).not.toHaveBeenCalled();
+    await act(async () => { answer(due(null)); });
+    await waitFor(() => expect(starPromptLaunch).toHaveBeenCalledOnce());
+    unmount();
+
+    const afterFailure = vi.fn(async () => false);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => { throw new Error("unreadable"); }), starPromptLaunch: afterFailure })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(afterFailure).toHaveBeenCalledOnce());
+  });
+
+  /** Scenario: the Antigravity notice is on screen when What's new's launch answers a due list. What's new waits rather than cover it, and comes up once the notice is answered. */
+  it("waits behind the Antigravity notice on screen", async () => {
+    let answer!: (launch: WhatsNewLaunch) => void;
+    const whatsNewLaunch = vi.fn(() => new Promise<WhatsNewLaunch>((resolve) => { answer = resolve; }));
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch, whatsNewDismiss: vi.fn(async () => undefined), antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(whatsNewLaunch).toHaveBeenCalled());
+    await act(async () => { announceNewAgentStart("agy"); await Promise.resolve(); });
+    const notice = await screen.findByTestId("antigravity-notice-dialog");
+    await act(async () => { answer(due()); });
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+    await keysReady(notice, NOTICE_KEYS_ARM_MS);
+    fireEvent.keyDown(notice, { key: "d" });
+    expect(await screen.findByTestId("whats-new-dialog")).toBeVisible();
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+  });
+
+  /** Scenario: What's new is on screen when a start makes the Antigravity notice due. The notice waits behind it and comes up once What's new is dismissed. */
+  it("holds the Antigravity notice back while it is on screen", async () => {
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    await act(async () => { announceNewAgentStart("agy"); await Promise.resolve(); });
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    dismiss(dialog);
+    expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+  });
+
+  /** Scenario: the deck's default agent is Antigravity, and the user clicks Ask your agent. The start counts as an Antigravity start for the experimental notice, as a New agent start does (and as the TUI's Ask does); the notice comes up once What's new is dismissed. */
+  it("counts an Antigravity Ask for the Antigravity notice", async () => {
+    const antigravityNoticeStart = vi.fn(async (command: string | undefined) => ({ show: command === "agy" }));
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), whatsNewAsk: vi.fn(async () => ({ agentId: "agent-9", command: "agy" })), antigravityNoticeStart, antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    await waitFor(() => expect(antigravityNoticeStart).toHaveBeenCalledExactlyOnceWith("agy"));
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    dismiss(dialog);
+    expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
+  });
+
+  /** Scenario: the app starts after an upgrade while its daemon is disconnected, and again while the previous release's daemon is still running (the build-mismatch banner, which stays up for the session after Connect anyway). What's new needs no daemon, so it comes up over the banner either way; the star reminder, also due, still waits behind it. */
+  it("shows while a connection or build-mismatch banner is up", async () => {
+    const connected = runtimeOf({});
+    for (const connection of [
+      { ...connected.snapshot.connection, status: "disconnected" as const },
+      { ...connected.snapshot.connection, status: "connected" as const, buildStampMismatchOnly: true },
+    ]) {
+      const base = runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => undefined) });
+      const banner = { ...base, snapshot: { ...base.snapshot, connection } };
+      const { unmount } = render(<DeckShell runtime={banner} initialView={{ kind: "overview" }} />);
+      expect(await screen.findByTestId("whats-new-dialog")).toBeVisible();
+      expect(screen.queryByTestId("star-prompt-dialog")).toBeNull();
+      unmount();
+    }
+  });
+});
+
+describe("What's new in Settings", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  /** Open Settings from the rail, choose the What's new section, and press Show what's new. */
+  async function reopenFromSettings(): Promise<void> {
+    fireEvent.click(screen.getByTestId("open-settings"));
+    fireEvent.click(await screen.findByTestId("settings-section-whats-new"));
+    fireEvent.click(within(await screen.findByTestId("settings-panel-whats-new")).getByRole("button", { name: "Show what's new" }), { detail: 1 });
+  }
+
+  /** Scenario: the user dismisses What's new at startup, then opens Settings → What's new and presses Show what's new. The list, which the runtime reads without the launch, comes up again even though it was dismissed, and Dismiss closes it and reports the dismissal again, as closing any What's new list does in both clients. */
+  it("reopens the list after it was dismissed, and closing it dismisses", async () => {
+    const whatsNewNotes = vi.fn(async () => structuredClone(NOTES));
+    const whatsNewDismiss = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss, whatsNewNotes })} initialView={{ kind: "overview" }} />);
+    dismiss(await screen.findByTestId("whats-new-dialog"));
+    await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
+    await reopenFromSettings();
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    expect(whatsNewNotes).toHaveBeenCalledOnce();
+    expect(dialog).toHaveTextContent(CLASSIC.text);
+    expect(within(dialog).getAllByTestId("whats-new-release")).toHaveLength(2);
+    expect(whatsNewDismiss).toHaveBeenCalledOnce();
+    dismiss(dialog);
+    await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
+    expect(whatsNewDismiss).toHaveBeenCalledTimes(2);
+  });
+
+  /** The list Settings reads in the two-dialog tests: only v0.53.0, so it can be told apart from the startup list, which also lists v0.52.0's removal. */
+  const REOPENED: WhatsNewNotes = { running: "0.53.0", since: "0.52.0", range: "since", empty: "Nothing new since v0.52.0.", releases: [{ version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] }] };
+
+  /** A runtime call that answers only when the test says so. */
+  function heldCall<T>(): { call: ReturnType<typeof vi.fn<() => Promise<T>>>; answer: (value: T) => void } {
+    let answer!: (value: T) => void;
+    const call = vi.fn(() => new Promise<T>((resolve) => { answer = resolve; }));
+    return { call, answer: (value: T) => answer(value) };
+  }
+
+  /** Scenario: the user presses Show what's new before the startup check has answered, and the startup check answers a due list after the reopened list is on screen (and, in a second run, while the reopened list is still loading). One What's new dialog is on screen throughout, showing the list Settings asked for; dismissing it leaves none, and the startup list does not come up after it. */
+  it("shows one dialog when the startup list arrives after a reopen", async () => {
+    for (const startupFirst of [false, true]) {
+      const launch = heldCall<WhatsNewLaunch>();
+      const notes = heldCall<WhatsNewNotes>();
+      const whatsNewDismiss = vi.fn(async () => undefined);
+      const { unmount } = render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: launch.call, whatsNewNotes: notes.call, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
+      await waitFor(() => expect(launch.call).toHaveBeenCalled());
+      await reopenFromSettings();
+      await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
+      if (startupFirst) {
+        await act(async () => { launch.answer(due()); });
+        expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+        await act(async () => { notes.answer(structuredClone(REOPENED)); });
+      } else {
+        await act(async () => { notes.answer(structuredClone(REOPENED)); });
+        await screen.findByTestId("whats-new-dialog");
+        await act(async () => { launch.answer(due()); });
+      }
+      const dialogs = screen.getAllByTestId("whats-new-dialog");
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toHaveTextContent(SCHEDULES.text);
+      expect(dialogs[0]).not.toHaveTextContent(FILTERS.text);
+      dismiss(dialogs[0]);
+      await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+      expect(whatsNewDismiss).toHaveBeenCalledOnce();
+      unmount();
+    }
+  });
+
+  /** Scenario: the startup list is due while Settings is open, so it waits; the user presses Show what's new there and the reopened list takes a moment to load. The startup list does not come up in that moment, and once the reopened list loads, it is the one dialog on screen; dismissing it leaves none. */
+  it("shows one dialog when the user reopens while the startup list is due", async () => {
+    const launch = heldCall<WhatsNewLaunch>();
+    const notes = heldCall<WhatsNewNotes>();
+    const whatsNewDismiss = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: launch.call, whatsNewNotes: notes.call, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(launch.call).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId("open-settings"));
+    fireEvent.click(await screen.findByTestId("settings-section-whats-new"));
+    const panel = await screen.findByTestId("settings-panel-whats-new");
+    await act(async () => { launch.answer(due()); });
+    expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+    fireEvent.click(within(panel).getByRole("button", { name: "Show what's new" }), { detail: 1 });
+    await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+    await act(async () => { notes.answer(structuredClone(REOPENED)); });
+    const dialogs = await screen.findAllByTestId("whats-new-dialog");
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0]).not.toHaveTextContent(FILTERS.text);
+    dismiss(dialogs[0]);
+    await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+  });
+
+  /** Scenario: nothing was due at startup; the user presses Show what's new, and while the list is loading a start makes the Antigravity notice due. The notice waits rather than come up under the list about to open; the list comes up, and the notice follows once it is dismissed. */
+  it("holds the other startup prompts while a reopened list is loading or open", async () => {
+    const notes = heldCall<WhatsNewNotes>();
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due(null)), whatsNewNotes: notes.call, whatsNewDismiss: vi.fn(async () => undefined), antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    await reopenFromSettings();
+    await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
+    await act(async () => { announceNewAgentStart("agy"); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    await act(async () => { notes.answer(structuredClone(REOPENED)); });
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    dismiss(dialog);
+    expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+  });
+
+  /** Scenario: nothing was due at startup (no dialog), and the user reopens What's new from Settings on a build whose list is empty or that does not know its version. The dialog opens and says there is nothing new. */
+  it("says nothing is new when there is nothing to list", async () => {
+    for (const notes of [{ running: "0.53.0", since: null, range: "running", empty: "Nothing new in v0.53.0.", releases: [] } satisfies WhatsNewNotes, null]) {
+      const { unmount } = render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due(null)), whatsNewNotes: vi.fn(async () => notes) })} initialView={{ kind: "overview" }} />);
+      await reopenFromSettings();
+      expect(await screen.findByTestId("whats-new-dialog")).toHaveTextContent(notes ? "Nothing new in v0.53.0." : "Nothing new");
+      unmount();
+    }
+  });
+});

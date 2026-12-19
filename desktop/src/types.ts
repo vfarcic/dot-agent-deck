@@ -2281,6 +2281,16 @@ export interface DeckRuntimeState {
   antigravityNoticeStart?: (command: string | undefined) => Promise<import("./lib/antigravityNotice").NoticeStart>;
   antigravityNoticeChoose?: (choice: import("./lib/antigravityNotice").NoticeChoice) => Promise<string | undefined>;
   /**
+   * PRD #2905 — What's new: the startup launch (the list due now, and why the
+   * record could not be read or saved), the list Settings reopens, the
+   * dismissal, and Ask your agent about one item. Optional for the same
+   * reason; a runtime without them never shows the list.
+   */
+  whatsNewLaunch?: () => Promise<import("./lib/whatsNew").WhatsNewLaunch>;
+  whatsNewNotes?: () => Promise<import("./lib/whatsNew").WhatsNewNotes | null>;
+  whatsNewDismiss?: () => Promise<void>;
+  whatsNewAsk?: (entry: import("./lib/whatsNew").WhatsNewEntry) => Promise<unknown>;
+  /**
    * Issue #2663 — open the installation docs in the user's browser, for Add a
    * deck's "no supported agent" note. Resolves the sentence to show when the
    * browser did not open. Optional: a runtime without it leaves the link to

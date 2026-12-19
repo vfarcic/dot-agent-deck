@@ -21,6 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
+import { askedFrom, launchFrom, notesFrom, type WhatsNewAsked, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./whatsNew";
 import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
@@ -91,6 +92,25 @@ interface StartDaemonResultDto {
   host: string;
   snapshot: DesktopSnapshotDto;
 }
+
+/**
+ * PRD #2905 — the list the browser preview's What's new shows: an upgrade
+ * from v0.52.4 with one new item and one sample removal that names what to
+ * use instead, so the dialog shows both of its sections and an Instead line.
+ */
+const FIXTURE_WHATS_NEW: WhatsNewNotes = {
+  running: "0.53.0",
+  since: "0.52.4",
+  range: "since",
+  empty: "Nothing new since v0.52.4.",
+  releases: [{
+    version: "0.53.0",
+    entries: [
+      { kind: "new", text: "What's new lists what changed after an upgrade, in the TUI and the desktop app.", page: "upgrading", instead: null },
+      { kind: "removed", text: "The dashboard's Compact layout is removed.", page: "desktop/dashboard", instead: "Columns, to choose what the table shows" },
+    ],
+  }],
+};
 
 /** Exact DTO returned by the Tauri `desktop_get_snapshot` command. */
 export interface DesktopSnapshotDto {
@@ -1329,6 +1349,23 @@ export interface DeckBridge {
    * problem to say, and nothing otherwise.
    */
   antigravityNoticeChoose?(choice: NoticeChoice): Promise<string | undefined>;
+  /**
+   * PRD #2905 — this launch of the app in What's new's record, which the TUI
+   * shares: the list due now, if any, and why the record could not be read or
+   * saved. Asked before {@link starPromptLaunch}. Optional so a test double
+   * need not serve it; a runtime without it never shows the list.
+   */
+  whatsNewLaunch?(): Promise<WhatsNewLaunch>;
+  /** PRD #2905 — the list Settings → What's new reopens, recording nothing; `null` for a build that does not know its version. */
+  whatsNewNotes?(): Promise<WhatsNewNotes | null>;
+  /** PRD #2905 — the user dismissed the list. Rejects with why it could not be saved. */
+  whatsNewDismiss?(): Promise<void>;
+  /**
+   * PRD #2905 — Ask your agent: start an agent on this machine's daemon to
+   * explain `entry`. Resolves the agent's id and the command it runs (for the
+   * Antigravity notice); rejects with why none was started.
+   */
+  whatsNewAsk?(entry: WhatsNewEntry): Promise<WhatsNewAsked | void>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -2766,6 +2803,8 @@ class FixtureDeckBridge implements DeckBridge {
   private docsTrustReview = false;
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
+  /** PRD #2905 — a dismissed What's new list stays dismissed until the preview reloads. */
+  private whatsNewDismissed = false;
   /** PRD #1223 M4 — the command each fixture deck last started a plain agent with, as the live crate keeps it: per deck, in memory. */
   private lastCommands = new Map<string, string>();
   /** PRD #1487 M5 — decks with a fixture upgrade running, and the restart questions waiting on an answer. */
@@ -3483,6 +3522,33 @@ class FixtureDeckBridge implements DeckBridge {
   async antigravityNoticeChoose(choice: NoticeChoice): Promise<string | undefined> {
     await Promise.resolve();
     return choice === "open" ? NOTICE_THANKS : undefined;
+  }
+
+  /**
+   * PRD #2905 — `?whats-new=1` plays a launch after an upgrade, with
+   * {@link FIXTURE_WHATS_NEW} due; any other preview has nothing due. Settings
+   * reopens the same list either way, and a dismissal holds until reload.
+   */
+  async whatsNewLaunch(): Promise<WhatsNewLaunch> {
+    await Promise.resolve();
+    const due = !this.whatsNewDismissed && new URLSearchParams(window.location.search).get("whats-new") === "1";
+    return { due: due ? structuredClone(FIXTURE_WHATS_NEW) : null, problem: null };
+  }
+
+  async whatsNewNotes(): Promise<WhatsNewNotes | null> {
+    await Promise.resolve();
+    return structuredClone(FIXTURE_WHATS_NEW);
+  }
+
+  async whatsNewDismiss(): Promise<void> {
+    await Promise.resolve();
+    this.whatsNewDismissed = true;
+  }
+
+  /** The preview has no daemon to start an agent on, and says so. */
+  async whatsNewAsk(_entry: WhatsNewEntry): Promise<WhatsNewAsked | void> {
+    await Promise.resolve();
+    throw new Error("The browser preview cannot start an agent. In the desktop app, Ask your agent starts one on this machine to explain the item.");
   }
 
   async newAgentOrchestrations(deckId: string, path: string): Promise<NewAgentOrchestrations> {
@@ -5657,6 +5723,27 @@ export class TauriDeckBridge implements DeckBridge {
     const message = await invoke<unknown>("desktop_antigravity_notice_choose", { choice });
     return typeof message === "string" ? message : undefined;
   }
+  async whatsNewLaunch(): Promise<WhatsNewLaunch> {
+    const invoke = await this.getInvoke();
+    return launchFrom(await invoke<unknown>("desktop_whats_new_launch"));
+  }
+
+  async whatsNewNotes(): Promise<WhatsNewNotes | null> {
+    const invoke = await this.getInvoke();
+    return notesFrom(await invoke<unknown>("desktop_whats_new_notes"));
+  }
+
+  async whatsNewDismiss(): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("desktop_whats_new_dismiss");
+  }
+
+  async whatsNewAsk(entry: WhatsNewEntry): Promise<WhatsNewAsked | void> {
+    const invoke = await this.getInvoke();
+    /* The started agent shows on the dashboard by itself; its command is for the Antigravity notice. */
+    return askedFrom(await invoke<unknown>("desktop_whats_new_ask", { entry }));
+  }
+
 
   async openInstallDocs(): Promise<string | undefined> {
     const invoke = await this.getInvoke();

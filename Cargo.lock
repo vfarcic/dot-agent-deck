@@ -1236,6 +1236,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
+ "semver",
  "serde",
  "serde_json",
  "spec",

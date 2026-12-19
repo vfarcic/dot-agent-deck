@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with four sections: **Appearance**, **Daemons**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with six sections: **Appearance**, **Daemons**, **Zoom**, **Notifications**, **GitHub** and **What's new**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
 
 ## Appearance
 
@@ -18,9 +18,17 @@ Scales the whole window. The levels are 75%, 90%, 100%, 110%, 125%, 150%, 175%, 
 
 Either modifier works on every platform, also while an agent's terminal has focus (the keys are not passed to the agent). The TUI's `Ctrl+z` is different: it makes the focused pane fill the frame.
 
+## Notifications
+
+**Notify when a question waits** sets how long a question an agent asked (a permission prompt, a menu or a form) may wait unanswered before the app sends one notification for it: after 5, 10, 15, 30 or 60 minutes, or **Off**. The default is 10 minutes. The TUI has the same notification, set with `dot-agent-deck config set notifications.question_after_minutes <minutes>`; [When a question waits](../session-management.md#when-a-question-waits) describes both.
+
 ## GitHub
 
 **Sign out of GitHub** ends the GitHub sign-in of the app's [pull request page](dashboard.md#read-a-pull-request-in-the-app); wait until it says `Signed out`. Your system browser's sign-in is not affected. If it says `Could not sign out`, or on macOS before 14 (Sonoma), where the button cannot sign out, sign out on GitHub's page itself (your avatar, then **Sign out**). The TUI opens pull requests in your system browser, so it has no such setting.
+
+## What's new
+
+**Show what's new** closes Settings and opens the list of what is new, changed and removed since the version you ran before this one, even after you dismissed it at startup. Closing it dismisses it, as closing the startup dialog does. [What's New](../whats-new.md) describes the list, Ask your agent and the TUI's and the command line's ways to open it.
 
 ## The settings file
 
@@ -30,6 +38,7 @@ The footer of **Settings** names the settings file: `~/.config/dot-agent-deck/de
 | --- | --- | --- | --- |
 | `[appearance]` `mode` | Appearance | `"system"`, `"light"`, `"dark"` | `"system"` |
 | `[zoom]` `level` | Zoom, as a scale factor | `0.75`, `0.9`, `1.0`, `1.1`, `1.25`, `1.5`, `1.75`, `2.0`, `2.5`, `3.0`; another number is rounded to the nearest of these | `1.0` |
+| `[questions]` `notify` | Notifications: minutes a question waits before the app notifies you | a whole number of minutes; `0` is Off | `10` |
 | `[endpoints]` `selection` | What the Dashboard's **Daemon** selector shows | `"local"` (This machine), `"all"` (All daemons), or a remote daemon's id | `"local"` |
 
 Remote daemons are in `remotes.toml`, shared with the CLI ([Daemons](daemons.md)). [Configuration](../configuration.md#desktoptoml-reference) has the full reference. The TUI's `config.toml` and `keybindings.toml` do not affect the app; both clients share only the daemon's configuration, such as [`default_dir`](../configuration.md#set-the-directory-new-agents-start-browsing-in) and [`default_command`](../configuration.md#set-the-command-new-agents-start-with).

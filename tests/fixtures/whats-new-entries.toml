@@ -1,0 +1,57 @@
+# What's new entries for the tests (PRD #2905), in the format of the
+# repository's `whats-new.toml`. The binary reads this file instead of its
+# embedded entries when `DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES` names it, in an
+# `e2e` build. The tests run as 2.0.0 (`DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION`),
+# so 3.0.0 is newer than the running version and is never shown.
+#
+# Tests that assert exact lines read these entries, so a change here changes
+# their expected output: `tests/e2e_cli_whats_new.rs`, `tests/e2e_whats_new.rs`
+# and `tests/render_whats_new.rs`.
+
+[[release]]
+version = "3.0.0"
+
+[[release.entry]]
+kind = "new"
+text = "A release newer than the running one, never shown."
+page = "getting-started"
+
+[[release]]
+version = "2.0.0"
+
+[[release.entry]]
+kind = "new"
+text = "Agents can be renamed from their dashboard card."
+page = "session-management"
+
+[[release.entry]]
+kind = "removed"
+text = "The tiled layout is removed."
+page = "keyboard-shortcuts"
+instead = "Zoom the focused pane with z."
+
+[[release.entry]]
+kind = "changed"
+text = "The orchestration sidebar shows each role's model."
+page = "orchestration"
+
+[[release.entry]]
+kind = "removed"
+text = "The legacy session file is no longer read."
+page = "session-management"
+
+[[release]]
+version = "1.5.0"
+
+[[release.entry]]
+kind = "new"
+text = "Schedules can run on a cron expression."
+page = "scheduled-tasks"
+
+[[release]]
+version = "1.0.0"
+
+[[release.entry]]
+kind = "new"
+text = "The first release with a What's new entry."
+page = "getting-started"

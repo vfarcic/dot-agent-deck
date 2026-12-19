@@ -38,6 +38,11 @@ reason = "the removal's release note, which tells users voice control is gone an
 consumed_by_release = true
 
 [[allow]]
+path = "whats-new.toml"
+contains = "Voice control is removed from the desktop app, with its Voice button and Settings → Voice."
+reason = "the What's new entry (PRD #2905) that tells users upgrading from an earlier version that voice control is gone; the release step keeps it under its release's version for good"
+
+[[allow]]
 path = "docs/desktop/settings.md"
 contains = "## Settings and keys left by voice control"
 reason = "migration note: the heading of the section telling users who had voice control what the app leaves behind"

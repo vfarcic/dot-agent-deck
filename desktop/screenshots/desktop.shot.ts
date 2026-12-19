@@ -1050,6 +1050,42 @@ desktopScenario("star-prompt", async (page) => {
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
 });
 
+// PRD #2905 — What's new at startup after an upgrade: the preview's
+// `whats-new=1` plays a launch with a list due, one new item and one removal.
+desktopScenario("whats-new", async (page) => {
+  await page.goto("/?fixture=1&state=docs&whats-new=1");
+  const dialog = page.getByRole("dialog", { name: "What's new in DOT Deck" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("whats-new-changes")).toContainText("What's new lists what changed after an upgrade");
+  await expect(dialog.getByTestId("whats-new-removals")).toContainText("Instead: Columns, to choose what the table shows");
+  await expect(dialog.getByRole("button", { name: "Ask your agent" })).toHaveCount(2);
+  await expect(dialog.getByRole("button", { name: "Dismiss" })).toBeInViewport();
+});
+
+/** PRD #2905 — Settings open on its What's new section. */
+async function whatsNewSettings(page: Page) {
+  await page.goto("/?fixture=1&state=docs");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-settings").click();
+  await page.getByTestId("settings-section-whats-new").click();
+  const panel = page.getByTestId("settings-panel-whats-new");
+  await expect(panel.getByRole("button", { name: "Show what's new" })).toBeVisible();
+  return panel;
+}
+
+desktopScenario("whats-new-settings", async (page) => {
+  await whatsNewSettings(page);
+});
+
+desktopScenario("whats-new-reopened", async (page) => {
+  const panel = await whatsNewSettings(page);
+  await panel.getByRole("button", { name: "Show what's new" }).click();
+  const dialog = page.getByRole("dialog", { name: "What's new in DOT Deck" });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0);
+  await expect(dialog.getByTestId("whats-new-release")).toHaveCount(1);
+});
+
 // PRD #1886 part B — the one-time stop question the TUI
 // `agent-permission-prompt` image shows, raised by the `coder` agent, with
 // Keep it to me focused.
