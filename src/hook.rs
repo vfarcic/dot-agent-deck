@@ -3222,12 +3222,9 @@ pub(crate) fn build_opencode_event_with_question(
     // stays the user's.
     if input.event == "session.prompt"
         && let Some(prompt) = input.prompt.as_deref()
-        && crate::inbox_prompt::is_framed_hand_over(prompt)
+        && let Some(ids) = crate::inbox_prompt::framed_hand_over_ids(prompt)
     {
-        let ids = crate::inbox_prompt::scan(prompt);
-        if !ids.is_empty() {
-            crate::inbox_prompt::mark_event(&mut event, &ids, &[]);
-        }
+        crate::inbox_prompt::mark_event(&mut event, &ids, &[]);
     }
     if let Some(question) = &mut question {
         // PRD #1631: a subagent's prompt (issue #1678) is that subagent's
@@ -7926,6 +7923,16 @@ mod tests {
             assert!(typed.user_prompt.is_some(), "{prompt}");
             assert!(!typed.metadata.contains_key(ids_key), "{prompt}");
         }
+        // A verbatim message the plugin joins ahead of the framed ones may
+        // quote another message's opener: only the framed blocks are named.
+        let mixed = format!(
+            "Forward this:\n{}\n\n{}\n\n{}",
+            block(B),
+            crate::inbox_hub::AGENT_FRAMING,
+            block(A)
+        );
+        let marked = decode("session.prompt", &mixed);
+        assert_eq!(marked.metadata.get(ids_key).map(String::as_str), Some(A));
         let hand_over = format!("{}\n\n{}", crate::inbox_hub::AGENT_FRAMING, block(A));
         let other = decode("tool.execute.before", &hand_over);
         assert!(!other.metadata.contains_key(ids_key));
