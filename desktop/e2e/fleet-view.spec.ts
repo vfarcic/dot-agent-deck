@@ -580,12 +580,21 @@ test("desktop/fleet-view/048 — a new page that changes only section b leaves s
   expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
 });
 
-/// Scenario: a dispatcher's page styles every span, and the deck's own stage label, to be hidden, in its head and in its body. The user presses a page button: in Chromium and WebKit the deck's word on the button (Sending, Waiting or Delivered) is still shown, under the frame's own policy, which allows no inline styles in markup.
-test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's word on a pressed button", async ({ page }) => {
+/// Scenario: a dispatcher's page styles every span and svg, and the deck's own stage label and icon, to be hidden, in its head and in its body. The user presses a page button: in Chromium and WebKit the deck's icon on the button is still shown, under the frame's own policy, which allows no inline styles in markup.
+test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's icon on a pressed button", async ({ page }) => {
   await dashboard(page, true);
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
-  await page.evaluate(() => {
-    const hide = "span, [data-deck=stage] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+  const hide = "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+  await publishPage(page, `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>`);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.locator("#ship").click();
+  await expect(frame.locator("#ship"), "the pressed button is marked").toHaveAttribute("data-fleet-stage", /.+/);
+  await expect(frame.locator("#ship [data-deck-icon]"), "the deck's icon on the pressed button is shown").toBeVisible();
+});
+
+/** Publishes `html` as the dispatcher's next page, as a new revision of its view. */
+async function publishPage(page: Page, html: string) {
+  await page.evaluate((markup) => {
     const hook = window.__dadFixtureFleetView;
     const next = hook.snapshot();
     const row = next.dispatchers[0];
@@ -594,16 +603,72 @@ test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's word 
       { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
       { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
         { id: "root", component: "Column", children: ["page"] },
-        { id: "page", component: "HtmlPage", html: `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>` },
+        { id: "page", component: "HtmlPage", html: markup },
       ] } },
     ];
     hook.push(next);
+  }, html);
+}
+
+/** Lists the last press the page made as the deck would while it waits behind a busy dispatcher. */
+async function listLastPressWaiting(page: Page) {
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    const last = hook.calls().controls.at(-1)!;
+    row.status = "working";
+    row.deliveries = row.deliveries.map((delivery) => delivery.requestId === last.requestId ? { ...delivery, state: "queued", typedState: "waiting", waitReason: "agent_busy" } : delivery) as never;
+    hook.push(next);
   });
+}
+
+const TWO_BUTTONS = '<button id="ship" data-fleet-prompt="Ship build 41">Ship</button> <button id="other" data-fleet-prompt="Rerun CI on #42">Rerun</button>';
+
+/// Scenario: a page has two plain buttons; the user presses one and the deck queues it behind the busy dispatcher. In the light theme and then the dark one, in Chromium and WebKit, the pressed button shows the hourglass icon and its background or border colour differs from the unpressed button's, so the state never rests on the icon or on colour alone.
+test("desktop/fleet-view/049 — a pressed button shows its stage icon and colour in the light and dark themes", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
   const frame = page.frameLocator("iframe.fleet-page-frame");
   await frame.locator("#ship").click();
-  const label = frame.locator("#ship > [data-deck=stage]");
-  await expect(label, "the deck's word on the pressed button is shown").toBeVisible();
-  await expect(label).toHaveText(/Sending|Waiting|Delivered/);
+  await listLastPressWaiting(page);
+  const look = (selector: string) => frame.locator(selector).evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { background: style.backgroundColor, border: style.borderTopColor };
+  });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(frame.locator("html"), `the page follows the ${colorScheme} theme`).toHaveClass(new RegExp(`deck-${colorScheme}`));
+    await expect(frame.locator("#ship"), colorScheme).toHaveAttribute("data-fleet-stage", "waiting");
+    await expect(frame.locator("#ship [data-deck-icon=hourglass]"), `${colorScheme}: the waiting button shows the hourglass`).toBeVisible();
+    await expect(frame.locator("#other [data-deck-icon]"), `${colorScheme}: the unpressed button has no icon`).toHaveCount(0);
+    const pressed = await look("#ship");
+    const plain = await look("#other");
+    expect(pressed.background !== plain.background || pressed.border !== plain.border, `${colorScheme}: the pressed button's colour (${JSON.stringify(pressed)}) differs from an unpressed one's (${JSON.stringify(plain)})`).toBe(true);
+  }
+});
+
+/// Scenario: the user presses a page button and the deck queues it behind the busy dispatcher, so the button shows the hourglass. In Chromium and WebKit the hourglass moves; once the system asks for reduced motion, it is still or at most pulses its opacity slowly.
+test("desktop/fleet-view/049 — the waiting hourglass honours prefers-reduced-motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.locator("#ship").click();
+  await listLastPressWaiting(page);
+  const icon = frame.locator("#ship [data-deck-icon=hourglass]");
+  await expect(icon).toBeVisible();
+  const motion = () => icon.evaluate((el) => el.getAnimations({ subtree: true }).map((animation) => {
+    const effect = animation.effect as KeyframeEffect;
+    const properties = new Set(effect.getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !["offset", "computedOffset", "easing", "composite"].includes(key))));
+    return { properties: [...properties].sort(), duration: Number(effect.getComputedTiming().duration) };
+  }));
+  await expect.poll(async () => (await motion()).length, { message: "the hourglass moves while the press waits" }).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(async () => (await motion()).every((animation) => animation.properties.every((property) => property === "opacity") && animation.duration >= 1000), { message: "with reduced motion the icon is still, or only pulses its opacity slowly" }).toBe(true);
 });
 
 /// Scenario: a page wraps its sections in a `<main>` under a heading. The user opens a `<details>` in section a; the dispatcher then sends a page that changes only the heading. The heading shows the new text, the details stay open, and the frame keeps its document.

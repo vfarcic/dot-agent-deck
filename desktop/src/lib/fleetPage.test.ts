@@ -446,24 +446,33 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     }
   });
 
-  /// Scenario: a page's own styles, in its head and its body, try to hide every span and the deck's stage label. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones, and the label the deck writes on a pressed button carries its own important display, visibility and opacity, so the page cannot hide it.
-  it("desktop/fleet-view/049: a page's own rules cannot hide the deck's word on a pressed button", () => {
-    const HIDE = "span, [data-deck=stage] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+  /// Scenario: a page's own styles, in its head and its body, try to hide every span and svg, the deck's stage label and its icon. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones, and the label and the icon the deck draws on a pressed button carry their own important display and visibility, so the page cannot hide either.
+  it("desktop/fleet-view/049: a page's own rules cannot hide the deck's word or icon on a pressed button", () => {
+    const HIDE = "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
     const html = `<!doctype html><html><head><style>${HIDE}</style></head><body><style>${HIDE}</style><button id="go" data-fleet-prompt="Ship it">Ship</button></body></html>`;
     const lastInHead = (doc: Document) => Array.from(doc.head.children).filter((el) => el.localName === "style").at(-1)!;
     expect(lastInHead(new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html")).getAttribute("data-deck"), "the deck's marks come after the page's own styles").toBe("marks");
     const page = framedPage(html);
     try {
-      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "waiting", words: "Waiting" }], holds: [], refs: {} });
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent" }], holds: [], refs: {} });
       const label = page.doc.querySelector<HTMLElement>("#go > [data-deck=stage]")!;
-      expect(label).toHaveTextContent("Waiting");
+      expect(label).toHaveTextContent("Not sent");
       for (const [property, value] of [["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"]]) {
         expect(label.style.getPropertyValue(property), property).toBe(value);
         expect(label.style.getPropertyPriority(property), `${property} is important`).toBe("important");
       }
+      /* The 2026-12-19 design (PR #2918): each stage has its own icon shape, which the bridge draws from the stage. */
+      const icon = page.doc.querySelector<HTMLElement>("#go [data-deck-icon]");
+      expect(icon, "a pressed button carries the deck's icon").not.toBeNull();
+      expect(icon).toHaveAttribute("data-deck-icon", "cross");
+      expect(icon!.style.getPropertyValue("display"), "the icon's display").not.toMatch(/^(none|)$/);
+      expect(icon!.style.getPropertyPriority("display"), "the icon's display is important").toBe("important");
+      expect(icon!.style.getPropertyValue("visibility")).toBe("visible");
+      expect(icon!.style.getPropertyPriority("visibility"), "the icon's visibility is important").toBe("important");
       page.send(fleetPageUpdate(html.replace("</head>", "<style>button { color: red; }</style></head>"), "page", THEME));
       expect(lastInHead(page.doc).getAttribute("data-deck"), "a merged page's styles go before the deck's marks").toBe("marks");
       expect(page.doc.querySelectorAll("head style:not([data-deck])")).toHaveLength(2);
+      expect(page.doc.querySelectorAll("#go [data-deck-icon]"), "a merge keeps one icon on the button, not a copy per page").toHaveLength(1);
     } finally { page.remove(); }
   });
 

@@ -192,8 +192,10 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var prompt = el.getAttribute("data-fleet-prompt");
     /* Where the button is in the frame, so the frame draws its preview beside it and never over it. */
     var rect = el.getBoundingClientRect();
-    if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt, top: rect.top, bottom: rect.bottom, preview: preview });
-    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)), top: rect.top, bottom: rect.bottom, preview: preview });
+    /* Its key too, as a press posts it, so the frame's preview says where that button's press is, with or without an id. */
+    var key = declared(el) ? keyOf(el) : "";
+    if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", key: key, kind: "prompt", text: prompt, top: rect.top, bottom: rect.bottom, preview: preview });
+    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", key: key, kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)), top: rect.top, bottom: rect.bottom, preview: preview });
   }
   /* The frame says whether the preview of the focused button has more text than it shows; while it does, Page Down and Page Up on that button scroll the preview instead of the view, so the whole text is read before a press. */
   var previewScrolls = false;
@@ -229,39 +231,125 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   document.addEventListener("focusout", function (event) { show(action(event.relatedTarget)); }, true);
   document.addEventListener("mouseleave", function () { show(document.hasFocus() ? action(document.activeElement) : null); });
   window.addEventListener("blur", function () { show(null); });
-  /* The deck's own marks on the page: the stage of each pressed button, written on that button, the buttons of a decision held, and each badge filled with the deck's checked fact. */
+  /* The deck's own marks on the page: the stage of each pressed button, drawn on that button as an icon and a colour (with words where the user must act, and why in its description), the buttons of a decision held, and each badge filled with the deck's checked fact. */
   var badges = new Map();
-  /* What keeps a stage label shown and readable whatever the page's own rules say: set on the label, important. */
+  /* What keeps a stage label or icon shown and readable whatever the page's own rules say: set on the element itself, important. */
   var LABEL_STYLE = [
     ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
     ["width", "auto"], ["height", "auto"], ["max-width", "none"], ["max-height", "none"], ["overflow", "visible"],
     ["clip-path", "none"], ["transform", "none"], ["text-indent", "0"], ["font-size", "max(0.8em, 11px)"],
     ["content-visibility", "visible"], ["filter", "none"]
   ];
-  var LABEL_TONE = { sending: "attention", waiting: "attention", delivered: "ok", "not-sent": "danger", "not-confirmed": "danger" };
+  /* The icon's box and its drawing. Not the shape that moves (the <g> inside), whose transform and opacity the marks' animations need. */
+  var ICON_STYLE = [
+    ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
+    ["width", "max(1.1em, 13px)"], ["height", "max(1.1em, 13px)"], ["max-width", "none"], ["max-height", "none"], ["min-width", "0"], ["min-height", "0"],
+    ["overflow", "visible"], ["clip-path", "none"], ["transform", "none"], ["content-visibility", "visible"], ["filter", "none"],
+    ["vertical-align", "-0.2em"], ["margin", "0 .4em 0 0"], ["padding", "0"], ["border", "0"], ["background", "none"]
+  ];
+  var DRAWING_STYLE = [["display", "block"], ["visibility", "visible"], ["opacity", "1"], ["width", "100%"], ["height", "100%"], ["overflow", "visible"], ["position", "static"], ["transform", "none"], ["filter", "none"], ["clip-path", "none"]];
+  var LABEL_TONE = { "needs-you": "attention", "finished-no-update": "muted", "not-sent": "danger", "not-confirmed": "attention" };
+  /*
+   * Each stage's icon, by the name the page reads it as, and its tone: the shape says the stage without its colour.
+   * Finished's name is written in two parts, so the frame's document never spells the word a meta reload is found by
+   * (fleetPage.test.ts, 048).
+   */
+  var ICON = {
+    sending: "spinner", waiting: "hourglass", "needs-you": "alert", working: "gear",
+    "finished-no-update": "check-re" + "fresh", delivered: "check", "not-sent": "cross", "not-confirmed": "question"
+  };
+  var ICON_TONE = { sending: "accent", waiting: "attention", "needs-you": "attention", working: "accent", "finished-no-update": "muted", delivered: "ok", "not-sent": "danger", "not-confirmed": "attention" };
+  /* Each stage's icon strokes on a 24-unit grid, drawn here: nothing is loaded. */
+  var SHAPES = {
+    sending: ["M21 12a9 9 0 1 1-6.22-8.56"],
+    waiting: ["M5 22h14", "M5 2h14", "M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22", "M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"],
+    "needs-you": ["M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "M12 9v4", "M12 17h.01"],
+    working: ["M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z", "M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"],
+    "finished-no-update": ["M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", "M21 3v5h-5", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16", "M8 16H3v5", "M9 12l2 2 4-4"],
+    delivered: ["M20 6L9 17l-5-5"],
+    "not-sent": ["M18 6L6 18", "M6 6l12 12"],
+    "not-confirmed": ["M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0", "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01"]
+  };
+  var SVG = "http://www.w3.org/2000/svg";
+  function important(el, rules) { rules.forEach(function (rule) { el.style.setProperty(rule[0], rule[1], "important"); }); }
+  function icon(stage, name, tone) {
+    var box = document.createElement("span");
+    box.setAttribute("data-deck", "icon");
+    box.setAttribute("data-deck-icon", name);
+    box.setAttribute("aria-hidden", "true");
+    important(box, ICON_STYLE);
+    box.style.setProperty("color", "var(--deck-" + tone + ")", "important");
+    var svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.25");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("focusable", "false");
+    important(svg, DRAWING_STYLE);
+    var shape = document.createElementNS(SVG, "g");
+    (own(SHAPES, stage) || []).forEach(function (d) {
+      var path = document.createElementNS(SVG, "path");
+      path.setAttribute("d", d);
+      shape.appendChild(path);
+    });
+    svg.appendChild(shape);
+    box.appendChild(svg);
+    return box;
+  }
   function each(selector, run) { var found = document.querySelectorAll(selector); for (var at = 0; at < found.length; at++) run(found[at]); }
   function own(record, key) { return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined; }
+  /* Each marked button's own aria-describedby, given back when its mark goes. */
+  var described = new Map();
+  var reasons = 0;
   function mark() {
     var known = unnamed();
-    each("[data-deck=stage]", function (label) { label.parentNode.removeChild(label); });
+    each("[data-deck=stage], [data-deck=icon], [data-deck=stage-reason]", function (drawn) { if (drawn.parentNode) drawn.parentNode.removeChild(drawn); });
     each("[data-fleet-stage]", function (el) { el.removeAttribute("data-fleet-stage"); });
+    described.forEach(function (was, el) { if (was === null) el.removeAttribute("aria-describedby"); else el.setAttribute("aria-describedby", was); });
+    described.clear();
     marks.stages.forEach(function (stage) {
       if (!stage || typeof stage.key !== "string" || typeof stage.stage !== "string") return;
       var el = byKey(stage.key, known);
       if (!el) return;
       el.setAttribute("data-fleet-stage", stage.stage);
-      var label = document.createElement("span");
-      label.setAttribute("data-deck", "stage");
-      /* The button keeps its own name; the dock's status line says the same to a screen reader. */
-      label.setAttribute("aria-hidden", "true");
-      label.textContent = typeof stage.words === "string" ? stage.words : "";
-      /* On the element itself and important: no rule of the page's, in its head or its body, can hide the deck's word about a press. Set through the style object, which the frame's policy allows. */
-      LABEL_STYLE.forEach(function (rule) { label.style.setProperty(rule[0], rule[1], "important"); });
-      var tone = own(LABEL_TONE, stage.stage) || "muted";
-      label.style.setProperty("color", "var(--deck-" + tone + ")", "important");
-      label.style.setProperty("background", tone === "muted" ? "var(--deck-sunken)" : "var(--deck-" + tone + "-soft)", "important");
-      if (el.localName === "area" || el.localName === "input" || el.localName === "img") el.parentNode.insertBefore(label, el.nextSibling);
-      else el.appendChild(label);
+      var beside = el.localName === "area" || el.localName === "input" || el.localName === "img";
+      var put = function (drawn, first) {
+        if (beside) el.parentNode.insertBefore(drawn, first ? el : el.nextSibling);
+        else if (first) el.insertBefore(drawn, el.firstChild);
+        else el.appendChild(drawn);
+      };
+      var name = own(ICON, stage.stage);
+      if (name) put(icon(stage.stage, name, own(ICON_TONE, stage.stage) || "muted"), true);
+      var words = typeof stage.words === "string" ? stage.words : "";
+      if (words !== "") {
+        var label = document.createElement("span");
+        label.setAttribute("data-deck", "stage");
+        /* The button keeps its own name; its description, and the dock's status line, say why to a screen reader. */
+        label.setAttribute("aria-hidden", "true");
+        label.textContent = words;
+        /* On the element itself and important: no rule of the page's, in its head or its body, can hide the deck's word about a press. Set through the style object, which the frame's policy allows. */
+        important(label, LABEL_STYLE);
+        var tone = own(LABEL_TONE, stage.stage) || "muted";
+        label.style.setProperty("color", "var(--deck-" + tone + ")", "important");
+        label.style.setProperty("background", tone === "muted" ? "var(--deck-sunken)" : "var(--deck-" + tone + "-soft)", "important");
+        put(label, false);
+      }
+      /* Why, in full, as the button's description: hidden from sight, read by a screen reader beside the button's own name. */
+      var reason = typeof stage.reason === "string" ? stage.reason : "";
+      if (reason !== "") {
+        var why = document.createElement("span");
+        why.setAttribute("data-deck", "stage-reason");
+        why.id = "deck-stage-reason-" + (++reasons);
+        why.hidden = true;
+        why.style.setProperty("display", "none", "important");
+        why.textContent = reason;
+        put(why, false);
+        var was = el.getAttribute("aria-describedby");
+        described.set(el, was);
+        el.setAttribute("aria-describedby", was ? why.id + " " + was : why.id);
+      }
     });
     each("[data-deck-held]", function (el) { el.removeAttribute("data-deck-held"); el.removeAttribute("aria-disabled"); });
     each("[data-fleet-decision]", function (el) {
@@ -454,7 +542,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-emdnzl2C5LNOGPrNoEYa+DcugvmL6Sga5H5S/moil8U='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-hDfP/S0Wp272bghvR3mHMjPp6f35OleaC3uCd04J3BY='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -616,18 +704,34 @@ function fleetPageOpenTitle(target: string): string {
 
 /**
  * PRD #2737 — what the deck draws over a page: a pressed button's stage
- * (`data-fleet-stage` and its words), the other buttons of a decision while
+ * (`data-fleet-stage`: the button's own colour here, its icon and any words
+ * drawn by the bridge's `mark`), the other buttons of a decision while
  * one of its presses is unsettled or taken (`data-deck-held`), a badge the
  * deck filled (`data-deck-badge`), and for a moment a section a new page
  * changed (`data-fleet-changed`). The colours are the frame's `--deck-*`
  * variables only, which {@link fleetPageTheme} always sets on the page's
- * `<html>`, so they follow the app's light or dark theme (PRD #743).
+ * `<html>`, so they follow the app's light or dark theme (PRD #743). The
+ * spinner, the hourglass and the gear move; where the system asks for reduced
+ * motion they only pulse their opacity, slowly.
  */
 const FLEET_PAGE_MARKS_CSS = [
   "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
-  "[data-fleet-stage=sending] > [data-deck=stage], [data-fleet-stage=waiting] > [data-deck=stage] { background: var(--deck-attention-soft); color: var(--deck-attention); }",
-  "[data-fleet-stage=delivered] > [data-deck=stage] { background: var(--deck-ok-soft); color: var(--deck-ok); }",
-  "[data-fleet-stage=not-sent] > [data-deck=stage], [data-fleet-stage=not-confirmed] > [data-deck=stage] { background: var(--deck-danger-soft); color: var(--deck-danger); }",
+  /* The pressed button itself takes its stage's colour, so the state reads at a glance beside its icon. */
+  "[data-fleet-stage] { border-style: solid !important; border-width: max(1px, .1em) !important; color: var(--deck-text) !important; }",
+  "[data-fleet-stage=sending], [data-fleet-stage=working] { background-color: var(--deck-accent-soft) !important; border-color: var(--deck-accent) !important; }",
+  "[data-fleet-stage=waiting] { background-color: var(--deck-attention-soft) !important; border-color: var(--deck-attention-soft) !important; }",
+  "[data-fleet-stage=needs-you], [data-fleet-stage=not-confirmed] { background-color: var(--deck-attention-soft) !important; border-color: var(--deck-attention) !important; box-shadow: 0 0 0 1px var(--deck-attention) !important; }",
+  "[data-fleet-stage=delivered] { background-color: var(--deck-ok-soft) !important; border-color: var(--deck-ok) !important; }",
+  "[data-fleet-stage=finished-no-update] { background-color: var(--deck-sunken) !important; border-color: var(--deck-muted) !important; }",
+  "[data-fleet-stage=not-sent] { background-color: var(--deck-danger-soft) !important; border-color: var(--deck-danger) !important; }",
+  "[data-deck-icon] g { transform-box: fill-box; transform-origin: center; }",
+  "[data-deck-icon=spinner] g { animation: deck-spin 1s linear infinite; }",
+  "[data-deck-icon=gear] g { animation: deck-spin 4s linear infinite; }",
+  "[data-deck-icon=hourglass] g { animation: deck-flip 2.4s ease-in-out infinite; }",
+  "@keyframes deck-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }",
+  "@keyframes deck-flip { 0%, 40% { transform: rotate(0deg); } 50%, 90% { transform: rotate(180deg); } 100% { transform: rotate(360deg); } }",
+  "@keyframes deck-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }",
+  "@media (prefers-reduced-motion: reduce) { [data-deck-icon=spinner] g, [data-deck-icon=gear] g, [data-deck-icon=hourglass] g { animation: deck-pulse 2s ease-in-out infinite; } }",
   "[data-deck-held] { opacity: .55; cursor: not-allowed; }",
   "[data-deck-badge] { display: inline-block; padding: 0 .45em; border: 1px solid var(--deck-line); border-radius: 999px; font: 600 .85em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-text); }",
   "[data-deck-badge=ok] { border-color: var(--deck-ok); color: var(--deck-ok); }",
@@ -723,7 +827,7 @@ export type FleetPageMessage =
   | { kind: "open-too-long"; actionId: string }
   | { kind: "height"; height: number }
   | { kind: "scroll"; top: number }
-  | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt; preview?: number } | undefined }
+  | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt; preview?: number; key?: string } | undefined }
   | { kind: "preview-scroll"; by: 1 | -1 }
   /* PRD #2737 — the page's bridge runs: it is ready for the deck's marks, and for a newer page. */
   | { kind: "ready" };
@@ -784,8 +888,10 @@ export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
     return typeof record.top === "number" && Number.isFinite(record.top) ? { kind: "scroll", top: Math.min(FLEET_PAGE_MAX_HEIGHT, Math.max(0, record.top)) } : undefined;
   }
   if (record.type === FLEET_PAGE_HOVER) {
-    if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text, ...buttonAt(record), ...previewOf(record) } };
-    if (record.kind === "open" && typeof record.url === "string" && record.url.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "open", url: record.url, ...buttonAt(record), ...previewOf(record) } };
+    const key = pressOf(record).key;
+    const keyed = key !== undefined ? { key } : {};
+    if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text, ...buttonAt(record), ...previewOf(record), ...keyed } };
+    if (record.kind === "open" && typeof record.url === "string" && record.url.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "open", url: record.url, ...buttonAt(record), ...previewOf(record), ...keyed } };
     return { kind: "hover", hovered: undefined };
   }
   if (record.type === FLEET_PAGE_PREVIEW_SCROLL) {

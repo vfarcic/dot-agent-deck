@@ -2248,6 +2248,8 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-page-progress > .fleet-delivery:not(.is-sending) { padding: 4px 8px; border-radius: var(--radius); background: var(--paper-sunken); }
 .fleet-page-hover { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 4px 8px; border: 1px dashed var(--teal-edge); border-radius: var(--radius); font-size: var(--text-sm); color: var(--muted); }
 .fleet-page-hover-label { color: var(--teal); font-weight: 600; }
+/* PRD #2737 — where a pressed button's press is, in words, on a line of its own above what it sends: the button shows it as an icon and a colour. */
+.fleet-page-hover-stage { flex-basis: 100%; color: var(--ink); font-weight: 600; }
 /* PRD #2737 — the deck's confirm step for a page button marked for review, the replies beside the message box, and the view's age in the deck's line. */
 .fleet-page-review { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 8px 10px; border: 1px solid var(--amber); border-radius: var(--radius); background: var(--amber-soft); font-size: var(--text-sm); color: var(--ink); }
 .fleet-page-review-label { flex-basis: 100%; color: var(--amber); font-weight: 600; }

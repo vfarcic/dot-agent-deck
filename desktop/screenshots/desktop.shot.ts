@@ -1702,20 +1702,141 @@ desktopScenario("fleet-view-page-review", async (page) => {
 });
 
 // Merge #412 confirmed and sent while the dispatcher is working: the button
-// itself says it waits and why, Hold (the other choice of the decision) is
-// held, and the dock says the same with the exact text that went out and a
-// Cancel.
-desktopScenario("fleet-view-page-pressed", async (page) => {
+// itself shows the hourglass in the waiting colour, with no words on it, Hold
+// (the other choice of the decision) is held, and the dock says why it waits,
+// with the exact text that went out and a Cancel.
+async function pressMergeWaiting(page: Page): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
   const { dispatcher, frame, review } = await reviewMerge(page, "working");
   await review.getByRole("button", { name: "Send this text" }).click();
   await expect(frame.locator("#merge-412")).toHaveAttribute("data-fleet-stage", "waiting");
-  await expect(frame.locator("#merge-412")).toContainText("Waiting: the dispatcher is busy");
+  await expect(frame.locator("#merge-412 [data-deck-icon=hourglass]")).toBeVisible();
+  await expect(frame.locator("#merge-412 [data-deck=stage]")).toHaveCount(0);
   await expect(frame.locator("#hold-412")).toHaveAttribute("aria-disabled", "true");
   const progress = dispatcher.getByTestId("fleet-view-page-progress-root");
   await expect(progress).toContainText("Waiting: the dispatcher is busy.");
   await expect(progress).toContainText("Merge #412 now, then tell me when main's CI is green");
   await expect(progress.getByRole("button", { name: "Cancel" })).toBeVisible();
+  return { dispatcher, frame };
+}
+
+desktopScenario("fleet-view-page-pressed", async (page) => {
+  await pressMergeWaiting(page);
   await page.mouse.move(0, 0);
+});
+
+// The waiting Merge #412 under keyboard focus: the Sends to box says why the
+// press waits, above the exact text it sent.
+desktopScenario("fleet-view-page-pressed-hover", async (page) => {
+  const { dispatcher, frame } = await pressMergeWaiting(page);
+  const merge = frame.locator("#merge-412");
+  await page.keyboard.press("Shift");
+  await merge.focus();
+  const hover = dispatcher.getByTestId("fleet-view-page-hover-root");
+  await expect(hover.getByTestId("fleet-view-page-hover-stage-root")).toHaveText("Waiting: the dispatcher is busy. It is sent when the dispatcher is idle.");
+  await expect(hover).toContainText("Merge #412 now, then tell me when main's CI is green");
+});
+
+/**
+ * PRD #2737 — what the deck lists next for the last press the page made, as a
+ * daemon would: the dispatcher's status, the press's delivery fields, and a new
+ * revision of the page when the dispatcher updated it.
+ */
+async function relistPress(page: Page, change: { status?: string; delivery?: Record<string, unknown>; html?: string }): Promise<void> {
+  const messages = change.html === undefined ? undefined : FLEET_PAGE_VIEW.map((message) => "updateComponents" in message
+    ? { ...message, updateComponents: { ...message.updateComponents, components: [{ id: "root", component: "HtmlPage", html: change.html }] } }
+    : message);
+  await page.evaluate(({ status, delivery, messages }) => {
+    type Row = { status: string; deliveries: { requestId: string }[]; view: { revision: number; composedAt: string; messages: unknown[] } | null };
+    type Hook = { snapshot: () => { dispatchers: Row[] }; push: (views: unknown) => void; calls: () => { controls: { requestId: string }[] } };
+    const hook = (window as unknown as { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    const last = hook.calls().controls.at(-1);
+    if (status !== undefined) row.status = status;
+    if (delivery !== undefined && last !== undefined) row.deliveries = row.deliveries.map((entry) => (entry.requestId === last.requestId ? { ...entry, ...delivery } : entry));
+    if (messages !== undefined && row.view !== null) row.view = { ...row.view, revision: row.view.revision + 1, composedAt: "2026-09-01T11:59:30Z", messages };
+    hook.push(next);
+  }, { status: change.status, delivery: change.delivery, messages });
+}
+
+/** The pointer off the page and the Sends to box gone, its grace period over: the picture is of the button, and the hover has its own. */
+async function previewGone(page: Page): Promise<void> {
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-testid=fleet-view-page-hover-root]")).toHaveCount(0);
+}
+
+/** PRD #2737 — Start a fix pressed while the dispatcher is idle, so the deck delivers it at once. */
+async function pressStartFix(page: Page, status: string): Promise<FrameLocator> {
+  const { frame } = await openFleetPage(page, status);
+  await frame.getByRole("button", { name: "Start a fix" }).click();
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", /.+/);
+  /* The press leaves the button focused, which shows its preview over the dock: this picture is of the button. */
+  await frame.locator("#fix-ci").blur();
+  return frame;
+}
+
+// Start a fix pressed while there is text in the dispatcher's input box: the
+// button shows the alert icon with its amber edge and says so on itself,
+// because only the user can clear it.
+desktopScenario("fleet-view-page-pressed-needs-you", async (page) => {
+  const frame = await pressStartFix(page, "working");
+  await relistPress(page, { status: "idle", delivery: { typedState: "waiting", state: "queued", waitReason: "input_not_empty" } });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "needs-you");
+  await expect(frame.locator("#fix-ci [data-deck-icon=alert]")).toBeVisible();
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("you have text in its input box");
+  await previewGone(page);
+});
+
+// Start a fix delivered and the dispatcher working on it: the button shows
+// the turning gear in the accent colour, before the dispatcher has updated
+// its page.
+async function startFixWorking(page: Page): Promise<FrameLocator> {
+  const frame = await pressStartFix(page, "idle");
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "delivered");
+  await relistPress(page, { status: "working" });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "working");
+  await expect(frame.locator("#fix-ci [data-deck-icon=gear]")).toBeVisible();
+  return frame;
+}
+
+desktopScenario("fleet-view-page-pressed-working", async (page) => {
+  await startFixWorking(page);
+  await previewGone(page);
+});
+
+// The dispatcher then answers the press as the catalog asks: a section update
+// that writes "Working on it: …" next to Start a fix, not in it. The new view
+// is the dispatcher's own word, so the deck's mark on the button goes.
+desktopScenario("fleet-view-page-pressed-working-update", async (page) => {
+  const frame = await startFixWorking(page);
+  const line = '<span class="pill wait" id="fix-ci-progress">Working on it: reproducing the rounding failure on main</span>';
+  await relistPress(page, { html: FLEET_PAGE_HTML.replace('Start a fix</button>', `Start a fix</button>${line}`) });
+  await expect(frame.locator("#fix-ci-progress")).toHaveText(/Working on it/);
+  await expect(frame.locator("#fix-ci")).not.toHaveAttribute("data-fleet-stage");
+  await previewGone(page);
+});
+
+// The dispatcher worked on Start a fix and went idle without updating its
+// page: the button shows the check in circling arrows, grey, and says
+// Finished without an update: press Refresh.
+desktopScenario("fleet-view-page-pressed-finished", async (page) => {
+  const frame = await startFixWorking(page);
+  await relistPress(page, { status: "idle" });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "finished-no-update");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Finished without an update: press Refresh");
+  await previewGone(page);
+});
+
+// Start a fix not sent, because the text was left in the dispatcher's input
+// box: the button shows the red cross and says Not sent, and the dock under
+// the page says why.
+desktopScenario("fleet-view-page-pressed-not-sent", async (page) => {
+  const frame = await pressStartFix(page, "working");
+  await relistPress(page, { status: "idle", delivery: { typedState: "failed", state: "not_delivered", failReason: "left_in_input", waitReason: undefined } });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "not-sent");
+  await expect(frame.locator("#fix-ci [data-deck-icon=cross]")).toBeVisible();
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Not sent");
+  await previewGone(page);
 });
 
 // PRD #2737 — the page's Open its pane, whose target is the unit's agent

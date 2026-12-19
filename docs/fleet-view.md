@@ -45,11 +45,26 @@ The page can also carry **badges the deck fills in**: a pull request's or issue'
 
 A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispatcher for a smaller one; the message box still works.
 
-**The button you pressed shows how its press is doing**, such as **Sending** or **Waiting: the dispatcher is busy**, then **Delivered**, **Not sent** or **Not confirmed**. Under the page, the deck keeps the full record with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
+**The button you pressed shows how its press is doing** with an icon and a colour the deck draws on it. Point at the button or tab to it and the **Sends to** box says why, above the text it sends. The button carries words only when you need to act:
+
+| The button shows | What it means | What you do |
+| --- | --- | --- |
+| A turning circle, teal | Sending: the deck has not answered yet, or is typing it | Nothing |
+| An hourglass, amber | Waiting until the dispatcher is idle, an earlier press has gone, a paste has finished, or the deck can check its input box | Nothing, or **Cancel** it under the page |
+| A warning triangle and the reason, such as **you have text in its input box**, with an amber edge | Waiting for you: a prompt or dialog in the dispatcher's pane, your text in its input box, a pane the deck can't type into, or a screen it doesn't recognise | Sort it out in the dispatcher's pane, or **Cancel** |
+| A turning gear, teal | Delivered, and the dispatcher is working on it; it writes what it is doing beside the button, such as **Working on …** | Nothing |
+| A check, green | Delivered; the dispatcher has not started on it yet | Nothing |
+| A check in circling arrows and **Finished without an update: press Refresh**, grey | The dispatcher stopped working without updating its page | Press **Refresh** |
+| A cross and **Not sent**, red | Not sent; the line under the page says why | Press again if you still want it |
+| A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
+
+Once the dispatcher updates its page, the mark on a delivered or not-sent button goes, and the dispatcher's own line beside the button takes over. If your system asks for reduced motion, the icons pulse slowly instead of turning.
+
+Under the page, the deck keeps the full record with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
 
 A press still waiting for the dispatcher keeps its line and its **Cancel** when you press another button, a press that was not sent or not confirmed keeps its line, with the reason, when you press another button or a new page arrives, until you dismiss it, and a press refused before anything was sent says so there.
 
-**Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed): the page says **Nothing was sent: your first press of** that text **is still waiting**, and you can **Cancel** the first press under the page if you no longer want it. The dispatcher answers a press in the part of the page it concerns: it acknowledges it at once, then reports progress there until it is done.
+**Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed): the page says **Nothing was sent: your first press of** that text **is still waiting**, and you can **Cancel** the first press under the page if you no longer want it. The dispatcher answers a press in the part of the page it concerns: at once it writes a short line such as **Working on …** beside the button, and keeps it current until it is done.
 
 A dispatcher can also build its view from the deck's own parts instead (items, cards, choices, charts), described in the sections below.
 
@@ -72,7 +87,7 @@ A dispatcher usually shows each thing that needs you as an **item**: one pull re
 
 Every control sends text to the dispatcher that composed the view, and nothing else: no control runs a command or reaches another agent. A dispatcher offers buttons for answers it can predict (merge it, hold it), choices or checkboxes for picking several things, and a text box for anything else.
 
-- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line asking the dispatcher to acknowledge it on its page at once, report progress there, and answer a message with a reply; that line is shown under the **Message the dispatcher** box.
+- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line asking the dispatcher to update its page at once, with a short line beside the button you pressed, keep it current, and answer a message with a reply; that line is shown under the **Message the dispatcher** box.
 - **A pressed button stays pressed** (a check and a **Pressed** tag) until the dispatcher answers with an updated view, and the other buttons of the same decision (one item, or one card) are disabled, so you cannot send two answers to one decision. If no updated view comes, press **Refresh**.
 - **A press acts only on the view you made it in.** If a newer view arrived or the dispatcher restarted, nothing is sent; press again in the view now shown.
 - **Not sent** and why: nothing was sent, and the button works again.
