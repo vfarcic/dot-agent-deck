@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { MessageSquare, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, MessageSquare, Sparkles } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
@@ -39,6 +39,33 @@ export function WhatsNewGate({ notes, asked = false, ready, onDismiss, onAsk }: 
   return notes !== null && (up || mayOpen) ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} /> : null;
 }
 
+/**
+ * Whether a scroller holds more than it shows, and whether some of that is
+ * still below: read when it mounts, scrolls or changes size, and whenever
+ * `content` changes.
+ */
+function useMoreBelow(content: unknown): { ref: React.RefObject<HTMLDivElement | null>; overflows: boolean; moreBelow: boolean; measure: () => void } {
+  const ref = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  const [moreBelow, setMoreBelow] = useState(false);
+  const measure = useCallback(() => {
+    const node = ref.current;
+    if (!node) return;
+    /* A pixel's slack: scrollTop is fractional on a scaled display. */
+    setOverflows(node.scrollHeight - node.clientHeight > 1);
+    setMoreBelow(node.scrollHeight - node.clientHeight - node.scrollTop > 1);
+  }, []);
+  useEffect(() => {
+    measure();
+    const node = ref.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [content, measure]);
+  return { ref, overflows, moreBelow, measure };
+}
+
 /** `Esc` dismisses, once the keys arm. */
 const KEYS: Record<string, "dismiss"> = { Escape: "dismiss" };
 
@@ -52,6 +79,10 @@ const KEYS: Record<string, "dismiss"> = { Escape: "dismiss" };
  * Dismiss does and opens the New agent form, without a Mode, to start an
  * agent that explains every item in it (`onAsk`, the shell's).
  *
+ * Only the releases scroll, so the title and the buttons stay in view. While
+ * some of the list is still below, its foot fades under "More below"; while
+ * it overflows at all it is a tab stop, so the keyboard can scroll it.
+ *
  * On the overlay stack, like the star reminder: the rest of the window is
  * fenced while it is open, focus goes back to where it was when it closes,
  * and the other startup dialogs wait behind it.
@@ -59,6 +90,7 @@ const KEYS: Record<string, "dismiss"> = { Escape: "dismiss" };
 export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNotes; onDismiss: () => void; onAsk?: () => void }) {
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const keys = useReminderKeys(ref, KEYS, WHATS_NEW_KEYS_ARM_MS, onDismiss);
+  const list = useMoreBelow(notes);
 
   /** A click a key made before the keys arm does nothing; a pointer's always acts. */
   const pressed = (event: { detail: number }, act: () => void) => {
@@ -67,11 +99,9 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
 
   const item = (entry: WhatsNewEntry, index: number) => (
     <li key={index} className="whats-new-item">
-      <div className="whats-new-item-text">
-        <span>{entry.text}</span>
-        {entry.instead !== null && <span className="whats-new-instead">Instead: {entry.instead}</span>}
-        <span className="whats-new-docs">Docs: <code>dot-agent-deck docs {entry.page}</code></span>
-      </div>
+      <span>{entry.text}</span>
+      {entry.instead !== null && <span className="whats-new-instead">Instead: {entry.instead}</span>}
+      <span className="whats-new-docs">Docs: <code>dot-agent-deck docs {entry.page}</code></span>
     </li>
   );
 
@@ -90,7 +120,8 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
       <div className="star-icon"><Sparkles size={20} /></div>
       <h2 id="whats-new-title">{WHATS_NEW_TITLE}</h2>
       {notes.since !== null && notes.releases.length > 0 && <p className="whats-new-since">Since v{notes.since}</p>}
-      <div className="whats-new-releases">
+      <div className="whats-new-list">
+      <div ref={list.ref} className="whats-new-releases" data-testid="whats-new-releases" onScroll={list.measure} {...(list.overflows ? { tabIndex: 0, role: "region", "aria-label": "What changed" } : {})}>
         {notes.releases.length === 0
           ? <p className="whats-new-nothing">{nothingNew(notes)}</p>
           : notes.releases.map((release) => {
@@ -108,6 +139,9 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
               </div>}
             </section>;
           })}
+      </div>
+      {/* For the eye only: a screen reader reads the whole list anyway. */}
+      {list.moreBelow && <div className="whats-new-more" data-testid="whats-new-more" aria-hidden="true"><span><ChevronDown size={13} /> More below</span></div>}
       </div>
       <div className="whats-new-actions">
         {onAsk && hasEntries(notes) && (

@@ -156,6 +156,37 @@ describe("the What's new dialog", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
+  /** Scenario: the list is taller than the dialog (jsdom lays nothing out, so the scroller's heights are given). "More below" shows and the list is a tab stop, so the keyboard can scroll it; scrolled to its end the cue goes and the tab stop stays. A list that fits has neither. The buttons are outside the scroller either way. */
+  it("says there is more below only while there is", () => {
+    const heights = (scrollHeight: number) => {
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(scrollHeight);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    };
+    try {
+      heights(900);
+      const { unmount } = render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={vi.fn()} onAsk={vi.fn()} />);
+      const list = screen.getByRole("region", { name: "What changed" });
+      expect(list).toHaveAttribute("tabindex", "0");
+      expect(screen.getByTestId("whats-new-more")).toHaveTextContent("More below");
+      for (const name of ["Ask your agent", "Dismiss"]) expect(list).not.toContainElement(screen.getByRole("button", { name }));
+      list.scrollTop = 600;
+      fireEvent.scroll(list);
+      expect(screen.queryByTestId("whats-new-more")).toBeNull();
+      expect(list).toHaveAttribute("tabindex", "0");
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      expect(screen.getByTestId("whats-new-more")).toBeInTheDocument();
+      unmount();
+
+      heights(300);
+      render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={vi.fn()} onAsk={vi.fn()} />);
+      expect(screen.queryByTestId("whats-new-more")).toBeNull();
+      expect(screen.getByTestId("whats-new-releases")).not.toHaveAttribute("tabindex");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   /** Scenario: the dialog is opened on a list with no releases (reopened from Settings on a version that changed nothing), for a range after v0.52.0, for the running version only, and for every release. It says the crate's empty line for that range (`Nothing new since v0.52.0.` / `Nothing new in v0.53.0.` / `No What's new entries yet.`), the CLI's and the TUI's words, rather than showing an empty frame. */
   it("says when there is nothing new, in the crate's words", () => {
     for (const [notes, words] of [

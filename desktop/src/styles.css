@@ -974,17 +974,22 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .antigravity-notice-dialog .button kbd { padding: 0 4px; border: 1px solid currentColor; border-radius: 3px; font: inherit; opacity: .7; }
 /* PRD #2905 — What's new: the star reminder's card, wider, with the releases
    in a left-aligned list that scrolls while the title and Dismiss stay put. */
-.confirm-dialog.whats-new-dialog { width: min(560px, 100%); display: flex; flex-direction: column; overflow: hidden; }
+.confirm-dialog.whats-new-dialog { width: min(620px, 100%); display: flex; flex-direction: column; overflow: hidden; }
 .confirm-dialog.whats-new-dialog > * { flex-shrink: 0; }
 .confirm-dialog.whats-new-dialog p.whats-new-since { margin: 2px auto 8px; }
-.confirm-dialog.whats-new-dialog > .whats-new-releases { flex-shrink: 1; min-height: 0; overflow-y: auto; margin: 4px 0 14px; padding-right: 2px; text-align: left; }
+.confirm-dialog.whats-new-dialog > .whats-new-list { position: relative; flex-shrink: 1; min-height: 0; display: flex; flex-direction: column; margin: 4px 0 12px; text-align: left; }
+.whats-new-releases { min-height: 0; overflow-y: auto; padding-right: 4px; }
+/* Some of the list is still below: its foot fades into the card, under a label. */
+.whats-new-more { position: absolute; inset: auto 0 0; height: 52px; display: flex; align-items: flex-end; justify-content: center; background: linear-gradient(to bottom, transparent, var(--paper-strong) 75%); pointer-events: none; }
+.whats-new-more span { display: inline-flex; align-items: center; gap: 4px; color: var(--teal); font-size: var(--text-sm); font-weight: 600; }
 .confirm-dialog p.whats-new-nothing { margin: 10px auto; text-align: center; }
 .whats-new-release + .whats-new-release { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .whats-new-release h3 { margin: 0 0 4px; font-size: var(--text-lg); }
 .whats-new-release h4 { margin: 8px 0 4px; color: var(--muted); font-size: var(--text-sm); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-.whats-new-release ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.whats-new-item { display: flex; align-items: flex-start; gap: 10px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-size: var(--text-base); line-height: 1.45; }
-.whats-new-item-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.whats-new-release ul { margin: 0; padding: 0; list-style: none; }
+/* Compact rows, divided by a line rather than boxed, so a release fits more. */
+.whats-new-item { display: grid; min-width: 0; padding: 5px 0; overflow-wrap: anywhere; font-size: var(--text-base); line-height: 1.4; }
+.whats-new-item + .whats-new-item { border-top: 1px solid var(--line); }
 .whats-new-instead { color: var(--ink); font-weight: 600; }
 .whats-new-docs { color: var(--muted); font-size: var(--text-sm); }
 /* One Ask your agent for the whole list, beside Dismiss. */
