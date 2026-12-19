@@ -122,10 +122,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var counts = new Map();
     each("[data-fleet-prompt], [data-fleet-open]", function (el) {
       if (el.id) return;
-      var text = sends(el);
-      var seen = counts.get(text) || 0;
-      counts.set(text, seen + 1);
-      var key = "~" + digest(text) + "." + seen;
+      /* Counted by digest, not by text: two texts whose digests collide still get keys of their own. */
+      var hash = digest(sends(el));
+      var seen = counts.get(hash) || 0;
+      counts.set(hash, seen + 1);
+      var key = "~" + hash + "." + seen;
       byKey.set(key, el);
       ofEl.set(el, key);
     });
@@ -375,7 +376,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var changed = [];
     reconcile(document.body, before.body, page.body, changed);
     /* A part marked inside a part that is marked is outlined once, by the outer one. */
-    changed = changed.filter(function (el) { return !changed.some(function (other) { return other !== el && other.contains(el); }); });
+    var marked = new Set(changed);
+    changed = changed.filter(function (el) {
+      for (var up = el.parentNode; up && up !== document.body; up = up.parentNode) if (marked.has(up)) return false;
+      return true;
+    });
     sent = page.body.innerHTML;
     rootAttributes(page.documentElement);
     if (document.body) attributes(document.body, page.body, function () { return false; });
@@ -426,7 +431,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-Lr2r6x7ejDY62Q5Sb5xY/XgNzoFg5lyO9glUp4Ceipw='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-bfA2bSMNau3n7zTeTQs2yPCpKpApe4w+BeMubo1LZZE='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -546,6 +551,12 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
    * check removes below could come back in the frame. The frame runs script, so it never shows a <noscript> anyway.
    */
   for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
+  /*
+   * Nor is a <template>: its content is a fragment of its own, which the strips here do not reach and which is written
+   * out with the page, so a <noscript> or a refresh inside one would come back in the frame. A page has no script to
+   * use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
+   */
+  for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();

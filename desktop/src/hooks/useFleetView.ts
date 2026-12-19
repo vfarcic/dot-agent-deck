@@ -331,9 +331,11 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       return why;
     }
     const earlier = store.ofControl(control);
-    if (earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
     const uncertain = earlier.filter((entry) => entry.state === "uncertain");
-    const last = uncertain[uncertain.length - 1];
+    /* PRD #2737 — a page's Check again names the press it is about: another button's press in flight does not hold it, and it asks about that press only. */
+    const named = again && requestId !== undefined && pageControl(dispatcher, sourceComponentId);
+    if (!named && earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
+    const last = named ? uncertain.find((entry) => entry.requestId === requestId) : uncertain[uncertain.length - 1];
     if (again) {
       if (!last) return nothingToSendAgain(text);
       /* Issue #2620 (review D1) — Check again asks the deck about the press and sends nothing. */
@@ -355,13 +357,14 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return why;
   }, [checkPress, controlOf, decisionOf, pageControl, sendPress, store]);
 
-  /* "I checked, clear this": the control's unconfirmed presses go, and nothing is sent. */
-  const dismissUncertain = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string): string | undefined => {
+  /* "I checked, clear this": the control's unconfirmed presses go, or (PRD #2737, a page's press, `requestId`) that one only, and nothing is sent. */
+  const dismissUncertain = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, requestId?: string): string | undefined => {
     const control = controlOf(deckId, dispatcher, sourceComponentId);
+    const uncertain = control ? store.ofControl(control).filter((entry) => entry.state === "uncertain") : [];
+    const which = requestId === undefined ? uncertain.at(-1) : uncertain.find((entry) => entry.requestId === requestId);
     /* Issue #2620 — a typed press's warning is settled by Check again, which the deck answers for that same press. */
-    const latestUncertain = control ? store.ofControl(control).filter((entry) => entry.state === "uncertain").at(-1) : undefined;
-    if (latestUncertain?.typed === true && latestUncertain.forgotten === undefined) return checkInstead(latestUncertain.text);
-    return control && store.dismiss(control) ? undefined : nothingToDismiss(text);
+    if (which?.typed === true && which.forgotten === undefined) return checkInstead(which.text);
+    return control && store.dismiss(control, requestId) ? undefined : nothingToDismiss(text);
   }, [controlOf, store]);
 
   /* What a control's presses in the view shown say: one in flight, or one not confirmed and the text it sent. */
@@ -373,7 +376,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     const last = uncertain[uncertain.length - 1];
     /* PRD #2737 — the text of the press in flight, which a page's progress shows while the deck has not answered. */
     const inFlight = mine.filter((entry) => entry.state === "sending").at(-1);
-    return { sending: inFlight !== undefined, ...(inFlight ? { sendingText: inFlight.text } : {}), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}), ...(last?.typed === true ? { typed: true } : {}), ...(last?.forgotten !== undefined ? { forgotten: last.forgotten } : {}) };
+    /* PRD #2737 — each unconfirmed press on its own, which a page's independent buttons each answer for. */
+    const each = uncertain.map((entry) => ({ requestId: entry.requestId, text: entry.text, ...(entry.typed === true ? { typed: true } : {}), ...(entry.forgotten !== undefined ? { forgotten: entry.forgotten } : {}) }));
+    return { sending: inFlight !== undefined, ...(inFlight ? { sendingText: inFlight.text } : {}), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}), ...(last?.typed === true ? { typed: true } : {}), ...(last?.forgotten !== undefined ? { forgotten: last.forgotten } : {}), ...(each.length > 0 ? { uncertainPresses: each } : {}) };
   }, [controlOf, store]);
 
   /* Issue #2616 — a dispatcher's message field is keyed by its deck, pane and agent, and by the daemon process that listed it (audit round 2, N1): a new agent in the pane, or a restarted daemon's dispatcher under the same pane and agent id, starts with an empty field and no Restore message. */
@@ -592,16 +597,17 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     openTarget: (dispatcher, target) => openTargetOf(deckId, dispatcher, target),
     pageButtonsFor: (dispatcher, componentId) => store.pageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId])),
     keepPageButtons: (dispatcher, componentId, buttons) => store.keepPageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId]), buttons),
-    sendAgain: (dispatcher, sourceComponentId) => press(deckId, dispatcher, sourceComponentId, "", {}, true),
+    sendAgain: (dispatcher, sourceComponentId, requestId) => press(deckId, dispatcher, sourceComponentId, "", {}, true, requestId),
     /* Issue #2620 (review D1) — the text and values the press the deck could not account for sent, as a new press. */
-    pressAgain: (dispatcher, sourceComponentId) => {
+    pressAgain: (dispatcher, sourceComponentId, requestId) => {
       const control = controlOf(deckId, dispatcher, sourceComponentId);
-      const last = control ? store.ofControl(control).filter((entry) => entry.state === "uncertain").at(-1) : undefined;
+      const uncertain = control ? store.ofControl(control).filter((entry) => entry.state === "uncertain") : [];
+      const last = requestId === undefined ? uncertain.at(-1) : uncertain.find((entry) => entry.requestId === requestId);
       if (!last || last.forgotten === undefined) return Promise.resolve(NOTHING_TO_PRESS_AGAIN);
       return press(deckId, dispatcher, sourceComponentId, last.text, last.values);
     },
     cancelPress: (delivery) => cancelPress(deckId, delivery),
-    dismissUncertain: (dispatcher, sourceComponentId) => dismissUncertain(deckId, dispatcher, sourceComponentId, ""),
+    dismissUncertain: (dispatcher, sourceComponentId, requestId) => dismissUncertain(deckId, dispatcher, sourceComponentId, "", requestId),
     noticeFor: (dispatcherPaneId) => notices.get(`${deckId}\u0000${dispatcherPaneId}`),
     dismissNotice: (dispatcherPaneId) => noticeAt(`${deckId}\u0000${dispatcherPaneId}`, undefined),
     pressStateFor: (dispatcher, sourceComponentId) => pressStateOf(deckId, dispatcher, sourceComponentId),

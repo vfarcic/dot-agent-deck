@@ -426,7 +426,7 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     } finally { page.remove(); }
   });
 
-  /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload). Neither the frame's first document nor a page merged into it holds the `<noscript>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
+  /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload), bare or inside a `<template>`. Neither the frame's first document nor a page merged into it holds the `<noscript>`, the `<template>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
   it("desktop/fleet-view/048: a <noscript> is not carried into the frame, first drawn or merged", () => {
     const PAYLOAD = "<noscript><p title=\"</noscript><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript>";
     const srcdoc = fleetPageSrcdoc(`<p>Status</p>${PAYLOAD}`, "page", THEME);
@@ -437,5 +437,24 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     expect(update.html).not.toMatch(/noscript/i);
     expect(update.html).not.toMatch(/refresh/i);
     expect(update.html).toContain("<p>Later</p>");
+    const TEMPLATED = "<template><noscript><p title=\"</noscript></template><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript></template>";
+    for (const html of [fleetPageSrcdoc(`<p>Status</p>${TEMPLATED}`, "page", THEME), fleetPageUpdate(`<p>Status</p>${TEMPLATED}`, "page", THEME).html]) {
+      expect(html).not.toMatch(/noscript/i);
+      expect(html).not.toMatch(/<template/i);
+      expect(html).not.toMatch(/refresh/i);
+      expect(html).toContain("<p>Status</p>");
+    }
+  });
+
+  /// Scenario: the dispatcher's next page changes three thousand sections at once, one of them inside another changed section. Every changed section is marked, and the one inside a marked section is not marked again.
+  it("desktop/fleet-view/048: a merge that changes many sections marks each once, and a nested one by its outer section", () => {
+    const flat = (word: string) => Array.from({ length: 3000 }, (_, at) => `<b id="b${at}">${word}</b>`).join("");
+    const page = framedPage(`<section id="outer"><p>old</p><div id="inner"><p>old</p></div></section>${flat("old")}`);
+    try {
+      page.send(fleetPageUpdate(`<section id="outer"><p>new</p><div id="inner"><p>new</p></div></section>${flat("new")}`, "page", THEME));
+      expect(page.doc.querySelectorAll("b[data-fleet-changed]")).toHaveLength(3000);
+      expect(page.doc.getElementById("outer")).toHaveAttribute("data-fleet-changed");
+      expect(page.doc.getElementById("inner"), "a part inside a marked part is outlined by it").not.toHaveAttribute("data-fleet-changed");
+    } finally { page.remove(); }
   });
 });

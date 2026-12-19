@@ -720,4 +720,118 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     expect(page.element("#badge")).toHaveTextContent("x");
     expect(page.element("#badge")).not.toHaveAttribute("data-deck-badge");
   });
+
+  const LOST = "the deck took the press but its answer was not read (connection reset)";
+
+  /// Scenario: press two independent page buttons, and lose the deck's answer to each. The dock shows one Not confirmed block for each press. "I checked, clear this" in the first block clears that press only: its button sends again, while the other button still reads Not confirmed, still sends nothing, and keeps its block.
+  it("desktop/fleet-view/050: each unconfirmed press of the page has its own block, cleared on its own", async () => {
+    const views = pageViews(ONE);
+    const { runtime } = draw(views);
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered(LOST)).mockRejectedValueOnce(new FleetControlUnanswered(LOST));
+    await act(async () => { page.click("#go"); });
+    await act(async () => { page.click("#other"); });
+    const blocks = within(dock()).getAllByTestId("fleet-view-uncertain-page");
+    expect(blocks, "one block for each press not confirmed").toHaveLength(2);
+    expect(blocks[0]).toHaveTextContent("Merge #41");
+    expect(blocks[1]).toHaveTextContent("Rerun CI on #42");
+    await act(async () => { fireEvent.click(within(blocks[0]).getByRole("button", { name: /I checked, clear this/i })); });
+    const left = within(dock()).getAllByTestId("fleet-view-uncertain-page");
+    expect(left, "clearing one press leaves the other's block").toHaveLength(1);
+    expect(left[0]).toHaveTextContent("Rerun CI on #42");
+    expect(page.element("#other"), "the other button is not released").toHaveAttribute("data-fleet-stage", "not-confirmed");
+    await act(async () => { page.click("#other"); });
+    expect(runtime.sendFleetControl, "and it still sends nothing").toHaveBeenCalledTimes(2);
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl, "the cleared button sends again").toHaveBeenCalledTimes(3);
+    expect(lastRequest(runtime).text).toBe("Merge #41");
+  });
+
+  /// Scenario: press two independent page buttons and lose the deck's answer to each, then press Check again in the second press's block. The deck is asked about that press, by its own request id, and the first press keeps its block.
+  it("desktop/fleet-view/050: Check again asks about the press of its own block", async () => {
+    const views = pageViews(ONE);
+    const { runtime } = draw(views);
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered(LOST, true)).mockRejectedValueOnce(new FleetControlUnanswered(LOST, true));
+    await act(async () => { page.click("#go"); });
+    const first = lastRequest(runtime).requestId;
+    await act(async () => { page.click("#other"); });
+    const second = lastRequest(runtime).requestId;
+    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" });
+    const blocks = within(dock()).getAllByTestId("fleet-view-uncertain-page");
+    await act(async () => { fireEvent.click(within(blocks[1]).getByRole("button", { name: /^Check again/ })); });
+    await waitFor(() => expect(runtime.typedPressStatus).toHaveBeenCalledTimes(1));
+    expect(runtime.typedPressStatus.mock.calls[0][0], "Check again asks about its own press").toBe(second);
+    expect(runtime.sendFleetControl, "and sends nothing").toHaveBeenCalledTimes(2);
+    const after = within(dock()).getAllByTestId("fleet-view-uncertain-page");
+    expect(after.map((block) => block.getAttribute("data-request-id"))).toEqual([first, second]);
+    /* The deck could not say: Press again in that block presses that button afresh, and the page keeps the new press on it. */
+    await act(async () => { fireEvent.click(within(after[1]).getByRole("button", { name: /^Press again/ })); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(3);
+    expect(lastRequest(runtime).text).toBe("Rerun CI on #42");
+    expect(within(dock()).getAllByTestId("fleet-view-uncertain-page"), "the first press keeps its block").toHaveLength(1);
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "not-confirmed");
+  });
+
+  /// Scenario: press a page button; the deck answers that it took it, but no listing that arrives later shows it. However long the user waits without a new listing, the button reads Sending; a listing that arrives a minute after the press and still lacks it turns it to Not confirmed.
+  it("desktop/fleet-view/049: only a listing that arrives a minute after the press, without it, reads it as not confirmed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = new Date(SENT_AT).getTime();
+    vi.setSystemTime(start);
+    const views = pageViews(ONE);
+    const { update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const soon = listed(views, () => undefined);
+    vi.setSystemTime(start + 30_000);
+    await update(soon);
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "sending");
+    vi.setSystemTime(start + 10 * 60_000);
+    await update(soon);
+    expect(page.element("#go"), "no listing since: nothing says the deck dropped it").toHaveAttribute("data-fleet-stage", "sending");
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page")).toBeNull();
+    await update(listed(views, () => undefined));
+    expect(page.element("#go"), "a listing that late without it").toHaveAttribute("data-fleet-stage", "not-confirmed");
+  });
+
+  /// Scenario: a page has two buttons with no id that send the same text. Press the first and have the deck queue it as waiting; then the dispatcher's page adds a third such button before them. No button sending that text sends it again while the press waits, whichever is clicked, and the dock says the first press is still waiting.
+  it("desktop/fleet-view/050: buttons with no id that send the same text hold each other while a press of it waits", async () => {
+    const views = pageViews('<button data-fleet-prompt="Ship B">B</button><button data-fleet-prompt="Ship B">B again</button>');
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("button:nth-of-type(1)"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; }));
+    await act(async () => { page.click("button:nth-of-type(2)"); });
+    expect(runtime.sendFleetControl, "the same text from another such button").toHaveBeenCalledTimes(1);
+    await update(listed(views, (row) => {
+      row.deliveries = [waiting(requestId, "Ship B", "t-b")];
+      row.view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: '<button data-fleet-prompt="Ship B">New</button><button data-fleet-prompt="Ship B">B</button><button data-fleet-prompt="Ship B">B again</button>' }]);
+    }));
+    for (const at of [1, 2, 3]) await act(async () => { page.click(`button:nth-of-type(${at})`); });
+    expect(runtime.sendFleetControl, "a place moved by the new page sends nothing twice").toHaveBeenCalledTimes(1);
+    expect(dispatcher()).toHaveTextContent(/still waiting to reach the dispatcher/);
+  });
+
+  /// Scenario: a page has two buttons with no id whose texts ("bA" and "ab") have the same digest. Pressing the first marks only the first: the two get keys of their own.
+  it("desktop/fleet-view/049: buttons with no id whose texts share a digest are marked apart", async () => {
+    const views = pageViews('<button data-fleet-prompt="bA">One</button><button data-fleet-prompt="ab">Two</button>');
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("button:nth-of-type(1)"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "bA", "t-one")]; }));
+    expect(page.element("button:nth-of-type(1)")).toHaveAttribute("data-fleet-stage", "waiting");
+    expect(page.element("button:nth-of-type(2)"), "the other text's button is not marked").not.toHaveAttribute("data-fleet-stage");
+  });
+
+  /// Scenario: the deck names a page target's agent by its display name, as an AgentRef's fact does. A page link to `agent:<id>`, `agent:<pane id>` or `agent:<name>` in another case still opens that agent's pane.
+  it.each(["agent:fleet-child", "agent:pane-fleet-child", "agent:owned unit must not be listed"])("desktop/fleet-view/053: %s opens the agent the deck names by its display name", async (target) => {
+    const views = pageViews(`<button id="open" data-fleet-open="${target}">Open the unit</button>`);
+    views.dispatchers[0].checkedRefs = { [target]: { ...CHECKED_AGENT, agent: "Owned unit must not be listed" } };
+    drawShell(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    expect(screen.getByTestId("agent-pane-overlay")).toHaveTextContent("Owned unit must not be listed");
+  });
 });

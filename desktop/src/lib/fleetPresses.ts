@@ -113,8 +113,8 @@ export interface FleetPressStore {
   refused: (press: FleetPress) => void;
   /** Its answer was not read: it may have been sent. `typed` when the send went the typed way (issue #2620); `forgotten` when Check again could not tell (review D1). */
   unanswered: (press: FleetPress, typed?: boolean, forgotten?: FleetForgotten) => void;
-  /** The user checked and clears the control's uncertain presses; answers whether there were any. Sends nothing. */
-  dismiss: (control: FleetControlIdentity) => boolean;
+  /** The user checked and clears the control's uncertain presses, or (PRD #2737, a page's independent buttons) only the one with `requestId`; answers whether there were any. Sends nothing. */
+  dismiss: (control: FleetControlIdentity, requestId?: string) => boolean;
   /**
    * Settle what a listing shows delivered, and forget presses and lines of
    * views no longer shown. With `decks`, the decks the user still has, the
@@ -292,12 +292,13 @@ export function createFleetPressStore(): FleetPressStore {
       presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}), ...(typed ? { typed: true } : {}), ...(forgotten !== undefined ? { forgotten } : {}) });
       changed();
     },
-    dismiss: (control) => {
-      const uncertain = ofControl(control).filter((press) => press.state === "uncertain");
+    dismiss: (control, requestId) => {
+      const all = ofControl(control).filter((press) => press.state === "uncertain");
+      const uncertain = requestId === undefined ? all : all.filter((press) => press.requestId === requestId);
       for (const press of uncertain) presses.delete(press.requestId);
-      /* The user checked: the control's line about an earlier send goes with its warning (round 16). */
+      /* The user checked: the control's line about an earlier send goes with its last warning (round 16). */
       if (uncertain.length > 0) {
-        clearLine(fleetControlKey(control));
+        if (uncertain.length === all.length) clearLine(fleetControlKey(control));
         changed();
       }
       return uncertain.length > 0;
