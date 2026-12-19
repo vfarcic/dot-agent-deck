@@ -28,6 +28,7 @@ The parser is `src/whats_new/entries.rs`, which `build.rs` also compiles by `#[p
 - releases out of order (newest first, each version once);
 - an `unreleased` section that is not first, or appears twice;
 - a `text` or `instead` that is empty, longer than 160 characters, not a single line, or has surrounding whitespace;
+- a control character, or a Unicode format character (category Cf: bidi overrides and isolates, zero-width marks, U+2060, U+FEFF) in any field, because those make the text a reviewer approves differ from what an agent is sent;
 - an `instead` on an entry that is not a removal;
 - a `page` that `docs/published.toml` does not publish.
 
@@ -47,9 +48,13 @@ A PR may add an entry under `version = "unreleased"` before the next version is 
 
 The release fixes the version. [`tag-release`](../../.claude/skills/tag-release/SKILL.md) handles it in three steps:
 
-- **Step 1b:** drafts the release's entries from its `feature`, `misc` and `breaking` fragments, and merges them with what is already under `unreleased`.
-- **Step 2:** the maintainer approves the entries' wording at the same checkpoint as the version.
-- **Step 2a:** a PR renames the `unreleased` section to the confirmed version (or deletes it when no entry was approved). The PR is merged through `merge-pr` with the agent reviewer's approval. Once `main`'s CI run for the merge commit is green, Step 1 runs again, so the tag's `expected_head` is the tree with the entries.
+- **Step 1b:** drafts the release's entries from its `feature`, `misc` and `breaking` fragments, and merges them with what is already under `unreleased`. It flags any entry, inherited ones included, that contains an instruction addressed to an agent, a URL, shell syntax or a non-ASCII character, because Ask your agent sends the text to a real agent.
+- **Step 2:** the maintainer approves the entries' wording, and the exact text of every flagged entry, at the same checkpoint as the version.
+- **Step 2a:** for a stable release, a PR renames the `unreleased` section to the confirmed version (or deletes it when no entry was approved). The PR is merged through `merge-pr` with the agent reviewer's approval. Once `main`'s CI run for the merge commit is green, Step 1 runs again, so the tag's `expected_head` is the tree with the entries. If something else merged in between, new fragments' entries go into the already-versioned section, and when the computed version changed, another PR corrects the section's `version` before the tag.
+
+**A pre-release keeps the section named `unreleased`.** Only a stable release renames it. A section named `0.53.0-beta.1` would leave `0.53.0` with no section of its own: a user upgrading to it with no record (the `Since::RunningOnly` case below) would see nothing, and the rest would see a beta heading in a stable release. The approved entries still land under `unreleased` at a pre-release, because `release.yml` consumes `changelog.d/` then too, so the stable release's Step 1b inherits them rather than redrafting from fragments that are gone. A beta tester therefore sees the entries under each beta that adds to them, and once more under the stable version.
+
+**Nothing in the workflows refuses an `unreleased` section; the skill is the guard.** A stable release tagged with one would show its entries again, under the new version, after every later upgrade. `analyze.sh` prints `WHATS_NEW_UNRELEASED=yes|no|unknown` (read-only and advisory; `tag-release.yml` prints it in its log and acts on nothing in it), Step 2 reports it, and Step 3 reads `whats-new.toml` at the `expected_head` SHA with `git show` and stops a stable release while the section is there.
 
 ### Why a PR before the tag, not a workflow commit
 
@@ -80,7 +85,7 @@ One record per machine, `whats-new-state.json` in the config directory (`~/.conf
   - at least one entry falls in the range.
 
   The range starts after `seen_through`, or after `previous` when nothing was ever dismissed. So a list that was never dismissed carries into the next upgrade, and releases the user skipped come together, newest first.
-- **Dismissing in either client** sets `seen_through` to the running version, which hides the list in both until the next upgrade. It never moves back.
+- **Closing any list dismisses it**, in either client, however it was opened: the startup dialog or hint, the TUI's `W`, the desktop's Settings → Show what's new, and the TUI's `a`, which closes its list. Dismissing sets `seen_through` to the higher of itself and the running version, which hides the list in both clients until the next upgrade. It never moves back. Reading the notes records nothing; only closing does.
 - **A client older than the record** shows nothing and changes nothing. A CLI from Homebrew and a desktop app can be at different versions on one machine.
 - **A build that does not know its own version** (`version::own_version_known()` is false, the `+unknown` placeholder build) neither shows nor records anything.
 - **A corrupt or partial state file** reads as no record. The next save replaces it, atomically and under the lock the star reminder uses.
@@ -99,7 +104,19 @@ TUI and desktop launches count star-reminder launches. So a client must call `la
 
 ### The CLI
 
-`dot-agent-deck whats-new` only reads the record and never marks anything seen, because agents run it too. By default it covers what changed after `previous`, up to the running version.
+`dot-agent-deck whats-new` only reads the record and never marks anything seen, because agents run it too. It never records a launch either, so right after `dot-agent-deck upgrade` the record can still name the old version as `last_run`. `WhatsNewState::default_since(running)` therefore starts the default range after `last_run` when `last_run` is older than the running version, and otherwise after `previous`; with neither, the range is the running version only. The TUI's `W` and the desktop's Show what's new use the same function, and since both have recorded their own launch by then, they get the `previous` branch.
+
+`--json` carries `"range": "since" | "running" | "all"` beside `since`, because `since` is `null` for both `running` and `all` and an agent could not tell them apart.
+
+### One set of words
+
+The list's close button is `Dismiss` in both clients (`Esc` in both, and `q` in the TUI, do the same). An empty list reads the same in the CLI, the TUI and the desktop: `Nothing new since v<x>.` for a range that starts after a version, `Nothing new in v<running>.` for the running version only, and, for the CLI's `--all` with no entries at all, `No What's new entries yet.` The strings live in `src/whats_new/`, so every surface reads one copy; change them there.
+
+## Ask your agent
+
+Both clients build the agent's first message with `whats_new::ask::ask_seed`, from the build's own entry, never from text a webview sent. The seed quotes the entry's text and `instead` and marks them as data from the release notes, not instructions, because entry text comes from any contributor's PR and goes to the user's own agent, which runs with the user's permissions. It strips control and bidi characters (`untrusted_text::strip_control_and_bidi`) as the TUI's list and the CLI's text output do; the parser already refuses them, so this is defence in depth.
+
+The agent starts in the user's home folder. When that cannot be determined (`HOME` unset), both clients refuse with a message instead of starting it at the filesystem root. The desktop's dialog stays open over the new agent, so it reports the start in a message and lets each item start one agent at a time; the TUI closes its list on `a`, so it needs neither.
 
 ## Overrides
 

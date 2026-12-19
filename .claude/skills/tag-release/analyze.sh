@@ -133,12 +133,34 @@ if echo "$head_message" | grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actio
   skip_ci=true
 fi
 
+# --- Check whats-new.toml for an `unreleased` section ---
+#
+# READ-ONLY and ADVISORY, like SKIP_CI: the workflow prints this line in its log
+# and acts on nothing in it. `/tag-release` reads it (PRD #2905). The binary
+# embeds `whats-new.toml`, and an `unreleased` section is shown under whichever
+# version runs, so a STABLE release tagged while one is still there would show
+# the same entries again after every later upgrade. Step 2a renames the section
+# by PR for a stable release, and the skill stops at Step 2 and again before
+# Step 3 while this reads `yes` for one. A pre-release keeps the section, so a
+# `yes` is expected there. It reads the working tree, which Step 1 requires to
+# be level with `origin/main` at the recorded SHA. `unknown` means the file is
+# missing, which the build would refuse anyway.
+whats_new_unreleased=unknown
+if [ -f whats-new.toml ]; then
+  if grep -qE "^[[:space:]]*version[[:space:]]*=[[:space:]]*[\"']unreleased[\"']" whats-new.toml; then
+    whats_new_unreleased=yes
+  else
+    whats_new_unreleased=no
+  fi
+fi
+
 # --- Output structured summary ---
 
 echo "CURRENT_VERSION=${current_version}"
 echo "PROPOSED_VERSION=${proposed_version}"
 echo "BUMP_TYPE=${bump_type}"
 echo "SKIP_CI=${skip_ci}"
+echo "WHATS_NEW_UNRELEASED=${whats_new_unreleased}"
 echo "FRAGMENTS:"
 for frag in "${fragments[@]}"; do
   echo "  ${frag}"
