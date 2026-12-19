@@ -10204,39 +10204,46 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### whats-new/ask
 
-##### whats-new/ask/001 — Ask your agent opens a New Agent form showing only Command, and Enter starts a seeded agent in the home folder with the deck's default command.
+##### whats-new/ask/001 — Ask your agent opens a New Agent form showing only Command, and Enter starts a seeded agent in a folder of the deck's own with the deck's default command.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
-- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane whose folder is HOME running that command; the pane's first inbox message names every entry of 2.0.0 and 1.5.0, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it shows no hint.
+- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it shows no hint.
 - **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads every item's page and answers (PRD #2905).
-- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials and the home folder pre-trusted, as `chain-smoke/claude/001`; the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; two test-written releases, a 2.0.0 item on the real `whats-new` page and a 1.5.0 removal on the real `keyboard-shortcuts` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
+- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials, and the agent's folder pre-trusted as `chain-smoke/claude/001` does its own (a real user answers Claude Code's trust question once); the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; two test-written releases, a 2.0.0 item on the real `whats-new` page, a 2.0.0 change whose page does not exist and a 1.5.0 removal on the real `keyboard-shortcuts` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
 - **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent form with production's seed.
-- **Asserts:** after `W` from the footer hint, `a`, and the form showing its title and the Haiku command, the stream painted after Enter shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new` and `docs keyboard-shortcuts`, so the agent ran both items' docs commands by name through the build under test; a live agent's folder is HOME.
-- **Does not assert:** what the agent's answer says; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
+- **Asserts:** after `W` from the footer hint, `a`, and the form showing its title and the Haiku command, the stream painted after Enter shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new` and `docs keyboard-shortcuts`, so the agent ran both real pages' docs commands by name through the build under test; the assistant text in the agent's transcript mentions each of the three items by one word of its text, the one with no page included; a live agent's folder is `whats-new-agent` beside the state file.
+- **Does not assert:** anything else the answer says, such as its accuracy or order; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/003 — Escape on the Ask your agent form starts nothing, and the list stays dismissed.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with the stand-in `default_command` of `whats-new/ask/001`.
 - **Agent:** none (stand-in).
 - **Asserts:** after `W` from the hint, `a`, and Escape on the form, the form's title is gone and the dashboard shows no hint; the state records `seen_through` 2.0.0; the daemon has no agent and the stand-in never ran.
-- **Does not assert:** the form with no home folder (`whats-new/ask/005`, and `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
+- **Does not assert:** the form with no folder to start in (`whats-new/ask/005`, and `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/004 — The Ask your agent form is the New Agent form showing only Command.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_ask_form_to_buffer` seam.
 - **Agent:** none.
-- **Asserts:** the modal is titled `Ask your agent about what's new` and says `Starts an agent in your home folder to explain everything in this What's new list.`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no home path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
+- **Asserts:** the modal is titled `Ask your agent about what's new` and says it starts an agent to explain everything in the list, which may ask to trust its folder and to run `dot-agent-deck docs`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no folder path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
 - **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a command wider than the terminal.
 - **Platform coverage:** mac+linux+windows.
 
-##### whats-new/ask/005 — With no home folder the Ask your agent form says why and cannot be submitted.
-- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam with no home folder.
+##### whats-new/ask/005 — With no folder to start in the Ask your agent form says why and cannot be submitted.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam with no folder.
 - **Agent:** none.
-- **Asserts:** the form shows `ASK_NO_HOME` whole, with `[Cancel]` and neither `[Submit]` nor an `Enter:` hint.
+- **Asserts:** the form shows `ASK_NO_FOLDER` whole, with `[Cancel]` and neither `[Submit]` nor an `Enter:` hint.
 - **Does not assert:** Enter starting nothing (`whats_new_tui_002` in `src/ui_whats_new.rs`).
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/ask/006 — The Ask your agent form reads whole in an 80-column terminal.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam at 80x24.
+- **Agent:** none.
+- **Asserts:** the whole of `ASK_INTRO` across its wrapped lines, the Command row with `claude`, `[Submit]` and `[Cancel]`.
+- **Does not assert:** terminals narrower than 80 columns.
 - **Platform coverage:** mac+linux+windows.
 
 ### Shared remote registry (issue #1350)

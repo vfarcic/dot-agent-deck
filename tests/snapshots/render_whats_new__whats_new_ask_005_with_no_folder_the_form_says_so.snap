@@ -1,0 +1,23 @@
+---
+source: tests/render_whats_new.rs
+expression: screen
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+     ┌ Ask your agent about what's new ───────────────────────────────────────────────────────┐     
+     │  Starts an agent to explain everything in this What's new list. If it asks, trust its  │     
+     │  folder and let it run `dot-agent-deck docs`.                                          │     
+     │                                                                                        │     
+     │  Command: claude                                                                       │     
+     │                                                                                        │     
+     │  Ask your agent did not start: DOT Deck could not create or use the folder it starts   │     
+     │  the agent in.                                                                         │     
+     │                                                                                        │     
+     │ [Cancel]                                                                               │     
+     │  Esc: cancel                                                                           │     
+     │                                                                                        │     
+     │                                                                                        │     
+     └────────────────────────────────────────────────────────────────────────────────────────┘

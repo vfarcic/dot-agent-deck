@@ -551,13 +551,13 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // `DOT_AGENT_DECK_WHATS_NEW_STATE` names), the star reminder's per-user
     // state through `config` (already allowlisted), and whether
     // `desktop.toml` and the TUI's `session.toml` exist in that same config
-    // directory — per-user files, never a project's. `ask_dir` reads `HOME`
-    // (the user profile on Windows) and refuses a relative one rather than
-    // starting the agent wherever the client runs. Under the `e2e` feature
-    // only, it reads an entries file a test names. Checked against this
-    // rule's lines: it resolves no project, names no FORBIDDEN_SYMBOL or
-    // project-state literal, and contains no `std::env::current_dir` — all
-    // zero for it.
+    // directory — per-user files, never a project's. `ask_dir` creates one
+    // empty folder beside that state file, `whats-new-agent`, for the agent to
+    // start in, and refuses a relative path rather than creating it wherever
+    // the client runs. Under the `e2e` feature only, it reads an entries file
+    // a test names. Checked against this rule's lines: it resolves no project,
+    // names no FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
     "whats_new",
 ];
 

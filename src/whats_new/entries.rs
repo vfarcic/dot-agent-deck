@@ -323,8 +323,8 @@ fn parse_entry(item: &toml::Value, where_: &str) -> Result<Entry, EntriesError> 
 }
 
 /// A line of the list: non-empty, one line, no control characters, no
-/// format characters, no surrounding whitespace, at most [`MAX_LINE_CHARS`]
-/// characters.
+/// format or invisible characters ([`is_format_or_invisible`]), no surrounding
+/// whitespace, at most [`MAX_LINE_CHARS`] characters.
 fn check_line(value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err("is empty".to_string());
@@ -332,10 +332,10 @@ fn check_line(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err("must be a single line with no control characters".to_string());
     }
-    if let Some(c) = value.chars().find(|&c| is_format_char(c)) {
+    if let Some(c) = value.chars().find(|&c| is_format_or_invisible(c)) {
         return Err(format!(
-            "contains the invisible format character U+{:04X}; an entry is plain visible text, \
-             so what a reviewer reads is what every client shows and what an agent is asked about",
+            "contains U+{:04X}, a format or invisible character a reviewer could miss; write \
+             plain visible text",
             u32::from(c)
         ));
     }
@@ -351,37 +351,48 @@ fn check_line(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `c` is a Unicode format character (general category Cf): bidi
-/// overrides, embeddings, isolates and marks, zero-width spaces and joiners,
-/// the word joiner and invisible operators, the byte-order mark, soft hyphen,
-/// interlinear annotation and tag characters, and the rest of the category.
-/// None of them shows as itself, so in an entry each could hide or reorder
-/// what a reviewer reads. The list is the category as of Unicode 15.1, written
-/// out here because this file depends on nothing a build script lacks.
-fn is_format_char(c: char) -> bool {
+/// Whether `c` could hide, split or reorder what a reviewer reads in an entry:
+///
+/// - a format character (general category Cf): bidi overrides and marks,
+///   zero-width spaces and joiners, the byte-order mark, tag characters and
+///   the rest of the category;
+/// - a character Unicode says to draw as nothing
+///   (`Default_Ignorable_Code_Point`): variation selectors, the combining
+///   grapheme joiner, the Hangul fillers and the ranges reserved for more of
+///   them;
+/// - the line and paragraph separators, U+2028 and U+2029.
+///
+/// The two Unicode sets are as of version 15.1, written out here because this
+/// file depends on nothing a build script lacks. Spaces, and letters that look
+/// like other letters, are not in it.
+fn is_format_or_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
             | '\u{06DD}'
             | '\u{070F}'
             | '\u{0890}'..='\u{0891}'
             | '\u{08E2}'
-            | '\u{180E}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
             | '\u{110BD}'
             | '\u{110CD}'
             | '\u{13430}'..='\u{1343F}'
             | '\u{1BCA0}'..='\u{1BCA3}'
             | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0001}'
-            | '\u{E0020}'..='\u{E007F}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -549,16 +560,29 @@ page = "orchestration"
             &format!(
                 "{head}kind = \"removed\"\ntext = \"x\"\npage = \"p\"\ninstead = \"y\\u2060z\"\n"
             ),
-            "`instead` contains the invisible format character U+2060",
+            "`instead` contains U+2060, a format or invisible character",
         );
         rejects(
             &format!("{head}kind = \"new\"\ntext = \"x\"\npage = \"p\\uFEFF\"\n"),
-            "`page` contains the invisible format character U+FEFF",
+            "`page` contains U+FEFF, a format or invisible character",
         );
         rejects(
             &format!("{head}kind = \"new\"\ntext = \"tag\\U000E0041\"\npage = \"p\"\n"),
             "U+E0041",
         );
+        // The separators, and the characters drawn as nothing that are not in
+        // the format category: each range's ends.
+        for c in "\u{2028}\u{2029}\u{034F}\u{115F}\u{1160}\u{17B4}\u{17B5}\u{180B}\
+                  \u{180D}\u{180F}\u{2065}\u{3164}\u{FE00}\u{FE0F}\u{FFA0}\
+                  \u{FFF0}\u{E0000}\u{E0100}\u{E01EF}\u{E0FFF}"
+            .chars()
+        {
+            let code = format!("{:04X}", u32::from(c));
+            rejects(
+                &format!("{head}kind = \"new\"\ntext = \"a\\U{code:0>8}b\"\npage = \"p\"\n"),
+                &format!("`text` contains U+{code}, a format or invisible character"),
+            );
+        }
         let plain = parse(&format!(
             "{head}kind = \"new\"\ntext = \"Café — naïve résumé.\"\npage = \"p\"\n"
         ))

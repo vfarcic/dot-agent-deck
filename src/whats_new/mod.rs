@@ -25,7 +25,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 pub use ask::{
-    ASK_AGENT_NAME, ASK_NO_HOME, ask_command, ask_dir, ask_dir_from, ask_seed_for_notes,
+    ASK_AGENT_NAME, ASK_INTRO, ASK_NO_FOLDER, ASK_NO_HOME, ask_command, ask_dir, ask_seed_for_notes,
 };
 pub use entries::{
     ENTRIES_PATH, EntriesError, EntriesFile, Entry, EntryKind, Release, ReleaseVersion, UNRELEASED,
@@ -295,10 +295,15 @@ fn read_state(path: &Path) -> Read {
         .map_or(Read::Nothing, Read::State)
 }
 
-/// The file's text, or `None` when it is missing, unreadable, not UTF-8 or
-/// longer than [`MAX_STATE_BYTES`]. Reads at most one byte past the cap.
+/// The file's text, or `None` when it is missing, unreadable, not UTF-8,
+/// longer than [`MAX_STATE_BYTES`] or not a regular file (opening a FIFO
+/// nothing writes to would block the client's start). Reads at most one byte
+/// past the cap.
 fn read_capped(path: &Path) -> Option<String> {
     use std::io::Read as _;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_STATE_BYTES + 1)
@@ -522,9 +527,17 @@ impl WhatsNewState {
     }
 
     /// Write the state to its file, atomically (a sibling file renamed over
-    /// it, the star reminder's `write_config_atomically`).
+    /// it, the star reminder's `write_config_atomically`). Refused when
+    /// something other than a regular file is there: the writer opens what it
+    /// replaces, which on a FIFO nothing reads would block.
     pub fn save(&self) -> Result<(), String> {
         let path = self.path();
+        if std::fs::metadata(&path).is_ok_and(|there| !there.is_file()) {
+            return Err(format!(
+                "Failed to write the What's new state at {}: it is not a regular file",
+                path.display()
+            ));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create the What's new state directory: {e}"))?;
@@ -897,6 +910,33 @@ page = "p"
             WhatsNewState::load_from(&path).last_run(),
             Some(v("0.54.0"))
         );
+    }
+
+    /// Scenario: the state path names a FIFO nothing reads or writes. A client
+    /// starting there gets no record and an error saying it cannot be saved,
+    /// at once, instead of waiting for the other end.
+    #[cfg(unix)]
+    #[test]
+    fn whats_new_state_014_a_fifo_reads_as_no_record_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // On a thread of its own, so a blocking open fails the test here
+        // rather than hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut state = WhatsNewState::load_from(path);
+            let had_record = state.has_record();
+            let saved = state.record_launch(&v("0.54.0"), false);
+            tx.send((had_record, saved, state.last_run()))
+        });
+        let (had_record, saved, last_run) = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("a FIFO at the state path does not block a launch");
+        assert!(!had_record);
+        assert!(saved.unwrap_err().ends_with("it is not a regular file"));
+        assert_eq!(last_run, Some(v("0.54.0")), "known for this run");
     }
 
     /// Scenario: every empty range says the same line in every client, and

@@ -1284,6 +1284,8 @@ struct FormPreset {
     title: &'static str,
     /// What the form starts, above its fields.
     intro: &'static str,
+    /// The command a blank Command starts: the one the form opened with.
+    default_command: String,
     /// The started agent's first message.
     seed: String,
     /// Why this form cannot start an agent, when it cannot: the form says so,
@@ -7010,10 +7012,6 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
-    /// Issue #1540: whether a deck that keeps the last command records this
-    /// start's. True for a New agent form submit; false for PRD #2905's Ask
-    /// your agent, which the user did not type.
-    remember_command: bool,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -12506,9 +12504,15 @@ fn transition_after_dir_pick(ui: &mut UiState) {
 /// A daemon that does not answer within [`FORM_SEED_TIMEOUT`] is treated like
 /// one that keeps nothing: the form opens on this TUI's own value.
 fn form_seed_command(ui: &UiState) -> String {
+    form_seed_command_or(ui, &ui.config.default_command)
+}
+
+/// [`form_seed_command`] with `default_command` as the configured one, so a
+/// caller that reads a whitespace-only one as unset passes it trimmed.
+fn form_seed_command_or(ui: &UiState, default_command: &str) -> String {
     use crate::daemon_client::LastCommandKeeper;
     let session = ui.last_command.as_deref();
-    let daemon = if ui.config.default_command.is_empty() {
+    let daemon = if default_command.is_empty() {
         ui.last_command_reader
             .as_ref()
             .and_then(|reader| reader.read(FORM_SEED_TIMEOUT))
@@ -12528,7 +12532,7 @@ fn form_seed_command(ui: &UiState) -> String {
     {
         reader.seed(command.to_string(), DAEMON_REQUEST_TIMEOUT);
     }
-    resolve_form_seed_command(&ui.config.default_command, daemon_command, keeper, session)
+    resolve_form_seed_command(default_command, daemon_command, keeper, session)
 }
 
 /// Issue #1540: the budget for reading the daemon's last command when the
@@ -12614,11 +12618,11 @@ fn record_candidate(command: &str) -> Option<String> {
 /// the dispatcher: a single agent has nothing to put beside it.)
 fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> NewPaneRequest {
     // PRD #2905: a preset form starts a plain agent with the preset's seed. A
-    // blank Command falls back to the deck's default agent, never to a shell
+    // blank Command falls back to the agent the form offered, never to a shell
     // that cannot act on the seed.
     if let Some(preset) = &form.preset {
         let command = if form.command.trim().is_empty() {
-            resolve_authoring_command(default_command)
+            preset.default_command.clone()
         } else {
             form.command.clone()
         };
@@ -12629,7 +12633,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(preset.seed.clone()),
             authoring_kind: None,
-            remember_command: true,
         };
     }
     if let Some(builtin) = form.selected_builtin() {
@@ -12671,7 +12674,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
-            remember_command: true,
         };
     }
     NewPaneRequest {
@@ -12681,7 +12683,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
-        remember_command: true,
     }
 }
 
@@ -14797,9 +14798,8 @@ fn dispatch_action(
                             seed: req.seed_prompt.clone(),
                             // Issue #1540: a New agent form submit, so a
                             // deck that keeps the last command records it
-                            // once it has accepted the start; PRD #2905's Ask
-                            // your agent does not.
-                            remember_command: req.remember_command,
+                            // once it has accepted the start.
+                            remember_command: true,
                             // Issue #1496: a built-in option's card is an
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
@@ -30958,11 +30958,12 @@ fn render_new_pane_form(
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
     // PRD #2905: a preset form opens with its command filled in for the user to
-    // check, so the modal widens to show it and the intro whole (still capped
-    // by `modal_rect`, where the intro wraps).
+    // check, so the modal widens to show it whole, and the intro on lines of up
+    // to `PRESET_INTRO_WIDTH` (still capped by `modal_rect`, where both give way).
+    const PRESET_INTRO_WIDTH: usize = 84;
     let preset_w: u16 = form.preset.as_ref().map_or(0, |preset| {
         let command = cmd_label_w + form.command.chars().count() + 1;
-        let intro = preset.intro.chars().count() + 2;
+        let intro = preset.intro.chars().count().min(PRESET_INTRO_WIDTH) + 2;
         u16::try_from(command.max(intro)).unwrap_or(u16::MAX)
     });
     let desired_w = chip_row_w
@@ -32848,19 +32849,19 @@ pub fn render_whats_new_list_to_buffer(
 
 /// L1 test seam (PRD #2905): draw the New Agent form What's new's Ask your
 /// agent opens, with `command` filled in, over a `width`×`height` frame;
-/// `home` is whether the user's home folder is known.
+/// `folder` is whether there is a folder to start the agent in.
 #[doc(hidden)]
 pub fn render_whats_new_ask_form_to_buffer(
     command: &str,
-    home: bool,
+    folder: bool,
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
-    let home = match home {
-        true => Ok(PathBuf::from("/home/user")),
-        false => Err(crate::whats_new::ASK_NO_HOME),
+    let dir = match folder {
+        true => Ok(PathBuf::from("/home/user/whats-new-agent")),
+        false => Err(crate::whats_new::ASK_NO_FOLDER),
     };
-    let form = whats_new_view::ask_form(home, command.to_string(), "seed".to_string());
+    let form = whats_new_view::ask_form(dir, command.to_string(), "seed".to_string());
     render_overlay_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
         render_new_pane_form(frame, frame_area, &form);
@@ -38632,7 +38633,6 @@ mod tests {
                 orchestration_config: Some(cfg(name)),
                 seed_prompt: None,
                 authoring_kind: None,
-                remember_command: true,
             };
             let _ = dispatch_action(
                 Action::SpawnPane(Box::new(req)),
@@ -52598,7 +52598,6 @@ mod tests {
             orchestration_config: Some(config),
             seed_prompt: None,
             authoring_kind: None,
-            remember_command: true,
         };
 
         let pc = Arc::new(CapturingPaneController::new());
@@ -54059,7 +54058,6 @@ mod tests {
             orchestration_config: Some(config.clone()),
             seed_prompt: None,
             authoring_kind: None,
-            remember_command: true,
         }))
     }
 
@@ -55885,7 +55883,6 @@ mod tests {
             orchestration_config: None,
             seed_prompt: None,
             authoring_kind: None,
-            remember_command: true,
         }
     }
 

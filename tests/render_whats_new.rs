@@ -23,6 +23,16 @@ fn text(buffer: &ratatui::buffer::Buffer) -> String {
     out
 }
 
+/// The screen's words on one line, its box drawing gone, so a wrapped
+/// sentence reads whole.
+fn flat(screen: &str) -> String {
+    screen
+        .replace('\u{2502}', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn v(text: &str) -> semver::Version {
     semver::Version::parse(text).expect("a valid version")
 }
@@ -212,9 +222,9 @@ fn whats_new_list_003_a_long_list_wraps_every_item_and_scrolls() {
 }
 
 /// Scenario: Draw the New Agent form What's new's Ask your agent opens. Titled
-/// `Ask your agent about what's new`, it says it starts an agent in the home
-/// folder and shows one field, Command, filled in with the default agent,
-/// with Submit and Cancel: no directory, name or mode.
+/// `Ask your agent about what's new`, it says it starts an agent, which may
+/// ask to trust its folder and to run the docs command, and shows one field,
+/// Command, filled in, with Submit and Cancel: no directory, name or mode.
 #[spec("whats-new/ask/004")]
 #[test]
 fn whats_new_ask_004_the_form_shows_only_the_command() {
@@ -225,10 +235,11 @@ fn whats_new_ask_004_the_form_shows_only_the_command() {
 
     assert!(
         screen.contains("Ask your agent about what's new")
-            && screen.contains(
-                "Starts an agent in your home folder to explain everything in this What's new list."
+            && flat(&screen).contains(
+                "Starts an agent to explain everything in this What's new list. If it asks, trust \
+                 its folder and let it run `dot-agent-deck docs`."
             ),
-        "the title and the line below it say what the form is for:\n{screen}"
+        "the title and the lines below it say what the form is for and may ask:\n{screen}"
     );
     for absent in [
         "Dir:",
@@ -253,24 +264,39 @@ fn whats_new_ask_004_the_form_shows_only_the_command() {
     );
 }
 
-/// Scenario: Draw the same form when the home folder cannot be determined. It
+/// Scenario: Draw the same form in an 80-column terminal. Its lines wrap, and
+/// what it starts, what the agent may ask, Command and both
+/// buttons can all still be read.
+#[spec("whats-new/ask/006")]
+#[test]
+fn whats_new_ask_006_the_form_reads_whole_at_80_columns() {
+    let screen = text(&render_whats_new_ask_form_to_buffer("claude", true, 80, 24));
+    insta::assert_snapshot!(screen);
+
+    assert!(
+        flat(&screen).contains(dot_agent_deck::whats_new::ASK_INTRO),
+        "the intro is whole:\n{screen}"
+    );
+    assert!(row(&screen, "Command:").contains("claude"), "{screen}");
+    assert!(
+        screen.contains("[Submit]") && screen.contains("[Cancel]"),
+        "{screen}"
+    );
+}
+
+/// Scenario: Draw the same form when there is no folder to start in. It
 /// says why the agent cannot start and offers Cancel, with no Submit and no
 /// Enter key.
 #[spec("whats-new/ask/005")]
 #[test]
-fn whats_new_ask_005_with_no_home_folder_the_form_says_so() {
+fn whats_new_ask_005_with_no_folder_the_form_says_so() {
     let screen = text(&render_whats_new_ask_form_to_buffer(
         "claude", false, 100, 24,
     ));
     insta::assert_snapshot!(screen);
 
-    let flat = screen
-        .replace('\u{2502}', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
     assert!(
-        flat.contains(dot_agent_deck::whats_new::ASK_NO_HOME),
+        flat(&screen).contains(dot_agent_deck::whats_new::ASK_NO_FOLDER),
         "the form gives the reason:\n{screen}"
     );
     assert!(

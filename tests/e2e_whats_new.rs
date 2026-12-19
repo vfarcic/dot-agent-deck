@@ -20,8 +20,8 @@
 //!   `H` on the hint does, and as `a` does;
 //! - in the list, `a` asks your agent about the whole list: the list closes
 //!   and the New Agent form opens titled `Ask your agent about what's new`,
-//!   with no Mode row and the user's home folder, `whats-new` and the deck's
-//!   `default_command` filled in. Enter starts that agent on the deck, whose
+//!   showing only Command with the deck's `default_command` filled in. Enter
+//!   starts that agent on the deck, in a folder of the deck's own, whose
 //!   first inbox message names every entry of the list and each page's
 //!   `dot-agent-deck docs <page>` command; Escape starts nothing.
 
@@ -362,9 +362,9 @@ fn whats_new_list_004_a_list_taller_than_the_screen_scrolls() {
     });
 }
 
-/// The pane id of the agent whose folder is `home`, when one runs: `Some(None)`
+/// The pane id of the agent whose folder is `dir`, when one runs: `Some(None)`
 /// for an agent there that carries no pane id.
-fn pane_in(socket: &Path, home: &Path) -> Option<Option<String>> {
+fn pane_in(socket: &Path, dir: &Path) -> Option<Option<String>> {
     common::agent_records_on(socket)
         .into_iter()
         .find(|record| {
@@ -372,7 +372,7 @@ fn pane_in(socket: &Path, home: &Path) -> Option<Option<String>> {
                 .cwd
                 .as_deref()
                 .and_then(|cwd| std::fs::canonicalize(cwd).ok())
-                .is_some_and(|cwd| cwd == home)
+                .is_some_and(|cwd| cwd == dir)
         })
         .map(|record| record.pane_id_env)
 }
@@ -415,10 +415,11 @@ fn open_ask_form(deck: &TuiDeck) -> String {
 /// Scenario: After an upgrade, with `default_command` set to a stand-in script
 /// that records its folder and then waits, the user opens the list with `W`
 /// and presses `a`. The list closes and the New Agent form opens titled for
-/// What's new, showing only Command, with the stand-in filled in. Enter starts the stand-in in the home folder; its first inbox
-/// message names every entry of 2.0.0 and 1.5.0 and each page's
-/// `dot-agent-deck docs` command, the list is recorded seen, and the next
-/// launch shows no hint.
+/// What's new, showing only Command, with the stand-in filled in. Enter starts
+/// the stand-in in the empty `whats-new-agent` folder beside the What's new
+/// state, private to the user; its first inbox message names every entry of
+/// 2.0.0 and 1.5.0 and each page's `dot-agent-deck docs` command, the list is
+/// recorded seen, and the next launch shows no hint.
 #[spec("whats-new/ask/001")]
 #[test]
 fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent() {
@@ -452,27 +453,34 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
     );
 
     deck.send_keys(b"\r");
-    let home = std::fs::canonicalize(deck.home_dir()).expect("canonical HOME");
+    let folder = std::fs::canonicalize(state.with_file_name("whats-new-agent"))
+        .expect("the agent's folder was created beside the state file");
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(&folder)
+            .expect("the folder's metadata")
+            .permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o700, "the folder is private to the user");
     let socket = deck.attach_socket_path();
-    let started = common::wait_until(STATE_WAIT, || pane_in(socket, &home).is_some());
+    let started = common::wait_until(STATE_WAIT, || pane_in(socket, &folder).is_some());
     assert!(
         started,
-        "no pane started in HOME {} after Enter on the form; agents: {:?}\n{}",
-        home.display(),
+        "no pane started in {} after Enter on the form; agents: {:?}\n{}",
+        folder.display(),
         common::agent_records_on(socket)
             .iter()
             .map(|r| (r.id.clone(), r.cwd.clone()))
             .collect::<Vec<_>>(),
         deck.snapshot_grid()
     );
-    let pane_id = pane_in(socket, &home)
+    let pane_id = pane_in(socket, &folder)
         .flatten()
         .expect("the started pane carries its pane id");
     assert!(
         common::wait_until(STATE_WAIT, || std::fs::read_to_string(&marker).is_ok_and(
-            |cwd| std::fs::canonicalize(cwd.trim()).ok() == Some(home.clone())
+            |cwd| std::fs::canonicalize(cwd.trim()).ok() == Some(folder.clone())
         )),
-        "the deck's default_command did not run in HOME: marker {:?}",
+        "the deck's default_command did not run in its folder: marker {:?}",
         std::fs::read_to_string(&marker)
     );
 
