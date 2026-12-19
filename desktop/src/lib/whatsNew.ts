@@ -1,7 +1,5 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 
-import { announceNewAgentStart } from "./antigravityNotice";
-
 /**
  * PRD #2905 — What's new: after an upgrade, the list of what changed since
  * the version last seen, shown at startup until it is dismissed (never on a
@@ -12,7 +10,9 @@ import { announceNewAgentStart } from "./antigravityNotice";
  * (`desktop/src-tauri/src/whats_new.rs`, over `dot_agent_deck::whats_new`):
  * one record per machine, shared with the TUI, so a list dismissed in either
  * client stays dismissed in both until the next upgrade. The webview asks at
- * startup, reports the dismissal, and asks for an agent about one item.
+ * startup and reports the dismissal. Its Ask your agent dismisses the list
+ * and opens the New agent form for it, whose start hands the list back to the
+ * crate to become the agent's seed.
  */
 
 /** The dialog's title. */
@@ -33,8 +33,12 @@ export function nothingNew(notes: Pick<WhatsNewNotes, "running" | "since" | "emp
   return notes.running ? `Nothing new in v${notes.running}.` : "Nothing new to show.";
 }
 
-/** What Ask your agent says once the agent is started: the dialog stays open over it. */
-export const WHATS_NEW_ASK_STARTED = "Started an agent to explain this item. It is on the dashboard.";
+/** The dialog's one Ask your agent, beside Dismiss: the TUI's `[Ask your agent a]`. */
+export const WHATS_NEW_ASK_LABEL = "Ask your agent";
+/** The title of the New agent form Ask your agent opens. */
+export const WHATS_NEW_ASK_TITLE = "Ask your agent about what's new";
+/** The Name that form starts with, as the TUI's names its agent. */
+export const WHATS_NEW_AGENT_NAME = "whats-new";
 
 /** One item. `page` is the `dot-agent-deck docs` topic that covers it. */
 export type WhatsNewEntry = { kind: "new" | "changed" | "removed"; text: string; page: string; instead: string | null };
@@ -57,28 +61,13 @@ export type WhatsNewRuntime = {
   whatsNewLaunch?: () => Promise<WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  /**
-   * Starts the agent. A {@link WhatsNewAsked} answer names the command it was
-   * started with (the deck's default agent), so a start of Antigravity counts
-   * toward its notice as a New agent start does; any other answer counts
-   * nothing ({@link askedFrom}).
-   */
-  whatsNewAsk?: (entry: WhatsNewEntry) => Promise<unknown>;
+  /** The folder Ask your agent's form opens on: the home folder, or `null` when it cannot be determined. */
+  whatsNewHome?: () => Promise<string | null>;
 };
 
-/** What Ask your agent started: the agent's id and the command it runs. */
-export type WhatsNewAsked = { agentId: string; command: string };
-
-/** The crate's answer to Ask your agent, read defensively; anything else is no answer. */
-export function askedFrom(value: unknown): WhatsNewAsked | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const { agentId, command } = value as Record<string, unknown>;
-  return typeof agentId === "string" && typeof command === "string" ? { agentId, command } : undefined;
-}
-
-/** One item's identity, for the set of items whose agent is being started. */
-export function whatsNewEntryKey(entry: WhatsNewEntry): string {
-  return JSON.stringify([entry.kind, entry.page, entry.text, entry.instead]);
+/** Whether a list has anything to ask about: Ask your agent is not offered on an empty one. */
+export function hasEntries(notes: Pick<WhatsNewNotes, "releases">): boolean {
+  return notes.releases.some((release) => release.entries.length > 0);
 }
 
 const KINDS = new Set(["new", "changed", "removed"]);
@@ -146,13 +135,13 @@ function reason(cause: unknown): string {
  *   comes up in the moment between Settings closing and the list arriving.
  * - `pending`: any What's new list is due, asked for or open: what the star
  *   reminder waits for.
- * - `asking`: the items ({@link whatsNewEntryKey}) whose agent is being
- *   started; their Ask your agent waits until the start answers, so one click
- *   starts one agent.
+ * - `ask`: Ask your agent. It dismisses the list, as Dismiss does (Settings →
+ *   What's new reopens it), and answers the list that was on screen, which
+ *   the shell opens the What's new New agent form for; `null` when no list
+ *   with anything in it was open.
  *
- * `report` is given the launch's problem, why a dismissal could not be saved,
- * and how Ask your agent went: {@link WHATS_NEW_ASK_STARTED}, or why no agent
- * was started.
+ * `report` is given the launch's problem and why a dismissal could not be
+ * saved.
  */
 export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) => void): {
   launched: boolean;
@@ -160,9 +149,8 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   asked: boolean;
   reopened: boolean;
   pending: boolean;
-  asking: ReadonlySet<string>;
   dismiss: () => void;
-  ask: (entry: WhatsNewEntry) => void;
+  ask: () => WhatsNewNotes | null;
   reopen: () => void;
 } {
   const launch = runtime.whatsNewLaunch;
@@ -203,35 +191,6 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
     void dismissList().then(undefined, (cause: unknown) => report(reason(cause)));
   }, [dismissList, report]);
 
-  const askAgent = runtime.whatsNewAsk;
-  const [asking, setAsking] = useState<ReadonlySet<string>>(() => new Set());
-  /* The keys in flight, read synchronously: a second click before the re-render still finds its item busy. */
-  const inFlight = useRef(new Set<string>());
-  const ask = useCallback((entry: WhatsNewEntry) => {
-    if (!askAgent) return;
-    const key = whatsNewEntryKey(entry);
-    if (inFlight.current.has(key)) return;
-    inFlight.current.add(key);
-    setAsking(new Set(inFlight.current));
-    const settle = () => {
-      inFlight.current.delete(key);
-      setAsking(new Set(inFlight.current));
-    };
-    void askAgent(entry).then(
-      (answer) => {
-        settle();
-        report(WHATS_NEW_ASK_STARTED);
-        /* As the TUI's start does: an Antigravity default counts toward its notice. */
-        const started = askedFrom(answer);
-        if (started) announceNewAgentStart(started.command);
-      },
-      (cause: unknown) => {
-        settle();
-        report(reason(cause));
-      },
-    );
-  }, [askAgent, report]);
-
   const readNotes = runtime.whatsNewNotes;
   /* The reopen whose answer is current: an answer to an earlier one, or one
      that arrives after the list was dismissed, opens nothing. */
@@ -271,13 +230,21 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   }, [dismiss]);
 
   const notes = open ?? (reopening ? null : due);
+  /* The list on screen, read at the click rather than from a stale closure. */
+  const shown = useRef(notes);
+  shown.current = notes;
+  const ask = useCallback((): WhatsNewNotes | null => {
+    const asked = shown.current;
+    if (!asked || !hasEntries(asked)) return null;
+    dismissAll();
+    return asked;
+  }, [dismissAll]);
   return {
     launched,
     notes,
     asked: open !== null,
     reopened: reopening || open !== null,
     pending: due !== null || open !== null || reopening,
-    asking,
     dismiss: dismissAll,
     ask,
     reopen,

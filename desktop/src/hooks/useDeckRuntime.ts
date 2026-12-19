@@ -8,7 +8,6 @@ import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
-import type { WhatsNewEntry } from "../lib/whatsNew";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
 import { createFleetPressStore } from "../lib/fleetPresses";
 import { deckName } from "../lib/displayText";
@@ -434,7 +433,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const whatsNewLaunch = useMemo(() => (typeof bridge.whatsNewLaunch === "function" ? () => bridge.whatsNewLaunch!() : undefined), [bridge]);
   const whatsNewNotes = useMemo(() => (typeof bridge.whatsNewNotes === "function" ? () => bridge.whatsNewNotes!() : undefined), [bridge]);
   const whatsNewDismiss = useMemo(() => (typeof bridge.whatsNewDismiss === "function" ? () => bridge.whatsNewDismiss!() : undefined), [bridge]);
-  const whatsNewAsk = useMemo(() => (typeof bridge.whatsNewAsk === "function" ? (entry: WhatsNewEntry) => bridge.whatsNewAsk!(entry) : undefined), [bridge]);
+  const whatsNewHome = useMemo(() => (typeof bridge.whatsNewHome === "function" ? () => bridge.whatsNewHome!() : undefined), [bridge]);
   // PRD #1487 M5: Upgrade and Replace daemon. Their outcome — kept running,
   // failed while installing — is the dialog's to show, not the global error
   // toast's, so these bypass `runAction` too. A bridge without the verbs (some
@@ -860,7 +859,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(whatsNewLaunch ? { whatsNewLaunch } : {}),
     ...(whatsNewNotes ? { whatsNewNotes } : {}),
     ...(whatsNewDismiss ? { whatsNewDismiss } : {}),
-    ...(whatsNewAsk ? { whatsNewAsk } : {}),
+    ...(whatsNewHome ? { whatsNewHome } : {}),
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),

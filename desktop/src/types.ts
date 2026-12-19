@@ -1828,7 +1828,13 @@ export type DeckAction =
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
+  /*
+   * `whatsNew` (PRD #2905) is What's new's Ask your agent: the list the What's
+   * new dialog showed, which the crate checks against the build's own entries
+   * and turns into the agent's seed. Only on this machine's deck, and only for
+   * a plain agent with a command.
+   */
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; whatsNew?: readonly import("./lib/whatsNew").WhatsNewRelease[] }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)
@@ -2283,13 +2289,13 @@ export interface DeckRuntimeState {
   /**
    * PRD #2905 — What's new: the startup launch (the list due now, and why the
    * record could not be read or saved), the list Settings reopens, the
-   * dismissal, and Ask your agent about one item. Optional for the same
-   * reason; a runtime without them never shows the list.
+   * dismissal, and the home folder Ask your agent's New agent form opens on.
+   * Optional for the same reason; a runtime without them never shows the list.
    */
   whatsNewLaunch?: () => Promise<import("./lib/whatsNew").WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<import("./lib/whatsNew").WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  whatsNewAsk?: (entry: import("./lib/whatsNew").WhatsNewEntry) => Promise<unknown>;
+  whatsNewHome?: () => Promise<string | null>;
   /**
    * Issue #2663 — open the installation docs in the user's browser, for Add a
    * deck's "no supported agent" note. Resolves the sentence to show when the

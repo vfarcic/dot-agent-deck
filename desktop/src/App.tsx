@@ -53,6 +53,7 @@ import { CleanupWarning } from "./components/CleanupWarning";
 import { StarPromptGate } from "./components/StarPromptDialog";
 import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
 import { WhatsNewGate } from "./components/WhatsNewDialog";
+import { NewAgentDialog, type NewAgentRuntime, type WhatsNewForm } from "./components/NewAgentDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { type TrustRequestNotice } from "./lib/trustRequests";
 import { useStarPrompt } from "./lib/starPrompt";
@@ -637,12 +638,42 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * seen, at startup after an upgrade, and from Settings → What's new. Its
    * launch is asked before the star reminder's, which waits for it (a star
    * launch counted first makes a first install read as an upgrade). The
-   * launch's problem, and why a dismissal or an Ask your agent failed, go in a
-   * toast slot of their own.
+   * launch's problem, why a dismissal failed, and an agent Ask your agent
+   * started that the daemon has not listed go in a toast slot of their own.
    */
   const [whatsNewToast, setWhatsNewToast] = useState<string>();
   const whatsNew = useWhatsNew(runtime, setWhatsNewToast);
   const dismissWhatsNewToast = useCallback(() => setWhatsNewToast(undefined), []);
+  /**
+   * PRD #2905 — Ask your agent: the list closes (dismissed, as Dismiss does)
+   * and the New agent form opens over the app without a Mode, on this
+   * machine's deck, to start an agent seeded with the whole list. The form's
+   * own start opens the agent, as a New agent start does. Offered only where
+   * the New agent flow is (a runtime with its two queries).
+   */
+  const [whatsNewForm, setWhatsNewForm] = useState<WhatsNewForm>();
+  const whatsNewFormRuntime = useMemo<NewAgentRuntime | undefined>(() => (
+    runtime.listDirectories && runtime.newAgentOptions
+      ? { fleet: runtime.fleet, runAction: runtime.runAction, clearError: runtime.clearError, listDirectories: runtime.listDirectories, newAgentOptions: runtime.newAgentOptions }
+      : undefined
+  ), [runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.runAction]);
+  const askWhatsNewList = whatsNew.ask;
+  const whatsNewHome = runtime.whatsNewHome;
+  /* The form's folder is asked for once per Ask; a later Ask's answer wins. */
+  const whatsNewAskSeq = useRef(0);
+  const askAboutWhatsNew = useCallback(() => {
+    const asked = askWhatsNewList();
+    if (!asked) return;
+    const seq = ++whatsNewAskSeq.current;
+    const releases = asked.releases.filter((release) => release.entries.length > 0);
+    const open = (home: string | null) => { if (seq === whatsNewAskSeq.current) setWhatsNewForm({ releases, home }); };
+    if (!whatsNewHome) {
+      open(null);
+      return;
+    }
+    void whatsNewHome().then(open, () => open(null));
+  }, [askWhatsNewList, whatsNewHome]);
+  const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
   const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
   const dismissStarNotice = useCallback(() => setStarNotice(undefined), []);
   /**
@@ -1065,7 +1096,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   /* PRD #2905 review — what every startup dialog waits behind; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). */
-  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !overlaysOpen.settings && !prBrowser;
+  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewForm && !overlaysOpen.settings && !prBrowser;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
@@ -1082,7 +1113,22 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         {/* PRD #2905: the startup dialogs in order — the Antigravity notice, then What's new, then the star reminder. What's new waits while the notice is due; the star reminder waits while What's new is due, and both wait behind whichever is on screen (the overlay stack). */}
         {/* One gate, so one dialog: the startup list, or the list Settings → What's new asked for, which is shown at once and replaces the startup list (PR #2919 review). */}
-        <WhatsNewGate notes={whatsNew.notes} asked={whatsNew.asked} ready={startupDialogsClear && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} asking={whatsNew.asking} />
+        <WhatsNewGate notes={whatsNew.notes} asked={whatsNew.asked} ready={startupDialogsClear && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNewFormRuntime ? askAboutWhatsNew : undefined} />
+        {whatsNewForm && whatsNewFormRuntime && (
+          <NewAgentDialog
+            runtime={whatsNewFormRuntime}
+            whatsNew={whatsNewForm}
+            onClose={closeWhatsNewForm}
+            onAppeared={(target) => {
+              setWhatsNewForm(undefined);
+              openAgentView(railContext, { ...target, from: "overview" });
+            }}
+            onNotAppeared={({ deckName: onDeck, agentName }) => {
+              setWhatsNewForm(undefined);
+              setWhatsNewToast(`Started ${agentName ? displayText(agentName, DISPLAY_LIMITS.name) : "an agent"} on ${onDeck}, but the daemon has not listed it yet.`);
+            }}
+          />
+        )}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && !whatsNew.pending} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady && !whatsNew.reopened} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}

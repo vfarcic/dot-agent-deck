@@ -1086,8 +1086,27 @@ desktopScenario("whats-new", async (page) => {
   }
   await expect(dialog.getByTestId("whats-new-changes")).toContainText("What's new lists what changed after an upgrade");
   await expect(dialog.getByTestId("whats-new-removals")).toContainText("Instead: Columns, to choose what the table shows");
-  await expect(dialog.getByRole("button", { name: "Ask your agent" })).toHaveCount(2);
+  await expect(dialog.getByRole("button", { name: "Ask your agent" })).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "Ask your agent" })).toBeInViewport();
   await expect(dialog.getByRole("button", { name: "Dismiss" })).toBeInViewport();
+});
+
+// PRD #2905 — Ask your agent in that dialog: the list closes and the New
+// agent form opens without a Mode row, on this machine's daemon, with the
+// home folder, `whats-new` and the daemon's default agent filled in.
+desktopScenario("whats-new-ask", async (page) => {
+  await useWhatsNewPreview(page);
+  await page.goto("/?fixture=1&state=docs&whats-new=1");
+  await page.getByRole("dialog", { name: "What's new in DOT Deck" }).getByRole("button", { name: "Ask your agent" }).click();
+  const form = page.getByRole("dialog", { name: "Ask your agent about what's new" });
+  await expect(form).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "What's new in DOT Deck" })).toHaveCount(0);
+  await expect(form.getByTestId("new-agent-modes")).toHaveCount(0);
+  await expect(form.getByTestId("new-agent-dir")).not.toContainText("No directory chosen yet");
+  await expect(form.getByTestId("new-agent-name")).toHaveValue("whats-new");
+  await expect(form.getByTestId("new-agent-command")).not.toHaveValue("");
+  await expect(form.getByTestId("new-agent-name")).toBeFocused();
+  await expect(form.getByRole("button", { name: "Create agent" })).toBeEnabled();
 });
 
 /** PRD #2905 — Settings open on its What's new section. */

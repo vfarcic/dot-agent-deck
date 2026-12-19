@@ -35,6 +35,7 @@ import type { AuthoringKind, DaemonOrchestration, DeckDirectoryEntry, DeckDirect
 import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft } from "../lib/newAgentDraft";
 import { announceNewAgentStart } from "../lib/antigravityNotice";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
+import { WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, type WhatsNewRelease } from "../lib/whatsNew";
 
 /**
  * What the dialog needs from the runtime. The two queries are REQUIRED here
@@ -70,7 +71,19 @@ export interface NewAgentDialogProps {
   onNotAppeared: (report: { deckName: string; agentName: string }) => void;
   /** Test seam; production uses {@link NEW_AGENT_APPEAR_TIMEOUT_MS}. */
   appearTimeoutMs?: number;
+  /**
+   * PRD #2905 — the form What's new's Ask your agent opens: the list the
+   * dialog showed, and the folder to start in (the home folder, or `null`
+   * when it is unknown). See {@link NewAgentDialog}'s "What's new" section.
+   */
+  whatsNew?: WhatsNewForm;
 }
+
+/** What the What's new form is opened with (PRD #2905). */
+export type WhatsNewForm = { releases: readonly WhatsNewRelease[]; home: string | null };
+
+/** The What's new form's deck field when this machine's deck cannot take the agent. */
+export const WHATS_NEW_NO_LOCAL_DECK = "Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.";
 
 type Listing = Extract<DeckDirectoryListing, { kind: "listing" }>;
 
@@ -224,11 +237,27 @@ function messageOf(cause: unknown): string {
  * closes a pane whose connected deck does not list its agent. The dialog waits
  * until the target deck's fleet entry lists `(deckId, agentId)`, bounded by
  * {@link NEW_AGENT_APPEAR_TIMEOUT_MS}, and hands the identity to `onAppeared`.
+ *
+ * # What's new (PRD #2905)
+ *
+ * With `whatsNew`, the form is What's new's Ask your agent, "Ask your agent
+ * about what's new": a plain agent on THIS machine's deck, with no Mode at all
+ * (no dispatcher, orchestration or schedule, and no query for them), its
+ * directory the home folder (or, when that is unknown or not listed, the
+ * deck's usual default directory), Name `whats-new` and Command the deck's
+ * default agent (Claude Code when it names none), every one of them
+ * editable. Cancel throws the form away; there is no draft. The start hands
+ * the list back as `whatsNew`, which the crate checks against the build's own
+ * entries and turns into the agent's seed, and the agent opens as any New
+ * agent start's does.
  */
-export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS }: NewAgentDialogProps) {
+export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppeared, onNotAppeared, appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS, whatsNew }: NewAgentDialogProps) {
   const titleId = useId();
   const commandHintId = useId();
-  const choices = useMemo(() => deckChoices(runtime.fleet), [runtime.fleet]);
+  /** PRD #2905: the What's new form starts on this machine's deck only. */
+  const localOnly = whatsNew !== undefined;
+  const choicesOf = useCallback((fleet: NewAgentRuntime["fleet"]) => deckChoices(fleet).filter((choice) => !localOnly || choice.deckKind === "local"), [localOnly]);
+  const choices = useMemo(() => choicesOf(runtime.fleet), [choicesOf, runtime.fleet]);
   /**
    * What the deck field LISTS: only the decks that can take a spawn (PR #1451
    * round 3, change 6). Filtered here, at render.
@@ -244,7 +273,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * the saved draft's deck (#1247): an explicit request outranks a draft, whose
    * directory is then not restored (the open effect says so).
    */
-  const [highlight, setHighlight] = useState<string | undefined>(() => preselectedDeck(deckChoices(runtime.fleet), initialDeckId ?? draft?.deckId));
+  const [highlight, setHighlight] = useState<string | undefined>(() => preselectedDeck(choicesOf(runtime.fleet), initialDeckId ?? draft?.deckId));
   /**
    * A highlighted deck that stops being usable while the dialog is open leaves
    * the list, so the highlight must not stay on it: Enter would then act on a
@@ -299,7 +328,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * while the row still offers it, across a change of directory too.
    */
   const [modeChoice, setModeChoice] = useState<ModeId>();
-  const [name, setName] = useState("");
+  /** The Name a fresh form starts with: blank, or What's new's `whats-new` (PRD #2905). */
+  const freshName = localOnly ? WHATS_NEW_AGENT_NAME : "";
+  const [name, setName] = useState(freshName);
   const [command, setCommand] = useState("");
   const commandTouched = useRef(false);
   /** Drops an options reply for a directory the user has since left. */
@@ -397,14 +428,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setFormError(undefined);
     setFormCleanup(undefined);
     if (!keepEdits || !nameTouched.current) {
-      setName("");
+      setName(freshName);
       nameTouched.current = false;
     }
     if (!keepEdits || !commandTouched.current) {
       setCommand("");
       commandTouched.current = false;
     }
-  }, []);
+  }, [freshName]);
 
   /**
    * The chosen deck is no longer one this app observes. What the wizard did by
@@ -420,9 +451,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setDeckNotice(message);
     setPhase("idle");
     setAwaiting(undefined);
-    setHighlight(preselectedDeck(deckChoices(runtime.fleet)));
+    setHighlight(preselectedDeck(choicesOf(runtime.fleet)));
     setFocusRequest({ to: "deck" });
-  }, [clearDeckDependents, runtime.fleet]);
+  }, [choicesOf, clearDeckDependents, runtime.fleet]);
 
   /**
    * PRD #1223 audit F5 — whether this dialog is still mounted. A start's reply
@@ -511,7 +542,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       trust.cancel();
       return;
     }
-    onClose(snapshot());
+    // PRD #2905: the What's new form keeps no draft; closing it is Cancel.
+    onClose(localOnly ? undefined : snapshot());
   };
   /**
    * The Discard button (#1247): close, and keep nothing. Blocked during a
@@ -692,7 +724,11 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         setOptions(answer);
         if (answer.kind === "deck") startAt = answer.defaultDir;
         if (!commandTouched.current) {
-          setCommand(answer.kind === "deck" ? seedCommand(answer.defaultCommand, answer.lastCommand) : seedCommand(undefined, answer.lastCommand));
+          // PRD #2905: What's new's agent is the deck's default agent, or
+          // Claude Code when it names none — never the last command or a
+          // blank (the default shell, which cannot act on the seed).
+          if (localOnly) setCommand(resolveAuthoringCommand("", answer.kind === "deck" ? answer.defaultCommand : undefined, answer.kind === "deck" ? answer.agents : answer.desktopAgents));
+          else setCommand(answer.kind === "deck" ? seedCommand(answer.defaultCommand, answer.lastCommand) : seedCommand(undefined, answer.lastCommand));
         }
       } catch (cause) {
         if (seq !== optionsSeq.current) return;
@@ -703,9 +739,24 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         }
         setOptionsError(message);
       }
-      if (resume) void resumeDraft(deckId, resume, startAt);
+      if (whatsNew) void chooseWhatsNewDirectory(deckId, whatsNew.home, startAt);
+      else if (resume) void resumeDraft(deckId, resume, startAt);
       else void loadListing(deckId, startAt, undefined, startAt !== undefined ? "home" : "report");
     })();
+  };
+
+  /**
+   * PRD #2905 — the What's new form's directory, chosen for the user: `home`
+   * (the crate's `ask_dir`) when the deck lists it, and otherwise where a
+   * fresh form's browser opens (`startAt`, the deck's default directory, or
+   * its home), each chosen as Use this directory chooses it, by the path the
+   * deck returned. The browser stays open on it, so another can be chosen.
+   */
+  const chooseWhatsNewDirectory = async (deckId: string, home: string | null, startAt?: string) => {
+    let outcome: ListingOutcome = home !== null ? await loadListing(deckId, home, undefined, "quiet") : { kind: "failed" };
+    if (outcome.kind === "failed") outcome = await loadListing(deckId, startAt, undefined, "report");
+    if (outcome.kind === "failed" && startAt !== undefined) outcome = await loadListing(deckId, undefined, undefined, "report");
+    if (outcome.kind === "listed") confirmDirectory(outcome.listing.path, outcome.listing.displayPath, outcome.listing.inGitRepo === true, { deckId, mode: undefined });
   };
 
   /**
@@ -838,7 +889,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     // An untouched Name follows the Mode it keeps, as `selectMode` names it:
     // `add a deck` keeps its own name across a change of directory (Greptile
     // on PR #2909), every other mode takes the directory's.
-    if (!nameTouched.current) setName(keptChoice === ADD_DECK_KIND ? ADD_DECK_AGENT_NAME : directoryLabel(path));
+    if (!nameTouched.current) setName(localOnly ? WHATS_NEW_AGENT_NAME : keptChoice === ADD_DECK_KIND ? ADD_DECK_AGENT_NAME : directoryLabel(path));
     pendingMode.current = restoring?.mode;
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
@@ -850,7 +901,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     // for an ordinary directory, so asking about an unmarked one is safe.
     const orchestrationsSeqNow = ++orchestrationsSeq.current;
     const queryOrchestrations = runtime.newAgentOrchestrations;
-    const asking = queryOrchestrations !== undefined && projectMarks.current.get(path) !== false;
+    // PRD #2905: the What's new form offers no orchestration, so it asks for none.
+    const asking = !localOnly && queryOrchestrations !== undefined && projectMarks.current.get(path) !== false;
     setOrchestrationsPending(asking);
     if (asking) {
       void (async () => {
@@ -1020,7 +1072,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    */
   const defaultMode: ModeId = target?.inGitRepo === true && dispatcherChip.length > 0 ? DISPATCHER_KIND : NO_MODE.id;
   /** The chip in force — the default whenever none was chosen, or the chosen one is not (or no longer) offered. */
-  const mode: ModeId = modeChoice !== undefined && modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : defaultMode;
+  const mode: ModeId = localOnly ? NO_MODE.id : modeChoice !== undefined && modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : defaultMode;
   const selectedOrchestration: DaemonOrchestration | undefined = orchestrationChips.find((chip) => chip.id === mode)?.orchestration;
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
   const commandCopy = commandField(authoringKind);
@@ -1187,7 +1239,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     const agentName = name.trim();
     // An authoring agent's blank Command resolves here, where the TUI resolves
     // it, and the field keeps what the user typed.
-    const startCommand = authoringKind ? resolveAuthoringCommand(command, defaultCommand, agents) : command;
+    // The What's new agent's too (PRD #2905): it has a seed to act on.
+    const startCommand = authoringKind || localOnly ? resolveAuthoringCommand(command, defaultCommand, agents) : command;
     try {
       const result = await runtime.runAction({
         type: "start_agent",
@@ -1196,6 +1249,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         ...(startCommand.trim() ? { command: startCommand } : {}),
         ...(agentName ? { displayName: agentName } : {}),
         ...(authoringKind ? { authoringKind } : {}),
+        ...(whatsNew ? { whatsNew: whatsNew.releases } : {}),
       });
       // PRD #211: a start the deck accepted counts towards the Antigravity
       // notice when it starts Antigravity — the crate decides that from the
@@ -1492,7 +1546,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         })}
       </ul>
       {/* The list stays mounted when empty, so it still takes the dialog's opening focus and Escape still reaches the dialog. */}
-      {usable.length === 0 && <p id={`${titleId}-no-deck`} className="new-agent-hint" data-testid="new-agent-no-deck">{choices.length === 0 ? NO_DECK_CONFIGURED : NO_DECK_CAN_TAKE_AGENT}</p>}
+      {usable.length === 0 && <p id={`${titleId}-no-deck`} className="new-agent-hint" data-testid="new-agent-no-deck">{localOnly ? WHATS_NEW_NO_LOCAL_DECK : choices.length === 0 ? NO_DECK_CONFIGURED : NO_DECK_CAN_TAKE_AGENT}</p>}
     </section>
   );
 
@@ -1599,7 +1653,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         <span>Dir</span>
         <strong data-testid="new-agent-dir" title={target ? displayText(target.displayPath, DISPLAY_LIMITS.message) : undefined}>{target ? displayText(target.displayPath, DISPLAY_LIMITS.path) : <span className="new-agent-unset">No directory chosen yet</span>}</strong>
       </div>
-      <div className="new-agent-field">
+      {!localOnly && <div className="new-agent-field">
         <span id={`${titleId}-mode`}>Mode</span>
         <div
           ref={chipsRef}
@@ -1627,11 +1681,11 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           ))}
           {orchestrationEnd >= modes.length && ambiguousChipButtons}
         </div>
-      </div>
+      </div>}
       {ambiguousReasons.map((reason) => <p key={reason} className="new-agent-hint" data-testid="new-agent-orchestration-ambiguous">{reason}</p>)}
       {orchestrationOffer.withheld && <p className="new-agent-hint" data-testid="new-agent-orchestrations-withheld">{displayText(orchestrationOffer.withheld, DISPLAY_LIMITS.message)}</p>}
       {orchestrationsError && <p className="new-agent-error" data-testid="new-agent-orchestrations-error">{displayText(orchestrationsError, DISPLAY_LIMITS.message)}</p>}
-      {authoring.withheld && <p className="new-agent-hint" data-testid="new-agent-authoring-withheld">{authoring.withheld}</p>}
+      {!localOnly && authoring.withheld && <p className="new-agent-hint" data-testid="new-agent-authoring-withheld">{authoring.withheld}</p>}
       {optionsError && <p className="new-agent-error" data-testid="new-agent-options-error">{displayText(optionsError, DISPLAY_LIMITS.message)}</p>}
       <label className="new-agent-field">
         <span>Name</span>
@@ -1665,7 +1719,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           aria-describedby={commandCopy.hint ? commandHintId : undefined}
           value={command}
           disabled={formDisabled}
-          placeholder={authoringKind ? `Empty starts ${resolveAuthoringCommand("", defaultCommand, agents)}` : "Empty starts the daemon's default shell"}
+          placeholder={authoringKind || localOnly ? `Empty starts ${resolveAuthoringCommand("", defaultCommand, agents)}` : "Empty starts the daemon's default shell"}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
@@ -1717,6 +1771,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         aria-modal="true"
         aria-labelledby={titleId}
         data-testid="new-agent-dialog"
+        data-variant={localOnly ? "whats-new" : undefined}
         /* A focus TARGET, never a tab stop, as on the agent pane: the hook puts
            focus here when it opens over a control that had it, and Tab then
            proceeds into the dialog's own controls. It is also where focus lands
@@ -1727,9 +1782,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         onKeyDown={onDialogKeyDown}
       >
         <header>
-          <h2 id={titleId}>New agent</h2>
+          <h2 id={titleId}>{localOnly ? WHATS_NEW_ASK_TITLE : "New agent"}</h2>
           {deck && <span className="new-agent-deck" data-testid="new-agent-chosen-deck">{deck.name}</span>}
-          <button type="button" className="icon-button" aria-label="Close new agent" disabled={starting} title={starting ? STARTING_CLOSE_BLOCKED : undefined} onClick={requestClose}><X size={15} /></button>
+          <button type="button" className="icon-button" aria-label={localOnly ? "Close Ask your agent" : "Close new agent"} disabled={starting} title={starting ? STARTING_CLOSE_BLOCKED : undefined} onClick={requestClose}><X size={15} /></button>
         </header>
         {/* Top to bottom in the tab order the wizard's steps had: deck, the
             directory browser, then Mode, Name, Command and Start. */}
@@ -1739,16 +1794,19 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
               {restoreNotes.map((note) => <p key={note} className="new-agent-hint">{note}</p>)}
             </div>
           )}
-          {deckField}
+          {/* The What's new form's deck is this machine's, named in the header: the field shows only while it cannot be chosen. */}
+          {(!localOnly || !deck) && deckField}
           {directoryPanel}
           {form}
         </div>
         <footer>
           {/* #1247 — the one control that throws the form away; every close
               keeps it. */}
-          <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
-            <Trash2 size={14} /> Discard
-          </button>
+          {localOnly
+            ? <button type="button" className="button secondary" data-testid="new-agent-discard" title={starting ? STARTING_CLOSE_BLOCKED : "Close without starting an agent"} disabled={starting} onClick={requestDiscard}>Cancel</button>
+            : <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
+              <Trash2 size={14} /> Discard
+            </button>}
           <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken}>
             {phase === "idle" ? <><Plus size={14} /> {selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>

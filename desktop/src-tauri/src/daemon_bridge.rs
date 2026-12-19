@@ -6550,6 +6550,7 @@ mod tests {
             rows: Some(24),
             cols: Some(80),
             authoring_kind: None,
+            whats_new_seed: None,
         }
     }
 
@@ -8059,20 +8060,20 @@ mod tests {
     }
 
     /// Scenario: two real daemons under **All Decks**, this machine's and a
-    /// remote row's, with this machine's daemon configured to start a stand-in
-    /// script as its `default_command`. What's new's Ask your agent on one
-    /// item starts that stand-in on this machine's daemon, in the home folder
-    /// it was given (the script logs its working directory there), and the
-    /// new pane's first inbox message is the crate's seed for that item. The
-    /// remote daemon gains nothing (PRD #2905).
+    /// remote row's. The What's new form's start, aimed at this machine's
+    /// deck with a list two releases long, starts the form's command there,
+    /// in the folder the form chose (the stand-in logs its working
+    /// directory), and the new pane's first inbox message is the crate's seed
+    /// for the whole list. The same start aimed at the remote row is refused
+    /// before any deck is asked, and the remote daemon gains nothing (PRD
+    /// #2905).
     ///
-    /// **What it fails against.** A start on the selected or remote deck, one
-    /// that ignored the configured default (it would start `claude`, not the
-    /// stand-in), a start in the daemon's own directory, or a seed built from
-    /// anything but the build's own entry.
+    /// **What it fails against.** A What's new start allowed on another deck,
+    /// a start that dropped the seed or delivered something else first, or
+    /// one that ignored the form's command or directory.
     #[cfg(unix)]
     #[tokio::test]
-    async fn whats_new_ask_starts_the_local_default_agent_at_home_seeded_with_the_item() {
+    async fn whats_new_start_seeds_the_local_agent_with_the_whole_list_and_refuses_another_deck() {
         use std::os::unix::fs::PermissionsExt;
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
         let local = RealDeck::start("wn-ask-local");
@@ -8089,7 +8090,6 @@ mod tests {
         .expect("write the stand-in agent");
         std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
             .expect("make the stand-in executable");
-        configure_default_command(&local.dir, stand_in.to_str().expect("a UTF-8 path"));
         let (settings, remote_endpoint) = all_decks_with_one_remote_row("build-box.example.com");
         let _local_deck = apply_all_decks_over(&local, &settings);
         let state = crate::terminal::DesktopState::default();
@@ -8105,6 +8105,13 @@ mod tests {
 [[release]]
 version = "0.53.0"
 [[release.entry]]
+kind = "new"
+text = "Schedules run on any deck."
+page = "scheduling"
+
+[[release]]
+version = "0.52.0"
+[[release.entry]]
 kind = "removed"
 text = "The old filter syntax is removed."
 page = "dashboard"
@@ -8112,16 +8119,41 @@ instead = "the search box's filter chips"
 "#,
         )
         .expect("a valid entries file");
-        let entry = entries.releases[0].entries[0].clone();
-
-        let asked = crate::whats_new::ask_on_local(
-            &state,
+        let running = dot_agent_deck::whats_new::parse_version("0.53.0").expect("a version");
+        let notes = dot_agent_deck::whats_new::select(
             &entries,
-            &crate::whats_new::WhatsNewEntryDto::from(&entry),
-            &home,
-            crate::whats_new::ASK_OPTIONS_TIMEOUT,
-        )
-        .await;
+            &dot_agent_deck::whats_new::Since::After(
+                dot_agent_deck::whats_new::parse_version("0.51.0").expect("a version"),
+            ),
+            &running,
+        );
+        let shown: Vec<crate::whats_new::WhatsNewReleaseDto> = notes
+            .iter()
+            .map(|release| crate::whats_new::WhatsNewReleaseDto {
+                version: release.version.to_string(),
+                entries: release
+                    .entries
+                    .iter()
+                    .map(crate::whats_new::WhatsNewEntryDto::from)
+                    .collect(),
+            })
+            .collect();
+        let seed = crate::whats_new::seed_for_shown(&entries, &running, &shown)
+            .expect("the build's own list");
+        let request = || crate::StartAgentRequest {
+            command: Some(stand_in.to_str().expect("a UTF-8 path").to_string()),
+            cwd: Some(home.to_str().expect("a UTF-8 path").to_string()),
+            display_name: Some("whats-new".into()),
+            rows: Some(24),
+            cols: Some(80),
+            authoring_kind: None,
+            whats_new_seed: Some(seed.clone()),
+        };
+
+        let on_remote_start =
+            crate::start_agent_action(&state, &deck_wire_id(&remote_endpoint), request()).await;
+        let asked =
+            crate::start_agent_action(&state, &deck_wire_id(&local.endpoint), request()).await;
         let logged = configured_log_lines(&log, 1, asked.is_ok()).await;
         let on_local = local.registry.agent_records();
         let on_remote = named_records(&remote);
@@ -8143,190 +8175,40 @@ instead = "the search box's filter chips"
         local.shutdown();
         remote.shutdown();
 
-        let asked = asked.expect("this machine's daemon accepts the start");
         assert_eq!(
-            asked.scope.identity(),
-            local_identity,
-            "Ask your agent starts on this machine's daemon"
+            on_remote_start.err().as_deref(),
+            Some(crate::WHATS_NEW_LOCAL_ONLY),
+            "a What's new start on another deck is refused"
         );
+        let asked = asked.expect("this machine's daemon accepts the start");
+        assert_eq!(asked.scope.identity(), local_identity);
         let record = on_local
             .iter()
             .find(|record| record.id == asked.agent_id)
             .unwrap_or_else(|| panic!("this machine's daemon lists agent {}", asked.agent_id));
-        assert_eq!(
-            record.cwd.as_deref(),
-            home.to_str(),
-            "the agent starts in the home folder"
-        );
+        assert_eq!(record.cwd.as_deref(), home.to_str(), "the form's directory");
+        assert_eq!(record.display_name.as_deref(), Some("whats-new"));
         assert_eq!(
             logged.lines().collect::<Vec<_>>(),
             [home.to_str().expect("a UTF-8 path")],
-            "the configured default command ran, in the home folder"
+            "the form's command ran, in the form's directory"
         );
-        let seed = dot_agent_deck::whats_new::ask_seed(&entry);
         let first_message = first_message.expect("the new pane has an inbox message");
         assert!(
             first_message.contains(&seed),
-            "the pane's first inbox message is the item's seed:\n{first_message}\nwant:\n{seed}"
+            "the pane's first inbox message is the list's seed:\n{first_message}\nwant:\n{seed}"
         );
+        for text in [
+            "Schedules run on any deck.",
+            "The old filter syntax is removed.",
+            "the search box's filter chips",
+        ] {
+            assert!(first_message.contains(text), "{text:?}:\n{first_message}");
+        }
         assert!(
             on_remote.is_empty(),
             "the remote daemon gains nothing: {on_remote:?}"
         );
-    }
-
-    /// A local deck that advertises the New agent options but cannot answer
-    /// them: with `stall` it reads the request and never replies, otherwise
-    /// it answers the daemon's busy refusal. It counts every `start-agent`
-    /// it is sent, and refuses it, so a test can tell whether the app went on
-    /// to start an agent anyway.
-    #[cfg(unix)]
-    struct OptionsFailingDeck {
-        dir: std::path::PathBuf,
-        socket: std::path::PathBuf,
-        starts: Arc<AtomicUsize>,
-        server: tokio::task::JoinHandle<()>,
-    }
-
-    #[cfg(unix)]
-    impl OptionsFailingDeck {
-        const BUSY: &'static str = "busy: the daemon is already answering as many new-agent \
-                                    queries as it serves at once; try again";
-
-        fn start(tag: &str, stall: bool) -> Self {
-            use dot_agent_deck::daemon_protocol::{
-                DAEMON_CAPABILITIES, KIND_REQ, KIND_RESP, read_frame, write_frame,
-            };
-            let (dir, socket) = scratch_socket(tag);
-            let listener = bind_trusted(&socket);
-            let starts = Arc::new(AtomicUsize::new(0));
-            let server = {
-                let starts = Arc::clone(&starts);
-                tokio::spawn(async move {
-                    while let Ok((stream, _peer)) = listener.accept().await {
-                        let starts = Arc::clone(&starts);
-                        // One task per connection, so a stalled one holds
-                        // only itself.
-                        tokio::spawn(async move {
-                            let (mut reader, mut writer) = stream.into_split();
-                            let mut follow_on = true;
-                            while std::mem::take(&mut follow_on) {
-                                let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await
-                                else {
-                                    break;
-                                };
-                                let request: serde_json::Value =
-                                    serde_json::from_slice(&payload).unwrap_or_default();
-                                follow_on =
-                                    request["op"] == "hello" && request["follow_on"] == true;
-                                let response = match request["op"].as_str() {
-                                    Some("hello") => {
-                                        let mut reply = AttachResponse::hello(PROTOCOL_VERSION)
-                                            .with_running_agents(RunningAgentsSummary::default());
-                                        reply.capabilities = Some(
-                                            DAEMON_CAPABILITIES
-                                                .iter()
-                                                .map(|cap| (*cap).to_string())
-                                                .collect(),
-                                        );
-                                        reply
-                                    }
-                                    Some("new-agent-options") if stall => {
-                                        std::future::pending::<()>().await;
-                                        unreachable!("a stalled deck never answers")
-                                    }
-                                    Some("new-agent-options") => AttachResponse::err(Self::BUSY),
-                                    Some("start-agent") => {
-                                        starts.fetch_add(1, Ordering::SeqCst);
-                                        AttachResponse::err("start-agent: refused by the fixture")
-                                    }
-                                    _ => AttachResponse::err("malformed request: unknown variant"),
-                                };
-                                let encoded =
-                                    serde_json::to_vec(&response).expect("serialize the reply");
-                                let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
-                            }
-                        });
-                    }
-                })
-            };
-            Self {
-                dir,
-                socket,
-                starts,
-                server,
-            }
-        }
-
-        fn shutdown(self) {
-            self.server.abort();
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    /// Scenario: this machine's deck has a default agent configured but
-    /// answers Ask your agent's options query with its busy refusal, and in a
-    /// second run never answers it at all. Either way Ask fails with a
-    /// sentence saying no agent was started and why (the deck's busy reason,
-    /// or that it did not answer in time), and the deck is sent no start.
-    ///
-    /// **What it fails against.** The Ask that read any error as "no default
-    /// configured" and started the built-in agent instead (Greptile P1, PR
-    /// #2919): the deck would count a start. The unbounded options wait
-    /// (Greptile P2): the stalled run would never return.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn whats_new_ask_fails_and_starts_nothing_when_the_deck_cannot_name_its_default() {
-        let _selection = crate::dto::SELECTION_LOCK.lock().await;
-        let entries = dot_agent_deck::whats_new::entries::parse(
-            r#"
-[[release]]
-version = "0.53.0"
-[[release.entry]]
-kind = "new"
-text = "Schedules run on any deck."
-page = "scheduling"
-"#,
-        )
-        .expect("a valid entries file");
-        let asked = crate::whats_new::WhatsNewEntryDto::from(&entries.releases[0].entries[0]);
-        for stall in [false, true] {
-            let deck = OptionsFailingDeck::start(
-                if stall { "wn-ask-stall" } else { "wn-ask-busy" },
-                stall,
-            );
-            let _local = crate::local_deck::test_override::point_local_deck_at(&deck.socket);
-            let state = crate::terminal::DesktopState::default();
-            let home = deck.dir.clone();
-            let outcome = tokio::time::timeout(
-                Duration::from_secs(10),
-                crate::whats_new::ask_on_local(
-                    &state,
-                    &entries,
-                    &asked,
-                    &home,
-                    Duration::from_millis(300),
-                ),
-            )
-            .await;
-            let starts = deck.starts.load(Ordering::SeqCst);
-            deck.shutdown();
-
-            let refused = outcome
-                .unwrap_or_else(|_| panic!("stall={stall}: Ask returned within its bound"))
-                .err()
-                .unwrap_or_else(|| panic!("stall={stall}: Ask fails"));
-            assert!(
-                refused.starts_with(crate::whats_new::ASK_OPTIONS_FAILED),
-                "stall={stall}: {refused}"
-            );
-            if stall {
-                assert!(refused.contains("did not answer within"), "{refused}");
-            } else {
-                assert!(refused.contains("busy:"), "{refused}");
-            }
-            assert_eq!(starts, 0, "stall={stall}: the deck was sent no start");
-        }
     }
 
     /// Scenario: two real daemons under **All Decks** — the local deck, which

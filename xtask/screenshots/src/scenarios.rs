@@ -668,7 +668,12 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "whats-new",
-        description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: v0.53.0's new item under New and changed and a sample removal under Removed naming what to use instead, each with Ask your agent, and Dismiss (PRD #2905).",
+        description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: v0.53.0's new item under New and changed and a sample removal under Removed naming what to use instead, and one Ask your agent for the whole list beside Dismiss (PRD #2905).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new-ask",
+        description: "The New agent form What's new's Ask your agent opens, titled Ask your agent about what's new: no Mode row, the directory the home folder, Name whats-new and Command the daemon's default agent, ready to create (PRD #2905).",
         clients: &[Client::Desktop],
     },
     Scenario {

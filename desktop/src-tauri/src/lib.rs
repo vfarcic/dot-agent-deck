@@ -4654,7 +4654,16 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
+    /// PRD #2905: `Some` is What's new's Ask your agent, seeded with this
+    /// prompt — see [`start_agent_action`]'s What's new section.
+    whats_new_seed: Option<String>,
 }
+
+/// What a What's new start aimed at a deck other than this machine's answers
+/// (PRD #2905): its agent explains this build's release notes with this
+/// build's `dot-agent-deck docs`, so it starts where both are.
+const WHATS_NEW_LOCAL_ONLY: &str =
+    "Ask your agent starts its agent on the daemon on this machine, so no agent was started.";
 
 /// What an authoring start aimed at a deck without the `authoring-kind`
 /// capability answers (PRD #1223 M7). An `Err`, so the dialog shows it inline
@@ -4738,6 +4747,16 @@ struct StartedAgent {
 /// gives a path,
 /// [`validate_pasted_project_path`], before any deck is asked. An absent one
 /// stays allowed: that is the deck's default-directory start.
+///
+/// # What's new's Ask your agent (PRD #2905)
+///
+/// With `whats_new_seed` set, the start is the What's new form's: a plain
+/// agent (never an authoring one), with a command (a blank one would start
+/// the deck's default shell, which cannot act on the seed), on **this
+/// machine's** deck ([`crate::dto::DeckScope::local`]) — a deck id naming any
+/// other is refused with [`WHATS_NEW_LOCAL_ONLY`] — seeded with the prompt.
+/// The prompt is the caller's to check: the action resolves it from the
+/// build's own entries ([`crate::whats_new::seed_for_shown_now`]).
 async fn start_agent_action(
     state: &DesktopState,
     deck_id: &str,
@@ -4750,6 +4769,7 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
+        whats_new_seed,
     } = request;
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
@@ -4775,8 +4795,26 @@ async fn start_agent_action(
             ));
         }
     }
+    if whats_new_seed.is_some() {
+        if authoring_kind.is_some() {
+            return Err("Ask your agent starts a plain agent, so no agent was started.".into());
+        }
+        if command
+            .as_deref()
+            .is_none_or(|command| command.trim().is_empty())
+        {
+            return Err(
+                "Ask your agent needs a command that starts an agent; an empty one would start \
+                 the daemon's default shell, so no agent was started."
+                    .into(),
+            );
+        }
+    }
     // ONE capture, before the first await (issue #1116).
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    if whats_new_seed.is_some() && scope.identity() != crate::dto::DeckScope::local()?.identity() {
+        return Err(WHATS_NEW_LOCAL_ONLY.into());
+    }
     let agent_type = AgentType::from_command(command.as_deref());
     let pane_id = mint_desktop_pane_id();
     // Kept for the per-deck last command (PRD #1223 M4), recorded only once the
@@ -4793,6 +4831,7 @@ async fn start_agent_action(
         cols,
         env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
         agent_type,
+        seed: whats_new_seed,
         ..Default::default()
     };
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
@@ -5812,7 +5851,15 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
+            whats_new,
         } => {
+            // PRD #2905: the list the What's new dialog showed, checked
+            // against this build's entries, becomes the seed; a list that is
+            // not the build's starts nothing.
+            let whats_new_seed = match whats_new {
+                Some(shown) => Some(whats_new::seed_for_shown_now(shown).await?),
+                None => None,
+            };
             let started = start_agent_action(
                 &state,
                 &deck_id,
@@ -5823,6 +5870,7 @@ async fn desktop_run_action(
                     rows,
                     cols,
                     authoring_kind,
+                    whats_new_seed,
                 },
             )
             .await?;
@@ -6240,7 +6288,7 @@ pub fn run() {
             whats_new::desktop_whats_new_launch,
             whats_new::desktop_whats_new_notes,
             whats_new::desktop_whats_new_dismiss,
-            whats_new::desktop_whats_new_ask,
+            whats_new::desktop_whats_new_home,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,

@@ -589,6 +589,7 @@ async fn an_authoring_start_after_a_swap_sends_the_replacement_nothing() {
                 rows: Some(24),
                 cols: Some(80),
                 authoring_kind: Some(dot_agent_deck::authoring_seeds::AuthoringKind::Schedule),
+                whats_new_seed: None,
             },
         )
         .await;

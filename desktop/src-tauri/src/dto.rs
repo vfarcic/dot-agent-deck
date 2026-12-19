@@ -1412,6 +1412,16 @@ pub enum DesktopAction {
         /// exists to prevent, one hop earlier.
         #[serde(default)]
         authoring_kind: Option<AuthoringKind>,
+        /// PRD #2905: What's new's Ask your agent — the New agent form opened
+        /// from the What's new dialog hands back the list the dialog showed,
+        /// and the agent is seeded to explain it. Checked against the build's
+        /// own entries before it becomes the seed
+        /// ([`crate::whats_new::seed_for_shown_now`]), so the webview names
+        /// which of them to ask about and never writes the seed, and such a
+        /// start goes to this machine's deck only. Absent is the form's
+        /// ordinary start.
+        #[serde(default)]
+        whats_new: Option<Vec<crate::whats_new::WhatsNewReleaseDto>>,
     },
     /// Start one of a project's orchestrations on the deck `deck_id` names,
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the

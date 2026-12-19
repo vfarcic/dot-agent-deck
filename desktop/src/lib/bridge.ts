@@ -21,7 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
-import { askedFrom, launchFrom, notesFrom, type WhatsNewAsked, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./whatsNew";
+import { launchFrom, notesFrom, type WhatsNewLaunch, type WhatsNewNotes, type WhatsNewRelease } from "./whatsNew";
 import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
@@ -1067,7 +1067,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; whatsNew?: readonly WhatsNewRelease[] }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -1371,11 +1371,11 @@ export interface DeckBridge {
   /** PRD #2905 — the user dismissed the list. Rejects with why it could not be saved. */
   whatsNewDismiss?(): Promise<void>;
   /**
-   * PRD #2905 — Ask your agent: start an agent on this machine's daemon to
-   * explain `entry`. Resolves the agent's id and the command it runs (for the
-   * Antigravity notice); rejects with why none was started.
+   * PRD #2905 — the folder Ask your agent's New agent form opens on: the
+   * user's home folder, or `null` when it cannot be determined (the form then
+   * opens on the daemon's usual default directory).
    */
-  whatsNewAsk?(entry: WhatsNewEntry): Promise<WhatsNewAsked | void>;
+  whatsNewHome?(): Promise<string | null>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -3555,10 +3555,10 @@ class FixtureDeckBridge implements DeckBridge {
     this.whatsNewDismissed = true;
   }
 
-  /** The preview has no daemon to start an agent on, and says so. */
-  async whatsNewAsk(_entry: WhatsNewEntry): Promise<WhatsNewAsked | void> {
+  /** The preview's home folder: this machine's deck's home in the fixture (`FIXTURE_HOMES`). */
+  async whatsNewHome(): Promise<string | null> {
     await Promise.resolve();
-    throw new Error("The browser preview cannot start an agent. In the desktop app, Ask your agent starts one on this machine to explain the item.");
+    return "/home/dev";
   }
 
   async newAgentOrchestrations(deckId: string, path: string): Promise<NewAgentOrchestrations> {
@@ -5748,10 +5748,10 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("desktop_whats_new_dismiss");
   }
 
-  async whatsNewAsk(entry: WhatsNewEntry): Promise<WhatsNewAsked | void> {
+  async whatsNewHome(): Promise<string | null> {
     const invoke = await this.getInvoke();
-    /* The started agent shows on the dashboard by itself; its command is for the Antigravity notice. */
-    return askedFrom(await invoke<unknown>("desktop_whats_new_ask", { entry }));
+    const home = await invoke<unknown>("desktop_whats_new_home");
+    return typeof home === "string" && home !== "" ? home : null;
   }
 
 

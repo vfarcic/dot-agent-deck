@@ -983,11 +983,13 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .whats-new-release h3 { margin: 0 0 4px; font-size: var(--text-lg); }
 .whats-new-release h4 { margin: 8px 0 4px; color: var(--muted); font-size: var(--text-sm); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .whats-new-release ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.whats-new-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-size: var(--text-base); line-height: 1.45; }
+.whats-new-item { display: flex; align-items: flex-start; gap: 10px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-size: var(--text-base); line-height: 1.45; }
 .whats-new-item-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .whats-new-instead { color: var(--ink); font-weight: 600; }
 .whats-new-docs { color: var(--muted); font-size: var(--text-sm); }
-.whats-new-item .button { flex-shrink: 0; white-space: nowrap; }
+/* One Ask your agent for the whole list, beside Dismiss. */
+.whats-new-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.whats-new-actions .button { white-space: nowrap; }
 /* PRD #1886 audit A5 — the stop-deck question. The deck, pane and folder are
    one line each, cut with an ellipsis (never wrapped), so labels of any
    length leave the warning and both choices where they are. In a short
