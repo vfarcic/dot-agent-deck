@@ -444,7 +444,27 @@ struct ActiveRun {
     uncorrelated_reports: u64,
     /// Issue #1981 M6: `vcs.ref.head.name`, the branch the run started on.
     branch: Option<String>,
+    /// PRD #1858: the run this one was started from, for an agent started
+    /// inside another agent's terminal ([`super::nested`]).
+    parent: Option<ParentRun>,
 }
+
+/// PRD #1858: the run a nested run was started from.
+#[derive(Debug, Clone)]
+struct ParentRun {
+    run_id: String,
+    span_id: SpanId,
+}
+
+/// PRD #1858: the most runs nested in one pane's agents open at once. An
+/// agent nested past it is counted in the run it was started from, as before
+/// nested runs had runs of their own.
+const MAX_NESTED_RUNS_PER_PANE: usize = 16;
+
+/// PRD #1858: how many ended nested runs' ids the tracker remembers, so an
+/// event of one arriving after its end opens no run again and is counted in
+/// no other.
+const MAX_ENDED_NESTED_RUNS: usize = 256;
 
 /// A pull request, told apart from another repository's of the same number by
 /// its URL without the number. Kept in memory only, never sent.
@@ -653,6 +673,48 @@ struct ReplacedRun {
 }
 
 impl ActiveRun {
+    /// A run opened at `now`, in trace `trace_id`, with nothing seen yet.
+    fn new(
+        start: RunStart,
+        trace_id: TraceId,
+        now: u64,
+        usage: RunUsage,
+        cards: ShadowCards,
+    ) -> Self {
+        ActiveRun {
+            start_info: start,
+            trace_id,
+            span_id: new_span_id(),
+            start: now,
+            context: RunContext::default(),
+            cards,
+            pr_number: None,
+            pr_numbers: Vec::new(),
+            status: None,
+            events: Vec::new(),
+            interventions: 0,
+            status_changes: 0,
+            last_human_input: None,
+            burst: None,
+            idle_wait: false,
+            operations: Vec::new(),
+            operations_count: 0,
+            skills_count: 0,
+            seen_call_ids: VecDeque::new(),
+            ci_pr: None,
+            ci_seen: None,
+            ci_pending_since: None,
+            ci_rounds: 0,
+            ci_failures: 0,
+            usage: Some(usage),
+            dispatch_name: None,
+            learned_agent: None,
+            uncorrelated_reports: 0,
+            branch: None,
+            parent: None,
+        }
+    }
+
     /// Keep `event`, with the run's agent and orchestration as they are known
     /// now ([`agent_identity`]).
     fn push_event(&mut self, mut event: SpanEventRecord) {
@@ -758,6 +820,12 @@ pub type EndedByThemselves = Arc<Mutex<HashSet<String>>>;
 pub struct RunTracker {
     /// Open runs, by pane.
     runs: HashMap<String, ActiveRun>,
+    /// PRD #1858: open runs of agents started inside another agent's
+    /// terminal, each with its parent ([`ActiveRun::parent`]), oldest first.
+    nested: Vec<ActiveRun>,
+    /// PRD #1858: the ids of nested runs that ended, at most
+    /// [`MAX_ENDED_NESTED_RUNS`], oldest first.
+    ended_nested: VecDeque<String>,
     /// Prepared runs, by run id.
     pending: HashMap<String, PendingRun>,
     /// Runs replaced before their own end was seen, the longest-waiting first.
@@ -1075,37 +1143,7 @@ impl RunTracker {
         let cards = self.new_cards(&pane_id);
         self.runs.insert(
             pane_id,
-            ActiveRun {
-                start_info: start,
-                trace_id: new_trace_id(),
-                span_id: new_span_id(),
-                start: now,
-                context: RunContext::default(),
-                cards,
-                pr_number: None,
-                pr_numbers: Vec::new(),
-                status: None,
-                events: Vec::new(),
-                interventions: 0,
-                status_changes: 0,
-                last_human_input: None,
-                burst: None,
-                idle_wait: false,
-                operations: Vec::new(),
-                operations_count: 0,
-                skills_count: 0,
-                seen_call_ids: VecDeque::new(),
-                ci_pr: None,
-                ci_seen: None,
-                ci_pending_since: None,
-                ci_rounds: 0,
-                ci_failures: 0,
-                usage: Some(usage),
-                dispatch_name: None,
-                learned_agent: None,
-                uncorrelated_reports: 0,
-                branch: None,
-            },
+            ActiveRun::new(start, new_trace_id(), now, usage, cards),
         );
     }
 
@@ -1174,6 +1212,7 @@ impl RunTracker {
         self.runs
             .values()
             .chain(self.replaced.iter().map(|r| &r.run))
+            .chain(&self.nested)
             .filter_map(|run| run.usage.clone())
             .filter(RunUsage::reads)
             .collect()
@@ -1250,6 +1289,12 @@ impl RunTracker {
         {
             if closed && !self.ended_by_itself(Some(theirs)) {
                 self.end_replaced(pane_id, theirs, EndReason::Closed, None, now);
+            } else if let Some(nested) = super::nested::of_event(event) {
+                // PRD #1858: an agent started inside a replaced generation's
+                // agent can still report while that generation waits for its
+                // own end; the nested run already open for it takes them.
+                let theirs = theirs.to_string();
+                self.observe_replaced_nested(pane_id, &theirs, &nested, event, now);
             }
             return;
         }
@@ -1264,7 +1309,18 @@ impl RunTracker {
             return;
         }
 
-        if let Some(usage) = &run.usage {
+        // PRD #1858: an agent started inside this run's agent reports the run
+        // of its own the launch shim gave it. Its usage is that run's, not
+        // this one's; the pane's card, and so this run's statuses and
+        // commands, still show it, as the pane does.
+        let own_run = run.start_info.run_id.clone();
+        let counted_elsewhere = super::nested::of_event(event)
+            .filter(|n| n.run_id != own_run)
+            .is_some_and(|n| self.observe_nested(pane_id, &own_run, &n, event, now));
+        let Some(run) = self.runs.get_mut(pane_id) else {
+            return;
+        };
+        if !counted_elsewhere && let Some(usage) = &run.usage {
             usage.observe(event);
         }
         // A known agent stays the kind the run started as, which is the value
@@ -1340,6 +1396,175 @@ impl RunTracker {
         if let Some(status) = status {
             let pane_id = pane_id.to_string();
             self.transition(&pane_id, status, now);
+        }
+    }
+
+    /// PRD #1858: `event`, which an agent on `pane_id` reported under the
+    /// nested run `nested`, while the pane's open run is `pane_run`: open the
+    /// nested run on its first event, as a child of its parent, and give it
+    /// the event. Whether the event is the nested run's — counted there or,
+    /// for a run that already ended, nowhere — rather than the pane run's.
+    /// Not when its parent is neither the pane's run nor a nested run open on
+    /// the pane, nor past [`MAX_NESTED_RUNS_PER_PANE`]: the pane's run counts
+    /// it then, as before nested runs had runs of their own, except a Pi's or
+    /// OpenCode's replies, which went to the nested run's own usage file
+    /// ([`RunUsage::lose_nested`]).
+    ///
+    /// The nested run ends with its agent's own end (Claude Code's
+    /// `SessionEnd`, not a `/clear`), else with its parent's
+    /// ([`Self::finish`]).
+    fn observe_nested(
+        &mut self,
+        pane_id: &str,
+        pane_run: &str,
+        nested: &super::nested::Nested,
+        event: &AgentEvent,
+        now: u64,
+    ) -> bool {
+        let counted = self.open_nested(pane_id, pane_run, nested, event, now);
+        if !counted && let Some(usage) = self.runs.get(pane_id).and_then(|run| run.usage.as_ref()) {
+            usage.lose_nested(&event.agent_type, &nested.run_id);
+        }
+        counted
+    }
+
+    /// [`Self::observe_nested`]'s child run: applies `event` to it, opening
+    /// it first if need be; `false` when it cannot be opened.
+    fn open_nested(
+        &mut self,
+        pane_id: &str,
+        pane_run: &str,
+        nested: &super::nested::Nested,
+        event: &AgentEvent,
+        now: u64,
+    ) -> bool {
+        if self.ended_nested.iter().any(|id| *id == nested.run_id) {
+            return true;
+        }
+        let open = self
+            .nested
+            .iter()
+            .position(|r| r.start_info.run_id == nested.run_id);
+        let i = match open {
+            Some(i) if self.nested[i].start_info.pane_id == pane_id => i,
+            Some(_) => return false,
+            None => {
+                let on_pane = self
+                    .nested
+                    .iter()
+                    .filter(|r| r.start_info.pane_id == pane_id)
+                    .count();
+                if on_pane >= MAX_NESTED_RUNS_PER_PANE {
+                    return false;
+                }
+                let Some(pane) = self.runs.get(pane_id) else {
+                    return false;
+                };
+                let parent = if nested.parent == pane_run {
+                    pane
+                } else if let Some(parent) = self.nested.iter().find(|r| {
+                    r.start_info.run_id == nested.parent && r.start_info.pane_id == pane_id
+                }) {
+                    parent
+                } else {
+                    return false;
+                };
+                let agent = event.agent_type.clone();
+                let start = RunStart {
+                    run_id: nested.run_id.clone(),
+                    pane_id: pane_id.to_string(),
+                    agent_id: pane.start_info.agent_id.clone(),
+                    agent: agent.clone(),
+                    // Its spend rolls up with the pane's role and
+                    // orchestration, which it no longer counts in.
+                    orchestration: pane.start_info.orchestration.clone(),
+                    model: None,
+                    invoking_skill: None,
+                    issue_number: pane.start_info.issue_number,
+                    work_id: pane.start_info.work_id.clone(),
+                };
+                let dirs = parent
+                    .usage
+                    .as_ref()
+                    .and_then(|u| u.nested_dirs(&agent, &nested.run_id))
+                    .unwrap_or_default();
+                let usage = RunUsage::new(&agent, dirs, now);
+                let link = ParentRun {
+                    run_id: parent.start_info.run_id.clone(),
+                    span_id: parent.span_id,
+                };
+                let trace_id = parent.trace_id;
+                let context = pane.context.clone();
+                let branch = pane.branch.clone();
+                let dispatch_name = pane.dispatch_name.clone();
+                let cards = self.new_cards(pane_id);
+                let mut run = ActiveRun::new(start, trace_id, now, usage, cards);
+                run.parent = Some(link);
+                run.context = context;
+                run.branch = branch;
+                run.dispatch_name = dispatch_name;
+                self.nested.push(run);
+                self.nested.len() - 1
+            }
+        };
+        self.apply_nested(i, event, now);
+        true
+    }
+
+    /// `event` from a nested run of generation `agent_id` on `pane_id`, a
+    /// generation another one replaced, which waits for its own end
+    /// ([`Self::open_run`]): applied to that nested run when it is open. None
+    /// is opened under a replaced generation.
+    fn observe_replaced_nested(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        nested: &super::nested::Nested,
+        event: &AgentEvent,
+        now: u64,
+    ) {
+        if let Some(i) = self.nested.iter().position(|r| {
+            r.start_info.run_id == nested.run_id
+                && r.start_info.pane_id == pane_id
+                && r.start_info.agent_id.as_deref() == Some(agent_id)
+        }) {
+            self.apply_nested(i, event, now);
+        }
+    }
+
+    /// Apply `event` to the open nested run at `i`, ending it on its own end.
+    fn apply_nested(&mut self, i: usize, event: &AgentEvent, now: u64) {
+        let run = &mut self.nested[i];
+        if let Some(usage) = &run.usage {
+            usage.observe(event);
+        }
+        run.cards.apply_event(event.clone());
+        if let Some(agent) = hook_agent(run) {
+            run.learned_agent = Some(agent);
+        }
+        if crate::launch_mark::LaunchBoundary::of(event)
+            == crate::launch_mark::LaunchBoundary::Ended
+        {
+            let run = self.nested.remove(i);
+            self.finish(run, EndReason::Exited, None, now);
+        }
+    }
+
+    /// PRD #1858: end every nested run started from run `run_id`, which ended
+    /// as `reason`: a pane closed or a daemon shut down ends them as that,
+    /// and any other end as unknown, since the deck did not see theirs.
+    fn end_nested_of(&mut self, run_id: &str, reason: EndReason, now: u64) {
+        let reason = match reason {
+            EndReason::Closed | EndReason::DaemonShutdown => reason,
+            EndReason::Exited | EndReason::Unknown => EndReason::Unknown,
+        };
+        while let Some(i) = self
+            .nested
+            .iter()
+            .position(|r| r.parent.as_ref().is_some_and(|p| p.run_id == run_id))
+        {
+            let run = self.nested.remove(i);
+            self.finish(run, reason, None, now);
         }
     }
 
@@ -1723,6 +1948,14 @@ impl RunTracker {
     /// Finish `run`'s spans: its held-back input counted, its open status
     /// interval and the run itself ended at `now`.
     fn finish(&mut self, mut run: ActiveRun, reason: EndReason, exit_code: Option<i32>, now: u64) {
+        // PRD #1858: the runs nested in this one end with it, before it.
+        self.end_nested_of(&run.start_info.run_id, reason, now);
+        if run.parent.is_some() {
+            if self.ended_nested.len() >= MAX_ENDED_NESTED_RUNS {
+                self.ended_nested.pop_front();
+            }
+            self.ended_nested.push_back(run.start_info.run_id.clone());
+        }
         if let Some(held) = self.held_input.as_mut() {
             for (written, kind) in held(&run.start_info.pane_id, &run.start_info.run_id) {
                 run.human_input(written, kind);
@@ -2573,11 +2806,16 @@ fn run_span(run: ActiveRun, reason: EndReason, exit_code: Option<i32>, now: u64)
             saturating_i64(run.uncorrelated_reports),
         ));
     }
+    if let Some(parent) = &run.parent {
+        attributes.push(Attribute::str(AttrKey::ParentRunId, &parent.run_id));
+    }
     let end = now.max(run.start);
     SpanRecord {
         trace_id: run.trace_id,
         span_id: run.span_id,
-        parent_span_id: None,
+        // PRD #1858: a nested run is a child of the run it was started from,
+        // in that run's trace.
+        parent_span_id: run.parent.as_ref().map(|p| p.span_id),
         name: SPAN_AGENT_RUN,
         start_unix_nanos: run.start,
         end_unix_nanos: end,
@@ -5773,5 +6011,394 @@ pub(crate) mod tests {
             );
         }
         assert!(named.contains(&(Some(AttrValue::Str("run-p3".into())), None)));
+    }
+
+    /// PRD #1858: nested runs, for agents started inside another agent's
+    /// terminal ([`crate::telemetry::nested`]).
+    mod nested {
+        use super::*;
+        use crate::telemetry::accounting::AccountingKey;
+        use crate::telemetry::accounting::run_usage::NestedDirs;
+        use crate::telemetry::nested::{PARENT_METADATA_KEY, RUN_METADATA_KEY};
+        use std::io::Write as _;
+
+        const PARENT: &str = "0123456789abcdef0123456789abcdef";
+        const CHILD: &str = "fedcba9876543210fedcba9876543210";
+        const GRANDCHILD: &str = "00112233445566778899aabbccddeeff";
+
+        fn parent_start() -> RunStart {
+            RunStart {
+                run_id: PARENT.into(),
+                agent_id: Some("a1".into()),
+                ..start("p1")
+            }
+        }
+
+        /// An event from an agent on `p1` that the shim gave run `run`,
+        /// nested in `parent`.
+        fn nested_event(
+            event_type: EventType,
+            agent: &str,
+            session: &str,
+            run: &str,
+            parent: &str,
+        ) -> AgentEvent {
+            let mut e: AgentEvent = serde_json::from_value(serde_json::json!({
+                "session_id": session,
+                "agent_type": agent,
+                "event_type": event_type,
+                "timestamp": "2026-12-19T10:00:00Z",
+                "pane_id": "p1",
+                "agent_id": "a1",
+                "cwd": "/work/x",
+            }))
+            .unwrap();
+            e.metadata.insert(RUN_METADATA_KEY.into(), run.into());
+            e.metadata.insert(PARENT_METADATA_KEY.into(), parent.into());
+            e
+        }
+
+        fn runs(spans: &[SpanRecord]) -> Vec<&SpanRecord> {
+            spans.iter().filter(|s| s.name == SPAN_AGENT_RUN).collect()
+        }
+
+        fn run_with_id<'a>(spans: &'a [SpanRecord], id: &str) -> &'a SpanRecord {
+            runs(spans)
+                .into_iter()
+                .find(|s| attr(s, AttrKey::RunId) == Some(&AttrValue::Str(id.into())))
+                .unwrap_or_else(|| panic!("no agent.run {id}"))
+        }
+
+        fn text(s: &str) -> Option<AttrValue> {
+            Some(AttrValue::Str(s.into()))
+        }
+
+        fn accounting(span: &SpanRecord, key: AccountingKey) -> Option<&AttrValue> {
+            attr(span, AttrKey::Accounting(key))
+        }
+
+        /// The first event naming a nested run opens it as a child of the
+        /// pane's run: its own id, its parent's id, a child span of its
+        /// parent's span in its parent's trace, the agent its hooks name. It
+        /// ends with its parent, as the parent's pane closing.
+        #[test]
+        fn a_nested_agents_first_event_opens_a_child_run() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(parent_start(), 10);
+            tracker.observe_event(&event("p1", EventType::Thinking), 11);
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "codex", "codex-s", CHILD, PARENT),
+                12,
+            );
+            assert_eq!(tracker.run_id("p1"), Some(PARENT), "the pane's run stays");
+            tracker.end_run("p1", EndReason::Closed, None, 20);
+            let spans = tracker.take_finished();
+            assert_eq!(runs(&spans).len(), 2);
+            let parent = run_with_id(&spans, PARENT);
+            let child = run_with_id(&spans, CHILD);
+            assert_eq!(attr(child, AttrKey::ParentRunId), text(PARENT).as_ref());
+            assert_eq!(attr(parent, AttrKey::ParentRunId), None);
+            assert_eq!(child.parent_span_id, Some(parent.span_id));
+            assert_eq!(child.trace_id, parent.trace_id);
+            assert_eq!(parent.parent_span_id, None);
+            assert_eq!(attr(child, AttrKey::Agent), text("codex").as_ref());
+            assert_eq!(attr(child, AttrKey::PaneId), text("p1").as_ref());
+            assert_eq!(attr(child, AttrKey::EndReason), text("closed").as_ref());
+            assert_eq!(child.start_unix_nanos, 12);
+            assert_eq!(child.end_unix_nanos, 20);
+        }
+
+        /// A nested Claude Code's own `SessionEnd` ends its run as exited,
+        /// and an event of it arriving after that opens no run again.
+        #[test]
+        fn a_nested_agents_own_end_ends_its_run_once() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(parent_start(), 10);
+            for (t, kind) in [
+                (11, EventType::SessionStart),
+                (12, EventType::Thinking),
+                (13, EventType::SessionEnd),
+                (14, EventType::Idle),
+            ] {
+                tracker.observe_event(
+                    &nested_event(kind, "claude_code", "child-s", CHILD, PARENT),
+                    t,
+                );
+            }
+            let spans = tracker.take_finished();
+            let child = run_with_id(&spans, CHILD);
+            assert_eq!(attr(child, AttrKey::EndReason), text("exited").as_ref());
+            assert_eq!(child.end_unix_nanos, 13);
+            tracker.end_run("p1", EndReason::Exited, None, 20);
+            let spans = tracker.take_finished();
+            assert_eq!(runs(&spans).len(), 1, "only the parent: {spans:?}");
+            assert_eq!(attr(runs(&spans)[0], AttrKey::RunId), text(PARENT).as_ref());
+        }
+
+        /// A nested agent of a generation another one replaced keeps its run
+        /// while that generation waits for its own end: its reports, its own
+        /// end included, reach it, and a new generation's events do not.
+        #[test]
+        fn a_replaced_generations_nested_agent_still_reaches_its_run() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(parent_start(), 10);
+            tracker.observe_event(
+                &nested_event(
+                    EventType::SessionStart,
+                    "claude_code",
+                    "child-s",
+                    CHILD,
+                    PARENT,
+                ),
+                11,
+            );
+            tracker.begin_run(
+                RunStart {
+                    run_id: "99999999999999999999999999999999".into(),
+                    agent_id: Some("a2".into()),
+                    ..start("p1")
+                },
+                12,
+            );
+            tracker.observe_event(
+                &nested_event(
+                    EventType::SessionEnd,
+                    "claude_code",
+                    "child-s",
+                    CHILD,
+                    PARENT,
+                ),
+                13,
+            );
+            let spans = tracker.take_finished();
+            let child = run_with_id(&spans, CHILD);
+            assert_eq!(attr(child, AttrKey::EndReason), text("exited").as_ref());
+            assert_eq!(child.end_unix_nanos, 13);
+            assert!(
+                runs(&spans)
+                    .iter()
+                    .all(|s| attr(s, AttrKey::RunId) != text(PARENT).as_ref()),
+                "the replaced parent still waits for its own end"
+            );
+        }
+
+        /// An agent nested in a nested agent is that one's child, and ends
+        /// with it; a parent's own exit ends its children as unknown, since
+        /// the deck did not see theirs.
+        #[test]
+        fn a_grandchild_is_its_parents_child_and_ends_with_it() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(parent_start(), 10);
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "codex", "c", CHILD, PARENT),
+                11,
+            );
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "pi", "g", GRANDCHILD, CHILD),
+                12,
+            );
+            tracker.end_run("p1", EndReason::Exited, None, 20);
+            let spans = tracker.take_finished();
+            let child = run_with_id(&spans, CHILD);
+            let grandchild = run_with_id(&spans, GRANDCHILD);
+            assert_eq!(attr(grandchild, AttrKey::ParentRunId), text(CHILD).as_ref());
+            assert_eq!(grandchild.parent_span_id, Some(child.span_id));
+            for span in [child, grandchild] {
+                assert_eq!(attr(span, AttrKey::EndReason), text("unknown").as_ref());
+            }
+        }
+
+        /// An event naming a parent that is neither the pane's run nor a
+        /// nested run open on the pane — another pane's, or one the deck
+        /// never saw — opens nothing, and the pane's run takes it as before;
+        /// so does a nested agent past the cap.
+        #[test]
+        fn an_unknown_parent_or_one_past_the_cap_opens_nothing() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(parent_start(), 10);
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "codex", "c", CHILD, GRANDCHILD),
+                11,
+            );
+            for n in 0..=MAX_NESTED_RUNS_PER_PANE {
+                let run = format!("{n:032x}");
+                tracker.observe_event(
+                    &nested_event(EventType::Thinking, "codex", &run, &run, PARENT),
+                    12,
+                );
+            }
+            tracker.end_run("p1", EndReason::Closed, None, 20);
+            let spans = tracker.take_finished();
+            assert_eq!(runs(&spans).len(), 1 + MAX_NESTED_RUNS_PER_PANE);
+            assert!(
+                !runs(&spans)
+                    .iter()
+                    .any(|s| attr(s, AttrKey::RunId) == text(CHILD).as_ref())
+            );
+        }
+
+        fn append(path: &std::path::Path, lines: &[&str]) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            for line in lines {
+                writeln!(file, "{line}").unwrap();
+            }
+        }
+
+        fn cost_state(input: u64) -> String {
+            format!(
+                r#"{{"type":"cost-state","totalCostUSD":0.0123,"startTime":1790000000000,"modelUsage":{{"claude-haiku-5-5":{{"inputTokens":{input},"outputTokens":20,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.0123}}}},"hasUnknownModelCost":false}}"#
+            )
+        }
+
+        /// The point of a nested run: a Claude Code started inside the
+        /// pane's Claude Code has its usage counted in its own run, and no
+        /// longer in its parent's.
+        /// A nested run of an orchestration role's pane carries the role and
+        /// the orchestration, so its spend rolls up with theirs.
+        #[test]
+        fn a_nested_run_carries_its_panes_role_and_orchestration() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(
+                RunStart {
+                    orchestration: Some(OrchestrationInfo {
+                        role: Some("coder".into()),
+                        name: Some("ship".into()),
+                        id: Some("o-1".into()),
+                        orchestrator: false,
+                    }),
+                    ..parent_start()
+                },
+                10,
+            );
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "codex", "codex-s", CHILD, PARENT),
+                12,
+            );
+            tracker.end_run("p1", EndReason::Closed, None, 20);
+            let spans = tracker.take_finished();
+            let child = run_with_id(&spans, CHILD);
+            assert_eq!(attr(child, AttrKey::Role), text("coder").as_ref());
+            assert_eq!(
+                attr(child, AttrKey::OrchestrationName),
+                text("ship").as_ref()
+            );
+            assert_eq!(attr(child, AttrKey::OrchestrationId), text("o-1").as_ref());
+        }
+
+        /// A nested Pi past the cap was given a usage file of its own, which
+        /// no run reads: it is removed, and the pane's Pi run, which would
+        /// otherwise have counted its replies, reads as incomplete rather than
+        /// complete without them.
+        #[cfg(unix)]
+        #[test]
+        fn a_capped_nested_pis_file_is_removed_and_its_pane_reads_incomplete() {
+            use crate::telemetry::accounting::locate::{TrustedDir, usage_file_name};
+            use crate::telemetry::accounting::run_usage::UsageFile;
+            const LEASE: &str = "0f0e0d0c0b0a09080706050403020100";
+            let root = tempfile::tempdir().unwrap();
+            let dir = TrustedDir::open(root.path()).unwrap();
+            let file = |run: &str| root.path().join(usage_file_name(run, LEASE).unwrap());
+            let reply = r#"{"v":1,"type":"reply","agent":"pi","model":"gpt-5.4-mini","input":10,"output":2,"cache_read":0,"cache_write":0,"stop":"stop"}"#;
+            append(&file(PARENT), &[reply]);
+            let dirs = UsageDirs {
+                usage_file: Some(UsageFile {
+                    dir: dir.clone(),
+                    name: usage_file_name(PARENT, LEASE).unwrap(),
+                }),
+                nested: Some(NestedDirs {
+                    usage: Some((dir, LEASE.into())),
+                    ..NestedDirs::default()
+                }),
+                ..UsageDirs::default()
+            };
+            let mut tracker = RunTracker::new();
+            tracker.prepare_run(
+                RunStart {
+                    agent: AgentType::Pi,
+                    ..parent_start()
+                },
+                1,
+            );
+            tracker.set_usage_dirs(PARENT, dirs);
+            tracker.commit_run(PARENT);
+            for n in 0..MAX_NESTED_RUNS_PER_PANE {
+                let run = format!("{n:032x}");
+                tracker.observe_event(
+                    &nested_event(EventType::Thinking, "pi", &run, &run, PARENT),
+                    2,
+                );
+            }
+            let capped = format!("{:032x}", MAX_NESTED_RUNS_PER_PANE);
+            append(&file(&capped), &[reply]);
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "pi", &capped, &capped, PARENT),
+                3,
+            );
+            assert!(
+                !file(&capped).exists(),
+                "the capped child's file is removed"
+            );
+            tracker.end_run("p1", EndReason::Exited, None, 10);
+            let spans = tracker.take_finished();
+            assert_eq!(
+                accounting(
+                    run_with_id(&spans, PARENT),
+                    AccountingKey::TokensUnavailableReason
+                ),
+                text("incomplete").as_ref()
+            );
+        }
+
+        #[test]
+        fn a_nested_claudes_usage_is_its_own_and_not_its_parents() {
+            let config = tempfile::tempdir().unwrap();
+            let dirs = UsageDirs {
+                claude_config: Some(config.path().to_path_buf()),
+                nested: Some(NestedDirs {
+                    claude_config: Some(config.path().to_path_buf()),
+                    ..NestedDirs::default()
+                }),
+                ..UsageDirs::default()
+            };
+            let mut tracker = RunTracker::new();
+            tracker.prepare_run(parent_start(), 1);
+            tracker.set_usage_dirs(PARENT, dirs);
+            tracker.commit_run(PARENT);
+            let mut own = event("p1", EventType::Thinking);
+            own.session_id = "parent-s".into();
+            own.agent_id = Some("a1".into());
+            own.cwd = Some("/work/x".into());
+            tracker.observe_event(&own, 2);
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "claude_code", "child-s", CHILD, PARENT),
+                3,
+            );
+            let project = config.path().join("projects/-work-x");
+            append(
+                &project.join("parent-s.jsonl"),
+                &[
+                    r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","stop_reason":"end_turn","content":[]}}"#,
+                    &cost_state(100),
+                ],
+            );
+            append(
+                &project.join("child-s.jsonl"),
+                &[
+                    r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","stop_reason":"end_turn","content":[]}}"#,
+                    &cost_state(7),
+                ],
+            );
+            tracker.end_run("p1", EndReason::Exited, None, 10);
+            let spans = tracker.take_finished();
+            let input =
+                |id| accounting(run_with_id(&spans, id), AccountingKey::InputTokens).cloned();
+            assert_eq!(input(PARENT), Some(AttrValue::Int(100)), "the parent's own");
+            assert_eq!(input(CHILD), Some(AttrValue::Int(7)), "the child's own");
+        }
     }
 }

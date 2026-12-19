@@ -50,15 +50,16 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
+/// PRD #164 item 6: the wrapper's runtime on Windows.
+#[cfg(windows)]
+mod windows;
+
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
 use crate::event::{
     AGENT_EVENT_SCHEMA_VERSION, AgentEvent, AgentType, EventType, LiveTarget,
     SESSION_START_ORIGIN_METADATA_KEY, TargetKind, WRAPPER_FORK_SESSION_START_ORIGIN, Writable,
 };
-// Issue #243: the interface-origin values are named only by `InterfaceFact`,
-// which reads the inner pty's termios and so exists only where `run_wrap_pty`
-// does. Importing them ungated would be an unused import on Windows.
-#[cfg(unix)]
+// Issue #243: the interface-origin values are named only by `InterfaceFact`.
 use crate::event::{
     WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN, WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN,
 };
@@ -364,9 +365,7 @@ impl Emitter {
     /// observation that may upgrade it — and the send is bounded so neither can
     /// linger either.
     ///
-    /// `#[cfg(unix)]` because [`InterfaceFact`] is: the watch reads a pty's
-    /// termios, and only `run_wrap_pty` — itself Unix-only — has one.
-    #[cfg(unix)]
+    /// The Windows runtime announces [`InterfaceFact::OutputSettled`] only.
     fn emit_interface_ready(&self, fact: InterfaceFact) {
         let mut metadata = HashMap::new();
         metadata.insert(
@@ -542,11 +541,25 @@ fn tee<R: Read, W: Write>(mut reader: R, mut writer: W, mut on_line: impl FnMut(
 /// claims no prompt reports for the pane (#1703); a launcher script stays
 /// opaque to it.
 pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -> LaunchCommand {
+    wrap_launch_command_for_host(command, agent_type, shell, cfg!(windows))
+}
+
+/// [`wrap_launch_command`] for a pane whose shell runs on a Windows host when
+/// `windows_host`, so both dialects can be checked from any host. The host
+/// decides which [`runs_as_plain_argv`] rules apply, the flag that hands
+/// `shell` a command (`/C` for `cmd.exe`, `-c` otherwise), and how the deck's
+/// own path is written in the one-line form ([`deck_command_word`]).
+pub fn wrap_launch_command_for_host(
+    command: &str,
+    agent_type: &AgentType,
+    shell: &str,
+    windows_host: bool,
+) -> LaunchCommand {
     let spec = crate::agent_registry::spec(agent_type);
     if spec.strategy != Some(crate::agent_registry::IntegrationStrategy::Wrapper) {
         return LaunchCommand::Line(command.to_string());
     }
-    let deck = deck_binary_for_wrap();
+    let deck = deck_binary_for_wrap(windows_host);
     if is_wrap_invocation(command, &deck) {
         return LaunchCommand::Line(command.to_string());
     }
@@ -554,8 +567,9 @@ pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -
     // wrapper resolves back through `detect_from_basename`); fall back to the
     // label only if an entry somehow ships without one.
     let name = spec.detect_basenames.first().copied().unwrap_or(spec.label);
-    if runs_as_plain_argv(command) {
-        return LaunchCommand::Line(format!("{deck} wrap --agent {name} -- {command}"));
+    if runs_as_plain_argv(command, windows_host) {
+        let word = deck_command_word(&deck, windows_host);
+        return LaunchCommand::Line(format!("{word} wrap --agent {name} -- {command}"));
     }
     LaunchCommand::Argv(
         [
@@ -565,7 +579,7 @@ pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -
             name,
             "--",
             shell,
-            crate::platform::shell::shell_command_flag(),
+            if windows_host { "/C" } else { "-c" },
             command,
         ]
         .map(str::to_string)
@@ -579,7 +593,7 @@ pub fn wrap_launch_command(command: &str, agent_type: &AgentType, shell: &str) -
 pub fn launches_wrapper(command: &str, agent_type: &AgentType) -> bool {
     let spec = crate::agent_registry::spec(agent_type);
     spec.strategy == Some(crate::agent_registry::IntegrationStrategy::Wrapper)
-        || is_wrap_invocation(command, &deck_binary_for_wrap())
+        || is_wrap_invocation(command, &deck_binary_for_wrap(cfg!(windows)))
 }
 
 /// What the spawn seam runs for an agent's command, from [`wrap_launch_command`].
@@ -596,9 +610,19 @@ pub enum LaunchCommand {
 /// the argv the user meant (issue #1685): no control operator, grouping or
 /// newline that would end the wrapper's arguments early, and a first word the
 /// wrapper can exec — not a `NAME=value` assignment and not a word only the
-/// shell runs ([`SHELL_ONLY_WORDS`]).
+/// shell runs ([`shell_only_words`]).
 ///
-/// A redirection (`>log`, `2>&1`, `&>log`) does not count. That shell applies
+/// `windows_host` names the dialect of the shell that runs the line: `cmd.exe`
+/// on a Windows host, a POSIX shell otherwise.
+///
+/// For `cmd.exe` (PRD #164 item 6) any of [`CMD_EXE_SYNTAX`] counts, a
+/// redirection included: a pseudoconsole cannot keep one of the wrapper's
+/// streams apart the way the Unix wrapper's routing does, so a redirection is
+/// left to the `cmd.exe` inside the wrapper, which applies it to the agent. So
+/// does a first word `cmd.exe` runs itself ([`shell_only_words`], in any case)
+/// or one opening with `@`.
+///
+/// For a POSIX shell, a redirection (`>log`, `2>&1`, `&>log`) does not count. That shell applies
 /// it to the wrapper, whose per-descriptor routing hands it on to the agent
 /// while still reading the agent's output (PRD #20 finding #11); inside the
 /// wrapper it would send that output past it.
@@ -607,7 +631,17 @@ pub enum LaunchCommand {
 /// inside the wrapper, which is correct for a plain invocation too, only a
 /// different launch shape. A quoted `;` therefore counts, and so does any
 /// `$( … )`.
-fn runs_as_plain_argv(command: &str) -> bool {
+fn runs_as_plain_argv(command: &str, windows_host: bool) -> bool {
+    if windows_host {
+        return !command.contains(CMD_EXE_SYNTAX)
+            && command.split_whitespace().next().is_none_or(|first| {
+                !first.starts_with('@')
+                    && !crate::event::is_env_assignment(first)
+                    && !shell_only_words(true)
+                        .iter()
+                        .any(|word| word.eq_ignore_ascii_case(first))
+            });
+    }
     let without_redirections = command
         .replace("&>", ">")
         .replace(">&", ">")
@@ -616,7 +650,7 @@ fn runs_as_plain_argv(command: &str) -> bool {
         return false;
     }
     command.split_whitespace().next().is_none_or(|first| {
-        !crate::event::is_env_assignment(first) && !SHELL_ONLY_WORDS.contains(&first)
+        !crate::event::is_env_assignment(first) && !shell_only_words(windows_host).contains(&first)
     })
 }
 
@@ -624,11 +658,37 @@ fn runs_as_plain_argv(command: &str) -> bool {
 /// an agent's launch command — words a wrapper handed them as a program could
 /// not exec. Not exhaustive: a word missing here keeps the plain launch, which
 /// is what every command had before issue #1685.
+///
+/// Read through [`shell_only_words`], which picks the list for a host.
 const SHELL_ONLY_WORDS: &[&str] = &[
     "!", "{", "[[", "if", "case", "for", "select", "while", "until", "function", "time", "coproc",
     "exec", "cd", ".", "source", "eval", "export", "set", "unset", "umask", "ulimit", "trap",
     "readonly", "local", "declare", "typeset", "alias", "builtin", "command",
 ];
+
+/// `cmd.exe`'s internal commands, which have no executable of their own (PRD
+/// #164 item 6). `cmd.exe` reads them in any case.
+const CMD_EXE_ONLY_WORDS: &[&str] = &[
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo",
+    "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move",
+    "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set",
+    "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+];
+
+/// The characters that give a `cmd.exe` line a meaning beyond one program and
+/// its arguments: its operators, grouping, escape, variables and redirections,
+/// and a line break.
+const CMD_EXE_SYNTAX: [char; 11] = ['\r', '\n', '&', '|', '<', '>', '(', ')', '^', '%', '!'];
+
+/// The words [`runs_as_plain_argv`] treats as shell-only: `cmd.exe`'s for a
+/// shell on a Windows host when `windows_host`, a POSIX shell's otherwise.
+fn shell_only_words(windows_host: bool) -> &'static [&'static str] {
+    if windows_host {
+        CMD_EXE_ONLY_WORDS
+    } else {
+        SHELL_ONLY_WORDS
+    }
+}
 
 /// Test-only override for the binary [`wrap_launch_command`] names. Set to an
 /// absolute path so a test can point the rewrite at a recorder instead of the
@@ -654,7 +714,11 @@ pub const DOT_AGENT_DECK_WRAP_BIN: &str = "DOT_AGENT_DECK_WRAP_BIN";
 ///
 /// Same rationale (and the same fix) as [`crate::daemon_attach`] locating the
 /// daemon via `current_exe` rather than `$PATH`.
-fn deck_binary_for_wrap() -> String {
+///
+/// `windows_host` is passed on to [`resolve_deck_binary_for_wrap`]. The
+/// override comes back as it was given; [`deck_command_word`] writes either one
+/// for the command line.
+fn deck_binary_for_wrap(windows_host: bool) -> String {
     // Explicit override, consulted first. Resolving the co-located build is what
     // makes the suite honest, but it also takes away the one seam a test had for
     // observing the rewrite: planting a fake `dot-agent-deck` on `$PATH`. This is
@@ -666,7 +730,23 @@ fn deck_binary_for_wrap() -> String {
     {
         return explicit;
     }
-    resolve_deck_binary_for_wrap(std::env::current_exe())
+    resolve_deck_binary_for_wrap(std::env::current_exe(), windows_host)
+}
+
+/// `deck`, the path [`deck_binary_for_wrap`] answered, as the first word of
+/// the one-line form for a pane whose shell runs on a Windows host when
+/// `windows_host`. There it is quoted for `cmd.exe`
+/// ([`crate::platform::shell::cmd_exe_path`]) when it holds anything but
+/// [`is_shell_inert_path_char`]'s characters, so a deck installed under a
+/// folder with a space, `&`, `%` or `(` in its name still starts (PRD #164
+/// item 6). A POSIX host gets it as it is: [`resolve_deck_binary_for_wrap`]
+/// answers no path there that would need quoting.
+fn deck_command_word(deck: &str, windows_host: bool) -> String {
+    if windows_host && !deck.chars().all(|c| is_shell_inert_path_char(c, true)) {
+        crate::platform::shell::cmd_exe_path(deck)
+    } else {
+        deck.to_string()
+    }
 }
 
 /// Pure seam behind [`deck_binary_for_wrap`], with `current_exe()` injected so a
@@ -698,32 +778,43 @@ fn deck_binary_for_wrap() -> String {
 ///   what lets in-process tests drive the build they just compiled;
 /// - a path that no longer exists: Linux reports a replaced binary as
 ///   `<path> (deleted)`, routine while rebuilding during development;
-/// - a path the shell would not read back as the same file — nothing quotes
-///   this command string, so it is rejected rather than quoted, the posture
+/// - a path a POSIX shell would not read back as the same file — nothing quotes
+///   this command string there, so it is rejected rather than quoted, the posture
 ///   [`crate::platform::paths::binary_name`] takes for the same reason. The
 ///   file name must pass `is_safe_binary_name` (ASCII alphanumerics plus
 ///   `-_.+`, no leading `-`), and every character of the path must be in
 ///   [`is_shell_inert_path_char`]'s allowlist, which excludes whitespace,
 ///   quotes, `$`, backticks, `;`, `&`, `|`, `<`, `>`, `(`, `)`, `*`, `?`,
-///   `[`, `#`, `!`, and `~` except in a Windows path. Before issue #533 the file name was pinned to
+///   `[`, `#`, `!`, and `~`. Before issue #533 the file name was pinned to
 ///   `dot-agent-deck` and only whitespace was checked; accepting a renamed
 ///   build's own file name is what made the allowlist necessary.
+///
+///   For a pane on a Windows host (`windows_host`, PRD #164 item 6) the path
+///   is quoted instead ([`deck_command_word`]), so any character but a control
+///   character or `"` (which no Windows path holds) is taken.
 ///
 /// The sibling looked for is the package's own file name
 /// ([`crate::platform::paths::durable_binary_file_name`], `.exe` on Windows),
 /// because that is what cargo names the bin target it builds next to its tests.
-fn resolve_deck_binary_for_wrap(current_exe: std::io::Result<std::path::PathBuf>) -> String {
+fn resolve_deck_binary_for_wrap(
+    current_exe: std::io::Result<std::path::PathBuf>,
+    windows_host: bool,
+) -> String {
     use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir};
-    fn usable(path: &std::path::Path) -> Option<String> {
+    let usable = |path: &std::path::Path| -> Option<String> {
         let text = path.to_str()?;
         let name = path.file_name()?.to_str()?;
         (crate::platform::paths::is_safe_binary_name(name)
-            && text
-                .chars()
-                .all(|c| is_shell_inert_path_char(c, cfg!(windows)))
+            && text.chars().all(|c| {
+                if windows_host {
+                    !c.is_control() && c != '"'
+                } else {
+                    is_shell_inert_path_char(c, false)
+                }
+            })
             && path.is_file())
         .then(|| text.to_string())
-    }
+    };
 
     let Ok(exe) = current_exe else {
         return DEFAULT_BINARY_NAME.to_string();
@@ -782,6 +873,9 @@ fn is_shell_inert_path_char(c: char, windows_host: bool) -> bool {
 /// instead, naming its own binary. What remains is a command that already
 /// carries some OTHER renamed build's `wrap` invocation — typed or configured
 /// that way by hand — which is not recognised and gets a second wrapper.
+///
+/// A program in double quotes, the way the one-line form writes a deck path on
+/// a Windows host ([`deck_command_word`]), is read as one word.
 fn is_wrap_invocation(command: &str, deck: &str) -> bool {
     use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name};
     let file_name = |program: &str| -> Option<String> {
@@ -792,8 +886,19 @@ fn is_wrap_invocation(command: &str, deck: &str) -> bool {
                 .to_string(),
         )
     };
-    let mut tokens = command.split_whitespace();
-    match (tokens.next(), tokens.next()) {
+    let command = command.trim_start();
+    let (program, rest) = match command.strip_prefix('"') {
+        // A quoted program is followed by a space, not glued to the next word.
+        Some(quoted) => match quoted.split_once('"') {
+            Some((program, rest)) if rest.starts_with(char::is_whitespace) => (Some(program), rest),
+            _ => (None, ""),
+        },
+        None => match command.split_once(char::is_whitespace) {
+            Some((program, rest)) => (Some(program), rest),
+            None => (Some(command).filter(|c| !c.is_empty()), ""),
+        },
+    };
+    match (program, rest.split_whitespace().next()) {
         (Some(program), Some("wrap")) => file_name(program).is_some_and(|name| {
             name == DEFAULT_BINARY_NAME
                 || name == durable_binary_file_name()
@@ -930,11 +1035,35 @@ impl Drop for RawModeGuard {
 /// identity alone: `wrap --agent codex -- /bin/sh` (the non-interactive I/O test)
 /// carries Codex identity but launches a shell outside any pane, and must not
 /// write to the user's `~/.codex`.
+///
+/// On Windows the name is read as Windows does (PRD #164 item 6):
+/// [`program_is_codex_for_host`].
 fn program_is_codex(program: &str) -> bool {
-    std::path::Path::new(program)
-        .file_name()
-        .and_then(|s| s.to_str())
-        == Some("codex")
+    program_is_codex_for_host(program, cfg!(windows))
+}
+
+/// [`program_is_codex`] for a program on a Windows host when `windows_host`,
+/// so both readings can be checked from any host. A POSIX host takes the file
+/// name exactly. A Windows host splits the path at `\` as well as `/`, ignores
+/// case, and drops one of the extensions Windows starts a program by (`.exe`,
+/// `.cmd`, `.bat`, `.com`), so `codex.cmd`, `codex.exe` and `CODEX` are Codex.
+fn program_is_codex_for_host(program: &str, windows_host: bool) -> bool {
+    if !windows_host {
+        return std::path::Path::new(program)
+            .file_name()
+            .and_then(|s| s.to_str())
+            == Some("codex");
+    }
+    let name = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let stem = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .unwrap_or(&name);
+    stem == "codex"
 }
 
 /// Issue #2002: the two arguments that start a direct Codex in embedded mode.
@@ -970,7 +1099,6 @@ pub(crate) fn opens_with_codex_embedded_args<S: AsRef<std::ffi::OsStr>>(args: &[
 /// carries the pair itself is not given a second one. Every other program —
 /// a launcher declared as Codex included, where the pair would reach
 /// `devbox` or a shell rather than Codex — gets `args` unchanged.
-#[cfg(unix)]
 fn launch_args<'a>(program: &str, args: &'a [String]) -> std::borrow::Cow<'a, [String]> {
     if !program_is_codex(program) || opens_with_codex_embedded_args(args) {
         return std::borrow::Cow::Borrowed(args);
@@ -1167,26 +1295,81 @@ const SCRIPT_SHELLS: &[&str] = &[
 ///   pane runs a command such as `CODEX_HOME=… codex` or `cd … && codex` in
 ///   (issue #1685): any word of any argument that names `CODEX_HOME`, a `cd`,
 ///   `pushd`, `popd` or `chdir`, a `-C`/`--cd`/`--chdir` option, or an `env`
-///   that moves Codex as above.
+///   that moves Codex as above;
+/// - `cmd` with `/C` or `/K` (PRD #164 review R2), the shape a Windows pane
+///   runs a compound command in: any word of the command line after the
+///   option that names `CODEX_HOME` in any case (`set CODEX_HOME=…`,
+///   `set "codex_home=…"`), a `cd`, `chdir`, `pushd` or `popd` (`/d` or not),
+///   or a `-C`/`--cd` option.
+///
+/// The program is named by its last path component, compared without case and
+/// without a `.exe`, `.cmd`, `.bat` or `.com` suffix, so Windows' `cmd.exe`,
+/// `codex.exe` and npm's `codex.cmd` read as `cmd` and `codex` on every host.
 ///
 /// Errs towards `true`, which only makes the deck read the pane's status from
 /// Codex's output as well as from its hooks: arguments are split on whitespace
 /// and shell punctuation, not parsed, so a quoted `cd`, a `make -C …` before
 /// Codex or a positional argument after the script counts. A launcher script
-/// (`./run-codex.sh`, `devbox run codex-big`) is opaque here and reads `false`;
-/// one that sets `CODEX_HOME` or changes directory inside itself is the
-/// residual the user docs name.
+/// (`./run-codex.sh`, `devbox run codex-big`, a `.cmd` of the user's own) is
+/// opaque here and reads `false`; one that sets `CODEX_HOME` or changes
+/// directory inside itself is the residual the user docs name.
 fn command_may_move_codex(program: &str, args: &[String]) -> bool {
-    let name = std::path::Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
-    match name {
+    let name = program_name(program);
+    match name.as_str() {
         "env" => env_may_move_codex(args),
         "codex" => args.iter().any(|arg| is_directory_option(arg)),
+        "cmd" => cmd_may_move_codex(args),
         shell if SCRIPT_SHELLS.contains(&shell) => shell_may_move_codex(args),
         _ => false,
     }
+}
+
+/// [`command_may_move_codex`]'s name for `program`: its last component after a
+/// `/` or `\`, lowercased, without a Windows executable suffix.
+fn program_name(program: &str) -> String {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = base.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|suffix| lower.strip_suffix(suffix))
+        .map(str::to_string)
+        .unwrap_or(lower)
+}
+
+/// [`command_may_move_codex`] for `cmd`'s arguments: everything after the
+/// first `/C` or `/K` (any case, its script attached or not) is the command
+/// line cmd runs. Without either option cmd runs no command of its own, so it
+/// is opaque here.
+fn cmd_may_move_codex(args: &[String]) -> bool {
+    let Some(at) = args.iter().position(|arg| {
+        let lower = arg.to_ascii_lowercase();
+        lower.starts_with("/c") || lower.starts_with("/k")
+    }) else {
+        return false;
+    };
+    let attached = &args[at][2..];
+    let script = std::iter::once(attached)
+        .chain(args[at + 1..].iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    cmd_script_may_move_codex(&script)
+}
+
+/// [`cmd_may_move_codex`] for the command line after `/C`: split on whitespace
+/// and cmd's operators, with quotes trimmed from each word.
+fn cmd_script_may_move_codex(script: &str) -> bool {
+    script
+        .split(|c: char| c.is_whitespace() || "&|()<>".contains(c))
+        .map(|word| word.trim_matches('"'))
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let lower = word.to_ascii_lowercase();
+            lower.contains("codex_home")
+                || matches!(lower.as_str(), "cd" | "chdir" | "pushd" | "popd")
+                || lower.starts_with("cd\\")
+                || lower.starts_with("cd..")
+                || is_directory_option(word)
+        })
 }
 
 /// `-C`/`--cd` (Codex), `-C`/`--chdir` (`env`), with or without an attached
@@ -1883,7 +2066,6 @@ unsafe fn close_all_descriptors(ceiling: libc::c_int) {
 /// indistinguishable from "no deadline" in practice while staying total.
 ///
 /// Async-signal-safe: pure arithmetic, no allocation, no libc call.
-#[cfg(unix)]
 fn millis_saturating(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
@@ -1902,6 +2084,15 @@ fn monotonic_millis() -> i64 {
     (ts.tv_sec as i64)
         .saturating_mul(1000)
         .saturating_add((ts.tv_nsec as i64) / 1_000_000)
+}
+
+/// A monotonic clock in milliseconds off Unix, where no forked reaper needs
+/// one that is async-signal-safe: time since this process first asked, plus
+/// one, so it never reads as [`InterfaceWatch`]'s "nothing written yet" `0`.
+#[cfg(not(unix))]
+fn monotonic_millis() -> i64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    millis_saturating(EPOCH.get_or_init(Instant::now).elapsed()).saturating_add(1)
 }
 
 /// Async-signal-safe sleep for the forked reaper. A short sleep cut off by a
@@ -2213,7 +2404,6 @@ fn set_pty_size(fd: RawFd, rows: u16, cols: u16) {
 /// longer than the gap between two frames of a TUI painting itself and far
 /// shorter than the 30 s fallback it replaces; a settle this long followed by an
 /// injected prompt is exactly the sequence a human performs by hand.
-#[cfg(unix)]
 const INTERFACE_SETTLE_WINDOW: Duration = Duration::from_millis(750);
 
 /// Issue #243 audit F3: how long the interface-ready send may spend on the daemon
@@ -2234,25 +2424,27 @@ const INTERFACE_SETTLE_WINDOW: Duration = Duration::from_millis(750);
 /// fresh Codex whose announcement was lost stays pending until a native event
 /// or someone typing into the pane starts a turn. Nothing bounds that wait: no
 /// readiness fallback stands behind this event (PRD #1666).
-#[cfg(unix)]
 const INTERFACE_READY_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Issue #243 (review finding 1): WHICH of [`InterfaceWatch`]'s two facts fired.
 ///
 /// Reported rather than collapsed to a bool because the two are not equally
 /// strong — see [`InterfaceWatch`] for what each one is worth and why.
-#[cfg(unix)]
+///
+/// Both exist on every platform, so the event and its origin values are
+/// shared; only a Unix pty has the termios [`Self::RawInputMode`] is read
+/// from, so off Unix only [`Self::OutputSettled`] is ever observed.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InterfaceFact {
     /// The child cleared `ICANON`/`ECHO` on the inner PTY — fact 1, an
-    /// observation that the child reads raw keystrokes.
+    /// observation that the child reads raw keystrokes. Unix only.
     RawInputMode,
     /// The child wrote at least one byte and then stayed quiet for
     /// [`INTERFACE_SETTLE_WINDOW`] — fact 2, a guess.
     OutputSettled,
 }
 
-#[cfg(unix)]
 impl InterfaceFact {
     /// The `session_start_origin` value this fact rides to the daemon. Distinct
     /// per fact so the event records which one fired; see [`InterfaceWatch`].
@@ -2349,7 +2541,9 @@ impl InterfaceFact {
 /// straight to the daemon's hook socket (issue #243 audit F1/F2), but it does
 /// mean "observation, not announcement" is a statement about the HONEST case and
 /// not a security property. Do not build a new privilege on it.
-#[cfg(unix)]
+///
+/// Off Unix there is no termios to read, so the watch reports only fact 2
+/// ([`Self::claim_settled`]); [`Self::claim`] and fact 1 are Unix-only.
 struct InterfaceWatch {
     /// [`InterfaceFact::RawInputMode`] has been announced. Latching this ends
     /// the watch outright: nothing the child does afterwards can produce a
@@ -2369,17 +2563,28 @@ struct InterfaceWatch {
     /// child ran, so fact 1 above compares against what this pty actually started
     /// as rather than against an assumed default. `None` when it could not be
     /// read, which simply disables fact 1.
+    #[cfg(unix)]
     cooked_lflag: Option<libc::tcflag_t>,
 }
 
-#[cfg(unix)]
 impl InterfaceWatch {
+    #[cfg(unix)]
     fn new(cooked_lflag: Option<libc::tcflag_t>) -> Self {
+        Self {
+            cooked_lflag,
+            ..Self::output_only()
+        }
+    }
+
+    /// A watch that can report only fact 2, [`InterfaceFact::OutputSettled`]:
+    /// for a child with no Unix pty to read termios from.
+    fn output_only() -> Self {
         Self {
             announced_ready: AtomicBool::new(false),
             announced_settled: AtomicBool::new(false),
             last_output_ms: AtomicI64::new(0),
-            cooked_lflag,
+            #[cfg(unix)]
+            cooked_lflag: None,
         }
     }
 
@@ -2398,6 +2603,7 @@ impl InterfaceWatch {
     /// Read from the MASTER descriptor: a pty's termios is one shared structure,
     /// so the master's `tcgetattr` reports the line discipline the slave-side
     /// child installed.
+    #[cfg(unix)]
     fn child_took_raw_input(&self, master_fd: RawFd) -> bool {
         let Some(cooked) = self.cooked_lflag else {
             return false;
@@ -2441,6 +2647,7 @@ impl InterfaceWatch {
     /// REPL. That is the same order as the up-to-three `terminal_size` ioctls
     /// the same 50 ms tick already performs unconditionally, and it buys the
     /// only signal that can tell the two cases apart at all.
+    #[cfg(unix)]
     fn claim(&self, master_fd: RawFd) -> Option<InterfaceFact> {
         if self.announced_ready.load(Ordering::SeqCst) {
             return None;
@@ -2449,6 +2656,14 @@ impl InterfaceWatch {
             return (!self.announced_ready.swap(true, Ordering::SeqCst))
                 .then_some(InterfaceFact::RawInputMode);
         }
+        self.claim_settled()
+    }
+
+    /// Fact 2 alone: [`InterfaceFact::OutputSettled`] once the child has
+    /// written and then stayed quiet for [`INTERFACE_SETTLE_WINDOW`], at most
+    /// once per watch. [`Self::claim`]'s second half, and the whole claim
+    /// where no termios can be read.
+    fn claim_settled(&self) -> Option<InterfaceFact> {
         if self.announced_settled.load(Ordering::SeqCst) {
             return None;
         }
@@ -2534,13 +2749,11 @@ fn pty_lflag(fd: RawFd) -> Option<libc::tcflag_t> {
 /// per chunk. The store happens whether or not the downstream write succeeds —
 /// the child wrote those bytes either way, and whether the wrapper could forward
 /// them is a different question.
-#[cfg(unix)]
 struct ActivityWriter<W: Write> {
     inner: W,
     watch: Arc<InterfaceWatch>,
 }
 
-#[cfg(unix)]
 impl<W: Write> Write for ActivityWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if !buf.is_empty() {
@@ -2657,7 +2870,6 @@ fn output_classified_metadata() -> HashMap<String, String> {
 /// draw nothing before the wrapper reports it Idle. Measured against Codex
 /// 0.160.0 on a pty: the idle TUI is silent once its boot paint ends (~3 s),
 /// while a running turn redraws its elapsed-time header at least once a second.
-#[cfg(unix)]
 const CODEX_QUIET_OUTPUT_IDLE: Duration = Duration::from_secs(3);
 
 /// Issue #1493: the classification output going quiet (or resuming) calls
@@ -2703,12 +2915,10 @@ fn quiet_output_transition(
 /// state twice, and in this mode both send through the emitter's
 /// [`LatestSend`], so their frames leave in order and this loop — which
 /// forwards the user's signals — never waits on the daemon.
-#[cfg(unix)]
 struct QuietOutputIdle {
     quiet_reported_at_output_ms: Option<i64>,
 }
 
-#[cfg(unix)]
 impl QuietOutputIdle {
     fn new() -> Self {
         Self {
@@ -2788,30 +2998,29 @@ fn wait_flag(flag: &AtomicBool, timeout: Duration) -> bool {
 /// stdin are preserved. Both paths tee the child's output through pattern
 /// detection into `AgentEvent`s and return the child's exit code.
 ///
-/// PRD #42 M8: Windows compiling stub — the interactive wrapper runtime needs a
-/// ConPTY + Job-Object port (tracked by #163/#164), so on non-Unix this returns
-/// a failure rather than silently pretending to wrap. The pure
-/// [`wrap_launch_command`] rewrite and the detection layer remain available
-/// cross-platform.
-#[cfg(not(unix))]
+/// On Windows the runtime is [`windows`]'s (PRD #164 item 6), which exits with
+/// the child's exit code rather than returning.
+#[cfg(windows)]
+pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
+    windows::run_wrap(agent_override, command)
+}
+
+/// A platform that is neither Unix nor Windows has no wrapper runtime.
+#[cfg(not(any(unix, windows)))]
 pub fn run_wrap(_agent_override: Option<&str>, _command: &[String]) -> ExitCode {
     eprintln!("Error: `dot-agent-deck wrap` is not supported on this platform yet.");
     ExitCode::FAILURE
 }
 
-#[cfg(unix)]
-pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
-    let Some((program, args)) = command.split_first() else {
-        eprintln!(
-            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
-        );
-        return ExitCode::FAILURE;
-    };
-
-    // Armed before either spawn path so a wrapper orphaned during setup is
-    // still covered (mirrors `SignalGuard::install`'s spawn-window rationale).
-    arm_wrap_self_defense();
-
+/// What both platforms' wrappers set up before they start the child: the
+/// agent's identity, the session the deck files its events under, and, for a
+/// Codex, the deck's hooks installed and trusted in the `CODEX_HOME` the child
+/// is then pinned to.
+fn start_session(
+    agent_override: Option<&str>,
+    program: &str,
+    args: &[String],
+) -> (Arc<Emitter>, Option<std::path::PathBuf>) {
     let agent_type = resolve_agent_type(agent_override, program);
     let pane_id = std::env::var(DOT_AGENT_DECK_PANE_ID).ok();
     // Optional — the daemon injects this on spawn (same pattern as the hook /
@@ -2874,6 +3083,23 @@ pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
         classified_sender: (agent_type_is_codex && prompt_reports_unavailable)
             .then(LatestSend::spawn),
     });
+    (emitter, pinned_home)
+}
+
+#[cfg(unix)]
+pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
+    let Some((program, args)) = command.split_first() else {
+        eprintln!(
+            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
+        );
+        return ExitCode::FAILURE;
+    };
+
+    // Armed before either spawn path so a wrapper orphaned during setup is
+    // still covered (mirrors `SignalGuard::install`'s spawn-window rationale).
+    arm_wrap_self_defense();
+
+    let (emitter, pinned_home) = start_session(agent_override, program, args);
 
     // R20-012 / finding #11: genuine per-descriptor routing. Detect the
     // tty-or-redirected nature of EACH standard descriptor independently. If any
@@ -3094,10 +3320,14 @@ fn run_wrap_pty(
     };
 
     // Redirected output descriptors: tee each pipe to the matching real fd.
-    let out_pipe_thread = pipe_out
-        .map(|r| spawn_pipe_tee(r, libc::STDOUT_FILENO, emitter, &detector, Some(&interface)));
-    let err_pipe_thread = pipe_err
-        .map(|r| spawn_pipe_tee(r, libc::STDERR_FILENO, emitter, &detector, Some(&interface)));
+    let out_pipe_thread = pipe_out.map(|r| {
+        let out = FdWriter(libc::STDOUT_FILENO);
+        spawn_pipe_tee(r, out, emitter, &detector, Some(&interface))
+    });
+    let err_pipe_thread = pipe_err.map(|r| {
+        let out = FdWriter(libc::STDERR_FILENO);
+        spawn_pipe_tee(r, out, emitter, &detector, Some(&interface))
+    });
 
     // Input pump (outer stdin → inner master when stdin is a terminal, else →
     // the child's stdin pipe). Detached: on child exit the main loop returns and
@@ -3386,10 +3616,27 @@ fn run_wrap_pipe(
     // time only — `claim` is never called on this path, so it announces no
     // interface readiness (see `spawn_pipe_tee`).
     let quiet = (emitter.agent_type == AgentType::Codex && emitter.prompt_reports_unavailable)
-        .then(|| (QuietOutputIdle::new(), Arc::new(InterfaceWatch::new(None))));
+        .then(|| {
+            (
+                QuietOutputIdle::new(),
+                Arc::new(InterfaceWatch::output_only()),
+            )
+        });
     let watch = quiet.as_ref().map(|(_, watch)| watch);
-    let out_thread = spawn_pipe_tee(child_stdout, libc::STDOUT_FILENO, emitter, &detector, watch);
-    let err_thread = spawn_pipe_tee(child_stderr, libc::STDERR_FILENO, emitter, &detector, watch);
+    let out_thread = spawn_pipe_tee(
+        child_stdout,
+        FdWriter(libc::STDOUT_FILENO),
+        emitter,
+        &detector,
+        watch,
+    );
+    let err_thread = spawn_pipe_tee(
+        child_stderr,
+        FdWriter(libc::STDERR_FILENO),
+        emitter,
+        &detector,
+        watch,
+    );
     let mut quiet = quiet;
 
     // Input pump (outer stdin → child stdin, verbatim). On EOF/close of our
@@ -3487,15 +3734,16 @@ fn child_exit_metadata(status: Option<&std::process::ExitStatus>) -> HashMap<Str
     )])
 }
 
-/// Spawn a tee thread copying `reader` verbatim to the raw fd `out_fd` while
-/// feeding completed lines through the shared classification `detector`. Used
-/// for every REDIRECTED descriptor on both wrap paths (the non-interactive pipe
+/// Spawn a tee thread copying `reader` verbatim to `out` while feeding
+/// completed lines through the shared classification `detector`. Used for
+/// every REDIRECTED descriptor on both wrap paths (the non-interactive pipe
 /// path's stdout/stderr, and a PTY-path descriptor that was redirected) so each
-/// stays separate on its own outer fd.
-#[cfg(unix)]
-fn spawn_pipe_tee<R: Read + Send + 'static>(
+/// stays separate on its own outer stream. On Unix `out` is an unbuffered
+/// [`FdWriter`] on the outer descriptor; on Windows it is the wrapper's own
+/// stdout or stderr.
+fn spawn_pipe_tee<R: Read + Send + 'static, W: Write + Send + 'static>(
     reader: R,
-    out_fd: RawFd,
+    out: W,
     emitter: &Arc<Emitter>,
     detector: &Arc<Mutex<Detector>>,
     interface: Option<&Arc<InterfaceWatch>>,
@@ -3511,17 +3759,10 @@ fn spawn_pipe_tee<R: Read + Send + 'static>(
     // there is no terminal for an interface to exist on.
     let interface = interface.map(Arc::clone);
     std::thread::spawn(move || match interface {
-        Some(watch) => tee(
-            reader,
-            ActivityWriter {
-                inner: FdWriter(out_fd),
-                watch,
-            },
-            |line| {
-                classify_and_emit(line, &detector, &emitter);
-            },
-        ),
-        None => tee(reader, FdWriter(out_fd), |line| {
+        Some(watch) => tee(reader, ActivityWriter { inner: out, watch }, |line| {
+            classify_and_emit(line, &detector, &emitter);
+        }),
+        None => tee(reader, out, |line| {
             classify_and_emit(line, &detector, &emitter);
         }),
     })
@@ -3530,9 +3771,9 @@ fn spawn_pipe_tee<R: Read + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     /// Issue #2002: only a direct Codex gets the embedded pair, once, in front.
-    #[cfg(unix)]
     #[test]
     fn only_a_direct_codex_gets_the_embedded_pair_once() {
         let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -3974,7 +4215,8 @@ mod tests {
 
     /// Issue #1685: a Codex command the shell has to run itself is handed to
     /// the given shell inside the wrapper, verbatim and as one argument, while
-    /// a plain invocation keeps the line form `codex/spawn/006`–`010` pin.
+    /// a plain invocation keeps the line form `codex/spawn/006`–`010` pin. A
+    /// POSIX shell's rules, on any host (`codex/wrap/017` has `cmd.exe`'s).
     #[test]
     fn wrap_launch_command_hands_shell_syntax_to_the_shell_inside_the_wrapper() {
         for command in [
@@ -3983,7 +4225,7 @@ mod tests {
             "exec codex --model 'o4 mini'",
         ] {
             let LaunchCommand::Argv(argv) =
-                wrap_launch_command(command, &AgentType::Codex, "/usr/bin/fish")
+                wrap_launch_command_for_host(command, &AgentType::Codex, "/usr/bin/fish", false)
             else {
                 panic!("{command:?} must reach the wrapper through the shell");
             };
@@ -3995,16 +4237,17 @@ mod tests {
                     "codex",
                     "--",
                     "/usr/bin/fish",
-                    crate::platform::shell::shell_command_flag(),
+                    "-c",
                     command,
                 ],
                 "{command:?}"
             );
         }
-        let plain = line(wrap_launch_command(
+        let plain = line(wrap_launch_command_for_host(
             "devbox run codex-big",
             &AgentType::Codex,
             "/bin/sh",
+            false,
         ));
         assert!(
             plain.ends_with(" wrap --agent codex -- devbox run codex-big"),
@@ -4101,6 +4344,71 @@ mod tests {
         }
     }
 
+    /// PRD #164 review R2: a Windows pane hands a compound Codex command to
+    /// `cmd.exe /C` (`wrap_launch_command_for_host`), and runs Codex as
+    /// `codex.exe` or npm's `codex.cmd`. Each of those can start Codex in a
+    /// home or folder the wrapper did not install and trust its hooks for, so
+    /// the classifier must say so: a `set CODEX_HOME=…` (any case, quoted or
+    /// not), a `cd`/`cd /d`/`chdir`/`pushd`, or Codex's own `--cd`/`-C`. The
+    /// program names are plain words here, so this holds on every host;
+    /// `command_may_move_codex_reads_windows_paths` adds full Windows paths.
+    #[test]
+    fn command_may_move_codex_reads_cmd_exe_and_windows_codex_names() {
+        let argv = |words: &[&str]| -> (String, Vec<String>) {
+            let (program, args) = words.split_first().expect("a program");
+            (
+                program.to_string(),
+                args.iter().map(|arg| arg.to_string()).collect(),
+            )
+        };
+        for moves in [
+            &["cmd.exe", "/C", r"set CODEX_HOME=D:\other&& codex"][..],
+            &["cmd", "/c", r"cd /d D:\other&& codex"],
+            &["CMD.EXE", "/C", r"set codex_home=D:\other&& codex"],
+            &["cmd.exe", "/C", r#"set "CODEX_HOME=D:\other" && codex"#],
+            &["cmd.exe", "/C", r"cd D:\other && codex --model mini"],
+            &["cmd.exe", "/C", r"chdir /d D:\other & codex"],
+            &["cmd.exe", "/C", r"pushd D:\other && codex"],
+            &["cmd.exe", "/C", r"codex.exe --cd D:\other"],
+            &["codex.exe", "--cd", r"D:\other"],
+            &["codex.exe", r"--cd=D:\other"],
+            &["codex.cmd", "-C", r"D:\other"],
+            &["CODEX.EXE", "--cd", r"D:\other"],
+        ] {
+            let (program, args) = argv(moves);
+            assert!(command_may_move_codex(&program, &args), "{moves:?}");
+        }
+        for stays in [
+            &["codex.exe"][..],
+            &["codex.cmd", "--model", "mini"],
+            &["cmd.exe", "/C", "codex"],
+            &["cmd.exe", "/C", "set FOO=1&& codex --model mini"],
+        ] {
+            let (program, args) = argv(stays);
+            assert!(!command_may_move_codex(&program, &args), "{stays:?}");
+        }
+    }
+
+    /// PRD #164 review R2 with the program as a Windows pane runs it: the
+    /// full path `%ComSpec%` names, and Codex by its installed path.
+    #[cfg(windows)]
+    #[test]
+    fn command_may_move_codex_reads_windows_paths() {
+        let to_args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(command_may_move_codex(
+            r"C:\Windows\system32\cmd.exe",
+            &to_args(&["/C", r"set CODEX_HOME=D:\other&& codex"])
+        ));
+        assert!(command_may_move_codex(
+            r"C:\Users\dev\AppData\Roaming\npm\codex.cmd",
+            &to_args(&["--cd", r"D:\other"])
+        ));
+        assert!(!command_may_move_codex(
+            r"C:\Windows\system32\cmd.exe",
+            &to_args(&["/C", "codex --model mini"])
+        ));
+    }
+
     /// Issue #1685: the classification behind the two launch shapes.
     #[test]
     fn runs_as_plain_argv_rejects_what_only_a_shell_can_run() {
@@ -4117,7 +4425,7 @@ mod tests {
             "codex &>log </dev/null",
             "",
         ] {
-            assert!(runs_as_plain_argv(plain), "{plain:?}");
+            assert!(runs_as_plain_argv(plain, false), "{plain:?}");
         }
         for shell_syntax in [
             "FOO=1 codex",
@@ -4134,8 +4442,98 @@ mod tests {
             "if true; then codex; fi",
             "codex --prompt \"$(cat prompt)\"",
         ] {
-            assert!(!runs_as_plain_argv(shell_syntax), "{shell_syntax:?}");
+            assert!(!runs_as_plain_argv(shell_syntax, false), "{shell_syntax:?}");
         }
+    }
+
+    /// Scenario: Classify Codex launch commands for a pane whose shell is
+    /// Windows' `cmd.exe`. A command holding an operator `cmd.exe` reads, or
+    /// opening with a word only `cmd.exe` runs (`call`, `start`, `pushd`,
+    /// `echo`, `title`, `setlocal`, and `set`, `cd` and `if` in any case), must
+    /// not be handed to the wrapper as a plain argv, while a plain program call,
+    /// a quoted path included, stays plain. The POSIX dialect keeps its own
+    /// rules: there `echo` is a program.
+    #[spec("codex/wrap/017")]
+    #[test]
+    fn codex_wrap_017_runs_as_plain_argv_reads_cmd_exe_on_a_windows_host() {
+        for plain in [
+            "codex",
+            "codex --model mini",
+            r#"codex --model mini "fix the bug""#,
+            r#""C:\Program Files\OpenAI\codex.cmd" --model mini"#,
+            r"C:\Users\dev\scoop\shims\codex.exe --model mini",
+            "devbox run codex-big",
+            "",
+        ] {
+            assert!(runs_as_plain_argv(plain, true), "{plain:?}");
+        }
+        for cmd_syntax in [
+            "set X=1 && codex",
+            "set DAD_TEST_X=1&& codex go",
+            "codex ^& calc",
+            "codex | more",
+            "(codex)",
+            "call codex",
+            "CALL codex.cmd --model mini",
+            "start /b codex",
+            "Start codex",
+            r"pushd C:\work",
+            "echo codex",
+            "title Codex",
+            "setlocal",
+            r"SET CODEX_HOME=C:\x",
+            r"Set CODEX_HOME=C:\x",
+            r"cd C:\work",
+            r"CD C:\work",
+            r"if exist C:\x codex",
+            r"IF exist C:\x codex",
+        ] {
+            assert!(!runs_as_plain_argv(cmd_syntax, true), "{cmd_syntax:?}");
+        }
+        assert!(runs_as_plain_argv("echo codex", false));
+    }
+
+    /// Scenario: Rewrite Codex launch commands for a pane whose shell is
+    /// Windows' `cmd.exe`. A command only `cmd.exe` can run reaches the wrapper
+    /// as `<shell> /C <command>`, verbatim and as one argument, a plain program
+    /// call keeps the one-line form, and a POSIX host still gets `-c`.
+    #[spec("codex/wrap/017")]
+    #[test]
+    fn codex_wrap_017_a_windows_host_hands_cmd_syntax_to_cmd_slash_c() {
+        let shell = r"C:\Windows\system32\cmd.exe";
+        for command in [
+            "set DAD_TEST_X=1&& codex go",
+            "codex ^& calc",
+            "call codex",
+            r"SET CODEX_HOME=C:\x",
+        ] {
+            let LaunchCommand::Argv(argv) =
+                wrap_launch_command_for_host(command, &AgentType::Codex, shell, true)
+            else {
+                panic!("{command:?} must reach the wrapper through cmd.exe");
+            };
+            assert_eq!(
+                argv[1..],
+                ["wrap", "--agent", "codex", "--", shell, "/C", command],
+                "{command:?}"
+            );
+        }
+        let plain = line(wrap_launch_command_for_host(
+            "codex --model mini",
+            &AgentType::Codex,
+            shell,
+            true,
+        ));
+        assert!(
+            plain.ends_with(" wrap --agent codex -- codex --model mini"),
+            "{plain:?}"
+        );
+        let LaunchCommand::Argv(argv) =
+            wrap_launch_command_for_host("FOO=1 codex", &AgentType::Codex, "/bin/sh", false)
+        else {
+            panic!("a POSIX assignment must reach the wrapper through the shell");
+        };
+        assert_eq!(argv[5..], ["/bin/sh", "-c", "FOO=1 codex"]);
     }
 
     fn line(launch: LaunchCommand) -> String {
@@ -4179,7 +4577,7 @@ mod tests {
         .expect("seed co-located default-named build");
 
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(renamed.clone())),
+            resolve_deck_binary_for_wrap(Ok(renamed.clone()), cfg!(windows)),
             renamed.to_str().expect("tempdir path is UTF-8"),
             "a renamed build must name its own executable, not a sibling build"
         );
@@ -4211,7 +4609,7 @@ mod tests {
             let exe = root.path().join(name);
             std::fs::write(&exe, b"").expect("seed hostile build");
             assert_eq!(
-                resolve_deck_binary_for_wrap(Ok(exe)),
+                resolve_deck_binary_for_wrap(Ok(exe), false),
                 crate::platform::paths::DEFAULT_BINARY_NAME,
                 "{name:?} must not reach the unquoted command word"
             );
@@ -4225,7 +4623,7 @@ mod tests {
         let exe = dir.join(crate::platform::paths::durable_binary_file_name());
         std::fs::write(&exe, b"").expect("seed build in hostile dir");
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(exe)),
+            resolve_deck_binary_for_wrap(Ok(exe), false),
             crate::platform::paths::DEFAULT_BINARY_NAME
         );
     }
@@ -4258,7 +4656,7 @@ mod tests {
         let renamed = deps.join("dot-agent-deck-linux-amd64");
         std::fs::write(&renamed, b"").expect("seed renamed build");
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(renamed.clone())),
+            resolve_deck_binary_for_wrap(Ok(renamed.clone()), cfg!(windows)),
             renamed.to_str().expect("tempdir path is UTF-8")
         );
     }
@@ -4279,13 +4677,13 @@ mod tests {
 
         // No build beside the harness yet: the bare name, never the harness.
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness.clone())),
+            resolve_deck_binary_for_wrap(Ok(harness.clone()), cfg!(windows)),
             crate::platform::paths::DEFAULT_BINARY_NAME
         );
 
         std::fs::write(&built, b"").expect("seed built deck");
         assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness)),
+            resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
             built.to_str().expect("tempdir path is UTF-8")
         );
     }
@@ -4300,7 +4698,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let renamed = root.path().join("deck-beta");
         std::fs::write(&renamed, b"").expect("seed renamed build");
-        let deck = resolve_deck_binary_for_wrap(Ok(renamed));
+        let deck = resolve_deck_binary_for_wrap(Ok(renamed), cfg!(windows));
 
         let wrapped = format!("{deck} wrap --agent codex -- codex");
         assert!(
@@ -4323,6 +4721,128 @@ mod tests {
             &deck
         ));
         assert!(!is_wrap_invocation("deck-beta daemon serve", &deck));
+    }
+
+    /// PRD #164 item 6: for a pane on a Windows host, a deck installed under a
+    /// folder whose name holds a space, `&`, `%` or `(` is named by its path,
+    /// quoted for `cmd.exe`, instead of falling back to a bare name `PATH`
+    /// may resolve to another build; a POSIX host still refuses that path. The
+    /// one-line form starts with that quoted word.
+    #[test]
+    fn a_windows_hosts_deck_path_is_quoted_for_cmd_exe_rather_than_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for folder in [
+            "deck folder",
+            "r&d",
+            "100% deck",
+            "deck (x86)",
+            "a & b (100%)",
+        ] {
+            let dir = root.path().join(folder);
+            std::fs::create_dir(&dir).expect("deck folder");
+            let exe = dir.join("dot-agent-deck");
+            std::fs::write(&exe, b"").expect("seed deck");
+            let path = exe.to_str().unwrap().to_string();
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(exe.clone()), true),
+                path,
+                "{folder:?}"
+            );
+            assert_eq!(
+                deck_command_word(&path, true),
+                crate::platform::shell::cmd_exe_path(&path),
+                "{folder:?}"
+            );
+            assert!(
+                deck_command_word(&path, true).starts_with('"'),
+                "{folder:?}"
+            );
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(exe), false),
+                crate::platform::paths::DEFAULT_BINARY_NAME,
+                "{folder:?}"
+            );
+        }
+        // A path with nothing to quote is left as it is, on either host.
+        for plain in [
+            r"C:\Users\RUNNER~1\scoop\shims\dot-agent-deck.exe",
+            "dot-agent-deck",
+        ] {
+            assert_eq!(deck_command_word(plain, true), plain);
+        }
+        assert_eq!(deck_command_word("/opt/a b/deck", false), "/opt/a b/deck");
+
+        let deck = deck_binary_for_wrap(true);
+        let launched = line(wrap_launch_command_for_host(
+            "codex",
+            &AgentType::Codex,
+            r"C:\Windows\system32\cmd.exe",
+            true,
+        ));
+        assert_eq!(
+            launched,
+            format!(
+                "{} wrap --agent codex -- codex",
+                deck_command_word(&deck, true)
+            )
+        );
+    }
+
+    /// PRD #164 item 6: on a Windows host a program is Codex by the name
+    /// Windows starts it by, in any case and with one of the extensions it
+    /// starts a program by, so npm's `codex.cmd` gets the embedded-mode pair; a
+    /// POSIX host takes the file name exactly.
+    #[test]
+    fn program_is_codex_reads_a_windows_file_name_on_a_windows_host() {
+        for codex in [
+            "codex",
+            "codex.cmd",
+            "codex.exe",
+            "CODEX",
+            "Codex.CMD",
+            r"C:\Users\dev\AppData\Roaming\npm\codex.cmd",
+            r"C:\Users\dev\scoop\shims\codex.exe",
+            "C:/tools/codex.bat",
+        ] {
+            assert!(program_is_codex_for_host(codex, true), "{codex:?}");
+        }
+        for other in [
+            "codex.ps1",
+            "codex-big",
+            "codexx.exe",
+            "codex.cmd.txt",
+            "devbox",
+            "",
+        ] {
+            assert!(!program_is_codex_for_host(other, true), "{other:?}");
+        }
+        assert!(program_is_codex_for_host("/opt/bin/codex", false));
+        for other in ["codex.cmd", "CODEX", "codex.exe"] {
+            assert!(!program_is_codex_for_host(other, false), "{other:?}");
+        }
+    }
+
+    /// PRD #164 item 6: the guard against wrapping twice reads a quoted deck
+    /// path, the way the one-line form writes one on a Windows host, as one
+    /// word.
+    #[test]
+    fn is_wrap_invocation_reads_a_quoted_deck_path() {
+        let deck = "dot-agent-deck";
+        assert!(is_wrap_invocation(
+            r#""C:/Program Files/dot-agent-deck" wrap --agent codex -- codex"#,
+            deck
+        ));
+        assert!(is_wrap_invocation(
+            r#"  "/opt/a b/dot-agent-deck" wrap -- codex"#,
+            deck
+        ));
+        assert!(!is_wrap_invocation(
+            r#""C:\Program Files\dot-agent-deck.exe"wrap -- codex"#,
+            deck
+        ));
+        assert!(!is_wrap_invocation(r#""C:\a b\codex.exe" wrap"#, deck));
+        assert!(!is_wrap_invocation(r#""unterminated wrap"#, deck));
+        assert!(!is_wrap_invocation("dot-agent-deck", deck));
     }
 
     // PRD #20 finding #12 targeted coverage for the edges the subprocess harness

@@ -352,7 +352,7 @@ impl<E: SshExecutor> SshDaemonPort<E> {
             self.restart_deadline
         };
         let output =
-            self.run_bounded_command_with(&self.command(&args), input.as_deref(), deadline)?;
+            self.run_bounded_command_with(&self.command(&args)?, input.as_deref(), deadline)?;
         parse_json_reply(output)
     }
 
@@ -374,7 +374,7 @@ impl<E: SshExecutor> SshDaemonPort<E> {
     /// a failure the remote reported. Issue #1490's start runs it first, so a
     /// missing install is named rather than lost to a detached start.
     pub fn version(&self) -> Result<String, crate::connect::VersionProbeFailure> {
-        let command = format!("{} --version", self.binary.borrow().as_shell_word());
+        let command = self.binary.borrow().command("--version");
         crate::connect::classify_version_probe(self.executor.run_capped_within(
             &self.target,
             &command,
@@ -416,8 +416,17 @@ impl<E: SshExecutor> SshDaemonPort<E> {
     /// every other command here, which is where `daemon serve` binds its
     /// attach endpoint. Whether it came up is the caller's to check: a
     /// detached start reports nothing about the process it started.
+    ///
+    /// Refused before any ssh for a Windows host (PRD #164): this start is
+    /// written for a POSIX shell, and whether a process started from a
+    /// Windows ssh session outlives it is not established.
     pub fn start_detached(&self) -> Result<(), RemoteDaemonError> {
-        let command = self.command_with("nohup ", START_DETACHED_ARGS);
+        if self.binary.borrow().shell() == crate::remote::RemoteShell::Cmd {
+            return Err(RemoteDaemonError::NotSent(
+                "starting a daemon on a Windows host over ssh is not supported; run `dot-agent-deck daemon install` on that host so it starts at logon".to_string(),
+            ));
+        }
+        let command = self.command_with("nohup ", START_DETACHED_ARGS)?;
         let output = self.run_bounded_command(&command, self.probe_deadline)?;
         if output.status != 0 {
             return Err(RemoteDaemonError::Failed {
@@ -435,13 +444,32 @@ impl<E: SshExecutor> SshDaemonPort<E> {
     /// shell metacharacters, and is left unquoted so the remote shell expands
     /// the default's `~`. The socket is whatever the deck list holds, so it is
     /// quoted as one shell word.
-    fn command(&self, args: &str) -> String {
+    ///
+    /// On a Windows host (PRD #164) the line is written for `cmd.exe`
+    /// ([`crate::remote::cmd_line`]), and a socket that cannot sit inside its
+    /// double quotes ([`crate::remote::cmd_value_is_safe`]) refuses the
+    /// command before anything is sent.
+    fn command(&self, args: &str) -> Result<String, RemoteDaemonError> {
         self.command_with("", args)
     }
 
     /// [`Self::command`] with `wrapper` (`"nohup "`) between the environment
-    /// and the binary.
-    fn command_with(&self, wrapper: &str, args: &str) -> String {
+    /// and the binary. A Windows host takes no wrapper.
+    fn command_with(&self, wrapper: &str, args: &str) -> Result<String, RemoteDaemonError> {
+        let binary = self.binary.borrow();
+        if binary.shell() == crate::remote::RemoteShell::Cmd {
+            let mut env = Vec::new();
+            if let Some(socket) = self.socket.as_deref() {
+                if !crate::remote::cmd_value_is_safe(socket) {
+                    return Err(RemoteDaemonError::NotSent(format!(
+                        "the daemon socket `{}` cannot be passed on a cmd.exe command line",
+                        crate::remote::scrub_remote_text(socket)
+                    )));
+                }
+                env.push(("DOT_AGENT_DECK_ATTACH_SOCKET", socket));
+            }
+            return Ok(crate::remote::cmd_line(&env, binary.as_shell_word(), args));
+        }
         let env = self
             .socket
             .as_deref()
@@ -452,10 +480,7 @@ impl<E: SshExecutor> SshDaemonPort<E> {
                 )
             })
             .unwrap_or_default();
-        format!(
-            "{env}{wrapper}{} {args}",
-            self.binary.borrow().as_shell_word()
-        )
+        Ok(format!("{env}{wrapper}{} {args}", binary.as_shell_word()))
     }
 
     /// Run `<binary> <args>` bounded by `deadline` and the reply cap, and hand
@@ -466,7 +491,7 @@ impl<E: SshExecutor> SshDaemonPort<E> {
         args: &str,
         deadline: Duration,
     ) -> Result<crate::remote::SshOutput, RemoteDaemonError> {
-        self.run_bounded_command(&self.command(args), deadline)
+        self.run_bounded_command(&self.command(args)?, deadline)
     }
 
     fn run_bounded_command(
@@ -647,6 +672,104 @@ mod tests {
         assert!(matches!(p.probe(), Err(RemoteDaemonError::Malformed(_))));
     }
 
+    /// A deck-list row for a Windows host whose recorded binary is Scoop's
+    /// shim and whose socket is `socket`.
+    fn windows_row(socket: Option<&str>) -> RemoteEntry {
+        RemoteEntry {
+            name: "box".into(),
+            kind: "ssh".into(),
+            host: "u@h".into(),
+            port: 22,
+            key: None,
+            version: "0.46.0".into(),
+            added_at: String::new(),
+            upgraded_at: None,
+            last_connected: None,
+            install: None,
+            binary: None,
+            id: None,
+            user: None,
+            jump_host: None,
+            socket: socket.map(str::to_string),
+            platform: Some("windows-amd64".into()),
+            windows_binary: Some(
+                crate::remote::WindowsBinaryPath::try_from(
+                    r"C:\Users\deck\scoop\shims\dot-agent-deck.exe".to_string(),
+                )
+                .unwrap(),
+            ),
+        }
+    }
+
+    fn replying(status: i32, stdout: &str) -> Scripted {
+        Scripted {
+            commands: RefCell::new(Vec::new()),
+            inputs: RefCell::new(Vec::new()),
+            reply: SshOutput {
+                status,
+                stdout: stdout.to_string(),
+                stderr: String::new(),
+            },
+        }
+    }
+
+    /// PRD #164: a Windows row's daemon verbs are `cmd.exe` lines: the
+    /// recorded binary in quotes, the socket as a `set "…" && ` prefix, and
+    /// the whole line in one more pair of quotes for `cmd /c` to remove.
+    #[test]
+    fn a_windows_rows_daemon_verbs_are_cmd_lines() {
+        let hello = AttachResponse::hello(crate::daemon_protocol::PROTOCOL_VERSION);
+        let line = serde_json::to_string(&DaemonProbe {
+            running: true,
+            hello: Some(hello),
+            confirm_stdin: false,
+        })
+        .unwrap();
+        let shim = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+
+        let p = SshDaemonPort::for_entry(replying(0, &line), &windows_row(None));
+        p.probe().unwrap();
+        let _ = p.version();
+        assert_eq!(
+            p.executor.commands.borrow().as_slice(),
+            [
+                format!(r#"""{shim}" daemon probe --json""#),
+                format!(r#"""{shim}" --version""#),
+            ]
+        );
+
+        let pipe = r"\\.\pipe\dot-agent-deck-deck";
+        let p = SshDaemonPort::for_entry(replying(0, &line), &windows_row(Some(pipe)));
+        p.probe().unwrap();
+        assert_eq!(
+            p.executor.commands.borrow().as_slice(),
+            [format!(
+                r#""set "DOT_AGENT_DECK_ATTACH_SOCKET={pipe}" && "{shim}" daemon probe --json""#
+            )]
+        );
+    }
+
+    /// PRD #164: what cannot be put on a `cmd.exe` line safely is refused
+    /// before anything reaches the host: a socket holding a `"` or a `%`, and
+    /// the POSIX detached start.
+    #[test]
+    fn a_windows_row_refuses_what_cmd_cannot_carry_before_any_ssh() {
+        for socket in [r#"\\.\pipe\a" & calc & ""#, r"\\.\pipe\%PATH%"] {
+            let p = SshDaemonPort::for_entry(replying(0, "{}"), &windows_row(Some(socket)));
+            assert!(
+                matches!(p.probe(), Err(RemoteDaemonError::NotSent(_))),
+                "{socket}"
+            );
+            assert!(p.executor.commands.borrow().is_empty(), "{socket}");
+        }
+        let p = SshDaemonPort::for_entry(replying(0, ""), &windows_row(None));
+        assert!(matches!(
+            p.start_detached(),
+            Err(RemoteDaemonError::NotSent(why)) if why.contains("daemon install")
+        ));
+        assert!(p.executor.commands.borrow().is_empty());
+    }
+
     /// PRD #1487 review: a deck-list row that names the daemon's socket (the
     /// desktop's "Daemon socket" field) reaches that daemon — the probe and
     /// the restart both run with it as `DOT_AGENT_DECK_ATTACH_SOCKET`, quoted
@@ -675,6 +798,8 @@ mod tests {
             user: None,
             jump_host: None,
             socket: Some("/run/deck dir/it's.sock".into()),
+            platform: None,
+            windows_binary: None,
         };
         let scripted = || Scripted {
             commands: RefCell::new(Vec::new()),

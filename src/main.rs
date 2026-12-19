@@ -788,6 +788,20 @@ enum DaemonCmd {
     /// Read-only, and it never lazy-spawns: "no daemon here" is the answer, not
     /// a reason to start one.
     Endpoint,
+    /// Connect to this host's running daemon and relay its attach connection
+    /// over stdin and stdout, so `ssh <host> dot-agent-deck daemon proxy-stdio`
+    /// is a transport to that daemon.
+    ///
+    /// stdout carries only the daemon's bytes; messages go to stderr. It never
+    /// starts a daemon: with none running it exits non-zero naming the
+    /// endpoint (status 3, or 1 when something untrusted is there). It exits 0
+    /// when the daemon closes the connection. On Linux and macOS, end of
+    /// stdin closes only the direction toward the daemon, so a pending reply
+    /// still arrives. On Windows the daemon's named pipe cannot close one
+    /// direction: end of stdin before anything was sent ends the run, and
+    /// after a request it keeps relaying until the daemon closes the
+    /// connection, which a session that asked for follow-on traffic may not.
+    ProxyStdio,
     /// Print a read-only snapshot of the daemon's managed agents: pane id,
     /// label, cwd, orchestration role, live status, and active tool. Fork
     /// #47: a CLI consumer of the existing `AttachRequest::ListAgents` — it
@@ -3703,6 +3717,7 @@ fn main() -> ExitCode {
                 ExitCode::from(u8::try_from(code).unwrap_or(1))
             }
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
+            DaemonCmd::ProxyStdio => dot_agent_deck::daemon_proxy_stdio::run_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
             DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),
             DaemonCmd::RestartInstalled {
@@ -4524,13 +4539,19 @@ fn run_connect(name: Option<String>) -> ExitCode {
 
     let local_version = env!("DAD_VERSION");
     match dot_agent_deck::connect::run_connect_default(&entry, &registry_path, local_version) {
-        Ok(0) => ExitCode::SUCCESS,
-        // ExitCode::from(u8) is the closest we can get to "propagate ssh's
-        // exit code." Codes outside 0..=255 saturate to 255, which is also
-        // the value ssh itself uses for its own transport errors — that
-        // collision is harmless because we already classified those as
-        // typed RemoteConnectError before reaching the spawn.
-        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        // Propagate ssh's exit code. A byte goes through `ExitCode`; a code
+        // outside 0..=255 (a Windows status, PRD #164) is kept whole on
+        // Windows and is 255 elsewhere, ssh's own failure code — a collision
+        // that is harmless because those were already classified as typed
+        // RemoteConnectError before reaching the spawn.
+        Ok(code) => match dot_agent_deck::connect::connect_exit(code, cfg!(windows)) {
+            dot_agent_deck::connect::ConnectExit::Byte(byte) => ExitCode::from(byte),
+            dot_agent_deck::connect::ConnectExit::Whole(code) => {
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code)
+            }
+        },
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
