@@ -7567,7 +7567,9 @@ fn a_fixture_commit_leaves_out_what_the_running_deck_writes() {
     commit_fixture_repo(&repo);
 
     assert_eq!(
-        git(&["ls-files"]).lines().collect::<Vec<_>>(),
+        git(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .lines()
+            .collect::<Vec<_>>(),
         [".dot-agent-deck.toml", "agent.sh", "src/session.toml"]
     );
     assert_eq!(git(&["status", "--porcelain"]), "", "nothing left over");
