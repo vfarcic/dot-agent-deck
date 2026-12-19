@@ -4988,10 +4988,13 @@ mod quit_dialog_race_tests {
             assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &t), 0, "tcsetattr");
         }
         let dispatcher_first = std::env::var_os(DISPATCHER_FIRST_ENV).is_some();
-        let (title, row) = if dispatcher_first {
-            ("New Agent", "Mode: [dispatcher] [No mode] [Orch: xver]")
+        // The title names the mode only while dispatcher is selected
+        // (`dispatcher_title` below); every other state reads `New Agent`.
+        let title = "New Agent";
+        let row = if dispatcher_first {
+            "Mode: [dispatcher] [No mode] [Orch: xver]"
         } else {
-            ("New Agent", "Mode: [No mode] [Orch: xver]")
+            "Mode: [No mode] [Orch: xver]"
         };
         // The orchestration chip is the last; the form opens on the first.
         let orch_index = usize::from(dispatcher_first) + 1;
