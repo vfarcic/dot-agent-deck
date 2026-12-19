@@ -4779,12 +4779,26 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
     // restores it the issue #2781 way, before the pane dispatches again.
     // Agent ids restart in each daemon, so the restored generation's record
     // is the newest one under the pane's name, not one found by agent id.
-    let kept = launch_record_paths(&decks.state)
-        .into_iter()
-        .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap())
-        .filter(|record| record["name"] == "dispatcher-289")
-        .max_by_key(|record| record["ts_ms"].as_u64())
-        .expect("the restored dispatcher's launch record");
+    // Waited for, not read once: the `dispatch` signal is acknowledged before
+    // it runs, and the daemon sets the kind on the agent's record (what
+    // `list-agents` and the Fleet view read) and only then rewrites the
+    // launch record, synced, in `recover_dispatcher_kind`; both happen before
+    // the unit's first prompt, but a loaded machine can let this test read
+    // the file between them.
+    let newest_record = || {
+        launch_record_paths(&decks.state)
+            .into_iter()
+            .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap())
+            .filter(|record| record["name"] == "dispatcher-289")
+            .max_by_key(|record| record["ts_ms"].as_u64())
+            .expect("the restored dispatcher's launch record")
+    };
+    let kept = RefCell::new(Value::Null);
+    common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+        *kept.borrow_mut() = newest_record();
+        kept.borrow()["authoring_kind"] == "dispatcher"
+    });
+    let kept = kept.into_inner();
     assert_ne!(
         kept["attempt"],
         json!(attempt),
