@@ -21,7 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
-import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
+import { FLEET_MESSAGE_VIEW_LINE, FLEET_PRESS_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
   AgentBackground,
@@ -1620,13 +1620,14 @@ export function fleetRefusalCode(error: unknown): string | undefined {
 /**
  * Issue #2620 — a press as the fixture's deck takes it: typed into the
  * dispatcher's input box, waiting while it is busy and delivered at once
- * while it is idle.
+ * while it is idle. `line` is what the deck adds under it, a press's or a
+ * message's.
  */
-function fixtureTyped(status: string, text: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
+function fixtureTyped(status: string, text: string, line: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
   const busy = status === "working" || status === "thinking" || status === "compacting";
   return busy
-    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` }
-    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` };
+    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${line}` }
+    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${line}` };
 }
 
 /** Issue #2620 (review D1) — the backend's `TypedPressStatusDto`, checked: an outcome this build does not know reads `unknown`. */
@@ -2609,7 +2610,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, FLEET_PRESS_VIEW_LINE) }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -2648,7 +2649,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, FLEET_MESSAGE_VIEW_LINE) }];
     this.pushFleetViews(next);
     return { messageId };
   }

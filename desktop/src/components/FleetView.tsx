@@ -11,7 +11,7 @@ import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
-import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
+import { FLEET_MESSAGE_VIEW_LINE, FLEET_PRESS_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -2701,8 +2701,8 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
           })}
         </div>
       )}
-      {/* Issue #2620 — what the deck adds under every press and message it sends this dispatcher, shown so nothing it types is hidden. */}
-      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>Every press and message to {name} ends with this line: “{FLEET_UPDATED_VIEW_LINE}”</p>
+      {/* Issue #2620 — what the deck adds under every press and under every message it sends this dispatcher, each with its own line, shown so nothing it types is hidden. */}
+      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>Every message to {name} ends with this line: “{FLEET_MESSAGE_VIEW_LINE}” Every press ends with this one: “{FLEET_PRESS_VIEW_LINE}”</p>
     </div>
   );
 }

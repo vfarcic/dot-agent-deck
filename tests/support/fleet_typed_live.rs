@@ -3,8 +3,10 @@
 use crate::common::TuiDeck;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::daemon_protocol::AttachRequest;
-use dot_agent_deck::fleet_view_store::{FleetDelivery, FleetViewSnapshot, UPDATED_VIEW_LINE};
-use dot_agent_deck::typed_delivery::{Route, TypedPressRequest, TypedPressResult};
+use dot_agent_deck::fleet_view_store::{
+    FleetDelivery, FleetViewSnapshot, MESSAGE_VIEW_LINE, PRESS_VIEW_LINE,
+};
+use dot_agent_deck::typed_delivery::{PressSource, Route, TypedPressRequest, TypedPressResult};
 
 /// Read what the user sees immediately before choosing a control. A dispatcher
 /// can resend its view while its pane settles, so the first composed snapshot
@@ -54,9 +56,13 @@ pub fn press(
     assert_eq!(result.route, Some(route), "{result:?}");
     assert!(result.delivery_id.is_some(), "{result:?}");
     if route != Route::Inbox {
+        let line = match request.press {
+            PressSource::FleetMessage { .. } => MESSAGE_VIEW_LINE,
+            _ => PRESS_VIEW_LINE,
+        };
         assert_eq!(
             result.typed_text.as_deref(),
-            Some(format!("{shown}\n{UPDATED_VIEW_LINE}").as_str()),
+            Some(format!("{shown}\n{line}").as_str()),
             "the receipt must name the exact user turn, without inbox framing: {result:?}"
         );
     }

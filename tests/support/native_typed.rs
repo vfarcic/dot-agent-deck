@@ -5,7 +5,10 @@ use crate::{common, inbox, route};
 use inbox::{Endpoint, Pane, WAIT};
 use serde_json::{Value, json};
 
-pub const UPDATE: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
+pub const UPDATE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead.";
+/// What a message to the dispatcher ends with. Not every file that includes this module sends one.
+#[allow(dead_code)]
+pub const MESSAGE_UPDATE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file).";
 
 pub fn fleet(endpoint: &impl Endpoint, pane: &Pane) -> Value {
     let reply = inbox::attach(endpoint, json!({"op":"list-fleet-views"}));

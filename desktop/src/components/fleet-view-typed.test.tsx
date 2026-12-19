@@ -6,7 +6,7 @@ import { AgentOverview } from "./AgentOverview";
 import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCERTAIN_TYPED, FLEET_MESSAGE_SOURCE_ID, FLEET_MESSAGE_UNCONFIRMED_TYPED, fleetForgottenWords, fleetRestartLostWords } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
+import { FLEET_MESSAGE_VIEW_LINE, FLEET_PRESS_VIEW_LINE } from "../lib/typedDelivery";
 import { domIdentity } from "../lib/displayText";
 import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -337,14 +337,17 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(receipt).toHaveTextContent("dot-agent-deck hooks install --agent opencode");
   });
 
-  /// Scenario: a message from "Message the dispatcher" waits while there is text in the dispatcher's input box: its receipt says so with a Cancel, and the line the deck adds under every press is shown under the field.
+  /// Scenario: a message from "Message the dispatcher" waits while there is text in the dispatcher's input box: its receipt says so with a Cancel, and the lines the deck adds under every message and every press are shown under the field.
   it("a waiting message says why and can be cancelled, and the updated-view line is shown", async () => {
     const { runtime } = draw(withDeliveries([{ requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Start the next issue", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "input_not_empty" }]));
     const receipts = within(dispatcher()).getByTestId(`fleet-view-message-receipt-${PANE}`);
     expect(receipts).toHaveTextContent("Waiting: you have text in its input box.");
     await act(async () => { fireEvent.click(within(receipts).getByRole("button", { name: "Cancel" })); });
     expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-m", DECK);
-    expect(within(dispatcher()).getByTestId(`fleet-view-updated-line-${PANE}`)).toHaveTextContent(FLEET_UPDATED_VIEW_LINE);
+    const added = within(dispatcher()).getByTestId(`fleet-view-updated-line-${PANE}`);
+    expect(added).toHaveTextContent(`Every message to`);
+    expect(added).toHaveTextContent(FLEET_MESSAGE_VIEW_LINE);
+    expect(added).toHaveTextContent(FLEET_PRESS_VIEW_LINE);
   });
 
   /// Scenario: a typed press's answer is lost. Its warning offers Check again and no "I checked, clear this"; Check again asks the deck about the same request id and sends nothing (review D1); the deck answers that it took the press, and the warning goes.

@@ -340,9 +340,8 @@ pub struct TypedPressResult {
     pub wait_reason: Option<WaitReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_reason: Option<FailReason>,
-    /// Exactly what is typed: the shown text, and for Fleet the
-    /// updated-view line after one newline
-    /// ([`crate::fleet_view_store::UPDATED_VIEW_LINE`]).
+    /// Exactly what is typed: the shown text, and for Fleet the press's or
+    /// the message's own line after one newline ([`typed_text`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_text: Option<String>,
     /// A refusal's code, one of the `CODE_*` constants.
@@ -484,14 +483,14 @@ pub fn admit(facts: &AdmissionFacts) -> Admission {
 }
 
 /// The exact text a press types, from what its source shows: a Fleet
-/// control's or message's text followed by one newline and
-/// [`crate::fleet_view_store::UPDATED_VIEW_LINE`]; a card action's text as
+/// control's text followed by one newline and
+/// [`crate::fleet_view_store::PRESS_VIEW_LINE`], a message's by one newline
+/// and [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]; a card action's text as
 /// it is. No marker, no token, nothing the user was not shown.
 pub fn typed_text(press: &PressSource, shown: &str) -> String {
     match press {
-        PressSource::FleetControl { .. } | PressSource::FleetMessage { .. } => {
-            crate::fleet_view_store::with_updated_view_line(shown)
-        }
+        PressSource::FleetControl { .. } => crate::fleet_view_store::with_press_view_line(shown),
+        PressSource::FleetMessage { .. } => crate::fleet_view_store::with_message_view_line(shown),
         PressSource::CardAction { .. } => shown.to_string(),
     }
 }
@@ -2161,7 +2160,7 @@ pub fn accepted_typed(request_id: &str, delivery: &Delivery) -> TypedPressResult
 mod tests {
     use super::*;
     use crate::event::AgentType;
-    use crate::fleet_view_store::{MESSAGE_MARKER, UPDATED_VIEW_LINE};
+    use crate::fleet_view_store::{MESSAGE_MARKER, MESSAGE_VIEW_LINE, PRESS_VIEW_LINE};
 
     fn idle_empty() -> AdmissionFacts {
         AdmissionFacts {
@@ -2309,10 +2308,13 @@ mod tests {
     }
 
     #[test]
-    fn fleet_text_gets_the_updated_view_line_and_no_marker() {
-        for press in [control("Merge #41"), message("Merge #41")] {
+    fn fleet_text_gets_its_own_view_line_and_no_marker() {
+        for (press, line) in [
+            (control("Merge #41"), PRESS_VIEW_LINE),
+            (message("Merge #41"), MESSAGE_VIEW_LINE),
+        ] {
             let typed = typed_text(&press, "Merge #41\nthen tag");
-            assert_eq!(typed, format!("Merge #41\nthen tag\n{UPDATED_VIEW_LINE}"));
+            assert_eq!(typed, format!("Merge #41\nthen tag\n{line}"));
             assert!(!typed.contains(MESSAGE_MARKER), "{typed}");
         }
     }

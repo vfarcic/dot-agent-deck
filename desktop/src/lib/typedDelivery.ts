@@ -41,11 +41,14 @@ export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
 }
 
 /**
- * Issue #2620 — the line the deck adds under every Fleet press and message
- * it types (`UPDATED_VIEW_LINE` in `src/fleet_view_store.rs`, which a test
- * reads), shown to the user under the view so nothing typed is hidden.
+ * Issue #2620 — the line the deck adds under every Fleet press it types
+ * (`PRESS_VIEW_LINE` in `src/fleet_view_store.rs`, which a test reads), shown
+ * to the user under the view so nothing typed is hidden.
  */
-export const FLEET_UPDATED_VIEW_LINE = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
+export const FLEET_PRESS_VIEW_LINE = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead.";
+
+/** PRD #2737 — the line the deck adds under every message to a dispatcher (`MESSAGE_VIEW_LINE` there), shown beside the press's. */
+export const FLEET_MESSAGE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file).";
 
 /**
  * How the press reached its agent, as a phrase; `undefined` for a press made

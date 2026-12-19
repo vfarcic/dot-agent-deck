@@ -88,7 +88,7 @@ A dispatcher usually shows each thing that needs you as an **item**: one pull re
 
 Every control sends text to the dispatcher that composed the view, and nothing else: no control runs a command or reaches another agent. A dispatcher offers buttons for answers it can predict (merge it, hold it), choices or checkboxes for picking several things, and a text box for anything else.
 
-- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line asking the dispatcher to update its page at once, with a short line beside the button you pressed, keep it current, and answer a message with a reply; that line is shown under the **Message the dispatcher** box.
+- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line of its own. Under a press, it asks the dispatcher to say beside the button what it is working on before it starts, to keep the button until it is done, and then to show the result. Under a message, it asks for a reply and an updated page. Both lines are shown in full under the **Message the dispatcher** box.
 - **A pressed button stays pressed** (a check and a **Pressed** tag) until the dispatcher answers with an updated view, and the other buttons of the same decision (one item, or one card) are disabled, so you cannot send two answers to one decision. If no updated view comes, press **Refresh**.
 - **A press acts only on the view you made it in.** If a newer view arrived or the dispatcher restarted, nothing is sent; press again in the view now shown.
 - **Not sent** and why: nothing was sent, and the button works again.
@@ -135,7 +135,7 @@ Under each view, the deck draws a **Message the dispatcher** box and **Send**, t
 - **An instruction**, such as "start the next issue" or "close 2523, it is a duplicate".
 - **What the view should show**, such as "put each pull request on its own" or "leave out Renovate's issues". The dispatcher sends a new view; if only the app can do it, the dispatcher says so and offers to file an issue.
 
-**Enter** sends, as **Send** does; **Shift+Enter** adds a line (the box says so under it). **Send** sends exactly what you typed (at most 4000 characters) as your own message, the way a press goes, plus the line asking for an updated view. The box clears, and a line under it says when it was sent and how it went, such as **Sent 14:05 · typed into its input box · Delivered: Start the next issue**, or **Waiting** with **Cancel**. When a message does not get through:
+**Enter** sends, as **Send** does; **Shift+Enter** adds a line (the box says so under it). **Send** sends exactly what you typed (at most 4000 characters) as your own message, the way a press goes, plus the line asking for a reply and an updated page. The box clears, and a line under it says when it was sent and how it went, such as **Sent 14:05 · typed into its input box · Delivered: Start the next issue**, or **Waiting** with **Cancel**. When a message does not get through:
 
 - **Not sent** and why: the box keeps your text (or offers **Restore message** if you typed something new). Nothing is sent to a dispatcher restarted since its view was drawn.
 - **Not confirmed**: **Check again** asks the deck and sends nothing; **Send again** sends a new message the dispatcher may get twice; **I checked, clear this** clears the warning.

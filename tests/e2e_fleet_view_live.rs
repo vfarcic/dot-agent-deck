@@ -736,7 +736,7 @@ fn press_live_fleet(launch: Launch) {
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
     let expected_turn = format!(
         "{text}\n{}",
-        dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE
+        dot_agent_deck::fleet_view_store::PRESS_VIEW_LINE
     );
 
     let delivered = common::wait_until(DELIVERY_WAIT, || {
@@ -922,7 +922,7 @@ fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_pres
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
     let expected_turn = format!(
         "{text}\n{}",
-        dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE
+        dot_agent_deck::fleet_view_store::PRESS_VIEW_LINE
     );
     assert!(
         common::wait_until(DELIVERY_WAIT, || {
@@ -1027,7 +1027,7 @@ fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
 
     let expected_turn = format!(
         "{message_text}\n{}",
-        dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE
+        dot_agent_deck::fleet_view_store::MESSAGE_VIEW_LINE
     );
     assert!(
         common::wait_until(DELIVERY_WAIT, || {

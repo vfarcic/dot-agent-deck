@@ -291,7 +291,7 @@ fn typed_013_an_unrelated_turn_before_native_submission_does_not_release_the_nex
     );
     assert_eq!(
         op.prompts()[1]["parts"][0]["text"],
-        format!("{second_text}\n{}", native::UPDATE)
+        format!("{second_text}\n{}", native::MESSAGE_UPDATE)
     );
     native_ack(&op);
     native::wait(&op.daemon, &op.pane, b, "delivered", None);
@@ -350,7 +350,7 @@ fn typed_017_native_submission_without_a_busy_hook_releases_the_next_press() {
     );
     assert_eq!(
         prompts[1]["parts"][0]["text"],
-        format!("{second_text}\n{}", native::UPDATE)
+        format!("{second_text}\n{}", native::MESSAGE_UPDATE)
     );
     native_ack(&op);
     native::wait(&op.daemon, &op.pane, b, "delivered", None);
@@ -403,7 +403,7 @@ fn typed_013_delayed_native_receipt_after_final_idle_releases_the_next_press() {
     op.control(json!({"releaseCommits":true}));
     op.wait_kind("commits-released");
     native::wait(&op.daemon, &op.pane, a, "delivered", None);
-    let expected_second = format!("{second_text}\n{}", native::UPDATE);
+    let expected_second = format!("{second_text}\n{}", native::MESSAGE_UPDATE);
     assert!(
         common::wait_until(WAIT, || {
             op.prompts()

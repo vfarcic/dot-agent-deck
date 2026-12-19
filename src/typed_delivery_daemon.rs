@@ -275,7 +275,7 @@ async fn fleet_control(
             let inbox_post = InboxPost {
                 reason: post.reason,
                 subject: post.subject.clone(),
-                body: crate::fleet_view_store::with_updated_view_line(&control.text),
+                body: crate::fleet_view_store::with_press_view_line(&control.text),
             };
             let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, view_id, post)
             {
@@ -366,7 +366,7 @@ async fn fleet_message(
             let inbox_post = InboxPost {
                 reason: post.reason,
                 subject: post.subject.clone(),
-                body: crate::fleet_view_store::with_updated_view_line(&format!(
+                body: crate::fleet_view_store::with_message_view_line(&format!(
                     "{}{}",
                     crate::fleet_view_store::MESSAGE_MARKER,
                     message.text
