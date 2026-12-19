@@ -1289,6 +1289,12 @@ impl RunTracker {
         {
             if closed && !self.ended_by_itself(Some(theirs)) {
                 self.end_replaced(pane_id, theirs, EndReason::Closed, None, now);
+            } else if let Some(nested) = super::nested::of_event(event) {
+                // PRD #1858: an agent started inside a replaced generation's
+                // agent can still report while that generation waits for its
+                // own end; the nested run already open for it takes them.
+                let theirs = theirs.to_string();
+                self.observe_replaced_nested(pane_id, &theirs, &nested, event, now);
             }
             return;
         }
@@ -1501,6 +1507,33 @@ impl RunTracker {
                 self.nested.len() - 1
             }
         };
+        self.apply_nested(i, event, now);
+        true
+    }
+
+    /// `event` from a nested run of generation `agent_id` on `pane_id`, a
+    /// generation another one replaced, which waits for its own end
+    /// ([`Self::open_run`]): applied to that nested run when it is open. None
+    /// is opened under a replaced generation.
+    fn observe_replaced_nested(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        nested: &super::nested::Nested,
+        event: &AgentEvent,
+        now: u64,
+    ) {
+        if let Some(i) = self.nested.iter().position(|r| {
+            r.start_info.run_id == nested.run_id
+                && r.start_info.pane_id == pane_id
+                && r.start_info.agent_id.as_deref() == Some(agent_id)
+        }) {
+            self.apply_nested(i, event, now);
+        }
+    }
+
+    /// Apply `event` to the open nested run at `i`, ending it on its own end.
+    fn apply_nested(&mut self, i: usize, event: &AgentEvent, now: u64) {
         let run = &mut self.nested[i];
         if let Some(usage) = &run.usage {
             usage.observe(event);
@@ -1515,7 +1548,6 @@ impl RunTracker {
             let run = self.nested.remove(i);
             self.finish(run, EndReason::Exited, None, now);
         }
-        true
     }
 
     /// PRD #1858: end every nested run started from run `run_id`, which ended
@@ -6101,6 +6133,53 @@ pub(crate) mod tests {
             let spans = tracker.take_finished();
             assert_eq!(runs(&spans).len(), 1, "only the parent: {spans:?}");
             assert_eq!(attr(runs(&spans)[0], AttrKey::RunId), text(PARENT).as_ref());
+        }
+
+        /// A nested agent of a generation another one replaced keeps its run
+        /// while that generation waits for its own end: its reports, its own
+        /// end included, reach it, and a new generation's events do not.
+        #[test]
+        fn a_replaced_generations_nested_agent_still_reaches_its_run() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(parent_start(), 10);
+            tracker.observe_event(
+                &nested_event(
+                    EventType::SessionStart,
+                    "claude_code",
+                    "child-s",
+                    CHILD,
+                    PARENT,
+                ),
+                11,
+            );
+            tracker.begin_run(
+                RunStart {
+                    run_id: "99999999999999999999999999999999".into(),
+                    agent_id: Some("a2".into()),
+                    ..start("p1")
+                },
+                12,
+            );
+            tracker.observe_event(
+                &nested_event(
+                    EventType::SessionEnd,
+                    "claude_code",
+                    "child-s",
+                    CHILD,
+                    PARENT,
+                ),
+                13,
+            );
+            let spans = tracker.take_finished();
+            let child = run_with_id(&spans, CHILD);
+            assert_eq!(attr(child, AttrKey::EndReason), text("exited").as_ref());
+            assert_eq!(child.end_unix_nanos, 13);
+            assert!(
+                runs(&spans)
+                    .iter()
+                    .all(|s| attr(s, AttrKey::RunId) != text(PARENT).as_ref()),
+                "the replaced parent still waits for its own end"
+            );
         }
 
         /// An agent nested in a nested agent is that one's child, and ends
