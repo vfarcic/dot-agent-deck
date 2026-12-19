@@ -10,8 +10,9 @@
 //!
 //! # The rule, and why it is this one
 //!
-//! `release.yml` creates its releases as non-drafts, and flags one a
-//! prerelease exactly when its version contains a `-` — how a SemVer
+//! `release.yml` uploads each release as a draft and publishes it once every
+//! asset is in (issue #2878), so a draft is a release still being built, and
+//! flags one a prerelease exactly when its version contains a `-` — how a SemVer
 //! prerelease suffix (`-alpha.0`, `-rc.1`) begins — routing those to a
 //! separate `-beta` Homebrew formula. GitHub marks each newly published
 //! stable release **Latest** by default. So "the previous release" is the
