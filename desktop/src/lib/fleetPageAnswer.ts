@@ -76,8 +76,10 @@ function pressedLater(press: FleetPageAnswerable, other: FleetPageAnswerable): b
 /**
  * One listing's word on a page's presses (`status` the dispatcher's, `view` its view now, as `viewId` NUL revision).
  * A delivered press records the view shown when it is first seen delivered (`deliveredView`): a view newer than that is
- * the dispatcher's answer to it. On the typed route that is the view it was pressed in, since the deck fails a waiting
- * typed press once the view changes; a press handed to the inbox can be delivered in a later view.
+ * the dispatcher's answer to it. On the typed route that is usually the view it was pressed in, since the deck fails a
+ * waiting typed press once the view changes; a press handed to the inbox can be delivered in a later view. It is the view
+ * at the first listing that shows the press delivered, not at the delivery itself: when the dispatcher's next page comes
+ * before any listing does, that page is recorded, so it does not answer the press, and a later busy stretch can mark it.
  * Only the newest of the delivered presses not yet answered (the one pressed last, `pressedAt`) may become `worked`:
  * an earlier one never seen worked is answered when a later one is delivered, since the dispatcher's next turn is not
  * known to be about it. The newest is marked `worked` the first time the dispatcher is seen busy or waiting on the user,
