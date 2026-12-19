@@ -42,7 +42,7 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 
 ### When a question waits
 
-When an agent asks something (a permission prompt, a menu or a form), its card says so until the question is settled. Answer it in the agent's pane, in the TUI or the desktop app.
+When an agent asks something (a permission prompt, a menu or a form), its card says so until the question is settled. Answer it in the agent's own pane, which you can open in the desktop app or the TUI. The badge and the notification only tell you that it waits.
 
 - The TUI card's title ends with `QUESTION` and its age, for example `QUESTION 12m`; the desktop tile shows the same badge.
 - After 10 minutes, the deck sends one notification, titled `Question waiting 10m`, naming the agent and its question.

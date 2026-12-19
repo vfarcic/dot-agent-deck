@@ -17710,8 +17710,8 @@ The desktop's question age and its notification. These tests live in the webview
 ##### question/live/010 — A keyboard denial clears a Codex question without another prompt (issue #2927).
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Codex, cheap `common::codex_test_model()`, read-only sandbox and on-request approvals.
-- **Asserts:** typing the number Codex draws beside "No, and tell Codex what to do differently" clears the question from the snapshot within 30 s and the card reads Idle, with no prompt sent after the denial (Codex's `Interrupt` hook, which `question/detect/006` maps to Idle); the sentinel stays absent.
-- **Does not assert:** which hook cleared it, Esc instead of No, or a dismissed `request_user_input` form.
+- **Asserts:** typing the number Codex draws beside "No, and tell Codex what to do differently" clears the question from the snapshot within 30 s and the card reads Idle, with no prompt sent after the denial; the sentinel stays absent.
+- **Does not assert:** which hook cleared it (`question/detect/006` covers `Interrupt` reading as Idle), Esc instead of No, or a dismissed `request_user_input` form.
 - **Platform coverage:** mac+linux.
 
 #### question/escalate
