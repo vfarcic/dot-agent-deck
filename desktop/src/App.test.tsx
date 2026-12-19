@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "./test/projectTrust";
 import { createFixtureSnapshot } from "./data/fixture";
@@ -117,6 +118,25 @@ function liveSnapshot(agents: AgentSession[]) {
 function agentIn(id: string, cwd: string): AgentSession {
   const template = createFixtureSnapshot("connected").agents[0];
   return { ...template, id, paneId: `pane-${id}`, cwd, tab: { kind: "dashboard" } };
+}
+
+/**
+ * Issue #2894 (Qodo's finding on PR #2907) — press `Escape` on `target` with
+ * the browser's ordering: a key the user types runs a microtask checkpoint
+ * after each listener, so whatever React's own handlers changed is committed
+ * BEFORE the listeners bound at `window` run. `fireEvent` runs inside `act`,
+ * which commits only after every listener, and so hides that ordering. The
+ * listener on `document` stands in for the checkpoint: it runs after React's
+ * root listener and before `window`'s, and commits what React has pending.
+ */
+function pressEscapeAsBrowserDoes(target: Element) {
+  const commit = () => flushSync(() => undefined);
+  document.addEventListener("keydown", commit);
+  try {
+    fireEvent.keyDown(target, { key: "Escape" });
+  } finally {
+    document.removeEventListener("keydown", commit);
+  }
 }
 
 /** The view that opens `agent`'s pane over the overview, as its row's Open does. */
@@ -366,7 +386,7 @@ describe("DeckShell", () => {
 
     // The pane's own keys work once the keyboard is out of the terminal: the
     // real terminal keeps Escape for the agent while the user types in it.
-    fireEvent.keyDown(pane, { key: "Escape" });
+    pressEscapeAsBrowserDoes(pane);
     await waitFor(() => expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument());
     expect(screen.getByTestId("settings-panel")).toBeVisible();
 
@@ -390,7 +410,7 @@ describe("DeckShell", () => {
     fireEvent.keyDown(document.body, { key: "n", ctrlKey: true });
     const dialog = await screen.findByTestId("new-agent-dialog");
 
-    fireEvent.keyDown(dialog, { key: "Escape" });
+    pressEscapeAsBrowserDoes(dialog);
     await waitFor(() => expect(screen.queryByTestId("new-agent-dialog")).not.toBeInTheDocument());
     expect(screen.getByTestId("settings-panel")).toBeVisible();
 
