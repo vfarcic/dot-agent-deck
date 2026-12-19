@@ -348,6 +348,90 @@ describe("What's new in Settings", () => {
     expect(whatsNewDismiss).toHaveBeenCalledTimes(2);
   });
 
+  /** The list Settings reads in the two-dialog tests: only v0.53.0, so it can be told apart from the startup list, which also lists v0.52.0's removal. */
+  const REOPENED: WhatsNewNotes = { running: "0.53.0", since: "0.52.0", range: "since", empty: "Nothing new since v0.52.0.", releases: [{ version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] }] };
+
+  /** A runtime call that answers only when the test says so. */
+  function heldCall<T>(): { call: ReturnType<typeof vi.fn<() => Promise<T>>>; answer: (value: T) => void } {
+    let answer!: (value: T) => void;
+    const call = vi.fn(() => new Promise<T>((resolve) => { answer = resolve; }));
+    return { call, answer: (value: T) => answer(value) };
+  }
+
+  /** Scenario: the user presses Show what's new before the startup check has answered, and the startup check answers a due list after the reopened list is on screen (and, in a second run, while the reopened list is still loading). One What's new dialog is on screen throughout, showing the list Settings asked for; dismissing it leaves none, and the startup list does not come up after it. */
+  it("shows one dialog when the startup list arrives after a reopen", async () => {
+    for (const startupFirst of [false, true]) {
+      const launch = heldCall<WhatsNewLaunch>();
+      const notes = heldCall<WhatsNewNotes>();
+      const whatsNewDismiss = vi.fn(async () => undefined);
+      const { unmount } = render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: launch.call, whatsNewNotes: notes.call, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
+      await waitFor(() => expect(launch.call).toHaveBeenCalled());
+      await reopenFromSettings();
+      await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
+      if (startupFirst) {
+        await act(async () => { launch.answer(due()); });
+        expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+        await act(async () => { notes.answer(structuredClone(REOPENED)); });
+      } else {
+        await act(async () => { notes.answer(structuredClone(REOPENED)); });
+        await screen.findByTestId("whats-new-dialog");
+        await act(async () => { launch.answer(due()); });
+      }
+      const dialogs = screen.getAllByTestId("whats-new-dialog");
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toHaveTextContent(SCHEDULES.text);
+      expect(dialogs[0]).not.toHaveTextContent(FILTERS.text);
+      dismiss(dialogs[0]);
+      await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+      expect(whatsNewDismiss).toHaveBeenCalledOnce();
+      unmount();
+    }
+  });
+
+  /** Scenario: the startup list is due while Settings is open, so it waits; the user presses Show what's new there and the reopened list takes a moment to load. The startup list does not come up in that moment, and once the reopened list loads, it is the one dialog on screen; dismissing it leaves none. */
+  it("shows one dialog when the user reopens while the startup list is due", async () => {
+    const launch = heldCall<WhatsNewLaunch>();
+    const notes = heldCall<WhatsNewNotes>();
+    const whatsNewDismiss = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: launch.call, whatsNewNotes: notes.call, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(launch.call).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId("open-settings"));
+    fireEvent.click(await screen.findByTestId("settings-section-whats-new"));
+    const panel = await screen.findByTestId("settings-panel-whats-new");
+    await act(async () => { launch.answer(due()); });
+    expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+    fireEvent.click(within(panel).getByRole("button", { name: "Show what's new" }), { detail: 1 });
+    await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+    await act(async () => { notes.answer(structuredClone(REOPENED)); });
+    const dialogs = await screen.findAllByTestId("whats-new-dialog");
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0]).not.toHaveTextContent(FILTERS.text);
+    dismiss(dialogs[0]);
+    await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
+  });
+
+  /** Scenario: nothing was due at startup; the user presses Show what's new, and while the list is loading a start makes the Antigravity notice due. The notice waits rather than come up under the list about to open; the list comes up, and the notice follows once it is dismissed. */
+  it("holds the other startup prompts while a reopened list is loading or open", async () => {
+    const notes = heldCall<WhatsNewNotes>();
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due(null)), whatsNewNotes: notes.call, whatsNewDismiss: vi.fn(async () => undefined), antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    await reopenFromSettings();
+    await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
+    await act(async () => { announceNewAgentStart("agy"); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    await act(async () => { notes.answer(structuredClone(REOPENED)); });
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    dismiss(dialog);
+    expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+  });
+
   /** Scenario: nothing was due at startup (no dialog), and the user reopens What's new from Settings on a build whose list is empty or that does not know its version. The dialog opens and says there is nothing new. */
   it("says nothing is new when there is nothing to list", async () => {
     for (const notes of [{ running: "0.53.0", since: null, range: "running", empty: "Nothing new in v0.53.0.", releases: [] } satisfies WhatsNewNotes, null]) {

@@ -52,7 +52,7 @@ import { applyAppearance } from "./lib/appearance";
 import { CleanupWarning } from "./components/CleanupWarning";
 import { StarPromptGate } from "./components/StarPromptDialog";
 import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
-import { WhatsNewDialog, WhatsNewGate } from "./components/WhatsNewDialog";
+import { WhatsNewGate } from "./components/WhatsNewDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { type TrustRequestNotice } from "./lib/trustRequests";
 import { useStarPrompt } from "./lib/starPrompt";
@@ -1063,13 +1063,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         {/* PRD #2905: the startup dialogs in order — the Antigravity notice, then What's new, then the star reminder. What's new waits while the notice is due; the star reminder waits while What's new is due, and both wait behind whichever is on screen (the overlay stack). */}
-        <WhatsNewGate notes={whatsNew.due} ready={startupDialogsClear && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} asking={whatsNew.asking} />
-        {/* Settings → What's new: asked for, so shown at once. */}
-        {whatsNew.open && <WhatsNewDialog notes={whatsNew.open} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} asking={whatsNew.asking} />}
-        <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && whatsNew.due === null} onChoose={star.choose} />
-        <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
+        {/* One gate, so one dialog: the startup list, or the list Settings → What's new asked for, which is shown at once and replaces the startup list (PR #2919 review). */}
+        <WhatsNewGate notes={whatsNew.notes} asked={whatsNew.asked} ready={startupDialogsClear && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} asking={whatsNew.asking} />
+        <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && !whatsNew.pending} onChoose={star.choose} />
+        <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady && !whatsNew.reopened} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
-        <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady} onNotice={setTrustNotice} />
+        <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady && !whatsNew.reopened} onNotice={setTrustNotice} />
         {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
         <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
         {/* PRD #1401 — LAST, so opening it moves no sibling's position (see above). */}

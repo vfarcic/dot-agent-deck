@@ -19,16 +19,21 @@ export const WHATS_NEW_KEYS_ARM_MS = 400;
  * reminder's gate does. Once up it stays up until dismissed, since it is then
  * on the stack itself, and whatever waits behind it waits for that.
  *
+ * A list the user `asked` for (Settings → What's new) is shown at once. It is
+ * the same gate, and so the same dialog, as the startup list: the shell hands
+ * it one list at a time (`useWhatsNew`'s `notes`), so the two can never be
+ * on screen together.
+ *
  * Unlike the star reminder it does not wait for a connected deck: the list
  * needs no daemon, and a connection banner is a row on the dashboard rather
  * than an overlay, so the dialog draws over it like over the rest of the
  * dashboard. Right after an upgrade the previous release's daemon is often
  * still running, and that banner can stay up all session.
  */
-export function WhatsNewGate({ notes, ready, onDismiss, onAsk, asking }: { notes: WhatsNewNotes | null; ready: boolean; onDismiss: () => void; onAsk: (entry: WhatsNewEntry) => void; asking?: ReadonlySet<string> }) {
+export function WhatsNewGate({ notes, asked = false, ready, onDismiss, onAsk, asking }: { notes: WhatsNewNotes | null; asked?: boolean; ready: boolean; onDismiss: () => void; onAsk: (entry: WhatsNewEntry) => void; asking?: ReadonlySet<string> }) {
   const nothingOpen = useOverlayStackEmpty();
   const [up, setUp] = useState(false);
-  const mayOpen = notes !== null && ready && nothingOpen;
+  const mayOpen = notes !== null && (asked || (ready && nothingOpen));
   if (mayOpen && !up) setUp(true);
   if (notes === null && up) setUp(false);
   return notes !== null && (up || mayOpen) ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} asking={asking} /> : null;

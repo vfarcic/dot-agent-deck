@@ -133,9 +133,19 @@ function reason(cause: unknown): string {
  * - `launched`: whether the startup ask has answered (or failed, or there is
  *   none to make). The star reminder counts its launch only after it, since a
  *   star launch counted first makes a first install read as an upgrade.
- * - `due`: the list the launch found, until it is dismissed. The shell shows
- *   it once nothing it waits behind is open.
- * - `open`: a list the user asked for from Settings, shown at once.
+ * - `notes`: the ONE list to show, in the one What's new dialog, or `null`.
+ *   A list the user asked for from Settings wins over the list the launch
+ *   found: while a reopen is in flight the launch's list is held rather than
+ *   shown, and once the asked-for list arrives it replaces it, so a startup
+ *   reply and a reopen, in either order, never put two lists on screen (PR
+ *   #2919 review).
+ * - `asked`: whether `notes` is the asked-for list. The shell shows it at
+ *   once; the launch's list waits until nothing it waits behind is open.
+ * - `reopened`: a reopen is in flight or its list is open. The other startup
+ *   prompts wait while it is, as they wait behind the launch's list, so none
+ *   comes up in the moment between Settings closing and the list arriving.
+ * - `pending`: any What's new list is due, asked for or open: what the star
+ *   reminder waits for.
  * - `asking`: the items ({@link whatsNewEntryKey}) whose agent is being
  *   started; their Ask your agent waits until the start answers, so one click
  *   starts one agent.
@@ -146,8 +156,10 @@ function reason(cause: unknown): string {
  */
 export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) => void): {
   launched: boolean;
-  due: WhatsNewNotes | null;
-  open: WhatsNewNotes | null;
+  notes: WhatsNewNotes | null;
+  asked: boolean;
+  reopened: boolean;
+  pending: boolean;
   asking: ReadonlySet<string>;
   dismiss: () => void;
   ask: (entry: WhatsNewEntry) => void;
@@ -157,6 +169,8 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   const [launched, setLaunched] = useState(!launch);
   const [due, setDue] = useState<WhatsNewNotes | null>(null);
   const [open, setOpen] = useState<WhatsNewNotes | null>(null);
+  /* A reopen whose list has not arrived yet. */
+  const [reopening, setReopening] = useState(false);
   /* Asked once per mount: the crate records the launch, and a second ask would only repeat the round trip. */
   const asked = useRef(false);
   useEffect(() => {
@@ -184,6 +198,7 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   const dismiss = useCallback(() => {
     setDue(null);
     setOpen(null);
+    setReopening(false);
     if (!dismissList) return;
     void dismissList().then(undefined, (cause: unknown) => report(reason(cause)));
   }, [dismissList, report]);
@@ -217,20 +232,56 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
     );
   }, [askAgent, report]);
 
-  const notes = runtime.whatsNewNotes;
+  const readNotes = runtime.whatsNewNotes;
+  /* The reopen whose answer is current: an answer to an earlier one, or one
+     that arrives after the list was dismissed, opens nothing. */
+  const reopenSeq = useRef(0);
   const reopen = useCallback(() => {
     const empty = (): WhatsNewNotes => ({ running: "", since: null, releases: [] });
-    if (!notes) {
-      setOpen(empty());
+    /* The asked-for list replaces the launch's: dismissing either dismisses
+       everything up to the running version, so the launch's list has nothing
+       left to say once this one is open. */
+    const show = (notes: WhatsNewNotes) => {
+      setOpen(notes);
+      setDue(null);
+      setReopening(false);
+    };
+    const seq = ++reopenSeq.current;
+    if (!readNotes) {
+      show(empty());
       return;
     }
-    void notes().then(
-      (answer) => setOpen(notesFrom(answer) ?? empty()),
-      (cause: unknown) => report(reason(cause)),
+    setReopening(true);
+    void readNotes().then(
+      (answer) => {
+        if (seq === reopenSeq.current) show(notesFrom(answer) ?? empty());
+      },
+      (cause: unknown) => {
+        if (seq !== reopenSeq.current) return;
+        /* Nothing opened: the launch's list, if one is due, comes up as it would have. */
+        setReopening(false);
+        report(reason(cause));
+      },
     );
-  }, [notes, report]);
+  }, [readNotes, report]);
+  /* A dismissal outdates any reopen in flight. */
+  const dismissAll = useCallback(() => {
+    reopenSeq.current += 1;
+    dismiss();
+  }, [dismiss]);
 
-  return { launched, due, open, asking, dismiss, ask, reopen };
+  const notes = open ?? (reopening ? null : due);
+  return {
+    launched,
+    notes,
+    asked: open !== null,
+    reopened: reopening || open !== null,
+    pending: due !== null || open !== null || reopening,
+    asking,
+    dismiss: dismissAll,
+    ask,
+    reopen,
+  };
 }
 
 /**

@@ -30,11 +30,14 @@
 //! earlier version ran, so the webview asks here first and counts the star
 //! launch only once this has answered.
 
+use std::future::Future;
 use std::path::Path;
+use std::time::Duration;
 
 use dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID;
 use dot_agent_deck::daemon_client::{GatedQuery, StartAgentOptions};
 use dot_agent_deck::event::AgentType;
+use dot_agent_deck::new_agent_options::NewAgentOptions;
 pub use dot_agent_deck::whats_new::ask_seed;
 use dot_agent_deck::whats_new::{
     self as crate_whats_new, EntriesFile, Entry, ReleaseNotes, Since, WhatsNewState,
@@ -260,14 +263,55 @@ pub struct WhatsNewAskedDto {
     pub command: String,
 }
 
+/// How long Ask your agent waits for the deck to name its default agent: the
+/// bound a New agent start waits for the start itself
+/// ([`crate::ORCHESTRATION_ROLE_START_TIMEOUT`]), so a stalled deck fails the
+/// Ask and frees its button rather than holding it disabled.
+pub(crate) const ASK_OPTIONS_TIMEOUT: Duration = crate::ORCHESTRATION_ROLE_START_TIMEOUT;
+
+/// The start of what Ask your agent answers when the deck could not name its
+/// default agent; the deck's own reason follows it.
+pub(crate) const ASK_OPTIONS_FAILED: &str =
+    "Could not read the deck's default agent, so no agent was started";
+
+/// The deck's configured default agent, for Ask your agent, from `query` (the
+/// deck's New agent options) answered within `bound`.
+///
+/// `None` only for a deck too old to be asked (`Unsupported`), which has no
+/// default to name, or for one that names none. Every other outcome is the
+/// Ask's failure, never a quiet `None`: a deck that is busy, refuses, drops
+/// the connection or does not answer in time may well have a default
+/// configured, and treating it as having none would start the built-in agent
+/// instead of the one the user chose (PR #2919 review).
+pub(crate) async fn configured_default<E: std::fmt::Display>(
+    query: impl Future<Output = Result<GatedQuery<NewAgentOptions>, E>>,
+    bound: Duration,
+) -> Result<Option<String>, String> {
+    match tokio::time::timeout(bound, query).await {
+        Ok(Ok(GatedQuery::Answered(options))) => Ok(options.default_command),
+        Ok(Ok(GatedQuery::Unsupported)) => Ok(None),
+        Ok(Err(error)) => Err(format!(
+            "{ASK_OPTIONS_FAILED}: {}",
+            crate::dto::safe_message(error.to_string())
+        )),
+        Err(_) => Err(format!(
+            "{ASK_OPTIONS_FAILED}: the deck did not answer within {}s. Try again.",
+            bound.as_secs_f32()
+        )),
+    }
+}
+
 /// [`desktop_whats_new_ask`] minus the webview and the emit: refuse an entry
 /// that is not in `entries`, then start this machine's daemon's default
-/// agent in `home`, seeded with [`ask_seed`] of the build's own entry.
+/// agent in `home`, seeded with [`ask_seed`] of the build's own entry. The
+/// deck is given `options_bound` to name its default agent
+/// ([`configured_default`]; the app passes [`ASK_OPTIONS_TIMEOUT`]).
 pub(crate) async fn ask_on_local(
     state: &DesktopState,
     entries: &EntriesFile,
     asked: &WhatsNewEntryDto,
     home: &Path,
+    options_bound: Duration,
 ) -> Result<AskedAgent, String> {
     let entry = known_entry(entries, asked).ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
     // ONE capture, before the first await on the deck (issue #1116).
@@ -275,10 +319,7 @@ pub(crate) async fn ask_on_local(
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     // The deck's configured default agent; a deck too old to say has none.
-    let configured = match daemon.client.new_agent_options().await {
-        Ok(GatedQuery::Answered(options)) => options.default_command,
-        Ok(GatedQuery::Unsupported) | Err(_) => None,
-    };
+    let configured = configured_default(daemon.client.new_agent_options(), options_bound).await?;
     let command = crate_whats_new::ask_command(configured.as_deref());
     let options = StartAgentOptions {
         agent_type: AgentType::from_command(Some(&command)),
@@ -320,7 +361,7 @@ pub async fn desktop_whats_new_ask(
         .await
         .map_err(|error| format!("Could not read the What's new list: {error}"))??;
     let home = crate_whats_new::ask_dir().map_err(str::to_string)?;
-    let asked = ask_on_local(&state, &entries, &entry, &home).await?;
+    let asked = ask_on_local(&state, &entries, &entry, &home, ASK_OPTIONS_TIMEOUT).await?;
     // As a New agent start does: show the new agent on its deck now rather
     // than at the watcher's next emit.
     if let Some(snapshot) = crate::target_deck_snapshot(&state.daemon, &asked.scope).await {
@@ -408,6 +449,77 @@ instead = "the search box's filter chips"
         }
     }
 
+    fn options(default_command: Option<&str>) -> NewAgentOptions {
+        NewAgentOptions {
+            default_command: default_command.map(Into::into),
+            default_dir: None,
+            agents: Vec::new(),
+            authoring_kinds: Vec::new(),
+            last_command: None,
+            installed_agents: Vec::new(),
+        }
+    }
+
+    /// Scenario: the deck names `opencode` as its default, and a deck too old
+    /// to be asked answers `Unsupported`. The first is the agent Ask starts;
+    /// the second is the one case that falls back to the built-in default.
+    #[tokio::test]
+    async fn the_default_is_the_decks_and_only_an_older_deck_has_none() {
+        let named = configured_default(
+            async { Ok::<_, String>(GatedQuery::Answered(options(Some("opencode")))) },
+            ASK_OPTIONS_TIMEOUT,
+        )
+        .await;
+        assert_eq!(named, Ok(Some("opencode".into())));
+        let older = configured_default(
+            async { Ok::<_, String>(GatedQuery::<NewAgentOptions>::Unsupported) },
+            ASK_OPTIONS_TIMEOUT,
+        )
+        .await;
+        assert_eq!(older, Ok(None));
+    }
+
+    /// Scenario: the deck answers the options query with its busy refusal
+    /// (or any other error). Ask fails with the deck's reason, rather than
+    /// reading "no default configured" and starting the built-in agent
+    /// instead of the configured one (PR #2919 review, Greptile P1).
+    #[tokio::test]
+    async fn a_busy_or_failing_deck_fails_the_ask_rather_than_start_another_agent() {
+        let busy = "busy: the daemon is already answering as many new-agent queries as it serves at once; try again";
+        let refused = configured_default(
+            async { Err::<GatedQuery<NewAgentOptions>, _>(busy.to_string()) },
+            ASK_OPTIONS_TIMEOUT,
+        )
+        .await
+        .expect_err("a busy deck fails the Ask");
+        assert!(refused.starts_with(ASK_OPTIONS_FAILED), "{refused}");
+        assert!(
+            refused.contains(busy),
+            "the deck's reason is kept: {refused}"
+        );
+    }
+
+    /// Scenario: the deck never answers the options query. Ask fails once
+    /// the bound passes, saying the deck did not answer, so the item's
+    /// button is freed rather than held disabled (PR #2919 review, Greptile
+    /// P2).
+    #[tokio::test]
+    async fn a_stalled_deck_fails_the_ask_at_the_bound() {
+        let stalled = configured_default(
+            std::future::pending::<Result<GatedQuery<NewAgentOptions>, String>>(),
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("a stalled deck fails the Ask");
+        assert!(stalled.starts_with(ASK_OPTIONS_FAILED), "{stalled}");
+        assert!(stalled.contains("did not answer within"), "{stalled}");
+    }
+
+    #[test]
+    fn the_options_bound_is_the_start_bound() {
+        assert_eq!(ASK_OPTIONS_TIMEOUT, crate::ORCHESTRATION_ROLE_START_TIMEOUT);
+    }
+
     /// The refusal comes before any deck is asked: with no daemon observed
     /// at all, an unknown entry is refused with [`UNKNOWN_ENTRY`], not with
     /// the local-deck error.
@@ -419,6 +531,7 @@ instead = "the search box's filter chips"
             &entries(),
             &dto("new", "Not in this build.", "scheduling", None),
             Path::new("/nonexistent-home"),
+            ASK_OPTIONS_TIMEOUT,
         )
         .await;
         assert_eq!(refused.err().as_deref(), Some(UNKNOWN_ENTRY));
