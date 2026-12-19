@@ -353,7 +353,7 @@ The cost is that under `--single` there is no wrapper to nest under, so a file o
 Two things `/prd-full` cannot supply on its own, both of which the task must:
 
 - **The isolation is already done.** `/prd-full` aborts unless given both `prdNumber` and `mode`, and `mode: worktree` would invoke `/worktree-prd`, whose `create.sh` cuts a *second* worktree at `../<repo>-prd-<n>-<title-slug>` off a freshly fetched `origin/main` — outside the pane's cwd and outside anything the deck tracks. `mode: branch` is the answer, plus an explicit instruction to skip the branch-creation steps, since the unit is already on `agent/dispatch-prd-<n>`.
-- **Nobody may be watching when it finishes.** Its completion report reaches the pane that dispatched it, which may be unattended, so the notification block below is how the user hears that it stopped, and is the reason this shape needs a task at all beyond one sentence.
+- **Nobody may be watching when it needs the user.** Its completion report reaches the pane that dispatched it, which may be unattended, so the notification block below is how the user hears that the unit waits for their merge go-ahead or their decision, and is the reason this shape needs a task at all beyond one sentence. It sends nothing else (issue #2897): a channel that also says "done" and "abandoned" gets ignored.
 
 ```
 Run PRD #<n> end to end in this worktree.
@@ -377,7 +377,7 @@ Do not restate what it argues.
 BEFORE ANY CODE: /prd-start's Step 2 opens with a relevance check against
 origin/main. Run it in full; its "stop" ends the run, it is not one of the
 pauses /prd-full's global rule waives. Fully landed or obsolete: close the PRD via /prd-close with the
-evidence and stop (notify `ABANDONED: closed, <reason>`). Partly landed: record what landed and
+evidence and stop (no notification: your report says it). Partly landed: record what landed and
 start from what remains. Ambiguous: proceed and say so; never close on it.
 
 <optional, only if selection concluded something the documents do not say:>
@@ -443,12 +443,11 @@ GATES — CLAUDE.md is the authority, this is the summary:
 - CLAUDE.md rule 10: do not hard-wrap Markdown prose.
 - A changelog fragment via the dot-ai-changelog-fragment skill, only when a user can observe the change (CLAUDE.md rule 19; a semantic contract break gets its .breaking.md regardless, rule 12).
 
-NOTIFY WHEN YOU STOP — NOBODY MAY BE WATCHING. Your completion report goes to
-the pane that dispatched you, which may be unattended, so a run that ends "PR
-open, checks settled" may tell nobody without a notification. The contract is the `## Notifications (PRD #126)` block of
-.dot-agent-deck.toml; read it. These parts are security requirements rather than
-style, and are restated here because they must hold even if you never open that
-file:
+NOTIFY ONLY WHAT NEEDS THE USER — NOBODY MAY BE WATCHING. Your completion
+report goes to the pane that dispatched you, which may be unattended, so a
+run that waits for the user tells nobody without a notification. These parts
+are security requirements rather than style, and must hold whatever else you
+read:
 - Send by running `scripts/notify.sh "<message>"` from the repo root. One shell
   call, no MCP server behind it, identical from every agent — the per-client
   tool-name trap that a live send once failed on is gone with the server
@@ -463,14 +462,15 @@ file:
   .dot-agent-deck/notify-log.md. Do not parse its output or retry it.
 - Fire and forget. Send and continue — never wait for an acknowledgment, never
   poll, never retry, and never let a send result change what you do next.
-Send ONE message, at whichever of these you reach, using that block's vocabulary:
+Send ONE message, and only at one of these two moments:
 - PR open and its CI + reviews have settled:
   `dot-agent-deck PRD #<n> — needs go-ahead: merge PR #<pr>`
-- Blocked on something only the user can answer:
-  `dot-agent-deck PRD #<n> — needs input: <one line>`
-- Abandoned: `dot-agent-deck PRD #<n> — ABANDONED: <one-line reason>`
-Do NOT send `DONE: merged & closed`. This run stops before merge, so that
-message would be false.
+- Blocked on a decision only the user can make, which the work cannot go on
+  without: `dot-agent-deck PRD #<n> — needs input: <one line>`
+Send nothing else (issue #2897): not that you finished, abandoned or closed
+the PRD (your report says it), not a question the work can go on without
+(put it in the PR or your report), and never a question again while it is
+still open.
 
 THE REVIEWERS' FINDINGS ARE PART OF THE JOB, NOT PART OF THE MERGE. Wait
 for the automated review apps with
@@ -572,7 +572,7 @@ lifecycle, and it covers what /prd-full does not.
   for a yes/no before closing; under dispatch nobody is there to answer, so
   the worker's evidence IS that answer, and you do not wait for one. A PRD
   closes with no file change: post /prd-close's closing comment and run
-  its `gh issue close` yourself, notify `ABANDONED: closed, <reason>`, and
+  its `gh issue close` yourself, say so in your report (no notification), and
   stop. Partly
   landed: record what landed in the PRD and plan only what remains.
   Ambiguous: proceed and say so; never close on it.
@@ -583,8 +583,9 @@ lifecycle, and it covers what /prd-full does not.
   agent/dispatch-prd-<n>. Do not delegate /worktree-prd to anyone.
 - Nobody may be watching. Your completion report goes to the pane that
   dispatched this unit, which may be unattended, so your notifications are how
-  the user hears where this unit stands — treat the Notifications section of
-  your role template as load-bearing rather than optional. Send with `scripts/notify.sh "<message>"`; it enforces the explicit
+  the user hears that this unit needs them — treat the Notifications section of
+  your role template as load-bearing rather than optional, including the kinds
+  it says never to send. Send with `scripts/notify.sh "<message>"`; it enforces the explicit
   chat_id and has no inbound path, so those two rules hold by construction.
 - The full matrix can run on GitHub's runners, and it is yours to pass on.
   After a push, `gh workflow run ci.yml --ref agent/dispatch-prd-<n>` runs it

@@ -32,6 +32,13 @@ export interface NewAgentDraft {
   directory?: { path: string; displayPath: string };
   /** The Mode chip in force (`"none"` for a plain agent). */
   mode: string;
+  /**
+   * Issue #2895: whether {@link mode} was chosen (by a person, or restored as
+   * chosen) rather than the row's default. `false` replays nothing, so the
+   * reopened form follows the directory's default again; absent counts as
+   * chosen.
+   */
+  modeTouched?: boolean;
   /** The Name field, and whether a person set it. */
   name: string;
   nameTouched: boolean;
@@ -70,5 +77,5 @@ export function draftWorthKeeping(draft: NewAgentDraft): boolean {
  * fresh open shows, and a notice on every reopen would be noise.
  */
 export function draftHasEdits(draft: NewAgentDraft): boolean {
-  return draft.directory !== undefined || draft.repository !== undefined || draft.nameTouched || draft.commandTouched || draft.mode !== NO_MODE_ID;
+  return draft.directory !== undefined || draft.repository !== undefined || draft.nameTouched || draft.commandTouched || (draft.modeTouched !== false && draft.mode !== NO_MODE_ID);
 }

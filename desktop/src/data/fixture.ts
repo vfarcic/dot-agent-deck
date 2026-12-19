@@ -412,6 +412,8 @@ export interface FixtureDirectory {
   path: string;
   parent?: string;
   entries: DeckDirectoryEntry[];
+  /** Issue #2895 — the deck reports this directory inside a git working tree. */
+  inGitRepo?: boolean;
 }
 
 /**
@@ -424,6 +426,9 @@ export interface FixtureDirectory {
  * symlink (`latest`, leading to `demo-project`), which a deck lists only when
  * asked — so by default `notes` still has no subdirectories.
  *
+ * Issue #2895: `demo-project` is a git repository, as a real project is, so
+ * the New agent form opens on `dispatcher` there; every other directory is not.
+ *
  * Every path here is the fixture DECK's answer, the way a daemon answers with
  * its own canonical spelling. The dialog never builds one of these itself.
  */
@@ -434,7 +439,7 @@ export function fixtureDirectoryTree(home: string): Map<string, FixtureDirectory
     { path: "/", entries: [entry("/home")] },
     { path: "/home", parent: "/", entries: [entry(`/home/${user}`)] },
     { path: home, parent: "/home", entries: [entry(`${home}/demo-project`, true), entry(`${home}/scratch`)] },
-    { path: `${home}/demo-project`, parent: home, entries: [] },
+    { path: `${home}/demo-project`, parent: home, entries: [], inGitRepo: true },
     { path: `${home}/scratch`, parent: home, entries: [entry(`${home}/scratch/notes`), entry(`${home}/scratch/twin-project`, true)] },
     { path: `${home}/scratch/notes`, parent: `${home}/scratch`, entries: [entry(`${home}/scratch/notes/.drafts`), { path: `${home}/demo-project`, displayName: "latest", isProject: true, isSymlink: true }] },
     { path: `${home}/scratch/notes/.drafts`, parent: `${home}/scratch/notes`, entries: [] },
@@ -1147,13 +1152,12 @@ const DOCS_PENDING_QUESTION: PendingQuestionDto = {
     prompt: "Allow Bash?",
     multiSelect: false,
     options: [
-      { index: 1, label: "Yes, proceed", role: "allow_once", answerable: true },
-      { index: 2, label: "Yes, and don't ask again for commands that start with the prefix shown", role: "allow_always", answerable: true, scope: `commands that start with the prefix Codex shows for \`${DOCS_QUESTION_COMMAND}\`` },
-      { index: 3, label: "No, and tell Codex what to do differently", role: "deny", answerable: true },
+      { index: 1, label: "Yes, proceed", role: "allow_once" },
+      { index: 2, label: "Yes, and don't ask again for commands that start with the prefix shown", role: "allow_always" },
+      { index: 3, label: "No, and tell Codex what to do differently", role: "deny" },
     ],
   }],
   tool: { name: "Bash", detail: DOCS_QUESTION_COMMAND },
-  answerable: true,
   // Issue #2075: asked twelve minutes before the page loads, so the tile's
   // badge reads `QUESTION 12m`.
   raisedAtMs: Date.now() - 12 * 60 * 1000,
@@ -1859,14 +1863,13 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
             prompt: "Approve Bash: rm -f probe.txt",
             multiSelect: false,
             options: [
-              { index: 1, label: "Yes, run command", role: "allow_once", answerable: true },
-              { index: 2, label: "Yes, and always allow in this conversation for commands that start with 'rm -f probe.txt'", role: "allow_always", answerable: true, scope: "this conversation" },
-              { index: 3, label: "Yes, and always allow for commands that start with 'rm -f probe.txt' (Persist to settings.json)", role: "allow_always", answerable: true, scope: "settings.json" },
-              { index: 4, label: "No, cancel", role: "deny", answerable: true },
+              { index: 1, label: "Yes, run command", role: "allow_once" },
+              { index: 2, label: "Yes, and always allow in this conversation for commands that start with 'rm -f probe.txt'", role: "allow_always" },
+              { index: 3, label: "Yes, and always allow for commands that start with 'rm -f probe.txt' (Persist to settings.json)", role: "allow_always" },
+              { index: 4, label: "No, cancel", role: "deny" },
             ],
           }],
           tool: { name: "Bash", detail: "rm -f probe.txt" },
-          answerable: true,
           raisedAtMs: Date.now(),
         },
         // The same permission menu replayed by tests/fixtures/antigravity/agy.

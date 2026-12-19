@@ -59,7 +59,9 @@ fn orchestration_address_005_real_haiku_discovers_and_messages_orchestrator() {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.wait_for_absence("[Submit]");
@@ -94,6 +96,9 @@ fn orchestration_address_005_real_haiku_discovers_and_messages_orchestrator() {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(&[0x7f; 96]);
     deck.send_keys(b"outside-haiku");

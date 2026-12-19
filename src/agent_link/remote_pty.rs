@@ -3327,8 +3327,8 @@ pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
 /// object with no `message_type`, which the daemon's hook socket reads as an
 /// [`crate::event::AgentEvent`] and nothing else. A `question` message goes
 /// as the bare event it carries, so the card reads the status it reports;
-/// its question, which the deck would answer, does not. Every other message
-/// — a dispatch, a delegation, a work-done, the inbox, a card, a schedule,
+/// the question itself, which only a held `question` connection may raise,
+/// does not. Every other message — a dispatch, a delegation, a work-done, the inbox, a card, a schedule,
 /// anything else a `message_type` names — is refused. Each line that goes is
 /// written again from its parsed form, so what the daemon reads is exactly
 /// what was checked.
@@ -3342,10 +3342,13 @@ pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
 /// Each event is also bound to `agent_type`, the type the daemon started the
 /// agent as (spelled as the hook socket reads it): one naming another type is
 /// refused, and one naming none is given it. And whatever its type, an event
-/// loses the metadata the daemon would read as a path or a turn on its own
-/// machine ([`DAEMON_LOCAL_METADATA_KEYS`]): the agent runs in its actor, so a
-/// rollout it names is not on the daemon's disk, and the daemon must not open
-/// whatever file of its own the name happens to match.
+/// loses the metadata the daemon would read as a path, a turn or a telemetry
+/// run on its own machine ([`DAEMON_LOCAL_METADATA_KEYS`]): the agent runs in
+/// its actor, so a rollout it names is not on the daemon's disk, and the
+/// daemon must not open whatever file of its own the name happens to match;
+/// and the deck's launch shim, which gives an agent started inside another its
+/// own run, does not run there, so no run the event names was given by the
+/// deck.
 pub(crate) fn relayable_as(
     bytes: &[u8],
     owner: &StatusOwner,
@@ -3455,10 +3458,14 @@ fn bind_to_owner(
 /// machine: the Codex rollout it would tail for the turn's reply, and the
 /// turn it would watch there. An agent in an actor has neither on the
 /// daemon's disk; reading a Codex reply from inside the actor is for a later
-/// milestone of PRD #2662 (M7), not for this relay.
-const DAEMON_LOCAL_METADATA_KEYS: [&str; 2] = [
+/// milestone of PRD #2662 (M7), not for this relay. And the run of an agent
+/// started inside another, with its parent ([`crate::telemetry::nested`]): the
+/// launch shim on the daemon's machine mints those, and an actor has none.
+const DAEMON_LOCAL_METADATA_KEYS: [&str; 4] = [
     crate::codex_rollout_tail::CODEX_TRANSCRIPT_PATH_METADATA_KEY,
     crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY,
+    crate::telemetry::nested::RUN_METADATA_KEY,
+    crate::telemetry::nested::PARENT_METADATA_KEY,
 ];
 
 /// Remove [`DAEMON_LOCAL_METADATA_KEYS`] from `event`'s metadata.

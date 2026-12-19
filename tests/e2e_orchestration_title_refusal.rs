@@ -62,7 +62,9 @@ fn identity_010_a_title_taken_by_another_client_after_the_form_opened_is_refused
     deck.send_bytes(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_bytes(b" "); // Space -> confirm current dir -> new-pane form
     deck.wait_for_string("No mode");
-    deck.send_bytes(b"\x1b[C"); // Right -> [Orch: demo-orch]
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_bytes(b"\x1b[C\x1b[C"); // Right x2 -> [Orch: demo-orch]
     deck.send_bytes(b"\r"); // Mode -> Name
     deck.wait_for_string(&suggested);
 

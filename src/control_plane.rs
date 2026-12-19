@@ -322,7 +322,6 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::SetAgentLabel { .. }
         | AttachRequest::SubscribeEvents { .. }
         | AttachRequest::SubscribeEventsWithSnapshot { .. }
-        | AttachRequest::SubscribeTurnReplies { .. }
         | AttachRequest::RunNow { .. }
         | AttachRequest::DispatchWorktreeClosePreview { .. }
         | AttachRequest::ListProjects { .. }
@@ -331,7 +330,6 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::PrepareWorkflow { .. }
         | AttachRequest::StartPreparedAgent { .. }
         | AttachRequest::FocusGained { .. }
-        | AttachRequest::AnswerQuestion { .. }
         | AttachRequest::RecordOrchestratorContext { .. }
         | AttachRequest::ListDirectories { .. }
         | AttachRequest::NewAgentOptions { .. }
@@ -419,7 +417,6 @@ fn directory_record(record: &AgentRecord) -> AgentRecord {
         live: None,
         spawned_at_ms: None,
         cli_name: None,
-        prompt_keys: None,
         crashed: None,
         orchestrator_context_path: None,
         authoring_kind: None,

@@ -339,16 +339,34 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     openAgentView(railContext, { ...target, from: "overview" });
   }, [railContext, setOverlay]);
   /**
-   * `Escape` closes Settings over the overview.
+   * `Escape` closes Settings over the overview — but only while Settings is
+   * the topmost layer. An agent's pane, the pull request browser or a dialog
+   * opened over Settings takes that Escape itself, and one press closes one
+   * layer (issue #2894).
+   *
+   * Whether something is above Settings is read in the capture phase, before
+   * any handler has seen the key: in the browser, a dialog that closes on
+   * `Escape` in its own handler is already off the overlay stack by the time
+   * a `window` listener runs in the bubble phase, so asking then finds
+   * nothing above Settings. Settings still closes in the bubble phase, so a
+   * control inside it that stops its own `Escape` keeps it.
    */
   const overviewSettingsOpen = Boolean(overlaysOpen.settings);
   useEffect(() => {
     if (!overviewSettingsOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOverlay("settings", false);
+    const covered = new WeakSet<Event>();
+    const onKeyDownFirst = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && overlayAbove(document.querySelector(".settings-sheet"))) covered.add(event);
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !covered.has(event)) setOverlay("settings", false);
+    };
+    window.addEventListener("keydown", onKeyDownFirst, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDownFirst, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [overviewSettingsOpen, setOverlay]);
   /** The fleet entry the open pane's agent lives on, if the app is observing it. */
   const paneDeck = agentView ? runtime.fleet.find((entry) => entry.connection.deckId === agentView.deckId) : undefined;

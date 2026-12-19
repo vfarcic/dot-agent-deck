@@ -24,9 +24,11 @@
 //! [`crate::agent_hook_config`]. `agy` accepts a UTF-8 BOM (1.5.8), so one is
 //! skipped on read.
 //!
-//! `agy` runs each hook as `sh -c "<command>"` with its cwd in the folder
-//! holding `hooks.json`, so the command is POSIX-quoted and names the deck by
-//! absolute path. The hook it runs ([`crate::hook`]'s `"antigravity"` arm)
+//! `agy` runs each hook through the host's shell, `sh -c "<command>"` on macOS
+//! and Linux and `cmd.exe` on Windows (agy's hooks docs), with its cwd in the
+//! folder holding `hooks.json`, so the command is quoted for that shell
+//! ([`HOOK_SHELL`]) and names the deck by absolute path. On Windows the file
+//! is `%USERPROFILE%\.gemini\config\hooks.json` ([`antigravity_config_dir`]). The hook it runs ([`crate::hook`]'s `"antigravity"` arm)
 //! answers and does nothing else outside a deck pane, which is what keeps the
 //! App and IDE, which run the same hooks, unaffected.
 
@@ -47,9 +49,11 @@ pub const HOOK_NAME: &str = "dot-agent-deck";
 /// hook command: `<binary_path> hook --agent antigravity`.
 const HOOK_COMMAND_SUFFIX: &str = "hook --agent antigravity";
 
-/// `agy` runs hooks through `sh -c`, and [`antigravity_config_dir`] confines the
-/// install to Unix, so the command is always quoted for a POSIX shell.
-const HOOK_SHELL: crate::agent_hook_config::HookShell = crate::agent_hook_config::HookShell::Posix;
+/// `agy` runs hooks through `sh` on macOS and Linux and through `cmd.exe` on
+/// Windows, which is what [`HookShell::Native`] quotes for (PRD #164 item 7).
+///
+/// [`HookShell::Native`]: crate::agent_hook_config::HookShell::Native
+const HOOK_SHELL: crate::agent_hook_config::HookShell = crate::agent_hook_config::HookShell::Native;
 
 /// Serializes the read-modify-write across concurrent in-process installs.
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
@@ -71,19 +75,36 @@ const INSTALLED_EVENTS: &[&str] = &[
     "Stop",
 ];
 
-/// `~/.gemini/config`, where `agy` reads its global `hooks.json`. `None` off
-/// Unix, where the deck does not yet run `agy`, and when `HOME` is unset or
-/// empty, so a guarded caller never writes into a throwaway location.
+/// `~/.gemini/config`, where `agy` reads its global `hooks.json`: the home is
+/// `HOME` on Unix and `USERPROFILE` on Windows ([`HOME_VAR`]). `None` when that
+/// variable is unset or empty, so a guarded caller never writes into a
+/// throwaway location, and on a platform that is neither.
 pub fn antigravity_config_dir() -> Option<PathBuf> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
-        Some(Path::new(&home).join(".gemini").join("config"))
+        config_dir_from(std::env::var_os(HOME_VAR).as_deref())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
+}
+
+/// The variable [`antigravity_config_dir`] reads the home from. On Windows it is
+/// `USERPROFILE`, the variable Go's `os.UserHomeDir` and Node's `os.homedir`
+/// read, rather than the known-folder API, which ignores it.
+const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+/// The pure resolution behind [`antigravity_config_dir`]: `<home>/.gemini/config`,
+/// or `None` for an unset or empty home.
+fn config_dir_from(home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let home = home.filter(|home| !home.is_empty())?;
+    Some(Path::new(home).join(".gemini").join("config"))
+}
+
+/// Why [`install`] and [`uninstall`] found no config dir.
+fn no_config_dir() -> String {
+    format!("no Antigravity config dir resolves ({HOME_VAR} is unset)")
 }
 
 /// `hooks.json` inside [`antigravity_config_dir`].
@@ -224,6 +245,7 @@ fn install_impl(
             crate::agent_hook_config::auto_install_kept_entry(
                 &[json!({ "hooks": handlers })],
                 binary_path,
+                HOOK_SHELL,
                 |cmd| command_is_deck_install(cmd, binary_path),
                 deck_command_executable,
                 |exe| crate::agent_hook_config::build_command(exe, HOOK_COMMAND_SUFFIX, HOOK_SHELL),
@@ -296,7 +318,7 @@ fn install_to_reporting(
     mode: InstallMode,
 ) -> io::Result<(bool, String)> {
     let path = hooks_path(config_dir);
-    crate::agent_hook_config::ensure_hook_path_is_shell_safe(binary_path)?;
+    crate::agent_hook_config::ensure_hook_path_is_safe_for(binary_path, HOOK_SHELL)?;
     crate::config_write_guard::ensure_config_write_allowed(&path)?;
     std::fs::create_dir_all(config_dir)?;
 
@@ -446,8 +468,7 @@ fn configured_pins_in(config_dir: &Path) -> Option<Vec<crate::hook_binary::HookP
 /// `dot-agent-deck hooks install --agent antigravity`. Unlike [`auto_install`]
 /// it does not require `agy` on `PATH`: the user asked for it by name.
 pub fn install() -> Result<(), String> {
-    let config_dir = antigravity_config_dir()
-        .ok_or_else(|| "no Antigravity config dir resolves (HOME is unset)".to_string())?;
+    let config_dir = antigravity_config_dir().ok_or_else(no_config_dir)?;
     install_to(&config_dir, &crate::platform::paths::durable_binary_path()?)
         .map_err(|e| e.to_string())?;
     println!(
@@ -461,8 +482,7 @@ pub fn install() -> Result<(), String> {
 /// `dot-agent-deck hooks uninstall --agent antigravity`: remove the deck key,
 /// leaving the user's own hooks as they are.
 pub fn uninstall() -> Result<(), String> {
-    let config_dir = antigravity_config_dir()
-        .ok_or_else(|| "no Antigravity config dir resolves (HOME is unset)".to_string())?;
+    let config_dir = antigravity_config_dir().ok_or_else(no_config_dir)?;
     if uninstall_from(&config_dir).map_err(|e| e.to_string())? {
         println!("Removed hook `{HOOK_NAME}`.");
     } else {
@@ -475,8 +495,46 @@ pub fn uninstall() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     const DECK: &str = "/opt/deck/dot-agent-deck";
+
+    /// Scenario: Read which shell the deck's Antigravity hook command is
+    /// quoted for. It must be the host's own shell, which is what `agy` runs a
+    /// hook with: sh on macOS and Linux, `cmd.exe` on Windows (PRD #164 item
+    /// 7, <https://www.antigravity.google/docs/ide/hooks>).
+    #[spec("antigravity/windows/001")]
+    #[test]
+    fn antigravity_windows_001_hook_commands_are_quoted_for_the_shell_agy_will_use() {
+        assert_eq!(
+            HOOK_SHELL,
+            crate::agent_hook_config::HookShell::Native,
+            "agy runs its hooks through the host's own shell (cmd.exe on Windows), \
+             so the quoting must follow the host"
+        );
+    }
+
+    /// PRD #164 item 7: the config dir is `<home>/.gemini/config` for the home
+    /// given, and nothing for an unset or empty one.
+    #[test]
+    fn config_dir_from_reads_the_home_it_is_given() {
+        assert_eq!(
+            config_dir_from(Some(std::ffi::OsStr::new("/home/someone"))),
+            Some(Path::new("/home/someone").join(".gemini").join("config"))
+        );
+        assert_eq!(
+            config_dir_from(Some(std::ffi::OsStr::new(r"C:\Users\someone"))),
+            Some(
+                Path::new(r"C:\Users\someone")
+                    .join(".gemini")
+                    .join("config")
+            )
+        );
+        assert_eq!(config_dir_from(Some(std::ffi::OsStr::new(""))), None);
+        assert_eq!(config_dir_from(None), None);
+        assert!(no_config_dir().contains(HOME_VAR), "{}", no_config_dir());
+        assert_eq!(HOME_VAR, if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    }
 
     fn install(dir: &Path) -> Value {
         install_to(dir, DECK).unwrap();

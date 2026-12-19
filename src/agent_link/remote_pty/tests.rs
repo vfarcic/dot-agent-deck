@@ -740,6 +740,48 @@ fn a_held_session_starts_the_next_generation_on_the_same_host() {
     );
 }
 
+/// A status event from an actor names no telemetry run: the launch shim that
+/// gives an agent started inside another its own run (PRD #1858) runs on the
+/// daemon's machine, so a run and parent an event from an actor claims are
+/// removed, and the daemon opens no run for them. The rest of its metadata
+/// stays.
+#[test]
+fn a_relayed_status_names_no_nested_run() {
+    use crate::telemetry::nested::{PARENT_METADATA_KEY, RUN_METADATA_KEY, of_event};
+
+    let owner = super::StatusOwner {
+        pane_id: Some("p1".into()),
+        agent_id: Some("a1".into()),
+        token: Some("t1".into()),
+    };
+    let claimed = serde_json::json!({
+        "session_id": "s",
+        "agent_type": "claude_code",
+        "event_type": "session_start",
+        "timestamp": "2026-12-19T00:00:00Z",
+        "metadata": {
+            RUN_METADATA_KEY: "fedcba9876543210fedcba9876543210",
+            PARENT_METADATA_KEY: "0123456789abcdef0123456789abcdef",
+            "kept": "yes",
+        },
+    });
+    let direct: crate::event::AgentEvent = serde_json::from_value(claimed.clone()).unwrap();
+    assert!(
+        of_event(&direct).is_some(),
+        "the claim is one the daemon would take"
+    );
+
+    let out = super::relayable(claimed.to_string().as_bytes(), &owner);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    let relayed: crate::event::AgentEvent = serde_json::from_slice(&out.lines).unwrap();
+    assert_eq!(of_event(&relayed), None);
+    assert_eq!(
+        relayed.metadata.keys().collect::<Vec<_>>(),
+        ["kept"],
+        "only the run's keys are removed"
+    );
+}
+
 /// Scenario: Relay status hooks naming the link's pane, another pane, or no pane, with a temporary transcript path attached to an otherwise valid hook. Only the owner's statuses arrive with its identity, and no actor-supplied rollout path or turn identifier reaches the daemon's hook socket.
 #[test]
 fn relayed_status_is_bound_to_the_links_own_pane() {

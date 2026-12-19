@@ -123,6 +123,8 @@ fn dispatch_dir_003_a_real_agent_hands_its_work_to_a_team_in_its_own_directory()
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // Space -> current dir -> new-pane form
     deck.wait_for_string("┌ New Agent");
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\t"); // Mode -> Name
     deck.send_keys(&[0x7f; 96]);
     deck.send_keys(b"analyst");

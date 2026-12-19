@@ -192,13 +192,15 @@ const ATTESTED_SECOND: &str = "PROVENANCE-ATTESTED-TWO-4d2e";
 const FORGED_SENTINEL: &str = "PROVENANCE-FORGED-9c1b";
 
 /// The production new-pane flow that registers the daemon-side role maps
-/// `handle_work_done` routes on: `Ctrl+n` → confirm dir → Right selects the
-/// `[Orch: demo-orch]` chip → Enter → Enter.
+/// `handle_work_done` routes on: `Ctrl+n` → confirm dir → Right ×2 (past
+/// No mode) selects the `[Orch: demo-orch]` chip → Enter → Enter.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
 }

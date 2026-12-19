@@ -170,6 +170,17 @@ pub struct DirectoryListing {
     /// rather than passing an unfiltered listing off as a filtered one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub options_applied: bool,
+    /// Issue #2895: [`Self::path`] lies inside a git working tree (see
+    /// [`in_git_work_tree`]), so a dispatcher started there can cut its
+    /// worktrees. The New agent form preselects `dispatcher` on it and
+    /// `No mode` otherwise.
+    ///
+    /// A **hint**, like [`DirectoryEntry::is_project`]: it is a marker probe,
+    /// not a `git` run. Omitted when `false`, and an older daemon never sends
+    /// it, so a client reads its absence as "not known to be a repository" and
+    /// falls back to `No mode`, the default that cannot fail at launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_git_repo: bool,
 }
 
 /// One subdirectory in a [`DirectoryListing`].
@@ -440,6 +451,24 @@ fn list_canonical_dir_between(
         entries,
         truncated,
         options_applied: false,
+        in_git_repo: in_git_work_tree(dir),
+    })
+}
+
+/// Issue #2895: whether `dir` lies inside a git working tree — it or one of
+/// its ancestors holds a `.git` that is a directory (an ordinary checkout) or a
+/// file (a linked worktree or a submodule, whose `.git` names the real one).
+///
+/// The marker probe `git` itself starts from, without running `git`: one
+/// `lstat` per ancestor, so it stays cheap on the listing path and safe to call
+/// once when a form opens. It does not honour `GIT_DIR`,
+/// `GIT_CEILING_DIRECTORIES` or `safe.directory`, and a `.git` that is a symlink
+/// does not count, so it can answer `false` for a directory `git` would accept
+/// — which only costs the dispatcher its preselection, never a launch.
+pub fn in_git_work_tree(dir: &Path) -> bool {
+    dir.ancestors().any(|ancestor| {
+        std::fs::symlink_metadata(ancestor.join(".git"))
+            .is_ok_and(|meta| meta.file_type().is_dir() || meta.file_type().is_file())
     })
 }
 
@@ -836,6 +865,7 @@ mod tests {
             ],
             truncated: false,
             options_applied: false,
+            in_git_repo: false,
         };
         let json = serde_json::to_value(&listing).unwrap();
         assert_eq!(
@@ -858,6 +888,7 @@ mod tests {
             entries: Vec::new(),
             truncated: false,
             options_applied: true,
+            in_git_repo: false,
         };
         assert!(
             serde_json::to_value(&root).unwrap().get("parent").is_none(),
@@ -877,6 +908,55 @@ mod tests {
         );
         let back: DirectoryListing = serde_json::from_value(json).unwrap();
         assert_eq!(back, listing);
+    }
+
+    /// Issue #2895: a listing says whether the directory it lists lies inside
+    /// a git working tree, for an ordinary checkout (`.git` directory), a
+    /// linked worktree (`.git` file) and a subdirectory of either; and omits
+    /// the key when it does not.
+    #[test]
+    fn a_listing_says_whether_it_lies_inside_a_git_work_tree() {
+        let (_guard, root) = scratch();
+        // The scratch base is outside any checkout on a normal box; one that
+        // put it inside a repository cannot show the negative case.
+        let base_in_repo = in_git_work_tree(&root);
+        let checkout = root.join("checkout");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::create_dir_all(checkout.join("src").join("deep")).unwrap();
+        let linked = root.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            "gitdir: /elsewhere/.git/worktrees/linked\n",
+        )
+        .unwrap();
+        let plain_dir = root.join("plain");
+        std::fs::create_dir(&plain_dir).unwrap();
+
+        for dir in [&checkout, &checkout.join("src").join("deep"), &linked] {
+            let listing = list_directories(Some(&wire(dir)), &plain()).unwrap();
+            assert!(
+                listing.in_git_repo,
+                "{} is inside a git work tree",
+                dir.display()
+            );
+        }
+        let outside = list_directories(Some(&wire(&plain_dir)), &plain()).unwrap();
+        assert_eq!(
+            outside.in_git_repo, base_in_repo,
+            "a plain directory is not a repository"
+        );
+        if !base_in_repo {
+            assert!(
+                serde_json::to_value(&outside)
+                    .unwrap()
+                    .get("in_git_repo")
+                    .is_none(),
+                "the key is omitted when false, so the listing's shape is unchanged"
+            );
+        }
+        let inside = list_directories(Some(&wire(&checkout)), &plain()).unwrap();
+        assert_eq!(serde_json::to_value(&inside).unwrap()["in_git_repo"], true);
     }
 
     /// Issue #1240, hidden directories: a `.`-named child is left out by

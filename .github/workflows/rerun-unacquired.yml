@@ -1,6 +1,7 @@
 name: Rerun unacquired runners
 
-# Reruns a CI run whose only failure is that GitHub never gave a job a runner.
+# Reruns a CI or Release run whose only failure is that GitHub never gave a
+# job a runner.
 #
 # On 2026-11-16 GitHub's hosted macOS arm64 pool ran short. In four `ci.yml`
 # runs, `build-macos-*` jobs sat queued for 15 minutes and were then cancelled
@@ -15,28 +16,40 @@ name: Rerun unacquired runners
 # them), so a test failure, a timeout or a job cancelled after it started is
 # never rerun here. Those stay red for a person, as CLAUDE.md rule 6 wants.
 #
-# `notify-main-red` holds its alert for attempt 1 when it reads the same
-# answer, and says so with a `main-red alert held` annotation. When this job
-# then does not rerun a `main` push (the attempt failed further after that job
-# ran, a read failed, or the rerun request did), it sends the held alert.
+# It sends no message (issue #2897). A red this does not rerun, or that its
+# rerun leaves red, reaches the maintainer through `main-red-backstop.yml` once
+# `main` has been red for an hour with no agent owning it.
 #
-# Bounded to ONE rerun: only attempt 1 is rerun, and attempt 2 is left as it
-# ends. A single rerun turned every affected run green on 2026-11-16. The bound
-# is one rather than two for a second reason: a rerun this job requests uses
-# GITHUB_TOKEN, and whether the completion of an attempt started that way
-# fires `workflow_run` again is not something this file can rely on. With one
-# rerun nothing depends on it. `notify-main-red` in ci.yml holds its alert for
-# attempt 1 only, so the two must agree (`run_attempt == 1` in both).
+# A CI run gets ONE rerun: only attempt 1 is rerun, and attempt 2 is left as
+# it ends. A single rerun turned every affected run green on 2026-11-16.
 #
-# `main` pushes and dispatched runs only: those are the runs that run
-# `build-macos` (pull requests do not), and neither can come from a fork.
+# A Release run gets up to THREE (issue #2878), because a release is not done
+# until its run is green: the draft is published only when every asset is in.
+# v0.52.4's run 50098338984 needed exactly three, each for a different macOS
+# job (a CLI build, `desktop-bundle`, then `desktop-sign`), typed by hand.
+# Since the release stays a draft until the last of them succeeds, the reruns
+# publish it with no person involved, and when they run out this job fails
+# with an error naming the run, beside a release run that is red and a release
+# that is still a draft.
+#
+# Both start from attempt 1 alone, and the Release loop then WAITS in this job
+# for each attempt it requested to finish, rather than relying on a later
+# `workflow_run` event: a rerun this job requests uses GITHUB_TOKEN, and
+# whether the completion of an attempt started that way fires `workflow_run`
+# again is not something this file can rely on. The wait is bounded by the
+# job's own timeout; a release attempt that outlasts it ends the job red, and
+# that release's remaining reruns are a person's.
+#
+# `main` pushes, dispatched runs and tag pushes only: those are the runs that
+# run `build-macos` (pull requests do not) or release, and none can come from
+# a fork.
 #
 # Because `workflow_run` runs the default branch's copy, a change to THIS file
 # or to the script takes effect only after it merges.
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release]
     types: [completed]
 
 permissions: {}
@@ -53,6 +66,10 @@ jobs:
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    # The Release loop waits for up to three release attempts, each of which
+    # can queue for macOS runners and notarize for hours; six hours is the
+    # most a hosted job may run.
+    timeout-minutes: 360
     permissions:
       contents: read   # check out the script
       actions: write   # read the run's jobs and rerun its failed ones
@@ -66,41 +83,53 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          RUN_EVENT: ${{ github.event.workflow_run.event }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
         run: |
           # GitHub runs this under `bash -e`; every command whose failure is
           # an answer rather than an error is guarded below.
           set -uo pipefail
-          rc=0
-          verdict="$(scripts/ci-unacquired-runners.sh "$RUN_ID" "$ATTEMPT")" || rc=$?
-          echo "attempt $ATTEMPT: $verdict"
-          if [ "$rc" -eq 0 ]; then
-            if gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"; then
-              printf '### Rerun requested\n\nattempt %s: %s\n%s\n' "$ATTEMPT" "$verdict" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+          case "$WORKFLOW" in
+            CI) reruns=1 ;;
+            Release) reruns=3 ;;
+            *) echo "no rerun rule for workflow $WORKFLOW"; exit 0 ;;
+          esac
+          attempt="$ATTEMPT"
+          while :; do
+            rc=0
+            verdict="$(scripts/ci-unacquired-runners.sh "$RUN_ID" "$attempt" "$WORKFLOW")" || rc=$?
+            echo "attempt $attempt: $verdict"
+            if [ "$rc" -ne 0 ]; then
+              # OTHER (1) or unreadable (2): no rerun. A real red is a person's.
+              printf '### Not rerun\n\nattempt %s: %s\n' "$attempt" "$verdict" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "::error title=rerun failed::could not rerun $RUN_URL"
-            why="no runner, and the automatic rerun failed"
-          else
-            # OTHER (1) or unreadable (2): no rerun.
-            printf '### Not rerun\n\nattempt %s: %s\n' "$ATTEMPT" "$verdict" >> "$GITHUB_STEP_SUMMARY"
-            why="not rerun: $verdict"
-          fi
-          [ "$RUN_EVENT" = push ] && [ "$HEAD_BRANCH" = main ] || exit 0
-          # notify-main-red may have held its alert for this attempt expecting
-          # a rerun that is not coming: the rerun failed, the attempt failed
-          # further after it ran (it does not wait for `cross-version`), or
-          # this job could not read the run. Exit 1 (not held) is the only
-          # answer that skips the alert; an unreadable one sends it.
-          hrc=0
-          held="$(scripts/ci-unacquired-runners.sh --alert-held "$RUN_ID" "$ATTEMPT")" || hrc=$?
-          echo "notify-main-red: $held"
-          if [ "$hrc" -ne 1 ]; then
-            scripts/notify.sh "$(printf 'dot-agent-deck CI — main is RED (%s)\n%s\n' "$why" "$RUN_URL")"
-          fi
-          [ "$rc" -eq 0 ] && exit 1
-          exit 0
+            if [ "$attempt" -gt "$reruns" ]; then
+              echo "::error title=out of reruns::$WORKFLOW run $RUN_URL still had jobs with no runner after $reruns reruns (attempt $attempt: $verdict). Rerun its failed jobs by hand once runners are free."
+              printf '### Out of reruns\n\nattempt %s: %s\n%s\n' "$attempt" "$verdict" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            if ! gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"; then
+              echo "::error title=rerun failed::could not rerun $RUN_URL"
+              exit 1
+            fi
+            printf '### Rerun requested\n\nattempt %s: %s\n%s\n' "$attempt" "$verdict" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+            # CI: one rerun, and its attempt is left as it ends.
+            [ "$WORKFLOW" = Release ] || exit 0
+            next=$((attempt + 1))
+            state=""
+            while :; do
+              sleep 60
+              state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '"\(.run_attempt) \(.status) \(.conclusion)"')" || continue
+              read -r seen status conclusion <<<"$state"
+              if [ "$seen" -ge "$next" ] && [ "$status" = completed ]; then
+                break
+              fi
+            done
+            echo "attempt $next: $status $conclusion"
+            if [ "$conclusion" = success ]; then
+              printf '### Green\n\nattempt %s succeeded\n' "$next" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            attempt="$next"
+          done

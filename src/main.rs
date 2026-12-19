@@ -460,26 +460,25 @@ enum Commands {
         /// that any more, so the flag does nothing.
         #[arg(long = "reports-prompts", hide = true)]
         _reports_prompts: bool,
-        /// Read the final reply of the turn that just settled (with `--type
-        /// finished`) from stdin, for the deck's reading mode (PRD #1497). Sent
-        /// by the bundled Pi extension, which writes the reply to stdin so it
-        /// never appears on a command line; the daemon passes it only to
-        /// clients reading this agent, and never shows or stores it.
-        #[arg(long = "turn-reply-stdin")]
+        /// Accepted and ignored (PRD #2875). Pi extensions from before PRD
+        /// #2875 pass it on a settled turn's report and write the turn's
+        /// reply to stdin; the CLI reads stdin to its end and discards it, so
+        /// that write never fails, and sends no reply.
+        #[arg(long = "turn-reply-stdin", hide = true)]
         turn_reply_stdin: bool,
-        /// The turn whose reply `--turn-reply-stdin` reads ended in an error.
-        #[arg(long = "turn-reply-failed")]
-        turn_reply_failed: bool,
+        /// Accepted and ignored (PRD #2875), beside `--turn-reply-stdin`.
+        #[arg(long = "turn-reply-failed", hide = true)]
+        _turn_reply_failed: bool,
         /// The agent's own conversation id, which the deck records so the
         /// agent can be restored into that conversation after a restart
         /// (issue #2495). Sent by the bundled Pi extension.
         #[arg(long = "agent-session", allow_hyphen_values = true)]
         agent_session: Option<String>,
     },
-    /// Report a question an agent is asking and wait for the deck's answer
-    /// (PRD #1631). Run by the deck's OpenCode plugin and Pi extension, not by
-    /// hand: prints one line — what the producer should answer the agent with —
-    /// or nothing, and always exits 0.
+    /// Report a question an agent is asking, and hold the connection open
+    /// while it is asked (PRD #1631, PRD #2875). Run by the deck's OpenCode
+    /// plugin and Pi extension, not by hand: the deck shows the question until
+    /// the command ends, prints nothing, and always exits 0.
     #[command(hide = true)]
     AwaitAnswer {
         /// The producer: `opencode` (the question on stdin) or `pi`.
@@ -488,9 +487,8 @@ enum Commands {
         /// The question, for a producer that cannot write stdin (Pi).
         #[arg(long)]
         question: Option<String>,
-        /// After printing the answer, read one line from stdin — whether the
-        /// agent took it — and pass it to the deck (the OpenCode plugin). The
-        /// question is then the first line of stdin rather than all of it.
+        /// Accepted for plugins installed before PRD #2875: the question is
+        /// then the first line of stdin rather than all of it.
         #[arg(long)]
         ack: bool,
     },
@@ -949,6 +947,20 @@ enum DaemonCmd {
     /// Read-only, and it never lazy-spawns: "no daemon here" is the answer, not
     /// a reason to start one.
     Endpoint,
+    /// Connect to this host's running daemon and relay its attach connection
+    /// over stdin and stdout, so `ssh <host> dot-agent-deck daemon proxy-stdio`
+    /// is a transport to that daemon.
+    ///
+    /// stdout carries only the daemon's bytes; messages go to stderr. It never
+    /// starts a daemon: with none running it exits non-zero naming the
+    /// endpoint (status 3, or 1 when something untrusted is there). It exits 0
+    /// when the daemon closes the connection. On Linux and macOS, end of
+    /// stdin closes only the direction toward the daemon, so a pending reply
+    /// still arrives. On Windows the daemon's named pipe cannot close one
+    /// direction: end of stdin before anything was sent ends the run, and
+    /// after a request it keeps relaying until the daemon closes the
+    /// connection, which a session that asked for follow-on traffic may not.
+    ProxyStdio,
     /// Print a read-only snapshot of the daemon's managed agents: pane id,
     /// label, cwd, orchestration role, live status, and active tool. Fork
     /// #47: a CLI consumer of the existing `AttachRequest::ListAgents` — it
@@ -3588,7 +3600,7 @@ fn main() -> ExitCode {
             tool_detail,
             _reports_prompts,
             turn_reply_stdin,
-            turn_reply_failed,
+            _turn_reply_failed,
             agent_session,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
@@ -3619,25 +3631,16 @@ fn main() -> ExitCode {
             // stable session id derived from the pane so repeated events update
             // the same card. The daemon's `run_hook_loop` falls back to
             // `AgentEvent` and `apply_event` drives the card.
-            // PRD #1497: the settled turn's reply rides the line beside the
-            // event, never inside it, exactly as a hook's does. It arrives on
-            // stdin, read only for a turn end and never for longer than
-            // `TURN_REPLY_STDIN_TIMEOUT`. A flagged turn end whose stdin gave
-            // nothing is a turn that ended with nothing to read (audit A2).
-            let turn_reply = (turn_reply_stdin
-                && event_type == dot_agent_deck::event::EventType::Idle)
-                .then(|| {
-                    dot_agent_deck::hook::read_turn_reply_stdin(
-                        std::io::stdin(),
-                        dot_agent_deck::hook::TURN_REPLY_STDIN_TIMEOUT,
-                    )
-                    .unwrap_or_default()
-                });
-            let reply = dot_agent_deck::hook::agent_event_cli_turn_reply(
-                &event_type,
-                turn_reply,
-                turn_reply_failed,
-            );
+            // PRD #2875: an older Pi extension still writes a settled turn's
+            // reply to stdin beside `--turn-reply-stdin`. It is read to its
+            // end and discarded, never for longer than
+            // `RETIRED_TURN_REPLY_STDIN_TIMEOUT`, so the write never fails.
+            if turn_reply_stdin {
+                dot_agent_deck::hook::drain_stdin(
+                    std::io::stdin(),
+                    dot_agent_deck::hook::RETIRED_TURN_REPLY_STDIN_TIMEOUT,
+                );
+            }
             let event = dot_agent_deck::hook::build_agent_event_cli(
                 pane_id,
                 agent_id,
@@ -3652,11 +3655,7 @@ fn main() -> ExitCode {
             );
             // Issue #318: present this pane's hook capability token.
             let token = dot_agent_deck::hook_provenance::token_from_env();
-            let json = match dot_agent_deck::hook::agent_event_cli_line(
-                &event,
-                token.as_deref(),
-                reply.as_ref(),
-            ) {
+            let json = match dot_agent_deck::hook::agent_event_cli_line(&event, token.as_deref()) {
                 Ok(j) => j,
                 Err(e) => {
                     eprintln!("Failed to serialize agent-event: {e}");
@@ -4111,6 +4110,7 @@ fn main() -> ExitCode {
                 ExitCode::from(u8::try_from(code).unwrap_or(1))
             }
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
+            DaemonCmd::ProxyStdio => dot_agent_deck::daemon_proxy_stdio::run_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
             DaemonCmd::Alive => {
                 let path = dot_agent_deck::substrate::heartbeat::path_in(
@@ -5022,13 +5022,19 @@ fn run_connect(name: Option<String>) -> ExitCode {
 
     let local_version = env!("DAD_VERSION");
     match dot_agent_deck::connect::run_connect_default(&entry, &registry_path, local_version) {
-        Ok(0) => ExitCode::SUCCESS,
-        // ExitCode::from(u8) is the closest we can get to "propagate ssh's
-        // exit code." Codes outside 0..=255 saturate to 255, which is also
-        // the value ssh itself uses for its own transport errors — that
-        // collision is harmless because we already classified those as
-        // typed RemoteConnectError before reaching the spawn.
-        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        // Propagate ssh's exit code. A byte goes through `ExitCode`; a code
+        // outside 0..=255 (a Windows status, PRD #164) is kept whole on
+        // Windows and is 255 elsewhere, ssh's own failure code — a collision
+        // that is harmless because those were already classified as typed
+        // RemoteConnectError before reaching the spawn.
+        Ok(code) => match dot_agent_deck::connect::connect_exit(code, cfg!(windows)) {
+            dot_agent_deck::connect::ConnectExit::Byte(byte) => ExitCode::from(byte),
+            dot_agent_deck::connect::ConnectExit::Whole(code) => {
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code)
+            }
+        },
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE

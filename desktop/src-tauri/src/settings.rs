@@ -8513,6 +8513,8 @@ level = 1.0
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();

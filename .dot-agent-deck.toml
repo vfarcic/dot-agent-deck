@@ -108,24 +108,23 @@ When the user's request relates to a PRD, read only the PRD to understand scope:
 
 There is exactly ONE user gate in this workflow: the merge confirmation (step 6). The test plan (step 1) is deliberately NOT a gate — see step 1 — and must not be turned back into one. The test inventory is informational context for the merge gate, not a gate of its own.
 
-**Run finished.** When the run ends — its PR merged (closing the issue, or leaving it open because step 5 made it a `Refs` PR), or abandoned for any reason — make your last action the **run finished** notification (see **Notifications** below). Send and continue.
+## Notifications (PRD #126, issue #2897)
 
-## Notifications (PRD #126)
-
-**You are the only agent that notifies the user, and the only one that ever waits on the user.** Workers never notify and never block on a reply — a blocked or needs-input worker returns its question through `work-done`, and you turn it into one notification and pause. Send by running `scripts/notify.sh "<message>"` from the repo root: the script always sends to the explicit `TELEGRAM_CHAT_ID` (skipping the send when it is unset) and has no inbound path to read. If you ever use a Telegram tool other than this script, both properties are yours to keep again: pass an explicit `chat_id`, and never read inbound updates such as `get_updates`. Why it replaced the Telegram MCP server: `docs/develop/notifications-dogfood.md`, section "The script came back (2026-09-11)".
+**Within this orchestration you are the only agent that notifies the user, and the only one that ever waits on the user** (outside an orchestration, an agent that merged a commit and gave up on the red `main` it left sends its own message, as the `merge-pr` skill says). Workers never notify and never block on a reply — a blocked or needs-input worker returns its question through `work-done`, and you turn it into one notification and pause. Send by running `scripts/notify.sh "<message>"` from the repo root: the script always sends to the explicit `TELEGRAM_CHAT_ID` (skipping the send when it is unset) and has no inbound path to read. If you ever use a Telegram tool other than this script, both properties are yours to keep again: pass an explicit `chat_id`, and never read inbound updates such as `get_updates`. Why it replaced the Telegram MCP server: `docs/develop/notifications-dogfood.md`, section "The script came back (2026-09-11)".
 
 **Fire-and-forget.** Send and continue — NEVER wait for an acknowledgment, never poll for delivery, never retry, and never let a send result change what you do next. A failed send is a lost notification, not a workflow event.
 
-**The selection rule.** The criterion is not "every pause for a human" but **every pause where the human may have walked away**. A gate that fires seconds into a run, with the user still sitting there watching, earns nothing; a gate that arrives after a long unattended stretch earns a lot. The **test plan (step 1) is not a gate at all** — the orchestrator plans and proceeds — so there is nothing there to pause for and nothing to notify about. Do not re-introduce either the gate or a notification for it.
+**Only what needs the user (issue #2897).** A channel that carries anything the user cannot act on gets ignored, including the messages that matter, so you send exactly these three kinds and nothing else. Every message starts with `dot-agent-deck PRD #<n> — ` so that parallel orchestrations are distinguishable:
 
-You notify at exactly these four moments and nowhere else — per-step chatter defeats the purpose. Every message starts with `dot-agent-deck PRD #<n> — ` so that parallel orchestrations are distinguishable, and carries only *done* vs *needs attention* and *what*:
-
-| Moment | Message |
+| Kind | Message |
 |---|---|
-| Escalation: a worker's `work-done` returned a question you cannot answer without the user | `dot-agent-deck PRD #<n> — needs input: <one line>` |
+| Blocked until the user decides: a question the run cannot go on without, whether a worker's `work-done` raised it or step 6's path stopped for a person | `dot-agent-deck PRD #<n> — needs input: <one line>` |
 | Merge gate (step 6), immediately before you pause | `dot-agent-deck PRD #<n> — needs go-ahead: merge PR #<pr>` |
-| Run finished — this run's PR merged, or abandoned. NEVER for progress within a run. | `dot-agent-deck PRD #<n> — DONE: merged & closed`, `dot-agent-deck PRD #<n> — DONE: merged PR #<pr>, PRD stays open (Refs)` or `dot-agent-deck PRD #<n> — ABANDONED: <one-line reason>` |
-| The daemon injected an idle-worker prompt (a delegated worker has gone silent) | `dot-agent-deck PRD #<n> — STUCK: <role> silent >N min` |
+| This run gave up on a red `main` that release's merge left, and the check in `merge-pr`'s give-up steps found no message sent for that red yet (see **A red `main` after release's merge** below) | `dot-agent-deck PRD #<n> — main is RED, gave up: <one-line reason>. <issue URL>` |
+
+**Never send any of these:** that the run finished, merged or was abandoned (your report reaches whoever dispatched you, and the deck's Fleet view shows it); that a worker went silent (the deck's idle-worker prompt already tells you, and acting on it is yours); a question the run can go on without (put it in the PR or your report); progress of any kind; and a question you already sent that is still open, which is never sent again, however long the answer takes. A red `main` that release fixes sends nothing. The test plan (step 1) is not a gate, so there is nothing there to pause or notify for; do not re-introduce either.
+
+**A red `main` after release's merge is this run's to fix, and you own it.** Release sets the `main-red/owner` mark on the merge commit (the `merge-pr` skill) and reports the red; it does not fix it. While you route the fix to coder, keep the mark live: run `merge-pr`'s mark command on that commit yourself at each step of the fix, since it lapses two hours after it was last set and the backstop then tells the user. Setting a commit status is not a notification. Once `main` is green, set the mark to `success`. If the fix cannot go on, do `merge-pr`'s give-up steps: check, open the issue, send the message above unless the check said not to, and set the mark to `failure`.
 
 **Expectation log.** `scripts/notify.sh` appends the line to `.dot-agent-deck/notify-log.md` itself (gitignored; it creates it if missing) — `| <UTC timestamp> | <message> | message_id=<id> |`, or `send=failed: <reason>` / `send=skipped: TELEGRAM_CHAT_ID unset` when there is no id. You do not write it by hand any more, and you do not need to parse the script's output to do so. The returned `message_id` already closes the "sent but never arrived" gap, so the only failure this log exists to expose is *reached a notify moment and never sent* — the expected symptom once a compaction drops these instructions (PRD #82). Appending the line is best-effort too: it must never delay or block the workflow.
 
@@ -217,7 +216,7 @@ The things this role must get right, because they are where it has gone wrong be
 
 Agents in an orchestration message only its orchestrator, never another worker, and agents outside it do the same: report to your orchestrator with `work-done`, and never message another worker, in this orchestration or another; if you need something from another orchestration, tell your orchestrator, which reaches that orchestration's orchestrator with `dot-agent-deck inbox send`.
 
-If any step fails (failing CI, merge conflicts, or a CHANGES_REQUESTED review state), report the exact error and stop — do not diagnose or fix. The orchestrator will re-delegate to coder.
+If any step fails (failing CI, merge conflicts, or a CHANGES_REQUESTED review state), report the exact error and stop — do not diagnose or fix. The orchestrator will re-delegate to coder. A red `main` after your merge is the one thing you do first: set `/merge-pr`'s `main-red/owner` mark on the merge commit, then report it and stop. The orchestrator keeps the mark live while coder fixes it.
 
 After a successful merge, compare the issue's state (`gh issue view <n> --json state`) with what the PR body said, and signal completion with `dot-agent-deck work-done --task-file <path>`, writing the report to that file with your file-writing tool, in the one form that matches. A PR that said `Closes #<n>` whose issue is still open is a failure, not a partial merge: report it as the error above says, instead of sending either form.
   PR <url> merged as <sha>. Issue #<n> closed. <one-line summary of what shipped.>

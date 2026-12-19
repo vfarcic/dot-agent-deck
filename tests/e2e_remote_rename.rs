@@ -23,6 +23,7 @@ fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
     deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name (default) → Command
     deck.send_keys(command.as_bytes());
@@ -154,6 +155,7 @@ fn open_named_pane(deck: &TuiDeck, session_file: &std::path::Path, name: &str) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
     deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(&[0x7f; 64]); // Backspace past the default name (the folder's)
     deck.send_keys(name.as_bytes());

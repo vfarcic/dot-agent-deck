@@ -245,80 +245,60 @@ fn an_unknown_type_is_refused_with_the_full_vocabulary() {
     );
 }
 
-/// Scenario: Report a settled Pi turn the way the bundled extension does since
-/// PRD #1497 moved the reply off the command line: `--type finished
-/// --turn-reply-stdin` (and `--turn-reply-failed`) with the reply written to
-/// stdin. The line on the hook socket carries the reply under `turn_reply`
-/// beside an unchanged `Idle` event; with nothing on stdin the line carries an
-/// empty reply, the turn ending with nothing to read; on another `--type`, or
-/// without the flag, the line carries no reply; and the old
-/// `--turn-reply=<text>` form is refused as an unknown flag, so no reply can be
-/// put on argv.
+/// Scenario: Report a settled Pi turn the way extensions installed before PRD
+/// #2875 do: `--type finished --turn-reply-stdin` (and `--turn-reply-failed`)
+/// with a reply written to stdin. The CLI accepts both flags, reads and
+/// discards all of stdin, even far more than a pipe holds, and sends the same
+/// `Idle` event it sends without them, carrying no reply; neither flag is
+/// listed in `agent-event --help`; and `--turn-reply=<text>` stays refused as
+/// an unknown flag, so no reply can be put on argv.
 #[test]
-fn a_settled_turns_reply_is_read_from_stdin_never_argv() {
-    use dot_agent_deck::daemon_protocol::{FinalReply, MAX_TURN_REPLY_BYTES};
-    use dot_agent_deck::turn_reply::reply_from_line;
-
+fn the_retired_turn_reply_flags_are_accepted_hidden_and_ignored() {
     let reply = "All 42 tests pass.\n\n--not-a-flag é";
-    let line = agent_event_line(
-        &["--type", "finished", "--cwd=/w", "--turn-reply-stdin"],
-        Some(reply.as_bytes()),
-    );
-    assert_eq!(
-        reply_from_line(&line),
-        Some(FinalReply {
-            turn_id: None,
-            text: reply.to_string(),
-            failed: false,
-        })
-    );
-    let event: AgentEvent = serde_json::from_str(line.trim()).unwrap();
-    assert_eq!(event.event_type, EventType::Idle);
-    assert_eq!(event.cwd.as_deref(), Some("/w"));
-
-    let line = agent_event_line(
+    for args in [
+        &["--type", "finished", "--cwd=/w", "--turn-reply-stdin"][..],
         &[
             "--type",
             "finished",
+            "--cwd=/w",
             "--turn-reply-stdin",
             "--turn-reply-failed",
-        ],
-        Some(b"429 rate limited"),
-    );
-    assert!(reply_from_line(&line).expect("failed reply").failed);
+        ][..],
+    ] {
+        let line = agent_event_line(args, Some(reply.as_bytes()));
+        let wire: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert!(
+            wire.get("turn_reply").is_none() && !line.contains("All 42 tests pass"),
+            "`agent-event {args:?}` must send no reply: {line}"
+        );
+        let event: AgentEvent = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(event.event_type, EventType::Idle, "{args:?}");
+        assert_eq!(event.cwd.as_deref(), Some("/w"), "{args:?}");
+    }
 
-    // A reply past what the deck keeps is cut to it, and a writer sending far
-    // more than a pipe holds (64 KiB on Linux) still finishes its write: the
-    // CLI reads what follows the bound and discards it.
+    // A writer sending far more than a pipe holds (64 KiB on Linux) still
+    // finishes its write: the CLI drains stdin rather than leave the Pi
+    // extension's write failing.
     let long = "x".repeat(256 * 1024);
     let (line, written) = agent_event_line_writing(
         &["--type", "finished", "--turn-reply-stdin"],
         Some(long.as_bytes()),
     );
-    assert_eq!(
-        reply_from_line(&line).expect("long reply").text.len(),
-        MAX_TURN_REPLY_BYTES
-    );
+    assert!(!line.contains("xxxx"), "the drained stdin is not sent");
     written
         .expect("stdin was written")
         .expect("the whole write is consumed, never refused");
 
-    // A turn end with nothing on stdin is a turn that ended with nothing to
-    // read: an empty reply (audit A2). A report that is not a turn end, and a
-    // turn end without the flag, carry none.
-    let line = agent_event_line(&["--type", "finished", "--turn-reply-stdin"], None);
+    let help = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["agent-event", "--help"])
+        .output()
+        .expect("run agent-event --help");
+    assert!(help.status.success());
+    let help = String::from_utf8_lossy(&help.stdout);
     assert!(
-        reply_from_line(&line)
-            .expect("a flagged turn end is reported")
-            .is_empty()
+        !help.contains("turn-reply"),
+        "the retired flags must not be listed in `agent-event --help`:\n{help}"
     );
-    let line = agent_event_line(&["--type", "finished"], None);
-    assert_eq!(reply_from_line(&line), None);
-    let line = agent_event_line(
-        &["--type", "running", "--turn-reply-stdin"],
-        Some(b"not a turn end"),
-    );
-    assert_eq!(reply_from_line(&line), None);
 
     let output = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
         .args(["agent-event", "--type", "finished", "--turn-reply=secret"])
@@ -331,5 +311,90 @@ fn a_settled_turns_reply_is_read_from_stdin_never_argv() {
     assert!(
         stderr.starts_with("error: unexpected argument '--turn-reply"),
         "stderr: {stderr}"
+    );
+}
+
+/// Scenario: Run `await-answer --agent pi` the way a Pi extension installed by
+/// an older deck does, against a daemon stand-in that takes the question,
+/// says it holds it, then sends an answer and closes. The command reports the
+/// question for its pane, holds its connection until the daemon closes it,
+/// prints no answer, and exits 0; the command stays hidden from `--help`.
+#[test]
+fn await_answer_reports_the_question_and_never_prints_an_answer() {
+    use std::io::BufRead as _;
+
+    let temp = test_temp::tempdir().expect("create await-answer socket directory");
+    let socket = temp.path().join("hook.sock");
+    let listener = UnixListener::bind(&socket).expect("bind await-answer socket");
+    let dialog = serde_json::json!({
+        "id": "await-answer-pi-7c1e",
+        "kind": "select",
+        "title": "await_answer_cli_3b9d colour",
+        "options": ["Red", "Green", "Blue"],
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["await-answer", "--agent", "pi", "--question"])
+        .arg(dialog.to_string())
+        .env("DOT_AGENT_DECK_SOCKET", &socket)
+        .env("DOT_AGENT_DECK_PANE_ID", PANE)
+        .env("DOT_AGENT_DECK_AGENT_ID", AGENT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run await-answer");
+
+    let (stream, _) = listener.accept().expect("await-answer connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut reader = std::io::BufReader::new(stream);
+    let mut sent = String::new();
+    reader.read_line(&mut sent).expect("await-answer reports");
+    assert!(
+        sent.contains("await_answer_cli_3b9d colour") && sent.contains(PANE),
+        "await-answer must report the question for its pane: {sent}"
+    );
+    // A daemon from before PRD #2875 says it holds the question and later
+    // answers it; the command must not hand that answer to the extension.
+    let held = serde_json::json!({"question_id": "await-answer-pi-7c1e", "outcome": "held"});
+    let answered = serde_json::json!({
+        "question_id": "await-answer-pi-7c1e",
+        "outcome": "answered",
+        "answers": [{"question_index": 0, "option_indices": [3],
+            "labels": ["Blue"], "roles": ["choice"]}],
+    });
+    writeln!(reader.get_mut(), "{held}").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "await-answer must hold its connection while the question is up"
+    );
+    writeln!(reader.get_mut(), "{answered}").unwrap();
+    drop(reader);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "await-answer did not exit when the daemon closed the connection"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("await-answer output");
+    assert!(output.status.success(), "await-answer exits 0: {output:?}");
+    assert!(
+        output.stdout.is_empty(),
+        "await-answer must print no answer, got: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let help = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .arg("--help")
+        .output()
+        .expect("run --help");
+    assert!(
+        !String::from_utf8_lossy(&help.stdout).contains("await-answer"),
+        "await-answer stays hidden from --help"
     );
 }

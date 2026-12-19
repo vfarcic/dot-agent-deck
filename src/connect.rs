@@ -38,7 +38,7 @@ use crate::daemon_upgrade::{
     NotRestartedReason, RestartDecider, TtyDecider, UpgradeOutcome, client_is_newer,
 };
 use crate::remote::{
-    RemoteConfigError, RemoteEntry, RemotesFile, SshError, SshExecutor, SshTarget,
+    RemoteConfigError, RemoteEntry, RemoteShell, RemotesFile, SshError, SshExecutor, SshTarget,
 };
 use crate::version::parse_version_output;
 
@@ -421,10 +421,22 @@ pub fn probe_remote_version(
     name: &str,
     install_path: &str,
 ) -> Result<String, RemoteConnectError> {
+    probe_remote_version_in(executor, target, name, install_path, RemoteShell::Posix)
+}
+
+/// [`probe_remote_version`] with the command line written for `shell`, the
+/// host's shell (PRD #164).
+pub fn probe_remote_version_in(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+    name: &str,
+    install_path: &str,
+    shell: RemoteShell,
+) -> Result<String, RemoteConnectError> {
     // The probe command runs through the remote shell; we use the absolute
     // install_path because non-interactive ssh shells typically don't have
     // ~/.local/bin on PATH (same fix as ea8c748).
-    let cmd = format!("{install_path} --version");
+    let cmd = shell.deck_command(install_path, "--version");
     match classify_version_probe(executor.run_capped(target, &cmd, PROBE_VERSION_CAP)) {
         Ok(version) => Ok(version),
         Err(VersionProbeFailure::Ssh(ssh_err)) => Err(map_probe_ssh_error(name, ssh_err)),
@@ -604,6 +616,18 @@ pub fn probe_remote_protocol(
     name: &str,
     install_path: &str,
 ) -> Result<Option<usize>, RemoteConnectError> {
+    probe_remote_protocol_in(executor, target, name, install_path, RemoteShell::Posix)
+}
+
+/// [`probe_remote_protocol`] with the command line written for `shell`, the
+/// host's shell (PRD #164).
+pub fn probe_remote_protocol_in(
+    executor: &dyn SshExecutor,
+    target: &SshTarget,
+    name: &str,
+    install_path: &str,
+    shell: RemoteShell,
+) -> Result<Option<usize>, RemoteConnectError> {
     // SAFETY (audit P3b): `install_path` is interpolated unquoted into a
     // command the remote shell runs, so it must never carry a shell
     // metacharacter. It is either the constant `REMOTE_INSTALL_PATH` or a
@@ -611,7 +635,9 @@ pub fn probe_remote_protocol(
     // character outside `[A-Za-z0-9/._+-]` both when parsed from the remote
     // and when `remotes.toml` is deserialized —
     // `remote::homebrew_remote_tests::a_registry_binary_with_shell_metacharacters_is_refused`.
-    let cmd = format!("{install_path} daemon hello");
+    // On a Windows host it is the constant `WINDOWS_DEFAULT_BINARY` or a
+    // recorded `WindowsBinaryPath`, which `cmd_line` quotes.
+    let cmd = shell.deck_command(install_path, "daemon hello");
     let result = executor.run_capped(target, &cmd, PROBE_PROTOCOL_STDOUT_CAP);
     match result {
         Err(ssh_err) => Err(map_probe_ssh_error(name, ssh_err)),
@@ -806,6 +832,18 @@ fn map_probe_ssh_error(name: &str, err: SshError) -> RemoteConnectError {
 ///   to it without asking about a restart a second time. Only ever set after a
 ///   successful install, so the remote binary always understands it.
 pub fn build_connect_command(target: &SshTarget, install_path: &str, keep_daemon: bool) -> Command {
+    build_connect_command_in(target, install_path, RemoteShell::Posix, keep_daemon)
+}
+
+/// [`build_connect_command`] with the remote command written for `shell`,
+/// the host's shell (PRD #164). For `cmd.exe` the variables go in as
+/// `set "NAME=1" && ` before the binary ([`connect_remote_command`]).
+pub fn build_connect_command_in(
+    target: &SshTarget,
+    install_path: &str,
+    shell: RemoteShell,
+    keep_daemon: bool,
+) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.arg("-t");
     // ConnectTimeout caps only the pre-handshake phase. Once the session is up
@@ -830,21 +868,34 @@ pub fn build_connect_command(target: &SshTarget, install_path: &str, keep_daemon
     }
     cmd.arg("--");
     cmd.arg(target.user_host());
-    // `env VAR=value cmd` runs `cmd` with VAR set in its environment. We
-    // hard-code the install_path expansion to the remote shell — `~` will
-    // be expanded by the remote shell, which is what we want (and what the
-    // install pipeline relies on).
-    let keep = if keep_daemon {
-        format!(" {KEEP_DAEMON_ENV}=1")
-    } else {
-        String::new()
-    };
-    cmd.arg(format!(
-        "env {VIA_DAEMON_ENV}=1{keep} {install_path}",
-        VIA_DAEMON_ENV = VIA_DAEMON_ENV,
-        install_path = install_path,
-    ));
+    cmd.arg(connect_remote_command(install_path, shell, keep_daemon));
     cmd
+}
+
+/// The remote command `connect` hands the terminal to: the deck's TUI with
+/// [`VIA_DAEMON_ENV`] set, and [`KEEP_DAEMON_ENV`] too when `keep_daemon`.
+pub fn connect_remote_command(install_path: &str, shell: RemoteShell, keep_daemon: bool) -> String {
+    match shell {
+        // `env VAR=value cmd` runs `cmd` with VAR set in its environment. We
+        // hard-code the install_path expansion to the remote shell — `~` will
+        // be expanded by the remote shell, which is what we want (and what the
+        // install pipeline relies on).
+        RemoteShell::Posix => {
+            let keep = if keep_daemon {
+                format!(" {KEEP_DAEMON_ENV}=1")
+            } else {
+                String::new()
+            };
+            format!("env {VIA_DAEMON_ENV}=1{keep} {install_path}")
+        }
+        RemoteShell::Cmd => {
+            let mut env = vec![(VIA_DAEMON_ENV, "1")];
+            if keep_daemon {
+                env.push((KEEP_DAEMON_ENV, "1"));
+            }
+            crate::remote::cmd_line(&env, install_path, "")
+        }
+    }
 }
 
 /// Abstraction over actually spawning `ssh -t` and waiting on it. Tests use
@@ -854,10 +905,12 @@ pub trait ConnectSpawner {
     /// Spawn the connect command, inherit stdio, and block until the child
     /// exits. Return ssh's exit code (or `1` if the child died of a signal).
     /// `keep_daemon` is [`build_connect_command`]'s.
+    /// `shell` is the host's ([`build_connect_command_in`]).
     fn spawn(
         &self,
         target: &SshTarget,
         install_path: &str,
+        shell: RemoteShell,
         keep_daemon: bool,
     ) -> Result<i32, std::io::Error>;
 }
@@ -884,9 +937,10 @@ impl ConnectSpawner for SystemConnectSpawner {
         &self,
         target: &SshTarget,
         install_path: &str,
+        shell: RemoteShell,
         keep_daemon: bool,
     ) -> Result<i32, std::io::Error> {
-        let mut cmd = build_connect_command(target, install_path, keep_daemon);
+        let mut cmd = build_connect_command_in(target, install_path, shell, keep_daemon);
         let status = cmd.status()?;
         Ok(exit_code_from_status(&status))
     }
@@ -1178,6 +1232,32 @@ fn exit_code_from_status(status: &std::process::ExitStatus) -> i32 {
         }
     }
     1
+}
+
+/// What `dot-agent-deck connect` exits with for the code its ssh child
+/// exited with ([`exit_code_from_status`]), decided by [`connect_exit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectExit {
+    /// A code that fits a byte, through `ExitCode::from`.
+    Byte(u8),
+    /// The whole code, through `std::process::exit`: a Windows status such as
+    /// `0xC000013A` (the session ended by Ctrl-C or a closed console) is
+    /// passed on as it is, rather than cut to a byte or clamped to 0, which
+    /// would report a session ended that way as a success.
+    Whole(i32),
+}
+
+/// [`ConnectExit`] for `code` on a Windows client (`windows`) or not (PRD
+/// #164 item 5). A code in `0..=255` is that byte on either. Off Windows ssh's
+/// code is always in that range (a signal is mapped to 128 + its number), so
+/// anything else falls back to 255, ssh's own failure code; on Windows a
+/// process exits with 32 bits, and every one of them is kept.
+pub fn connect_exit(code: i32, windows: bool) -> ConnectExit {
+    match u8::try_from(code) {
+        Ok(byte) => ConnectExit::Byte(byte),
+        Err(_) if windows => ConnectExit::Whole(code),
+        Err(_) => ConnectExit::Byte(255),
+    }
 }
 
 /// Bump `last_connected` on the registry entry whose name matches `name`.
@@ -1512,6 +1592,8 @@ pub fn run_connect<R: BufRead, W: Write>(
     let mut target = entry.ssh_target();
     target.jump = None;
     let mut install_path = install_path.to_string();
+    // PRD #164: every command line below is written for the host's shell.
+    let shell = entry.remote_shell();
 
     // 1-based count of connect attempts made (initial connect + reconnects).
     // This is the retry budget: a transport failure on attempt N — a spawn
@@ -1552,12 +1634,13 @@ pub fn run_connect<R: BufRead, W: Write>(
         // session uses, on every attempt since issue #858. Everything else
         // stays fatal immediately. See `on_probe_unreachable`.
         progress.show(output, &entry.name, ConnectPhase::BinaryProbe);
-        let probed_version = probe_remote_version(executor, &target, &entry.name, &install_path);
+        let probed_version =
+            probe_remote_version_in(executor, &target, &entry.name, &install_path, shell);
         progress.clear(output);
         let remote_version = match probed_version {
             Ok(v) => v,
             Err(RemoteConnectError::RemoteBinaryMissing { .. })
-                if install_path == REMOTE_INSTALL_PATH =>
+                if install_path == REMOTE_INSTALL_PATH && shell == RemoteShell::Posix =>
             {
                 // Legacy registry entries have no recorded binary path. If
                 // their ~/.local/bin copy has been removed, check for the
@@ -1632,7 +1715,8 @@ pub fn run_connect<R: BufRead, W: Write>(
         // unanswerable handshake stays fatal so we never hand the terminal to a
         // remote whose install we could not confirm.
         progress.show(output, &entry.name, ConnectPhase::Handshake);
-        let probed_protocol = probe_remote_protocol(executor, &target, &entry.name, &install_path);
+        let probed_protocol =
+            probe_remote_protocol_in(executor, &target, &entry.name, &install_path, shell);
         progress.clear(output);
         let agent_count = match probed_protocol {
             Ok(count) => count,
@@ -1668,7 +1752,9 @@ pub fn run_connect<R: BufRead, W: Write>(
         // `y` it runs the binary-swap `remote upgrade` then returns so we
         // connect to the upgraded remote (a failed upgrade falls back to the
         // existing version).
-        if !session_established {
+        // PRD #164: `remote upgrade` cannot install onto a Windows host, so a
+        // Windows row is not offered one.
+        if !session_established && shell == RemoteShell::Posix {
             let outcome = maybe_nudge_upgrade(
                 upgrader,
                 &entry.name,
@@ -1722,7 +1808,7 @@ pub fn run_connect<R: BufRead, W: Write>(
 
         // Stage 2: hand the terminal over. This blocks until the user exits.
         let exit_code = spawner
-            .spawn(&target, &install_path, keep_daemon)
+            .spawn(&target, &install_path, shell, keep_daemon)
             .map_err(|source| RemoteConnectError::SpawnFailed {
                 name: entry.name.clone(),
                 source,
@@ -1897,6 +1983,47 @@ mod tests {
         assert!(
             remote_cmd.starts_with("env DOT_AGENT_DECK_VIA_DAEMON=1 "),
             "remote command must lead with env var: {remote_cmd}"
+        );
+    }
+
+    /// PRD #164: on a Windows host the session is a `cmd.exe` line: each
+    /// variable as a `set "…" && ` prefix, the binary in quotes, and one more
+    /// pair of quotes around the whole line for `cmd /c` to remove. The kept
+    /// daemon rides the same way. Pinned here because lane 1 cannot reach the
+    /// kept-daemon line: only the upgrade question on a terminal sets it.
+    #[test]
+    fn a_windows_session_is_a_cmd_line_with_set_prefixes() {
+        let shim = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+        assert_eq!(
+            connect_remote_command(shim, RemoteShell::Cmd, false),
+            format!(r#""set "DOT_AGENT_DECK_VIA_DAEMON=1" && "{shim}"""#)
+        );
+        assert_eq!(
+            connect_remote_command(shim, RemoteShell::Cmd, true),
+            format!(
+                r#""set "DOT_AGENT_DECK_VIA_DAEMON=1" && set "DOT_AGENT_DECK_KEEP_DAEMON=1" && "{shim}"""#
+            )
+        );
+        let default = crate::remote::WINDOWS_DEFAULT_BINARY;
+        assert_eq!(
+            connect_remote_command(default, RemoteShell::Cmd, false),
+            r#""set "DOT_AGENT_DECK_VIA_DAEMON=1" && "%USERPROFILE%\scoop\shims\dot-agent-deck.exe"""#
+        );
+        let args = args_of(&build_connect_command_in(
+            &ssh_target("h", 22),
+            shim,
+            RemoteShell::Cmd,
+            false,
+        ));
+        assert_eq!(args.first().map(String::as_str), Some("-t"));
+        assert_eq!(
+            args.last().unwrap(),
+            &connect_remote_command(shim, RemoteShell::Cmd, false)
+        );
+        // The POSIX line is unchanged by the shell parameter.
+        assert_eq!(
+            connect_remote_command(REMOTE_INSTALL_PATH, RemoteShell::Posix, false),
+            format!("env DOT_AGENT_DECK_VIA_DAEMON=1 {REMOTE_INSTALL_PATH}")
         );
     }
 
@@ -2117,6 +2244,37 @@ mod tests {
         assert_eq!(exit_code_from_status(&sigterm), 143);
         let sigkill = std::process::ExitStatus::from_raw(9);
         assert_eq!(exit_code_from_status(&sigkill), 137);
+    }
+
+    /// PRD #164 item 5 (gap 5): on a Windows client ssh's exit code passes
+    /// through whole, a 32-bit status included.
+    #[cfg(windows)]
+    #[test]
+    fn exit_code_from_status_passes_a_windows_status_through_whole() {
+        use std::os::windows::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(17);
+        assert_eq!(exit_code_from_status(&status), 17);
+        let ctrl_c = std::process::ExitStatus::from_raw(0xC000_013A);
+        assert_eq!(exit_code_from_status(&ctrl_c), 0xC000_013A_u32 as i32);
+        assert_eq!(exit_code_from_status(&ctrl_c), -1_073_741_510);
+    }
+
+    /// PRD #164 item 5 (gap 5): what `connect` exits with. A byte stays a
+    /// byte on both; a Windows status such as `0xC000013A` is kept whole on a
+    /// Windows client, never cut to a byte or clamped to 0 (a success); off
+    /// Windows, where ssh's code is always a byte, anything else is 255.
+    #[test]
+    fn connect_exits_with_a_windows_status_whole() {
+        let ctrl_c = 0xC000_013A_u32 as i32;
+        for windows in [false, true] {
+            assert_eq!(connect_exit(0, windows), ConnectExit::Byte(0));
+            assert_eq!(connect_exit(17, windows), ConnectExit::Byte(17));
+            assert_eq!(connect_exit(255, windows), ConnectExit::Byte(255));
+        }
+        assert_eq!(connect_exit(ctrl_c, true), ConnectExit::Whole(ctrl_c));
+        assert_eq!(connect_exit(256, true), ConnectExit::Whole(256));
+        assert_eq!(connect_exit(ctrl_c, false), ConnectExit::Byte(255));
+        assert_eq!(connect_exit(-1, false), ConnectExit::Byte(255));
     }
 
     // ----- PRD #148: auto-reconnect state machine -----
@@ -2409,6 +2567,7 @@ mod tests {
             &self,
             _target: &SshTarget,
             install_path: &str,
+            _shell: RemoteShell,
             keep_daemon: bool,
         ) -> Result<i32, std::io::Error> {
             self.install_paths
@@ -2635,6 +2794,8 @@ mod tests {
             user: None,
             jump_host: None,
             socket: None,
+            platform: None,
+            windows_binary: None,
         }
     }
 

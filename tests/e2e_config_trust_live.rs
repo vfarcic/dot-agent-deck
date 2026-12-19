@@ -55,7 +55,8 @@ fn live_001_a_real_agent_starts_only_after_the_trust_prompt_is_approved() {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // confirm current dir -> New Agent form
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Right -> [Orch: trust-live]
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right ×2 → No mode → the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 -> [Orch: trust-live]
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // submit
 
@@ -164,7 +165,8 @@ fn live_002_a_refused_delegate_is_approved_in_the_deck_and_the_retry_reaches_a_r
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // confirm current dir -> New Agent form
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Right -> [Orch: trust-request-live]
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right ×2 → No mode → the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 -> [Orch: trust-request-live]
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // submit
     assert!(

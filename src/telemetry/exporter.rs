@@ -75,7 +75,7 @@ use tokio::time::Instant;
 use crate::event::BroadcastMsg;
 
 use super::accounting::locate::TrustedDir;
-use super::accounting::run_usage::{UsageDirs, UsageFile};
+use super::accounting::run_usage::{NestedDirs, UsageDirs, UsageFile};
 use super::accounting::usage_file::USAGE_FILE_ENV;
 use super::accounting::{UsageSource, locate, usage_source};
 use super::config::{EnvMap, TelemetryConfig, redacted_endpoint};
@@ -1174,6 +1174,15 @@ impl Telemetry {
             .and_then(|f| f.dir.path().join(&f.name).to_str().map(str::to_string))
             .unwrap_or_default();
         env.push((USAGE_FILE_ENV.to_string(), usage_file));
+        // PRD #1858: the lease a nested Pi's or OpenCode's own usage file is
+        // named for, which the launch shim makes; blank without one.
+        let lease = usage_dirs
+            .nested
+            .as_ref()
+            .and_then(|n| n.usage.as_ref())
+            .map(|(_, lease)| lease.clone())
+            .unwrap_or_default();
+        env.push((super::nested::USAGE_LEASE_ENV.to_string(), lease));
         // Whether or not the shim is installed: without it, an id the daemon
         // inherited from another deck's agent would reach this one (#1902).
         env.push((super::shim::RUN_ID_ENV.to_string(), start.run_id.clone()));
@@ -1218,7 +1227,10 @@ impl Telemetry {
     /// spawn's own environment, else the daemon's. A Pi or OpenCode run gets
     /// a usage file of its own, under the per-run configuration directory,
     /// when the deck exports traces and the directory can be made; nothing
-    /// else would read it.
+    /// else would read it. When the deck exports traces, every run also
+    /// carries where an agent started inside its agent would keep its record
+    /// ([`NestedDirs`]), the deck's usage directory and lease among it, so the
+    /// lease is taken with the first run of any agent.
     fn usage_dirs(&self, start: &RunStart, spawn_env: &[(String, String)]) -> UsageDirs {
         let var = |key: &str| {
             spawn_env
@@ -1229,28 +1241,37 @@ impl Telemetry {
                 .or_else(|| std::env::var_os(key))
         };
         let home = var("HOME");
+        let claude_config =
+            locate::claude_config_dir(var("CLAUDE_CONFIG_DIR").as_deref(), home.as_deref());
+        let codex_home = locate::codex_home(var("CODEX_HOME").as_deref(), home.as_deref());
+        let usage = self
+            .exporting
+            .as_ref()
+            .and(self.config_dir.as_deref())
+            .and_then(private_dir)
+            .and_then(|dir| {
+                let lease = self
+                    .usage_lease
+                    .token(std::time::Instant::now(), || take_usage_lease(&dir))?;
+                Some((dir, lease))
+            });
         let mut dirs = UsageDirs::default();
         match usage_source(&start.agent) {
-            UsageSource::ClaudeTranscript => {
-                dirs.claude_config =
-                    locate::claude_config_dir(var("CLAUDE_CONFIG_DIR").as_deref(), home.as_deref());
+            UsageSource::ClaudeTranscript => dirs.claude_config = claude_config.clone(),
+            UsageSource::CodexRollout => dirs.codex_home = codex_home.clone(),
+            UsageSource::UsageFile => {
+                dirs.usage_file = usage
+                    .clone()
+                    .and_then(|(dir, lease)| new_usage_file(dir, &start.run_id, &lease));
             }
-            UsageSource::CodexRollout => {
-                dirs.codex_home = locate::codex_home(var("CODEX_HOME").as_deref(), home.as_deref());
-            }
-            UsageSource::UsageFile if self.exporting.is_some() => {
-                dirs.usage_file =
-                    self.config_dir
-                        .as_deref()
-                        .and_then(private_dir)
-                        .and_then(|dir| {
-                            let lease = self
-                                .usage_lease
-                                .token(std::time::Instant::now(), || take_usage_lease(&dir))?;
-                            new_usage_file(dir, &start.run_id, &lease)
-                        });
-            }
-            UsageSource::UsageFile | UsageSource::NoChannel => {}
+            UsageSource::NoChannel => {}
+        }
+        if self.exporting.is_some() {
+            dirs.nested = Some(NestedDirs {
+                claude_config,
+                codex_home,
+                usage,
+            });
         }
         dirs
     }
@@ -4358,104 +4379,6 @@ mod tests {
         );
     }
 
-    /// Text written at 1 s is still waiting when the deck's answer, accepted
-    /// at 11 s, is applied in the same pass: the text counts first, at 1 s,
-    /// and the answer at 11 s, as two interventions. Input at 12 s joins the
-    /// answer's burst rather than starting one, since the last input never
-    /// moves back to 1 s.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn input_waiting_when_a_deck_answer_is_applied_counts_before_it() {
-        let second = 1_000_000_000;
-        let (telemetry, mut rx) = capturing(ProbeSettings::default());
-        let (tx, events) = broadcast::channel(16);
-        telemetry.subscribe(events);
-        begin(&telemetry, generation("p0", "other"), &[]);
-        begin(&telemetry, generation("p1", "a1"), &[]);
-        tx.send(of("p1", "a1", EventType::SessionStart)).unwrap();
-        telemetry.settled().await;
-        let zero = now_unix_nanos() - 20 * second;
-
-        let resume = hold_ingest(&telemetry, "p0").await;
-        telemetry.observe_client_input_at("p1", b"x", zero + second, std::time::Instant::now());
-        let mut answered = of("p1", "a1", EventType::Thinking);
-        if let BroadcastMsg::Event(e) = &mut answered {
-            e.metadata.insert(
-                crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_KEY.into(),
-                crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_VALUE.into(),
-            );
-            e.timestamp = chrono::DateTime::from_timestamp_nanos((zero + 11 * second) as i64);
-        }
-        tx.send(answered).unwrap();
-        resume.send(()).unwrap();
-        telemetry.settled().await;
-        telemetry.observe_client_input_at(
-            "p1",
-            b"z",
-            zero + 12 * second,
-            std::time::Instant::now(),
-        );
-
-        telemetry.settled().await;
-        telemetry.end_run("p1", Some("a1"), EndReason::Exited, None);
-        telemetry.settled().await;
-        assert_eq!(
-            timed_kinds(&captured(&mut rx)),
-            vec![
-                (zero + second, AttrValue::Str("text".into())),
-                (zero + 11 * second, AttrValue::Str("answer".into())),
-            ]
-        );
-    }
-
-    /// An Escape pressed at 1 s is still held when the deck's answer,
-    /// accepted at 11 s, is applied, with its window over (`expired`) or
-    /// still running: it counts first, as an interrupt at 1 s, and the answer
-    /// at 11 s, as two interventions, rather than one interrupt at 11 s.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_escape_held_when_a_deck_answer_is_applied_counts_before_it() {
-        let second = 1_000_000_000;
-        for expired in [true, false] {
-            let (telemetry, mut rx) = capturing(ProbeSettings::default());
-            let (tx, events) = broadcast::channel(16);
-            telemetry.subscribe(events);
-            begin(&telemetry, generation("p0", "other"), &[]);
-            begin(&telemetry, generation("p1", "a1"), &[]);
-            tx.send(of("p1", "a1", EventType::SessionStart)).unwrap();
-            telemetry.settled().await;
-            let zero = now_unix_nanos() - 20 * second;
-
-            let resume = hold_ingest(&telemetry, "p0").await;
-            let pressed = if expired {
-                std::time::Instant::now() - LONE_ESCAPE_WINDOW
-            } else {
-                std::time::Instant::now()
-            };
-            telemetry.observe_client_input_at("p1", b"\x1b", zero + second, pressed);
-            let mut answered = of("p1", "a1", EventType::Thinking);
-            if let BroadcastMsg::Event(e) = &mut answered {
-                e.metadata.insert(
-                    crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_KEY.into(),
-                    crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_VALUE.into(),
-                );
-                e.timestamp = chrono::DateTime::from_timestamp_nanos((zero + 11 * second) as i64);
-            }
-            tx.send(answered).unwrap();
-            resume.send(()).unwrap();
-
-            telemetry.settled().await;
-            telemetry.end_run("p1", Some("a1"), EndReason::Exited, None);
-            telemetry.settled().await;
-            assert_eq!(
-                timed_kinds(&captured(&mut rx)),
-                vec![
-                    (zero + second, AttrValue::Str("interrupt".into())),
-                    (zero + 11 * second, AttrValue::Str("answer".into())),
-                ],
-                "expired: {expired}"
-            );
-        }
-    }
-
     /// An Escape pressed at 1 s is still held when a permission prompt
     /// broadcast after it is applied, with its window over or still running:
     /// the run records the interrupt before the status change the prompt
@@ -4515,12 +4438,12 @@ mod tests {
         }
     }
 
-    /// Text typed at 1 s, then an Escape at 5.99 s still held when the deck's
-    /// answer, accepted at 6.01 s, is applied; a second Escape at 6.02 s,
-    /// written while the ingest task waits out the first one's window,
-    /// decides the first as the Escape key. The first counts where it was
-    /// pressed, before the answer: one interrupt from 1 s, rather than the
-    /// text at 1 s and an interrupt at 6.01 s that the answer overtook.
+    /// Text typed at 1 s, then an Escape at 5.99 s still held when a prompt
+    /// opens; a second Escape at 6.02 s, written while the ingest task waits
+    /// out the first one's window, decides the first as the Escape key. The
+    /// first counts where it was pressed, before the prompt: one interrupt
+    /// from 1 s, rather than the text at 1 s and an interrupt after the
+    /// prompt that overtook it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_escape_decided_during_the_wait_for_it_counts_before_the_event() {
         let second = 1_000_000_000;
@@ -4539,15 +4462,8 @@ mod tests {
         let pressed = std::time::Instant::now();
         telemetry.observe_client_input_at("p1", b"a", zero + second, pressed);
         telemetry.observe_client_input_at("p1", b"\x1b", zero + 5990 * ms, pressed);
-        let mut answered = of("p1", "a1", EventType::Thinking);
-        if let BroadcastMsg::Event(e) = &mut answered {
-            e.metadata.insert(
-                crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_KEY.into(),
-                crate::event::QUESTION_ANSWERED_BY_DECK_METADATA_VALUE.into(),
-            );
-            e.timestamp = chrono::DateTime::from_timestamp_nanos((zero + 6010 * ms) as i64);
-        }
-        tx.send(answered).unwrap();
+        tx.send(of("p1", "a1", EventType::PermissionRequest))
+            .unwrap();
         let (entered, waiting) = oneshot::channel();
         let (go, paused) = oneshot::channel();
         *shared.wait_gate.lock().unwrap() = Some((entered, paused));
@@ -7213,9 +7129,9 @@ mod tests {
     /// Issue #1981 M8 (PR #2010 review): hook latency counts only the events
     /// the daemon admitted from a producer, measured to when the daemon
     /// received each. The events the daemon builds itself carry no receipt
-    /// stamp and are not counted, whatever their type: the question it turns
-    /// keyboard-only after typing part of an answer, a Codex turn's failure
-    /// read from its rollout, and a shell's busy state.
+    /// stamp and are not counted, whatever their type: a held question's
+    /// release, a Codex turn's failure read from its rollout, and a shell's
+    /// busy state.
     #[tokio::test]
     async fn only_events_admitted_from_a_producer_are_hook_latency_samples() {
         let (sink, mut rx) = mpsc::channel(QUEUE_CAPACITY);
@@ -7238,28 +7154,17 @@ mod tests {
         produced.timestamp = chrono::Utc::now() - chrono::Duration::seconds(60);
         tx.send(BroadcastMsg::Event(received_after(produced, 1500)))
             .unwrap();
-        let question: crate::question::PendingQuestion =
-            serde_json::from_value(serde_json::json!({
-                "id": "q1",
-                "kind": "permission",
-                "questions": [{"prompt": "Allow?", "options": [
-                    {"index": 1, "label": "Yes", "role": "allow_once"},
-                    {"index": 2, "label": "No", "role": "deny"},
-                ]}],
-                "raised_at_ms": 1,
-                "channel": "unsupported",
-                "revision": 2,
-            }))
-            .unwrap();
-        let mut keyboard_only = crate::daemon::deck_keyboard_only_event(
+        let mut released = crate::daemon::deck_question_event(
             "p1-session".into(),
             AgentType::ClaudeCode,
             Some("p1".into()),
             Some("a1".into()),
-            &question,
+            "q1",
+            EventType::Unknown,
+            crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY,
         );
-        keyboard_only.timestamp = chrono::Utc::now() - chrono::Duration::milliseconds(9000);
-        tx.send(BroadcastMsg::Event(keyboard_only)).unwrap();
+        released.timestamp = chrono::Utc::now() - chrono::Duration::milliseconds(9000);
+        tx.send(BroadcastMsg::Event(released)).unwrap();
         let mut rollout_error = crate::daemon::codex_rollout_failure_event(
             crate::codex_rollout_tail::CodexTurnFailure {
                 pane_id: "p1".into(),

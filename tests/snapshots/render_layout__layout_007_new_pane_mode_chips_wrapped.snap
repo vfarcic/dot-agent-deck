@@ -11,10 +11,10 @@ expression: text
     ┌ New Agent ───────────────────────────────────────────────────────────┐    
     │  Dir: /tmp/project                                                   │    
     │                                                                      │    
-    │  Mode:  [No mode] [Orch: ci-deployment-alpha]                        │    
+    │  Mode:  [dispatcher] [No mode] [Orch: ci-deployment-alpha]           │    
     │         [Orch: ci-deployment-bravo]                                  │    
     │         [Orch: release-pipeline-charlie]                             │    
-    │         [Orch: nightly-regression-delta] [schedule] [dispatcher]     │    
+    │         [Orch: nightly-regression-delta] [schedule]                  │    
     │                                                                      │    
     │  Name:    myname                                                     │    
     │                                                                      │    

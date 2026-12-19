@@ -60,15 +60,12 @@ fn probe_002_one_touch_one_empty_probe_is_empty() {
     );
 }
 
-/// Scenario: Between a probe's admission and its settlement, write a voice answer, a human byte, a deck write no job names, another deck job's byte, an external edit, and reports shaped like exempt ones that aren't (a focus report with focus reporting off, a DA1 reply nobody asked for, a CPR reply to an outstanding query in a modified F3 key's shape), each in its own run. None applies the observation and the box stays touched.
+/// Scenario: Between a probe's admission and its settlement, write a human byte, a deck write no job names, another deck job's byte, an external edit, and reports shaped like exempt ones that aren't (a focus report with focus reporting off, a DA1 reply nobody asked for, a CPR reply to an outstanding query in a modified F3 key's shape), each in its own run. None applies the observation and the box stays touched.
 #[spec("inbox/probe/002")]
 #[test]
 fn probe_002_anything_after_the_probe_refuses_it() {
     type Between = fn(&GenerationInput);
-    let cases: [(&str, Between); 8] = [
-        ("voice answer", |i| {
-            i.enqueue(Writer::Answer, b"1\r");
-        }),
+    let cases: [(&str, Between); 7] = [
         ("human byte", |i| {
             i.enqueue(Writer::Human, b"z");
         }),
@@ -207,10 +204,6 @@ fn probe_002_exempt_reports_dont_refuse_it() {
         if writes.is_empty() {
             assert!(matches!(
                 input.enqueue(Writer::UnnamedDeck, b"\x1b[I"),
-                Enqueued::Moved(_)
-            ));
-            assert!(matches!(
-                input.enqueue(Writer::Answer, b"\x1b[I"),
                 Enqueued::Moved(_)
             ));
         }

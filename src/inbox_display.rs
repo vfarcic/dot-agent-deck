@@ -89,11 +89,9 @@ pub const HOLD_REMEDY_REREAD: &str =
     "Check that you can read it, or point TMPDIR (or CODEX_HOME) at another directory.";
 
 /// PRD #1666 part 3 (Q35, core §7): the card's words for each
-/// [`InputHeldCause`], shown while the deck holds what the user typed or an
-/// answer the deck is sending for them. The wire doesn't say which a hold
-/// carries, and the desktop's voice panel quotes these words after "Answer
-/// queued", so the words that name what is held say "what you typed or
-/// answered" (efix review U3-c).
+/// [`InputHeldCause`], shown while the deck holds what the user typed. The
+/// words that name what is held say "what you typed or answered", since a key
+/// typed into an agent's menu answers it (efix review U3-c).
 pub const INPUT_HELD_CHECKING: &str = "input held: the deck is checking the input box; what you typed or answered will appear in a moment";
 /// [`InputHeldCause::CheckNotOpened`]'s words.
 pub const INPUT_HELD_CHECK_NOT_OPENED: &str = "input held: the agent hasn't opened the deck's check yet; what you typed or answered is kept until it does. Restarting the agent discards it.";

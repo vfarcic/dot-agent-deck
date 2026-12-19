@@ -149,6 +149,8 @@ fn new_entry(
             .map(|socket| socket.as_str().to_string()),
         install: None,
         binary: None,
+        platform: None,
+        windows_binary: None,
     }
 }
 
@@ -885,6 +887,8 @@ mod tests {
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();
@@ -934,6 +938,8 @@ mod tests {
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();
@@ -1070,6 +1076,8 @@ mod tests {
                 socket: None,
                 install: None,
                 binary: None,
+                platform: None,
+                windows_binary: None,
             },
         )
         .unwrap();
@@ -1405,6 +1413,8 @@ mod tests {
                     socket: None,
                     install: None,
                     binary: None,
+                    platform: None,
+                    windows_binary: None,
                 })
                 .collect()
         };
@@ -1780,5 +1790,87 @@ mod tests {
         };
         apply(&path, &[DeckEdit::Add(added)]).unwrap();
         assert_eq!(RemotesFile::load(&path).unwrap().remotes[1].name, default);
+    }
+
+    /// A row `remote add` wrote for a Windows host (PRD #164): its recorded
+    /// platform and the deck binary the host's `where` found.
+    const WINDOWS_CLI_ROW: &str = "[[remotes]]\nname = \"prod\"\ntype = \"ssh\"\n\
+        host = \"dev@build.example.com\"\nport = 2222\nversion = \"0.40.0\"\n\
+        added_at = \"2026-01-01T00:00:00Z\"\nplatform = \"windows-amd64\"\n\
+        windows_binary = 'C:\\Users\\dev\\scoop\\shims\\dot-agent-deck.exe'\n";
+
+    /// The registry's one row's `platform` and `windows_binary`.
+    fn windows_keys(path: &Path) -> (Option<String>, Option<String>) {
+        let entry = RemotesFile::load(path).unwrap().remotes.remove(0);
+        (
+            entry.platform,
+            entry
+                .windows_binary
+                .map(|binary| binary.as_str().to_string()),
+        )
+    }
+
+    fn recorded_windows_keys() -> (Option<String>, Option<String>) {
+        (
+            Some("windows-amd64".to_string()),
+            Some(r"C:\Users\dev\scoop\shims\dot-agent-deck.exe".to_string()),
+        )
+    }
+
+    /// PRD #164: the desktop edits a field of a Windows-host deck that is not
+    /// part of its address (its ssh key) and renames it, and the row keeps the platform and the deck binary
+    /// `remote add` recorded, neither of which the desktop shows.
+    #[test]
+    fn an_edit_and_a_rename_keep_a_windows_rows_platform_and_binary() {
+        let (_dir, path) = registry(WINDOWS_CLI_ROW);
+        assert_eq!(windows_keys(&path), recorded_windows_keys());
+
+        let before = load_rows(&path).unwrap().remove(0);
+        let mut after = before.clone();
+        after.identity = Some(KeyPath::parse("~/.ssh/windows_key").unwrap());
+        apply(
+            &path,
+            &[DeckEdit::Update {
+                before,
+                after: after.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            RemotesFile::load(&path).unwrap().remotes[0].key.as_deref(),
+            Some("~/.ssh/windows_key")
+        );
+        assert_eq!(
+            windows_keys(&path),
+            recorded_windows_keys(),
+            "after the edit"
+        );
+
+        let shown = load_rows(&path).unwrap().remove(0);
+        rename(&path, &shown, "production").unwrap();
+        assert_eq!(
+            RemotesFile::load(&path).unwrap().remotes[0].name,
+            "production"
+        );
+        assert_eq!(
+            windows_keys(&path),
+            recorded_windows_keys(),
+            "after the rename"
+        );
+    }
+
+    /// PRD #164: moving a Windows-host deck to another host from the desktop
+    /// drops the recorded platform and deck binary with it, since the new host
+    /// may be another operating system; `remote test` learns it again.
+    #[test]
+    fn moving_a_windows_row_to_another_host_drops_its_platform_and_binary() {
+        let (_dir, path) = registry(WINDOWS_CLI_ROW);
+        let before = load_rows(&path).unwrap().remove(0);
+        let mut after = before.clone();
+        after.host = Hostname::parse("other.example.com").unwrap();
+        apply(&path, &[DeckEdit::Update { before, after }]).unwrap();
+        let entry = &RemotesFile::load(&path).unwrap().remotes[0];
+        assert_eq!(entry.host, "dev@other.example.com");
+        assert_eq!(windows_keys(&path), (None, None));
     }
 }

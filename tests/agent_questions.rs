@@ -30,8 +30,6 @@ fn question(id: &str, tool: Option<(&str, Option<&str>)>) -> PendingQuestion {
         label: label.to_string(),
         description: None,
         role,
-        keyboard_only: false,
-        scope: None,
         maybe_hidden: false,
     };
     PendingQuestion {
@@ -55,7 +53,6 @@ fn question(id: &str, tool: Option<(&str, Option<&str>)>) -> PendingQuestion {
         channel: AnswerChannel::Held,
         subagent_id: None,
         revision: None,
-        answer_queued: false,
     }
 }
 
@@ -289,7 +286,6 @@ async fn question_state_005_a_newer_question_supersedes_and_releases_the_older()
         &event_tx,
         &registry,
         PANE,
-        "agent-1",
         asking(EventType::PermissionRequest, &question("q-old", None)),
     )
     .await
@@ -302,7 +298,6 @@ async fn question_state_005_a_newer_question_supersedes_and_releases_the_older()
         &event_tx,
         &registry,
         PANE,
-        "agent-1",
         asking(EventType::PermissionRequest, &question("q-new", None)),
     )
     .await
@@ -310,15 +305,15 @@ async fn question_state_005_a_newer_question_supersedes_and_releases_the_older()
     .rx;
     assert_eq!(pending(&*state.read().await).as_deref(), Some("q-new"));
     let released = older.await.expect("the older hold is answered");
-    assert_eq!(released.reply.outcome, ReplyOutcome::Released);
-    assert_eq!(released.reply.reason, Some(ReleaseReason::Superseded));
-    assert_eq!(released.reply.question_id, "q-old");
+    assert_eq!(released.outcome, ReplyOutcome::Released);
+    assert_eq!(released.reason, Some(ReleaseReason::Superseded));
+    assert_eq!(released.question_id, "q-old");
     assert!(registry.question_holds().is_held(PANE, "q-new"));
 
     dot_agent_deck::daemon::ingest_event(&state, &event_tx, &registry, event(EventType::Idle))
         .await;
     let released = newer.await.expect("the newer hold is answered");
-    assert_eq!(released.reply.reason, Some(ReleaseReason::Cleared));
+    assert_eq!(released.reason, Some(ReleaseReason::Cleared));
     assert!(!registry.question_holds().is_held(PANE, "q-new"));
 }
 

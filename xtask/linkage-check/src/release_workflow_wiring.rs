@@ -5,10 +5,12 @@
 //!
 //! - `desktop-bundle` hangs off `prepare`, **not** `build`, so it runs
 //!   concurrently with the CLI matrix and adds nothing to the critical path;
-//! - `finalize` — the job that creates the GitHub Release and uploads the CLI
-//!   assets — does **not** list either desktop job in `needs:`, so a
-//!   bundler that fails, hangs or is skipped cannot delay or break an ordinary
-//!   release;
+//! - `finalize` — the job that creates the GitHub Release, as a draft since
+//!   issue #2878, and uploads the CLI assets — does **not** list either
+//!   desktop job in `needs:`, so a bundler that fails, hangs or is skipped
+//!   cannot delay or break the CLI half of the draft. Publishing the release
+//!   is the `publish` job's, which waits for every job that uploads or attests
+//!   an asset; `release_publish_gate` checks that half;
 //! - `finalize`'s artifact download is constrained by `pattern:`, because
 //!   `merge-multiple: true` otherwise flattens every artifact of the run into
 //!   one directory. Whether a desktop bundle appeared in `dist/` would then
@@ -130,7 +132,8 @@ fn code(block: &str) -> String {
 }
 
 /// The signing job belongs between the uncredentialed bundle matrix and the
-/// publisher. `finalize` must continue to create the CLI release independently.
+/// publisher. `finalize` must continue to create the draft and upload the CLI
+/// assets independently.
 #[test]
 fn desktop_sign_is_between_bundle_and_publish_off_the_cli_path() {
     let all = jobs(&workflow());
@@ -1236,11 +1239,10 @@ fn finalize_does_not_wait_on_the_desktop_jobs() {
         assert!(
             !finalize.iter().any(|n| n == forbidden),
             "`finalize` lists `{forbidden}` in needs: {finalize:?}.\n\
-             This is the single property that keeps a desktop bundler failure \
-             off the CLI release: `finalize` creates the GitHub Release and \
-             uploads the CLI assets, so making it wait on a Tauri bundle \
-             means a broken bundler delays — or blocks — an ordinary tag. PRD \
-             #740 Decision 4."
+             `finalize` creates the draft GitHub Release and uploads the CLI \
+             assets; making it wait on a Tauri bundle would hold the CLI half \
+             of the draft behind the bundler for nothing. Waiting for every \
+             asset is the `publish` job's (issue #2878). PRD #740 Decision 4."
         );
     }
     assert_eq!(
@@ -1273,7 +1275,7 @@ fn desktop_publish_waits_for_the_release_to_exist() {
     assert!(
         publish.iter().any(|n| n == "finalize"),
         "`desktop-publish` must wait on `finalize`, got {publish:?}: it uploads \
-         to a release object that `finalize` creates, so without this it races \
+         to the draft release that `finalize` creates, so without this it races \
          a release that may not exist yet."
     );
     assert!(
@@ -1354,9 +1356,10 @@ fn a_failed_platform_leg_still_publishes_the_other() {
     );
 }
 
-/// The other half of the same fix: publishing a partial matrix is allowed, but
-/// it must be loud. A release carrying one platform when it should carry two
-/// is not something to discover from a user's bug report.
+/// The other half of the same fix: uploading a partial matrix to the draft is
+/// allowed, but it must be loud. Since issue #2878 the draft is not published
+/// without the missing platform, and the log is where a person reads which one
+/// it is.
 #[test]
 fn a_partial_desktop_publish_is_not_silent() {
     let all = jobs(&workflow());
@@ -1397,12 +1400,9 @@ fn desktop_jobs_do_not_swallow_their_own_failures() {
         });
         assert!(
             !job_level,
-            "`{name}` sets a JOB-level continue-on-error. The release is \
-             already protected by the job graph (see \
-             finalize_does_not_wait_on_the_desktop_jobs), so this only hides a \
-             failure: the run stays green and a silently missing artifact \
-             becomes indistinguishable from a healthy release. PRD #740 \
-             Decision 4."
+            "`{name}` sets a JOB-level continue-on-error. That only hides a \
+             failure: the run stays green while the draft release waits for an \
+             artifact that never comes (issue #2878). PRD #740 Decision 4."
         );
     }
 }
@@ -1429,11 +1429,11 @@ fn one_platforms_bundler_failure_does_not_cancel_the_other() {
 ///
 /// Two properties of the job matter and neither is visible in review:
 ///
-/// It must stay **off the critical path**, like `desktop-bundle` before it. An
-/// attestation-service blip must turn the run red and leave the CLI release
-/// complete, which is only true while `finalize` does not wait on it. That half
-/// is covered by [`finalize_does_not_wait_on_the_desktop_jobs`], extended here
-/// to name `attest` too.
+/// It must stay **off `finalize`'s path**, like `desktop-bundle` before it: an
+/// attestation-service blip must not stop the CLI assets reaching the draft.
+/// That half is covered by [`finalize_does_not_wait_on_the_desktop_jobs`],
+/// extended here to name `attest` too. It does hold up publishing: the
+/// `publish` job waits for it and refuses an unattested asset (issue #2878).
 ///
 /// And it must **not be gated on the desktop matrix succeeding**. `needs:` on a
 /// matrix job resolves to the aggregate, so `needs: desktop-publish` alone would
@@ -1448,11 +1448,9 @@ fn attestation_is_off_the_critical_path_and_not_hostage_to_the_desktop_matrix() 
     let finalize = needs(job(&all, "finalize"));
     assert!(
         !finalize.iter().any(|n| n == "attest"),
-        "`finalize` lists `attest` in needs: {finalize:?}. Attestation calls an \
-         external service from inside the release path; putting it ahead of the \
-         job that creates the Release means a service blip delays or blocks an \
-         ordinary tag. Same topology rule as the desktop jobs -- PRD #740 \
-         Decision 4, PRD #757."
+        "`finalize` lists `attest` in needs: {finalize:?}. Attestation runs \
+         over the assets `finalize` uploads, so it cannot come first. Same \
+         topology rule as the desktop jobs -- PRD #740 Decision 4, PRD #757."
     );
 
     let gate = attest
@@ -2659,9 +2657,6 @@ fn manifest_uploads_directly_follow_the_steps_that_publish_them() {
         c.contains("actions/upload-artifact@")
             && c.lines().any(|l| l.trim() == "path: dist/checksums.txt")
     });
-    let formula = step_index(&finalize, "runs `task homebrew-formula`", |c| {
-        c.contains("task homebrew-formula")
-    });
     assert!(
         generate < publish,
         "`finalize` publishes the release before `task checksums` has written the manifest"
@@ -2673,11 +2668,15 @@ fn manifest_uploads_directly_follow_the_steps_that_publish_them() {
          release step (upload at {upload}, release at {publish}). What travels to `attest` must \
          be the file the release carried, with nothing in between able to rewrite it. #1152."
     );
-    assert!(
-        upload < formula,
-        "`finalize` uploads `dist/checksums.txt` after `task homebrew-formula`, which writes into \
-         `dist/` as well. #1152."
-    );
+    // The Homebrew steps that wrote `dist/<name>.rb` after this upload moved
+    // to release-publish.yml (issue #2878); nothing after it may write into
+    // `dist/` again unnoticed.
+    for later in &finalize[upload + 1..] {
+        assert!(
+            !step_code(later).contains("dist"),
+            "a `finalize` step after the `release-checksums` upload touches `dist/`: {later}. #1152."
+        );
+    }
 
     let desktop = steps(job(&all, "desktop-publish"));
     let publish = step_index(&desktop, "runs `gh release upload`", |c| {
@@ -3950,17 +3949,19 @@ const WINDOWS_BUILD_STEP: &str = r#"      - name: Build for Windows and verify t
           version: ${{ needs.prepare.outputs.version }}
 "#;
 
-/// After the Homebrew steps: generating the manifest fails when `checksums.txt`
-/// lacks either Windows file, and by then the formula is out.
+/// After the Homebrew steps in release-publish.yml's `publish` job (issue
+/// #2878 moved them there from release.yml's `finalize`): generating the
+/// manifest fails when `checksums.txt` lacks either Windows file, and by then
+/// the formula is out.
 const SCOOP_STEPS: &str = r#"      - name: Generate Scoop manifest
         env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task scoop-manifest "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
       - name: Publish Scoop manifest
         env:
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 "#;
@@ -3992,24 +3993,19 @@ fn with_windows_build_step(release: &str) -> String {
     )
 }
 
-fn with_scoop_steps(release: &str) -> String {
+fn with_scoop_steps(publish: &str) -> String {
     insert_after(
-        release,
+        publish,
         "        run: task homebrew-publish \"VERSION=v$RELEASE_VERSION\" \"NAME=$CHANNEL_NAME\"\n",
         SCOOP_STEPS,
     )
 }
 
 fn with_windows_check_on_main(ci: &str) -> String {
-    let text = replace_once(
+    replace_once(
         ci,
         "    if: github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n",
         "    if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n",
-    );
-    insert_after(
-        &text,
-        "      - windows-cross-check\n      - build-windows\n",
-        "      - build-windows-release\n",
     )
 }
 
@@ -4017,27 +4013,41 @@ fn ci_workflow() -> String {
     read_repo_file(".github/workflows/ci.yml")
 }
 
-/// release.yml and ci.yml as they are once Windows builds are published: the
-/// files themselves when they are, and otherwise with the text above added.
-fn published_workflows() -> (String, String) {
-    let (release, ci) = (workflow(), ci_workflow());
+/// release-publish.yml, which publishes the draft release.yml uploads and
+/// then the Homebrew formula (issue #2878).
+fn publish_workflow() -> String {
+    read_repo_file(".github/workflows/release-publish.yml")
+}
+
+/// release.yml, release-publish.yml and ci.yml as they are once Windows builds
+/// are published: the files themselves when they are, and otherwise with the
+/// text above added.
+fn published_workflows() -> (String, String, String) {
+    let (release, publish, ci) = (workflow(), publish_workflow(), ci_workflow());
     if windows_builds_published() {
-        return (release, ci);
+        return (release, publish, ci);
     }
     (
-        with_scoop_steps(&with_windows_build_step(&with_windows_legs(&release))),
+        with_windows_build_step(&with_windows_legs(&release)),
+        with_scoop_steps(&publish),
         with_windows_check_on_main(&ci),
     )
 }
 
 /// Each thing that has to change for a release to publish Windows builds, and
-/// whether it is in place in these two workflows.
-fn windows_publishing_pieces(release: &str, ci: &str) -> Vec<(&'static str, bool)> {
+/// whether it is in place in these three workflows.
+fn windows_publishing_pieces(release: &str, publish: &str, ci: &str) -> Vec<(&'static str, bool)> {
     use yaml_rust2::YamlLoader;
     let legs = matrix_legs(release, "build");
     let has_leg = |target: &str| legs.iter().any(|leg| leg["target"] == target);
     let all = jobs(release);
     let anywhere = |needle: &str| all.values().any(|block| code(block).contains(needle));
+    let publishing = jobs(publish);
+    let when_published = |needle: &str| {
+        publishing
+            .values()
+            .any(|block| code(block).contains(needle))
+    };
 
     let ci = YamlLoader::load_from_str(ci).expect("ci.yml is valid YAML");
     let job = &ci[0]["jobs"]["build-windows-release"];
@@ -4047,11 +4057,6 @@ fn windows_publishing_pieces(release: &str, ci: &str) -> Vec<(&'static str, bool
     let dispatch_only = condition
         .starts_with("github.event_name == 'workflow_dispatch' && inputs.build_windows &&")
         && !condition.contains("||");
-    let alerts = ci[0]["jobs"]["notify-main-red"]["needs"]
-        .as_vec()
-        .expect("`notify-main-red` lists its needs")
-        .iter()
-        .any(|n| n.as_str() == Some("build-windows-release"));
     vec![
         (
             "release.yml's x86_64 Windows leg",
@@ -4066,26 +4071,27 @@ fn windows_publishing_pieces(release: &str, ci: &str) -> Vec<(&'static str, bool
             anywhere(USES_WINDOWS_BUILD),
         ),
         (
-            "release.yml's `task scoop-manifest`",
-            anywhere("scoop-manifest"),
+            "release-publish.yml's `task scoop-manifest`",
+            when_published("scoop-manifest"),
         ),
         (
-            "release.yml's `task scoop-publish`",
-            anywhere("scoop-publish"),
+            "release-publish.yml's `task scoop-publish`",
+            when_published("scoop-publish"),
         ),
         (
             "ci.yml's `build-windows-release` on pushes to `main`",
             !dispatch_only,
         ),
-        (
-            "ci.yml's `notify-main-red` needing `build-windows-release`",
-            alerts,
-        ),
     ]
 }
 
-fn assert_windows_is_published_everywhere_or_nowhere(release: &str, ci: &str, switch: bool) {
-    let pieces = windows_publishing_pieces(release, ci);
+fn assert_windows_is_published_everywhere_or_nowhere(
+    release: &str,
+    publish: &str,
+    ci: &str,
+    switch: bool,
+) {
+    let pieces = windows_publishing_pieces(release, publish, ci);
     assert!(
         pieces.iter().all(|(_, on)| *on == switch),
         "{DETECT_RS}'s `WINDOWS_BUILDS_PUBLISHED` is {switch}, and these do not all agree with \
@@ -4094,14 +4100,15 @@ fn assert_windows_is_published_everywhere_or_nowhere(release: &str, ci: &str, sw
     );
 }
 
-/// Scenario: Reads release.yml, ci.yml and the program's own switch and checks
-/// they agree on whether Windows builds are published: either no Windows leg,
-/// no Scoop step and a program that says there is no Windows download, or all
-/// of them.
+/// Scenario: Reads release.yml, release-publish.yml, ci.yml and the program's
+/// own switch and checks they agree on whether Windows builds are published:
+/// either no Windows leg, no Scoop step and a program that says there is no
+/// Windows download, or all of them.
 #[test]
 fn windows_builds_are_published_everywhere_or_nowhere() {
     assert_windows_is_published_everywhere_or_nowhere(
         &workflow(),
+        &publish_workflow(),
         &ci_workflow(),
         windows_builds_published(),
     );
@@ -4112,69 +4119,58 @@ fn windows_builds_are_published_everywhere_or_nowhere() {
 /// while nothing and everything are accepted.
 #[test]
 fn a_partly_published_windows_build_is_rejected() {
-    let (release_on, ci_on) = published_workflows();
-    assert_windows_is_published_everywhere_or_nowhere(&release_on, &ci_on, true);
+    let (release_on, publish_on, ci_on) = published_workflows();
+    assert_windows_is_published_everywhere_or_nowhere(&release_on, &publish_on, &ci_on, true);
 
     let without = |text: &str, piece: &str| replace_once(text, piece, "");
-    let release_off = [
-        WINDOWS_AMD64_LEG,
-        WINDOWS_ARM64_LEG,
-        WINDOWS_BUILD_STEP,
-        SCOOP_STEPS,
-    ]
-    .iter()
-    .fold(release_on.clone(), |text, piece| without(&text, piece));
-    let alert = "      - build-windows\n      - build-windows-release\n";
+    let release_off = [WINDOWS_AMD64_LEG, WINDOWS_ARM64_LEG, WINDOWS_BUILD_STEP]
+        .iter()
+        .fold(release_on.clone(), |text, piece| without(&text, piece));
+    let publish_off = without(&publish_on, SCOOP_STEPS);
     let dispatch = "github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n";
     let on_main = "github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n";
     // `build-windows-release`'s condition is the one after its header.
     let header = "  build-windows-release:\n    needs: changes\n    if: ";
-    let ci_no_alert = replace_once(&ci_on, alert, "      - build-windows\n");
     let ci_off = replace_once(
-        &ci_no_alert,
+        &ci_on,
         &format!("{header}{on_main}"),
         &format!("{header}{dispatch}"),
     );
-    assert_windows_is_published_everywhere_or_nowhere(&release_off, &ci_off, false);
+    assert_windows_is_published_everywhere_or_nowhere(&release_off, &publish_off, &ci_off, false);
 
-    let mut mixtures: Vec<(String, String, String, bool)> = vec![
+    let mut mixtures: Vec<(String, String, String, String, bool)> = vec![
         (
             "only the switch".into(),
             release_off.clone(),
+            publish_off.clone(),
             ci_off.clone(),
             true,
         ),
         (
             "all but the switch".into(),
             release_on.clone(),
+            publish_on.clone(),
             ci_on.clone(),
             false,
         ),
         (
             "only the legs".into(),
             with_windows_legs(&release_off),
+            publish_off.clone(),
             ci_off.clone(),
             false,
         ),
         (
             "only Scoop".into(),
-            with_scoop_steps(&release_off),
-            ci_off.clone(),
-            false,
-        ),
-        (
-            "only CI's alert".into(),
             release_off.clone(),
-            insert_after(
-                &ci_off,
-                "      - windows-cross-check\n      - build-windows\n",
-                "      - build-windows-release\n",
-            ),
+            with_scoop_steps(&publish_off),
+            ci_off.clone(),
             false,
         ),
         (
             "only CI on `main`".into(),
             release_off.clone(),
+            publish_off.clone(),
             replace_once(
                 &ci_off,
                 &format!("{header}{dispatch}"),
@@ -4182,24 +4178,30 @@ fn a_partly_published_windows_build_is_rejected() {
             ),
             false,
         ),
-        ("no alert".into(), release_on.clone(), ci_no_alert, true),
+        (
+            "all but the Scoop steps".into(),
+            release_on.clone(),
+            publish_off.clone(),
+            ci_on.clone(),
+            true,
+        ),
     ];
     for (label, piece) in [
         ("x86_64 leg", WINDOWS_AMD64_LEG),
         ("ARM64 leg", WINDOWS_ARM64_LEG),
         ("build step", WINDOWS_BUILD_STEP),
-        ("Scoop steps", SCOOP_STEPS),
     ] {
         mixtures.push((
             format!("all but the {label}"),
             without(&release_on, piece),
+            publish_on.clone(),
             ci_on.clone(),
             true,
         ));
     }
-    for (label, release, ci, switch) in mixtures {
+    for (label, release, publish, ci, switch) in mixtures {
         let rejected = std::panic::catch_unwind(|| {
-            assert_windows_is_published_everywhere_or_nowhere(&release, &ci, switch)
+            assert_windows_is_published_everywhere_or_nowhere(&release, &publish, &ci, switch)
         })
         .is_err();
         assert!(rejected, "accepted: {label}");
@@ -4346,13 +4348,14 @@ fn assert_release_and_ci_share_the_windows_build(release_text: &str, ci_text: &s
 /// with the version it publishes and CI with a per-run sentinel.
 #[test]
 fn the_release_and_ci_share_the_windows_build_step() {
-    let (release, ci) = published_workflows();
+    let (release, _, ci) = published_workflows();
     assert_release_and_ci_share_the_windows_build(&release, &ci);
 }
 
 /// A failed CLI leg stops the release, and with `scoop` the Homebrew formula is
-/// published before the Scoop manifest is generated.
-fn assert_cli_release_policy(release: &str, scoop: bool) {
+/// published before the Scoop manifest is generated (both in
+/// release-publish.yml's `publish` job).
+fn assert_cli_release_policy(release: &str, publish: &str, scoop: bool) {
     let all = jobs(release);
     let finalize = job(&all, "finalize");
     assert!(needs(finalize).contains(&"build".to_string()));
@@ -4371,20 +4374,28 @@ fn assert_cli_release_policy(release: &str, scoop: bool) {
         "task scoop-publish",
     ]
     .iter()
-    .map(|cmd| step_index(&steps(finalize), cmd, |s| step_code(s).contains(cmd)))
+    .map(|cmd| {
+        let publishing = jobs(publish);
+        let publish_job = job(&publishing, "publish");
+        step_index(&steps(publish_job), cmd, |s| step_code(s).contains(cmd))
+    })
     .collect();
-    assert!(order.is_sorted(), "finalize runs {order:?}");
+    assert!(
+        order.is_sorted(),
+        "release-publish.yml's publish runs {order:?}"
+    );
 }
 
-/// Scenario: Reads release.yml and checks a failed CLI leg stops the release
-/// (`finalize` needs `build`, and nothing in `build` is non-fatal), and that
-/// with Windows builds published the Homebrew formula is out before the Scoop
-/// manifest is generated, so a manifest that cannot be generated does not hold
-/// it back.
+/// Scenario: Reads release.yml and release-publish.yml and checks a failed CLI
+/// leg stops the release (`finalize` needs `build`, and nothing in `build` is
+/// non-fatal), and that with Windows builds published the Homebrew formula is
+/// out before the Scoop manifest is generated, so a manifest that cannot be
+/// generated does not hold it back.
 #[test]
 fn a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew() {
-    assert_cli_release_policy(&workflow(), windows_builds_published());
-    assert_cli_release_policy(&published_workflows().0, true);
+    assert_cli_release_policy(&workflow(), &publish_workflow(), windows_builds_published());
+    let (release, publish, _) = published_workflows();
+    assert_cli_release_policy(&release, &publish, true);
 }
 
 /// The checks on the shared Windows build, over its text so the mutation test
@@ -4445,13 +4456,15 @@ fn the_windows_build_step_verifies_the_version_by_bytes_and_by_running_it() {
 /// is rejected.
 #[test]
 fn the_windows_release_guards_reject_mutations() {
-    let (original, ci) = published_workflows();
+    let (original, publish, ci) = published_workflows();
     let assets: &dyn Fn(&str) = &|text| assert_matrix_publishes_cli_assets(text, true);
     let shared: &dyn Fn(&str) = &|text| assert_release_and_ci_share_the_windows_build(text, &ci);
-    let policy: &dyn Fn(&str) = &|text| assert_cli_release_policy(text, true);
+    let policy: &dyn Fn(&str) = &|text| assert_cli_release_policy(text, &publish, true);
+    let order: &dyn Fn(&str) = &|text| assert_cli_release_policy(&original, text, true);
     for guard in [assets, shared, policy] {
         guard(&original);
     }
+    order(&publish);
     type Guard<'a> = &'a dyn Fn(&str);
     let cases: [(&str, String, Guard); 8] = [
         (
@@ -4504,11 +4517,11 @@ fn the_windows_release_guards_reject_mutations() {
         (
             "Scoop before Homebrew",
             replace_once(
-                &replace_once(&original, SCOOP_STEPS, ""),
+                &replace_once(&publish, SCOOP_STEPS, ""),
                 "      - name: Generate Homebrew formula\n",
                 &format!("{SCOOP_STEPS}      - name: Generate Homebrew formula\n"),
             ),
-            policy,
+            order,
         ),
     ];
     for (label, mutated, guard) in cases {

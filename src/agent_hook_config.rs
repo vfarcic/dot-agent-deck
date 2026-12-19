@@ -204,6 +204,47 @@ fn ensure_hook_path_is_shell_safe_for(binary_path: &str, windows_host: bool) -> 
     ))
 }
 
+/// Refuse to write a hook command naming `binary_path` for an agent that runs
+/// it through `shell`, when that shell would not run the path as written.
+///
+/// [`ensure_hook_path_is_shell_safe`], plus the `cmd.exe` half (SEC-2): when
+/// `shell` reads the command in `cmd.exe`'s dialect on this host, a path
+/// holding `%` or `!` is refused. `cmd.exe` expands `%NAME%` inside the double
+/// quotes [`build_command`] writes, and `!NAME!` where delayed expansion is
+/// on, so such a hook would run whatever file the expanded path names rather
+/// than the deck whose path was checked. Unlike the deck's own `cmd.exe` lines
+/// ([`crate::platform::shell::cmd_exe_path`]), a hook command is run by the
+/// agent, which sets no variable the deck could spell those characters with.
+///
+/// Each installer calls this before it reads the agent's config, so a refused
+/// install leaves that config as it was.
+pub(crate) fn ensure_hook_path_is_safe_for(binary_path: &str, shell: HookShell) -> io::Result<()> {
+    ensure_hook_path_is_safe_for_host(binary_path, shell, cfg!(windows))
+}
+
+/// [`ensure_hook_path_is_safe_for`] with the host as a parameter, so the
+/// Windows arm is asserted from any host.
+fn ensure_hook_path_is_safe_for_host(
+    binary_path: &str,
+    shell: HookShell,
+    windows_host: bool,
+) -> io::Result<()> {
+    ensure_hook_path_is_shell_safe_for(binary_path, windows_host)?;
+    if !shell.windows_dialect(windows_host) || !binary_path.contains(['%', '!']) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "refusing to write hook commands for {binary_path:?}: the path contains `%` or `!`, \
+             which cmd.exe, the shell this agent runs its hooks in on Windows, expands even \
+             inside quotes, so the hook would run a different path than this one. The existing \
+             hook entries are left unchanged. Install dot-agent-deck in a folder whose path is \
+             without `%` or `!`, such as one in your user profile, and install the hooks again."
+        ),
+    ))
+}
+
 /// `quoted_exe` (already quoted for the dialect) as the command word of a hook
 /// command that honours [`crate::platform::paths::DOT_AGENT_DECK_BIN`]: wrapped in
 /// [`BIN_OVERRIDE_PREFIX`] for a POSIX shell, unchanged for `cmd.exe`, which
@@ -1574,7 +1615,7 @@ pub(crate) fn remediate_retired_deck_handlers(
         else {
             return Fix::Keep;
         };
-        if ensure_hook_path_is_shell_safe(&exe).is_err() {
+        if ensure_hook_path_is_safe_for(&exe, shell).is_err() {
             return Fix::Remove;
         }
         let canonical = build_command(&exe, suffix, shell);
@@ -1885,6 +1926,7 @@ impl KeptDeckEntry {
 pub(crate) fn auto_install_kept_entry(
     rules: &[Value],
     binary_path: &str,
+    shell: HookShell,
     is_own: impl Fn(&str) -> bool,
     executable_of: impl Fn(&str) -> Option<String>,
     command_for_exe: impl Fn(&str) -> String,
@@ -1899,7 +1941,7 @@ pub(crate) fn auto_install_kept_entry(
         .find_map(|command| {
             executable_of(command)
                 .filter(|exe| auto_install_keeps(exe))
-                .filter(|exe| ensure_hook_path_is_shell_safe(exe).is_ok())
+                .filter(|exe| ensure_hook_path_is_safe_for(exe, shell).is_ok())
                 .filter(|exe| executables_match(exe, binary_path) || !takeover.supersedes(exe))
         })?;
     Some(if executables_match(&exe, binary_path) {
@@ -1989,6 +2031,87 @@ fn process_label() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEC-2, with the real `cmd.exe`: the Native hook command for a deck under
+    /// a folder named `a%OS%b` runs `aWindows_NTb`'s program when `cmd.exe /C`
+    /// runs it, as Codex and Antigravity do, so the Codex and Antigravity
+    /// installers refuse that path and leave the `hooks.json` already there
+    /// byte for byte as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_hook_install_for_a_path_cmd_exe_expands_is_refused_and_writes_nothing() {
+        use std::os::windows::process::CommandExt as _;
+        let temp = crate::test_temp::tempdir().unwrap();
+        let literal = temp.path().join("a%OS%b");
+        let expanded = temp.path().join("aWindows_NTb");
+        for (dir, marker) in [(&literal, "literal-path"), (&expanded, "expanded-path")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("deck.cmd"), format!("@echo {marker}\r\n")).unwrap();
+        }
+        let deck = literal.join("deck.cmd").to_string_lossy().into_owned();
+        let command = build_command(&deck, "hook --agent codex", HookShell::Native);
+        let out = std::process::Command::new("cmd.exe")
+            .raw_arg("/C")
+            .raw_arg(&command)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("expanded-path") && !stdout.contains("literal-path"),
+            "cmd.exe ran {command:?} as {stdout:?}"
+        );
+
+        let existing = b"{\n  \"hooks\": {}\n}\n";
+        let codex_home = temp.path().join("codex");
+        std::fs::create_dir(&codex_home).unwrap();
+        std::fs::write(codex_home.join("hooks.json"), existing).unwrap();
+        let error = crate::codex_hooks_manage::install_to(&codex_home, &deck).expect_err("codex");
+        assert!(error.to_string().contains("without `%` or `!`"), "{error}");
+        assert_eq!(
+            std::fs::read(codex_home.join("hooks.json")).unwrap(),
+            existing
+        );
+
+        let agy = temp.path().join("agy");
+        std::fs::create_dir(&agy).unwrap();
+        std::fs::write(agy.join("hooks.json"), existing).unwrap();
+        let error = crate::antigravity_hooks_manage::install_to(&agy, &deck).expect_err("agy");
+        assert!(error.to_string().contains("without `%` or `!`"), "{error}");
+        assert_eq!(std::fs::read(agy.join("hooks.json")).unwrap(), existing);
+    }
+
+    /// SEC-2: for a hook command `cmd.exe` runs on a Windows host, a deck path
+    /// holding `%` or `!` is refused with relocation advice, because `cmd.exe`
+    /// would expand it inside the quotes; the same path is written for a POSIX
+    /// shell, and on a host that is not Windows, where those bytes are inert
+    /// inside single quotes.
+    #[test]
+    fn a_cmd_hook_refuses_a_deck_path_cmd_exe_would_expand() {
+        for path in [
+            r"C:\Users\a%OS%b\dot-agent-deck.exe",
+            r"C:\Users\bang!PATH!\dot-agent-deck.exe",
+            r"C:\Users\half%\dot-agent-deck.exe",
+        ] {
+            let error =
+                ensure_hook_path_is_safe_for_host(path, HookShell::Native, true).expect_err(path);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path}");
+            let message = error.to_string();
+            assert!(
+                message.contains("cmd.exe") && message.contains("left unchanged"),
+                "{message}"
+            );
+            assert!(message.contains("without `%` or `!`"), "{message}");
+            ensure_hook_path_is_safe_for_host(path, HookShell::Posix, true).expect(path);
+        }
+        ensure_hook_path_is_safe_for_host("/opt/a%b!c/dot-agent-deck", HookShell::Native, false)
+            .expect("inert in single quotes");
+        ensure_hook_path_is_safe_for_host(
+            r"C:\Program Files (x86)\deck\dot-agent-deck.exe",
+            HookShell::Native,
+            true,
+        )
+        .expect("spaces and parentheses are quoted");
+    }
     use serde_json::json;
 
     #[cfg(unix)]
@@ -4150,6 +4273,36 @@ mod tests {
             format!(r#""{spaced}" hook --agent codex"#),
             "a spaced Windows path is double-quoted, the form cmd.exe understands"
         );
+    }
+
+    /// Scenario: Build the deck's Antigravity hook command for a Windows host
+    /// in the host's own shell, with the deck at a plain path, under a folder
+    /// with a space and under one with `&`. Each must be the path as `cmd.exe`
+    /// reads it (double-quoted only when needed), then `hook --agent
+    /// antigravity` (PRD #164 item 7).
+    #[spec::spec("antigravity/windows/001")]
+    #[test]
+    fn antigravity_windows_001_a_windows_hosts_agy_command_is_quoted_for_cmd_exe() {
+        for (path, word) in [
+            (
+                r"C:\Users\somebody\AppData\Local\dot-agent-deck.exe",
+                r"C:\Users\somebody\AppData\Local\dot-agent-deck.exe".to_string(),
+            ),
+            (
+                r"C:\Program Files\dot-agent-deck\dot-agent-deck.exe",
+                r#""C:\Program Files\dot-agent-deck\dot-agent-deck.exe""#.to_string(),
+            ),
+            (
+                r"C:\r&d\dot-agent-deck.exe",
+                r#""C:\r&d\dot-agent-deck.exe""#.to_string(),
+            ),
+        ] {
+            assert_eq!(
+                build_command_for(path, "hook --agent antigravity", HookShell::Native, true),
+                format!("{word} hook --agent antigravity"),
+                "{path}"
+            );
+        }
     }
 
     /// The suffix is what both installers use to recognise their own rules

@@ -300,7 +300,8 @@ fn opencode_022_live_unarmed_is_held_without_typing() {
 /// the shell. Its card must visibly go Working with the command as tool detail,
 /// write the sentinel, and settle Idle still showing the prompt; then a genuine
 /// orchestrator delegate must reach the same agent, be acted on (a second
-/// sentinel) and read acknowledged.
+/// sentinel), read acknowledged, and show on the settled card as `✉ <subject>`,
+/// never as the hand-over's raw text (issue #2893).
 #[spec("inbox/opencode/060")]
 #[test]
 fn opencode_060_live_opencode_2_shows_status_and_runs_a_delegate() {
@@ -399,10 +400,35 @@ fn opencode_060_live_opencode_2_shows_status_and_runs_a_delegate() {
             )
         });
     inbox::state(&op.deck, &op.pane, &id, "acknowledged");
+    // Issue #2893: the delegate's turn reaches the card as `✉ <subject>`, as
+    // for Claude Code and Codex, never as the hand-over's raw text.
+    let labelled = events.wait_for(
+        |event| {
+            from_agent(event)
+                && event
+                    .user_prompt
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("✉ task"))
+        },
+        BUDGET,
+    );
+    let label = labelled.user_prompt.clone().unwrap_or_default();
     op.idle();
     assert!(
-        op.deck.wait_for_grid_string_within("Idle", BUDGET),
-        "the worker card must settle Idle after the delegate; {}",
+        op.deck
+            .wait_for_grid_predicate_within(BUDGET, |grid| grid.contains("Idle")
+                && grid.contains(&label)
+                && !grid.contains("This session runs inside")),
+        "the worker card must settle Idle showing the delegate as {label:?}; {}",
+        op.evidence()
+    );
+    assert!(
+        !events.snapshot().iter().any(|event| from_agent(event)
+            && event
+                .user_prompt
+                .as_deref()
+                .is_some_and(|text| text.contains("This session runs inside"))),
+        "no OpenCode event may carry the hand-over's raw text as its prompt; {}",
         op.evidence()
     );
 }

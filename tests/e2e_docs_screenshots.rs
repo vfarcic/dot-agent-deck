@@ -166,6 +166,7 @@ fn live_rename_scene(scene: &str) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the launch directory -> the form
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t"); // Mode -> Name
     deck.send_keys(&vec![BACKSPACE; LAUNCH_DIR.chars().count()]);
     deck.send_keys(RENAME_STARTED_AS.as_bytes());
@@ -330,7 +331,8 @@ fn capture_unless(
         return false;
     };
     let shown_dir = match scenario {
-        "new-agent" => Some("Dir: /home/dev/demo-project"),
+        "new-agent" | "new-agent-schedule" => Some("Dir: /home/dev/demo-project"),
+        "schedule-edit" => Some("Dir: /home/dev/storefront"),
         "on-demand-entry" => Some("Dir: /home/dev/storefront"),
         _ => None,
     };
@@ -652,6 +654,7 @@ fn open_pane(deck: &TuiDeck, agent: &Agent, command: &str, last_command: &str) {
     // The button bar also says "New Agent"; wait for the form's bordered
     // title so the keystrokes below cannot land on the picker.
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t"); // Mode -> Name
     deck.send_keys(&vec![BACKSPACE; LAUNCH_DIR.chars().count()]);
     deck.send_keys(agent.name.as_bytes());
@@ -1214,8 +1217,10 @@ fn docs_screenshot_generate_config() {
     });
 }
 
-/// Scenario: Choose the sandbox project's directory through Ctrl+N and show
-/// the New Agent form before starting any command.
+/// Scenario: Choose the sandbox project's directory, a git repository as a
+/// real project is, through Ctrl+N and show the New Agent form before
+/// starting any command: `dispatcher` leads the Mode row and is selected
+/// (issue #2895), with `No mode` beside it.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_new_agent() {
@@ -1228,7 +1233,35 @@ fn docs_screenshot_new_agent() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     capture(&deck, "new-agent", |grid| {
-        grid.contains("┌ New Agent") && grid.contains(DOCS_PROJECT_DIR) && grid.contains("No mode")
+        grid.contains("┌ New Agent")
+            && grid.contains(DOCS_PROJECT_DIR)
+            && grid.contains("[dispatcher]")
+            && grid.contains("No mode")
+            && grid.contains("dispatcher mode")
+    });
+}
+
+/// Scenario: Choose the sandbox project's directory through Ctrl+N and click
+/// the built-in `schedule` chip under Mode. The form's free-text field reads
+/// `Authoring agent:`, with the hint that it is not the schedule's command.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_new_agent_schedule() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR)
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    let (col, row) = deck.wait_for_in_grid("[schedule]");
+    deck.click(col, row);
+    capture(&deck, "new-agent-schedule", |grid| {
+        grid.contains("schedule mode")
+            && grid.contains(DOCS_PROJECT_DIR)
+            && grid.contains("Authoring agent:")
+            && grid.contains("Not the schedule's command: this agent sets that.")
     });
 }
 
@@ -1562,7 +1595,9 @@ fn stage_orchestration() -> DashboardScene {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.wait_for_string("Orch: demo-loop");
     deck.send_keys(b"\r");
     deck.send_keys(&vec![0x7f; "demo-project-orchestrator-1".len()]);
@@ -1716,6 +1751,42 @@ fn docs_screenshot_schedules() {
             && grid.contains("NEXT FIRE")
             && grid.contains("nightly-triage")
             && grid.contains("disabled")
+    });
+}
+
+/// Scenario: Open the Schedules manager over a deck with no `default_command`
+/// and one schedule that runs OpenCode, press `e` and confirm its directory.
+/// The Edit Schedule form's Authoring agent field offers `opencode`, the
+/// schedule's own agent, rather than `claude`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_schedule_edit() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("schedules scratch directory");
+    let storefront = scratch.path().join("storefront");
+    std::fs::create_dir(&storefront).expect("create the schedule's directory");
+    let schedules = scratch.path().join("schedules.toml");
+    std::fs::write(
+        &schedules,
+        format!(
+            "[[scheduled_tasks]]\nname = \"nightly-triage\"\ncron = \"0 9 * * *\"\nworking_dir = {dir}\ncommand = 'opencode run \"Summarize checkout changes.\"'\nprompt = \"Summarize checkout changes.\"\nenabled = true\n",
+            dir = toml::Value::String(storefront.to_string_lossy().into_owned()),
+        ),
+    )
+    .expect("write docs schedule");
+    let deck = launch_with(|builder| {
+        builder.with_env("DOT_AGENT_DECK_SCHEDULES", schedules.to_string_lossy())
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"S");
+    deck.wait_for_string("nightly-triage");
+    deck.send_keys(b"e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    capture(&deck, "schedule-edit", |grid| {
+        grid.contains("Edit Schedule")
+            && grid.contains("Authoring agent: opencode")
+            && grid.contains("Not the schedule's command: this agent sets that.")
     });
 }
 
@@ -5656,7 +5727,9 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the launch directory -> the form
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Mode -> the orchestration
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Mode -> the orchestration
     deck.wait_for_string(&format!("Orch: {ON_DEMAND_ORCHESTRATION}"));
     deck.send_keys(b"\r"); // -> Name
     // The suggested name carries the sandbox directory's random name.

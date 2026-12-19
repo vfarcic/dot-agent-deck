@@ -5,10 +5,10 @@
  * Scenario: a stand-in `ctx.ui` whose `select` / `confirm` / `input` behave like
  * Pi's — they resolve when "the keyboard" answers and resolve `undefined` when
  * their AbortSignal fires — is wrapped, and a stand-in `exec` plays
- * `dot-agent-deck await-answer`. A deck answer must abort the original dialog
- * and resolve the asking extension with the deck's value; a keyboard answer must
- * abort the `await-answer` child and resolve with the keyboard's value; a Pi
- * whose `ctx.ui` is missing or read-only must be left alone, never crash.
+ * `dot-agent-deck await-answer`, which holds the dialog with the deck while it
+ * is open. Whatever the child prints never answers the dialog; a keyboard answer
+ * must abort the `await-answer` child and resolve with the keyboard's value; a
+ * Pi whose `ctx.ui` is missing or read-only must be left alone, never crash.
  *
  * Run: `node --test test/*.test.ts` (Node strips the types) or `npm test`.
  */
@@ -18,7 +18,6 @@ import { describe, test } from "node:test";
 import {
 	buildAwaitAnswerArgv,
 	installQuestionWrappers,
-	parseAwaitAnswer,
 	type PiDialog,
 	type QuestionDeps,
 } from "../src/orchestrator.ts";
@@ -36,7 +35,7 @@ function fakeDialog() {
 	return { method, calls };
 }
 
-/** An `exec` that resolves when the test says the deck answered. */
+/** An `exec` that resolves when the test says the `await-answer` child ended. */
 function fakeDeck() {
 	const runs: { argv: string[]; signal: AbortSignal; reply: (stdout: string) => void }[] = [];
 	const deps: QuestionDeps = {
@@ -60,16 +59,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		assert.deepEqual(JSON.parse(argv[4]), dialog);
 	});
 
-	test("parses only a value of the dialog's own type", () => {
-		assert.deepEqual(parseAwaitAnswer("select", '{"value":"Blue"}\n'), { value: "Blue" });
-		assert.deepEqual(parseAwaitAnswer("confirm", '{"value":true}'), { value: true });
-		assert.equal(parseAwaitAnswer("confirm", '{"value":"yes"}'), undefined);
-		assert.equal(parseAwaitAnswer("select", ""), undefined);
-		assert.equal(parseAwaitAnswer("select", "not json"), undefined);
-		assert.equal(parseAwaitAnswer("input", '{"other":1}'), undefined);
-	});
-
-	test("a deck answer to select aborts the dialog and resolves the caller", async () => {
+	test("a select is held with the deck, and what await-answer prints never answers it", async () => {
 		const select = fakeDialog();
 		const ui: Record<string, unknown> = { select: select.method };
 		const deck = fakeDeck();
@@ -82,8 +72,10 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		assert.equal(dialog.kind, "select");
 		assert.deepEqual(dialog.options, ["Red", "Green", "Blue"]);
 		deck.runs[0].reply('{"value":"Blue"}\n');
-		assert.equal(await pending, "Blue");
-		assert.equal(select.calls[0].signal?.aborted, true, "the deck's answer dismissed the dialog");
+		await tick();
+		assert.equal(select.calls[0].signal?.aborted, false, "the child's output does not dismiss the dialog");
+		select.calls[0].answer("Green");
+		assert.equal(await pending, "Green", "the keyboard answers");
 	});
 
 	test("a keyboard answer to confirm aborts await-answer and wins", async () => {
@@ -101,7 +93,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		assert.equal(deck.runs[0].signal.aborted, true, "the keyboard's answer stopped the deck's wait");
 	});
 
-	test("an input answered by the deck resolves with its text", async () => {
+	test("an input is held with the deck and answered at the keyboard", async () => {
 		const input = fakeDialog();
 		const ui: Record<string, unknown> = { input: input.method };
 		const deck = fakeDeck();
@@ -111,11 +103,12 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		const dialog = JSON.parse(deck.runs[0].argv[4]);
 		assert.equal(dialog.kind, "input");
 		assert.equal(dialog.placeholder, "your name");
-		deck.runs[0].reply('{"value":"Bob"}');
+		input.calls[0].answer("Bob");
 		assert.equal(await pending, "Bob");
+		assert.equal(deck.runs[0].signal.aborted, true, "the keyboard's answer stopped the deck's wait");
 	});
 
-	test("a deck that answers nothing leaves the dialog to the keyboard", async () => {
+	test("an await-answer that ends first leaves the dialog to the keyboard", async () => {
 		const select = fakeDialog();
 		const ui: Record<string, unknown> = { select: select.method };
 		const deck = fakeDeck();
@@ -124,7 +117,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		await tick();
 		deck.runs[0].reply("");
 		await tick();
-		assert.equal(select.calls[0].signal?.aborted, false, "an empty reply does not dismiss the dialog");
+		assert.equal(select.calls[0].signal?.aborted, false, "the child ending does not dismiss the dialog");
 		select.calls[0].answer("A");
 		assert.equal(await pending, "A");
 	});
@@ -153,7 +146,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		assert.equal(deck.runs[0].signal.aborted, true, "the deck's wait was stopped");
 		deck.runs[0].reply('{"value":true}');
 		await tick();
-		assert.equal(await pending, false, "a later deck answer does not win");
+		assert.equal(await pending, false, "what the child prints later changes nothing");
 	});
 
 	test("an already-cancelled caller starts neither the dialog nor the deck's wait", async () => {
@@ -215,7 +208,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		const pending = (ui.select as (t: string, o: string[]) => Promise<unknown>)("Pick", ["Red", "Blue"]);
 		await tick();
 		assert.equal(deck.runs.length, 1, "one dialog opens one wait");
-		deck.runs[0].reply('{"value":"Red"}\n');
+		select.calls[0].answer("Red");
 		assert.equal(await pending, "Red");
 	});
 

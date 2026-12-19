@@ -43,14 +43,16 @@ fn squeeze(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// The production new-pane flow: `Ctrl+n` → confirm dir → Right selects the
-/// `[Orch: demo-orch]` chip → Enter → Enter. It is what registers the
+/// The production new-pane flow: `Ctrl+n` → confirm dir → Right ×2 (past
+/// `dispatcher` and `No mode`) selects the `[Orch: demo-orch]` chip → Enter → Enter. It is what registers the
 /// daemon-side role maps `delegate` routes on.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
 }

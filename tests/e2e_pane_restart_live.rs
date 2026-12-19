@@ -47,15 +47,16 @@ const LONG_LIVED_CONFIG: &str = "[[orchestrations]]\n\
 
 /// Drive the new-pane dialog to open the (single) orchestration in the
 /// `pane-restart-live` fixture. The Mode chip
-/// row is `[No mode] [Orch: restart-orch] [schedule]`, so ONE Right selects
-/// the orchestration; selecting an orchestration HIDES the Command field, so
+/// row is `[dispatcher] [No mode] [Orch: restart-orch] [schedule]` and the
+/// form opens on `dispatcher` in the harness's git work dir (issue #2895), so
+/// TWO Rights select the orchestration; selecting an orchestration HIDES the Command field, so
 /// a second Enter submits the form. Mirrors
 /// `tests/e2e_pane_spawn_live.rs`'s own `open_orchestration` helper.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // Space -> confirm current dir -> new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
-    deck.send_keys(b"\x1b[C"); // Right -> [Orch: restart-orch]
+    deck.wait_for_string("No mode"); // form up, Mode field focused at "dispatcher"
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right x2 -> [Orch: restart-orch]
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // submit (Command hidden for an orchestration)
 }

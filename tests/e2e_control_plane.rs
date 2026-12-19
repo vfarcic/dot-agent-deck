@@ -317,32 +317,6 @@ impl Plane {
     fn present(&self, agent: &Value) -> bool {
         self.records().iter().any(|r| r["id"] == agent["agent"])
     }
-
-    fn pending_question(&self, agent: &Value) -> Value {
-        let pending = RefCell::new(Value::Null);
-        let record = RefCell::new(Value::Null);
-        let shown = common::wait_until(common::child_boot_budget(), || {
-            *record.borrow_mut() = self
-                .records()
-                .into_iter()
-                .find(|r| r["id"] == agent["agent"])
-                .unwrap_or_default();
-            *pending.borrow_mut() = record.borrow()["live"]["pending_question"].clone();
-            pending.borrow().is_object()
-        });
-        // The held hook's own output names why a question did not arrive (a
-        // refused or failed hook), which the record alone cannot.
-        let pane = agent["pane"].as_str().unwrap_or_default();
-        let hook_output = std::fs::read_to_string(self.root.path().join(format!("answer-{pane}")))
-            .unwrap_or_else(|error| format!("<unreadable: {error}>"));
-        assert!(
-            shown,
-            "synthetic permission question must be visible to the client; agent record: {}; \
-             held hook's output so far: {hook_output:?}",
-            record.borrow()
-        );
-        pending.into_inner()
-    }
 }
 
 fn stop_hello(plane: &Plane) -> Value {
@@ -518,7 +492,6 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"set-agent-label", "id":id,"display_name":"forbidden-label"}),
         json!({"op":"subscribe-events"}),
         json!({"op":"subscribe-events-with-snapshot"}),
-        json!({"op":"subscribe-turn-replies", "id":id}),
         json!({"op":"watch-agent-permissions"}),
         json!({"op":"run-now", "name":"control-plane-fire"}),
         json!({"op":"dispatch-worktree-close-preview", "pane_ids":[pane]}),
@@ -528,7 +501,6 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"prepare-workflow", "path":dir,"orchestration":"absent","task":"forbidden"}),
         json!({"op":"start-prepared-agent", "prep_token":"absent"}),
         json!({"op":"focus-gained", "client_id":"control-plane-probe"}),
-        json!({"op":"answer-question", "agent_id":id,"question_id":"control-plane-question","answers":[{"question_index":0,"option_indices":[1]}]}),
         json!({"op":"record-orchestrator-context", "pane_id":pane,"context_path":dir.join("absent-context")}),
         json!({"op":"list-directories", "path":dir}),
         json!({"op":"new-agent-options"}),
@@ -566,16 +538,13 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
     ]
 }
 
-/// Scenario: A stand-in agent sends every client-only request to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire.
+/// Scenario: A stand-in agent sends every client-only request to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire. The removed deck-answer and turn-reply requests are refused as unknown even from the person's own client socket.
 #[spec("control-plane/refuse/001")]
 #[test]
 fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_ancestry() {
     let plane = Plane::new();
     plane.start("sender", false);
     let target = plane.start("target", false);
-    let question = plane.probe("target", json!({"question":true}));
-    assert_eq!(question["question_started"], true);
-    let pending = plane.pending_question(&target);
     let fire = plane.root.path().join("forbidden-fire");
     let scheduled_command = format!("touch {}; exec cat", quote(&fire));
     let scheduled = plane.daemon.run_schedule_cli(&[
@@ -599,12 +568,6 @@ fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_anc
         String::from_utf8_lossy(&scheduled.stderr)
     );
     let mut requests = refused_requests(&plane, &target);
-    for request in &mut requests {
-        if request["op"] == "answer-question" {
-            request["question_id"] = pending["id"].clone();
-            request["revision"] = pending["revision"].clone();
-        }
-    }
     requests.sort_by_key(|r| r["op"] == "stop-agent");
     // Validate every wire shape before probing, including consent operations.
     for request in &requests {
@@ -675,25 +638,8 @@ fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_anc
         2,
         "StartAgent must create no extra pane"
     );
-    assert_eq!(
-        plane.pending_question(&target)["id"],
-        pending["id"],
-        "AnswerQuestion must leave the permission unanswered"
-    );
-    assert_eq!(
-        std::fs::metadata(plane.root.path().join("answer-target"))
-            .unwrap()
-            .len(),
-        0,
-        "AnswerQuestion must not release the held hook"
-    );
-    // Positive controls prove these are live operations rather than inert
-    // names: the person can answer and fire the very same fixtures.
-    let answer = requests
-        .iter()
-        .find(|r| r["op"] == "answer-question")
-        .unwrap();
-    assert_eq!(plane.person(answer.clone())["ok"], true);
+    // A positive control proves this is a live operation rather than an inert
+    // name: the person can fire the very same fixture.
     assert_eq!(
         plane.person(json!({"op":"run-now","name":"control-plane-fire"}))["ok"],
         true
@@ -702,6 +648,26 @@ fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_anc
         common::wait_until(common::child_boot_budget(), || fire.is_file()),
         "client RunNow must fire the registered schedule"
     );
+    // PRD #2875: the deck no longer answers a question or streams finished
+    // turns' replies, so even the person's own client is refused both, as
+    // requests this daemon does not know.
+    for request in [
+        json!({"op":"answer-question", "agent_id":target["agent"],"question_id":"control-plane-question","answers":[{"question_index":0,"option_indices":[1]}]}),
+        json!({"op":"subscribe-turn-replies", "id":target["agent"]}),
+    ] {
+        let reply = plane.person(request.clone());
+        assert_eq!(
+            reply["ok"], false,
+            "{} must be refused: {reply}",
+            request["op"]
+        );
+        let error = reply["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("malformed request") && error.contains("unknown variant"),
+            "{} must be refused as a request this daemon does not know: {reply}",
+            request["op"]
+        );
+    }
 }
 
 /// Scenario: Start an agent with a replayed client socket in its environment, and open a person's ordinary shell pane. The agent must receive the agent socket, an unplaced outside caller must get refused there, and a client command typed in the shell must still use the client socket and succeed.
@@ -4680,7 +4646,6 @@ fn control_plane_consent_007_agents_cannot_answer_a_real_pending_request() {
 /// Scenario: One hundred distinct agent panes ask to stop their deck, with repeated attempts from the first caller. They share one question; Keep sends one answer notice to exactly the first sixty-four distinct callers and does not stop any pane.
 #[spec("control-plane/consent/008")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2789"]
 fn control_plane_consent_008_one_question_and_sixty_four_waiters() {
     let plane = Plane::new();
     plane.start("bounded-000", false);

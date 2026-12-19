@@ -358,7 +358,8 @@ fn start_live_dispatcher(
             deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
             deck.send_keys(b" "); // Space -> current dir -> new-pane form
             deck.wait_for_string("No mode");
-            deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+            // Issue #2895: dispatcher is the first chip; Left ×8 saturates onto it.
+            deck.send_keys(b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
             deck.wait_for_string("dispatcher mode");
             let (col, row) = deck.wait_for_in_grid("[Submit]");
             deck.click(col, row);

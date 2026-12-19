@@ -1124,9 +1124,10 @@ pub const HARNESS_TURN_METADATA_KEY: &str = "harness_turn";
 pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
 
 /// Issue #2888: `AgentEvent.metadata` key marking a `Thinking` that opens a
-/// turn the agent took a deck message into, on an agent whose events the
-/// daemon does not label as a deck message's: OpenCode 2.x. Claude Code's
-/// such turns open with a prompt the daemon labels itself
+/// turn the agent took a deck message into, on an agent whose turn can open
+/// with an event that carries no prompt for the daemon to label: OpenCode
+/// 2.x's busy status (its prompt, which comes first, is labelled since issue
+/// #2893). Claude Code's such turns open with a prompt the daemon labels itself
 /// ([`crate::inbox_prompt::is_deck_message`];
 /// [`crate::injected_prompt::opens_deck_message_turn`] reads both).
 ///
@@ -1203,14 +1204,9 @@ pub fn tool_input_digest(input: &serde_json::Value) -> String {
 /// value costs nothing a plain `Idle` would not.
 pub const QUESTION_RESOLVED_METADATA_KEY: &str = "question_resolved_id";
 
-/// PRD #1631: the daemon's marker on the event it ingests after answering a
-/// question itself. The daemon's alone: stripped from every producer frame,
-/// and [`AgentEvent::is_daemon_synthetic`] counts it.
-pub const QUESTION_ANSWERED_BY_DECK_METADATA_KEY: &str = "question_answered_by_deck";
-
-/// The value of [`QUESTION_ANSWERED_BY_DECK_METADATA_KEY`] and
-/// [`QUESTION_RELEASED_BY_DECK_METADATA_KEY`] — only the key is read.
-pub const QUESTION_ANSWERED_BY_DECK_METADATA_VALUE: &str = "1";
+/// The value of [`QUESTION_RELEASED_BY_DECK_METADATA_KEY`] — only the key is
+/// read.
+pub const QUESTION_RELEASED_BY_DECK_METADATA_VALUE: &str = "1";
 
 /// PRD #1631: the daemon's marker on the event it ingests when a held
 /// question's producer stopped waiting without an answer (Claude Code kills its
@@ -1218,7 +1214,8 @@ pub const QUESTION_ANSWERED_BY_DECK_METADATA_VALUE: &str = "1";
 /// [`EventType::Unknown`] carrying [`QUESTION_RESOLVED_METADATA_KEY`], so a
 /// reader that knows the key drops the question and every reader leaves the
 /// status alone — an older client decodes `unknown` as the no-op it has always
-/// been. The daemon's alone, like [`QUESTION_ANSWERED_BY_DECK_METADATA_KEY`].
+/// been. The daemon's alone: stripped from every producer frame, and
+/// [`AgentEvent::is_daemon_synthetic`] counts it.
 pub const QUESTION_RELEASED_BY_DECK_METADATA_KEY: &str = "question_released_by_deck";
 
 /// Issue #1981 M8 (PR #2010 review): when the daemon received a producer's
@@ -1821,9 +1818,6 @@ impl AgentEvent {
                 .contains_key(crate::launch_mark::RESTORE_WARNING_METADATA_KEY)
             || self
                 .metadata
-                .contains_key(QUESTION_ANSWERED_BY_DECK_METADATA_KEY)
-            || self
-                .metadata
                 .contains_key(QUESTION_RELEASED_BY_DECK_METADATA_KEY)
     }
 
@@ -1882,8 +1876,10 @@ pub fn agent_event_line(event: &AgentEvent, token: Option<&str>) -> serde_json::
 /// [`agent_event_line`] for a line the agent's own hook sends, from inside the
 /// agent's process tree: it also says whether that agent's launch came
 /// through the deck's launch shim ([`crate::launch_mark::stamp_hook_line`],
-/// PRD #1790 PR C). Not for a line the deck's own wrapper sends, which runs
-/// outside the agent the shim started.
+/// PRD #1790 PR C), and names the nested run the shim gave that agent, if any
+/// ([`crate::telemetry::nested::stamp_hook_line`], PRD #1858). Not for a line
+/// the deck's own wrapper sends, which runs outside the agent the shim
+/// started.
 pub fn agent_hook_event_line(
     event: &AgentEvent,
     token: Option<&str>,
@@ -1895,6 +1891,9 @@ pub fn agent_hook_event_line(
         && !crate::inbox_oneshot::stands_in_for_pre_inbox_hooks()
     {
         crate::launch_mark::stamp_hook_line(map, &event.agent_type);
+        // PRD #1858: an agent started inside another agent's terminal
+        // reports the run of its own the deck's launch shim gave it.
+        crate::telemetry::nested::stamp_hook_line(map);
     }
     serde_json::to_string(&value)
 }

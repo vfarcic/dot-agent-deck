@@ -307,6 +307,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "new-agent-schedule",
+        description: "The New Agent form with the schedule mode chosen: its field reads Authoring agent, with the hint that it is not the schedule's command (issue #2900).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "orchestration",
         description: "An active orchestration with planner and builder roles.",
         clients: &[Client::Tui, Client::Desktop],
@@ -739,6 +744,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "schedules",
         description: "The TUI Schedules manager with one configured task.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "schedule-edit",
+        description: "The TUI's Edit Schedule form for an OpenCode schedule with no default_command set: the Authoring agent field offers opencode (issue #2900).",
         clients: &[Client::Tui],
     },
     Scenario {

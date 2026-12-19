@@ -666,6 +666,38 @@ fn resolve_authoring_command(default_command: &str) -> String {
     }
 }
 
+/// Issue #2900: the Edit Schedule form's pre-fill. A configured
+/// `default_command` wins, as on every authoring form. Without one, the form
+/// offers the agent the edited schedule runs — that agent's own interactive
+/// command from the registry (`opencode` for `opencode run …`), not the
+/// schedule's command line, which is often a one-shot run that cannot hold the
+/// conversation authoring needs. A schedule whose agent the deck does not
+/// recognise falls back to [`resolve_authoring_command`]'s `claude`.
+fn resolve_edit_authoring_command(default_command: &str, schedule_command: Option<&str>) -> String {
+    if !default_command.trim().is_empty() {
+        return resolve_authoring_command(default_command);
+    }
+    schedule_command
+        .and_then(|command| crate::event::AgentType::from_command(Some(command)))
+        .and_then(|agent| crate::agent_registry::spec(&agent).default_command)
+        .map(str::to_string)
+        .unwrap_or_else(|| resolve_authoring_command(default_command))
+}
+
+/// Issue #2900: the label of the new-pane form's free-text field while the
+/// built-in `schedule` mode is selected (the manager's locked New/Edit Schedule
+/// forms included). The field starts the agent that writes the schedule, not
+/// the command the schedule runs, and a bare `Command:` read as the latter. The
+/// desktop app's schedule mode shows the same label.
+const SCHEDULE_AGENT_LABEL: &str = "  Authoring agent: ";
+
+/// Issue #2900: the hint under [`SCHEDULE_AGENT_LABEL`]'s field, the same words
+/// the desktop app's schedule mode shows.
+const SCHEDULE_AGENT_HINT: &str = "Not the schedule's command: this agent sets that.";
+
+/// The label of the new-pane form's free-text field in every other mode.
+const COMMAND_LABEL: &str = "  Command: ";
+
 /// PRD #220: display name of the built-in "dispatcher" option in the new-pane
 /// Mode cycler — appended after `schedule`. Selecting it opens a
 /// dispatcher tab: an ordinary agent that additionally knows the
@@ -1159,16 +1191,18 @@ struct NewPaneFormState {
     dir: PathBuf,
     name: String,
     command: String,
-    // Mode-row selection fields. Issue #1199: the row is `No mode`, then one
-    // chip per orchestration, then the built-in options ([`BuiltinOption`]) —
-    // `schedule` and `dispatcher`.
+    // Mode-row selection fields. Issue #2895: the row is `dispatcher` first,
+    // then `No mode`, then one chip per orchestration, then `schedule` (issue
+    // #1199's built-in options, [`BuiltinOption`], split around them).
     orchestrations: Vec<OrchestrationConfig>,
-    /// PRD #220: when true the cycler offers the `dispatcher` option after
-    /// `schedule`. True for the ordinary `Ctrl+n` form (the feature has
-    /// graduated out of the experimental flag); false only for the mode-locked
-    /// form, which renders no cycler at all.
+    /// PRD #220: when true the cycler offers the `dispatcher` option, first in
+    /// the row (issue #2895). True for the ordinary `Ctrl+n` form (the feature
+    /// has graduated out of the experimental flag); false only for the
+    /// mode-locked form, which renders no cycler at all.
     show_dispatcher: bool,
-    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "dispatcher"]
+    /// [0 = "dispatcher",] then "No mode", then the orchestrations, then
+    /// "schedule" — see [`Self::no_mode_index`].
+    selection_index: usize,
     has_mode_field: bool,
     focused: FormField,
     /// PRD #170 (unify): when `true` the form is MODE-LOCKED to schedule
@@ -1259,7 +1293,10 @@ impl NewPaneFormState {
             // because the mode-locked form below still sets it `false` — for an
             // unrelated reason (that form hides the cycler entirely).
             show_dispatcher: true,
-            selection_index: 0,
+            // Issue #2895: `No mode` (index 1, after `dispatcher`) until the
+            // caller says the directory is a git repository — see
+            // `with_dispatcher_default`.
+            selection_index: 1,
             has_mode_field,
             focused: FormField::Mode,
             // PRD #170: the ordinary `Ctrl+n` form is never locked.
@@ -1292,6 +1329,20 @@ impl NewPaneFormState {
     /// every frame.
     fn with_live_orchestration_cwds(mut self, cwds: Vec<String>) -> Self {
         self.live_orchestration_in_same_cwd = live_orchestration_in_same_cwd(&self.dir, &cwds);
+        self
+    }
+
+    /// Issue #2895: preselect `dispatcher` when it can work here — the form's
+    /// directory is inside a git working tree, which is what a dispatcher's
+    /// worktrees are cut from. Otherwise the selection stays on `No mode`, so
+    /// the default never lands on a choice that fails at launch; a plain agent
+    /// is one Left/Right away either way. A no-op on a form without the
+    /// dispatcher option (the mode-locked schedule form).
+    fn with_dispatcher_default(mut self, in_git_repo: bool) -> Self {
+        if self.show_dispatcher && in_git_repo {
+            self.selection_index = self.dispatcher_index();
+            self.resuggest_name_for_selection();
+        }
         self
     }
 
@@ -1462,16 +1513,27 @@ impl NewPaneFormState {
         form
     }
 
+    /// Issue #2895: cycler index of `No mode` — `1`, after the `dispatcher`
+    /// option that leads the row, or `0` on a form without that option.
+    fn no_mode_index(&self) -> usize {
+        usize::from(self.show_dispatcher)
+    }
+
+    /// Cycler index of the first orchestration chip — right after `No mode`.
+    fn first_orchestration_index(&self) -> usize {
+        self.no_mode_index() + 1
+    }
+
     /// Cycler index of the built-in "schedule" authoring option — after the
     /// project's orchestrations.
     fn schedule_index(&self) -> usize {
-        1 + self.orchestrations.len()
+        self.first_orchestration_index() + self.orchestrations.len()
     }
 
-    /// PRD #220: cycler index of the dispatcher option — appended after
-    /// `schedule`. Only meaningful when `show_dispatcher` is true.
+    /// PRD #220: cycler index of the dispatcher option — first in the row
+    /// since issue #2895. Only meaningful when `show_dispatcher` is true.
     fn dispatcher_index(&self) -> usize {
-        self.schedule_index() + 1
+        0
     }
 
     /// Whether the built-in "schedule" authoring option is currently selected.
@@ -1500,9 +1562,9 @@ impl NewPaneFormState {
     }
 
     fn mode_option_count(&self) -> usize {
-        // +1 for the built-in "schedule" authoring option appended at the end,
-        // +1 more for the dispatcher option (PRD #220).
-        1 + self.orchestrations.len() + 1 + if self.show_dispatcher { 1 } else { 0 }
+        // [dispatcher,] No mode, the orchestrations, then the built-in
+        // "schedule" authoring option at the end.
+        self.schedule_index() + 1
     }
 
     fn select_next_mode(&mut self) {
@@ -1524,8 +1586,8 @@ impl NewPaneFormState {
     /// Issue #1199: the built-in option currently selected, if any — what the
     /// modal title (`New Agent — <name> mode`) and the spawn read.
     fn selected_builtin(&self) -> Option<BuiltinOption> {
-        // PRD #220: the dispatcher — checked first since it is appended after
-        // the schedule option in the cycler.
+        // PRD #220: the dispatcher — checked first: on the mode-locked form
+        // (no dispatcher option) the schedule option sits at index 0 too.
         if self.is_dispatcher_selected() {
             Some(BuiltinOption::Dispatcher)
         } else if self.is_schedule_selected() {
@@ -1536,30 +1598,28 @@ impl NewPaneFormState {
     }
 
     fn selected_orchestration(&self) -> Option<&OrchestrationConfig> {
-        if self.selection_index >= 1 {
-            self.orchestrations.get(self.selection_index - 1)
-        } else {
-            None
-        }
+        self.selection_index
+            .checked_sub(self.first_orchestration_index())
+            .and_then(|orch_idx| self.orchestrations.get(orch_idx))
     }
 
-    /// PRD #80 M8: display name for the mode option at `idx` (0 = "No mode",
-    /// then orchestrations, then the built-in options at the end). Used to
-    /// render one clickable chip per option.
+    /// PRD #80 M8: display name for the mode option at `idx` (issue #2895:
+    /// `dispatcher` first, then "No mode", then orchestrations, then
+    /// `schedule`). Used to render one clickable chip per option.
     fn mode_option_name(&self, idx: usize) -> String {
-        if idx == 0 {
+        if self.show_dispatcher && idx == self.dispatcher_index() {
+            // PRD #220: the dispatcher mode.
+            DISPATCHER_MODE_NAME.to_string()
+        } else if idx == self.no_mode_index() {
             "No mode".to_string()
-        } else if idx <= self.orchestrations.len() {
-            let orch_idx = idx - 1;
+        } else if idx < self.schedule_index() {
+            let orch_idx = idx - self.first_orchestration_index();
             let name = &self.orchestrations[orch_idx].name;
             if name.is_empty() {
                 "Orchestration".to_string()
             } else {
                 format!("Orch: {name}")
             }
-        } else if self.show_dispatcher && idx == self.dispatcher_index() {
-            // PRD #220: the dispatcher mode.
-            DISPATCHER_MODE_NAME.to_string()
         } else {
             // PRD #127 M3.2: built-in "schedule" authoring option.
             SCHEDULE_MODE_NAME.to_string()
@@ -6860,13 +6920,7 @@ fn question_reminders(
     let mut texts = Vec::new();
     for id in ids {
         let session = &sessions[id];
-        // A question whose answer the daemon accepted and is delivering is
-        // no longer waiting on the user (PR #2208 review).
-        let Some(question) = session
-            .pending_question
-            .as_ref()
-            .filter(|q| !q.answer_queued)
-        else {
+        let Some(question) = session.pending_question.as_ref() else {
             continue;
         };
         let raised = question_raised_at(question, now);
@@ -12480,9 +12534,12 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             } else {
                 live_orchestration_cwds_and_titles()
             };
+            // Issue #2895: one `lstat` per ancestor, decided once here.
+            let in_git_repo = crate::directory_listing::in_git_work_tree(&dir);
             NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
                 .with_live_orchestration_names(live_orch_names)
+                .with_dispatcher_default(in_git_repo)
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
@@ -12491,8 +12548,13 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             let command = resolve_authoring_command(&ui.config.default_command);
             NewPaneFormState::new_schedule_locked(dir, command, None)
         }
+        // Issue #2900: Edit offers the edited schedule's own agent when no
+        // `default_command` is configured.
         DirPickerIntent::ScheduleEdit(existing) => {
-            let command = resolve_authoring_command(&ui.config.default_command);
+            let command = resolve_edit_authoring_command(
+                &ui.config.default_command,
+                existing.command.as_deref(),
+            );
             NewPaneFormState::new_schedule_locked(dir, command, Some(*existing))
         }
     };
@@ -31083,7 +31145,20 @@ fn render_new_pane_form(
     // PRD #106: when the Command field is hidden (orchestration selected) the
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
-    let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
+    // Issue #2900: in schedule mode the field is the authoring agent's, says
+    // so, and carries a one-row hint beneath it.
+    let authoring_agent_field = cmd_visible && form.is_schedule_selected();
+    let cmd_label = if authoring_agent_field {
+        SCHEDULE_AGENT_LABEL
+    } else {
+        COMMAND_LABEL
+    };
+    let cmd_label_w = cmd_label.chars().count();
+    let cmd_rows: u16 = match (cmd_visible, authoring_agent_field) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 3,
+    };
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -31257,12 +31332,12 @@ fn render_new_pane_form(
         lines.push(Line::from(""));
         cmd_line_idx = Some(lines.len());
         lines.push(Line::from(vec![
-            Span::styled("  Command: ", cmd_style),
+            Span::styled(cmd_label, cmd_style),
             Span::styled(
                 format!(
                     "{:<width$}",
                     form.command,
-                    width = inner_width.saturating_sub(11)
+                    width = inner_width.saturating_sub(cmd_label_w)
                 ),
                 if form.focused == FormField::Command {
                     text_primary()
@@ -31271,6 +31346,18 @@ fn render_new_pane_form(
                 },
             ),
         ]));
+        // The hint gives way on a terminal too short for it, so the
+        // `[Submit]`/`[Cancel]` row and the footer below it keep their rows:
+        // after the hint come the warning block (if any), a spacer, the button
+        // row and the footer.
+        let rows_after_hint = warning_rows as usize + 3;
+        let inner_rows = popup_area.height.saturating_sub(2) as usize;
+        if authoring_agent_field && lines.len() + 1 + rows_after_hint <= inner_rows {
+            lines.push(Line::styled(
+                format!("  {SCHEDULE_AGENT_HINT}"),
+                unfocused_label.add_modifier(Modifier::ITALIC),
+            ));
+        }
     }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
@@ -31480,7 +31567,8 @@ fn render_new_pane_form(
         && let Some(ci) = cmd_line_idx
         && line_y(ci) < inner_bottom
     {
-        let cursor_x = popup_area.x + 12 + form.command.len() as u16;
+        // The border, then the field's label (longer in schedule mode).
+        let cursor_x = popup_area.x + 1 + cmd_label_w as u16 + form.command.len() as u16;
         frame.set_cursor_position(Position::new(cursor_x, line_y(ci)));
     }
 
@@ -37443,9 +37531,9 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             .map(|c| (*c).to_string())
             .collect(),
     );
-    // Select the single orchestration option (index 0 is "No mode") — the state
-    // the guard applies to.
-    form.selection_index = 1;
+    // Select the single orchestration option (after dispatcher and "No mode")
+    // — the state the guard applies to.
+    form.selection_index = form.first_orchestration_index();
     render_overlay_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
         render_new_pane_form(frame, frame_area, &form);
@@ -37495,7 +37583,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
     // Select the single orchestration option directly (bypassing
     // `select_next_mode`'s auto-suggest) so `typed_name` renders exactly as
     // given — the state the guard applies to.
-    form.selection_index = 1;
+    form.selection_index = form.first_orchestration_index();
     render_overlay_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
         render_new_pane_form(frame, frame_area, &form);
@@ -44273,6 +44361,193 @@ mod tests {
         assert_eq!(ui.dir_picker.as_ref().unwrap().current_dir, row_dir);
     }
 
+    /// Open the mode-locked schedule form the way the manager does — a
+    /// confirmed directory pick carrying `intent` — with `default_command`
+    /// configured, and return the Command the form opens pre-filled with.
+    fn schedule_form_command(default_command: &str, intent: DirPickerIntent) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ui = default_ui();
+        ui.config.default_command = default_command.to_string();
+        let mut picker = make_dir_picker(&[".."]);
+        picker.current_dir = tmp.path().to_path_buf();
+        ui.dir_picker = Some(picker);
+        ui.dir_picker_intent = intent;
+        transition_after_dir_pick(&mut ui);
+        assert_eq!(ui.mode, UiMode::NewPaneForm);
+        ui.new_pane_form.expect("the schedule form opens").command
+    }
+
+    /// Open the ordinary `Ctrl+n` form the way the picker does — a confirmed
+    /// pick of `dir` with the `NewPane` intent — and return it.
+    fn new_pane_form_for(dir: &std::path::Path) -> NewPaneFormState {
+        let mut ui = default_ui();
+        let mut picker = make_dir_picker(&[".."]);
+        picker.current_dir = dir.to_path_buf();
+        ui.dir_picker = Some(picker);
+        ui.dir_picker_intent = DirPickerIntent::NewPane;
+        transition_after_dir_pick(&mut ui);
+        assert_eq!(ui.mode, UiMode::NewPaneForm);
+        ui.new_pane_form.expect("the new-pane form opens")
+    }
+
+    /// Scenario (issue #2895): pressing `Ctrl+n` and confirming a folder
+    /// inside a git repository (its root, a subdirectory, or a linked
+    /// worktree whose `.git` is a file) opens the form with `dispatcher` first
+    /// in the Mode row and selected; one Right moves to "No mode". A folder
+    /// outside any repository opens on "No mode", with `dispatcher` still
+    /// first and one Left away.
+    #[test]
+    fn dispatcher_is_first_and_preselected_in_a_git_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let checkout = root.join("myrepo");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::create_dir_all(checkout.join("sub")).unwrap();
+        let linked = root.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let plain = root.join("plain");
+        std::fs::create_dir(&plain).unwrap();
+
+        for dir in [&checkout, &checkout.join("sub"), &linked] {
+            let mut form = new_pane_form_for(dir);
+            assert_eq!(
+                form.mode_option_name(0),
+                DISPATCHER_MODE_NAME,
+                "first in the row"
+            );
+            assert!(
+                form.is_dispatcher_selected(),
+                "{} is in a git repository, so dispatcher is preselected",
+                dir.display()
+            );
+            assert_eq!(
+                form.name,
+                dir.file_name().unwrap().to_string_lossy(),
+                "the Name stays the folder's basename"
+            );
+            form.select_next_mode();
+            assert_eq!(
+                form.mode_option_name(form.selection_index),
+                "No mode",
+                "a plain agent is one Right away"
+            );
+            assert!(form.selected_builtin().is_none());
+        }
+
+        // A box whose temp base sits inside a checkout cannot show the
+        // negative case.
+        if !crate::directory_listing::in_git_work_tree(&plain) {
+            let mut form = new_pane_form_for(&plain);
+            assert_eq!(form.mode_option_name(0), DISPATCHER_MODE_NAME);
+            assert!(!form.is_dispatcher_selected());
+            assert_eq!(
+                form.mode_option_name(form.selection_index),
+                "No mode",
+                "outside a repository the default is No mode"
+            );
+            form.select_previous_mode();
+            assert!(form.is_dispatcher_selected(), "dispatcher is one Left away");
+        }
+    }
+
+    /// Issue #2895: the dispatcher default never touches the mode-locked
+    /// schedule form, which offers no dispatcher and stays on `schedule`.
+    #[test]
+    fn the_schedule_form_ignores_the_dispatcher_default() {
+        let form =
+            NewPaneFormState::new_schedule_locked(PathBuf::from("/tmp/r"), String::new(), None)
+                .with_dispatcher_default(true);
+        assert!(form.is_schedule_selected());
+        assert!(!form.is_dispatcher_selected());
+    }
+
+    fn schedule_row(command: Option<&str>) -> config::ScheduledTask {
+        config::ScheduledTask {
+            name: "nightly".to_string(),
+            cron: "0 9 * * *".to_string(),
+            working_dir: "/tmp".to_string(),
+            command: command.map(str::to_string),
+            prompt: "p".to_string(),
+            new_tab_per_fire: false,
+            enabled: true,
+            shape: None,
+        }
+    }
+
+    /// Scenario (issue #2900): with no `default_command`, editing a schedule
+    /// whose command runs OpenCode (or Codex, or Claude Code) opens the Edit
+    /// Schedule form with that agent's own interactive command — `opencode`,
+    /// not `claude`, and not the schedule's one-shot command line. An
+    /// unrecognised command and a missing one fall back to `claude` as before,
+    /// a configured `default_command` still wins, and New Schedule is unchanged.
+    #[test]
+    fn schedule_edit_form_prefills_the_schedules_own_agent() {
+        let edit = |default: &str, command: Option<&str>| {
+            schedule_form_command(
+                default,
+                DirPickerIntent::ScheduleEdit(Box::new(schedule_row(command))),
+            )
+        };
+        assert_eq!(
+            edit("", Some("opencode run --agent build 'nightly digest'")),
+            "opencode"
+        );
+        assert_eq!(edit("", Some("codex exec 'nightly digest'")), "codex");
+        assert_eq!(edit("", Some("claude -p 'nightly digest'")), "claude");
+        // Unrecognised and missing: the fallback, as before.
+        assert_eq!(edit("", Some("cat")), "claude");
+        assert_eq!(edit("", None), "claude");
+        // A configured `default_command` wins over the schedule's agent.
+        assert_eq!(
+            edit("my-agent --flag", Some("opencode run 'x'")),
+            "my-agent --flag"
+        );
+        // Control: New Schedule keeps `default_command`, then `claude`.
+        assert_eq!(
+            schedule_form_command("", DirPickerIntent::ScheduleAdd),
+            "claude"
+        );
+        assert_eq!(
+            schedule_form_command("my-agent", DirPickerIntent::ScheduleAdd),
+            "my-agent"
+        );
+    }
+
+    /// Scenario (issue #2900): in the ordinary `Ctrl+n` form, selecting the
+    /// built-in `schedule` mode relabels the Command field `Authoring agent:`
+    /// with a hint that it is not the schedule's command; any other mode keeps
+    /// `Command:`.
+    #[test]
+    fn schedule_mode_labels_the_command_field_as_the_authoring_agent() {
+        let mut form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "myname".to_string(),
+            "claude".to_string(),
+            Vec::new(),
+        );
+        form.focused = FormField::Command;
+        let plain = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+            let frame_area = frame.area();
+            render_new_pane_form(frame, frame_area, &form);
+        }));
+        assert!(plain.contains("Command:"), "got:\n{plain}");
+        assert!(!plain.contains("Authoring agent:"), "got:\n{plain}");
+
+        form.select_next_mode();
+        assert!(form.is_schedule_selected());
+        let schedule = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+            let frame_area = frame.area();
+            render_new_pane_form(frame, frame_area, &form);
+        }));
+        assert!(
+            schedule.contains("Authoring agent: claude"),
+            "got:\n{schedule}"
+        );
+        assert!(schedule.contains(SCHEDULE_AGENT_HINT), "got:\n{schedule}");
+        assert!(!schedule.contains("Command:"), "got:\n{schedule}");
+    }
+
     /// Scenario (PRD #1223): with no `default_dir`, a schedule Add opens the
     /// picker in the TUI's cwd, unchanged.
     #[test]
@@ -47908,18 +48183,6 @@ mod tests {
             "0 turns notifications off"
         );
 
-        // PR #2208 review: a question whose answer is queued for delivery is
-        // not waiting on the user.
-        let mut queued = sessions(Some(chrono::Duration::minutes(30)));
-        queued
-            .get_mut("s-1")
-            .unwrap()
-            .pending_question
-            .as_mut()
-            .unwrap()
-            .answer_queued = true;
-        assert!(question_reminders(&queued, &names, &mut HashSet::new(), after, now).is_empty());
-
         // PR #2208 review: past the limit, the records of questions no longer
         // waiting go, and the waiting one's stays, so it does not notify again.
         let mut full: HashSet<(String, String)> = (0..QUESTION_REMINDER_LEDGER_LIMIT)
@@ -51210,10 +51473,10 @@ mod tests {
             vec![make_orchestration("tdd")],
         );
 
-        // Index 0 = "No mode", 1 = the orchestration: neither is a built-in.
+        // "No mode" (the default) and the orchestration: neither is a built-in.
         assert_eq!(f.selected_builtin(), None);
         assert_eq!(f.mode_option_name(f.selection_index), "No mode");
-        f.selection_index = 1;
+        f.selection_index = f.first_orchestration_index();
         assert_eq!(f.selected_builtin(), None);
 
         f.selection_index = f.schedule_index();
@@ -51235,21 +51498,25 @@ mod tests {
             vec![make_orchestration("tdd"), make_orchestration("review")],
         );
 
-        // Index 0 = "No mode", 1+ = orchestrations
+        // Index 0 = dispatcher, 1 = "No mode", 2+ = orchestrations
         assert!(f.selected_orchestration().is_none());
         assert!(f.selected_builtin().is_none());
 
-        f.selection_index = 1;
+        f.selection_index = 0;
+        assert!(f.selected_orchestration().is_none());
+        assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
+
+        f.selection_index = 2;
         assert!(f.selected_builtin().is_none());
         assert_eq!(f.selected_orchestration().unwrap().name, "tdd");
         assert_eq!(f.mode_option_name(f.selection_index), "Orch: tdd");
 
-        f.selection_index = 2;
+        f.selection_index = 3;
         assert_eq!(f.selected_orchestration().unwrap().name, "review");
         assert_eq!(f.mode_option_name(f.selection_index), "Orch: review");
 
-        // The first built-in after them is not an orchestration.
-        f.selection_index = 3;
+        // The built-in after them is not an orchestration.
+        f.selection_index = 4;
         assert!(f.selected_orchestration().is_none());
         assert!(f.is_schedule_selected());
     }
@@ -51262,30 +51529,37 @@ mod tests {
             String::new(),
             vec![make_orchestration("tdd")],
         );
-        // 0=No mode, 1=tdd, 2=schedule (PRD #127 M3.2 built-in),
-        // 3=dispatcher (PRD #220).
+        // Issue #2895: 0=dispatcher (PRD #220), 1=No mode, 2=tdd,
+        // 3=schedule (PRD #127 M3.2 built-in).
         assert_eq!(f.mode_option_count(), 4);
+        assert_eq!(
+            f.selection_index, 1,
+            "opens on No mode outside a repository"
+        );
 
-        // Can't go below 0
+        // One Left reaches dispatcher; can't go below 0.
+        f.select_previous_mode();
+        assert_eq!(f.selection_index, 0);
+        assert!(f.is_dispatcher_selected());
         f.select_previous_mode();
         assert_eq!(f.selection_index, 0);
 
+        // One Right from dispatcher is No mode.
         f.select_next_mode();
         assert_eq!(f.selection_index, 1);
-        assert_eq!(f.selected_orchestration().unwrap().name, "tdd");
+        assert!(f.selected_builtin().is_none() && f.selected_orchestration().is_none());
 
-        // Index 2 is the built-in "schedule" authoring option.
         f.select_next_mode();
         assert_eq!(f.selection_index, 2);
+        assert_eq!(f.selected_orchestration().unwrap().name, "tdd");
+
+        // Index 3 is the built-in "schedule" authoring option, the LAST slot.
+        f.select_next_mode();
+        assert_eq!(f.selection_index, 3);
         assert!(f.is_schedule_selected());
         assert!(f.selected_orchestration().is_none());
 
-        // PRD #220: index 3 is the built-in "dispatcher" option, the LAST slot.
-        f.select_next_mode();
-        assert_eq!(f.selection_index, 3);
-        assert!(f.is_dispatcher_selected());
-
-        // Can't go past last (dispatcher)
+        // Can't go past last (schedule)
         f.select_next_mode();
         assert_eq!(f.selection_index, 3);
     }
@@ -51616,13 +51890,13 @@ mod tests {
         }
     }
 
-    /// PRD #220: the flag-ON cycler wiring. `dispatcher_index()` is index
-    /// arithmetic over two independently-gated options, which is exactly what
-    /// breaks silently — and the only other coverage is the credential-gated e2e
-    /// test, so without this the wiring is untested on a machine with no agent
-    /// CLI installed.
+    /// PRD #220 / issue #2895: the cycler wiring. `dispatcher_index()` is index
+    /// arithmetic over independently-gated options, which is exactly what
+    /// breaks silently — and the only other coverage is the e2e tier, so
+    /// without this the wiring is untested on a machine with no agent CLI
+    /// installed.
     #[test]
-    fn dispatcher_occupies_the_last_cycler_slot_when_shown() {
+    fn dispatcher_occupies_the_first_cycler_slot_when_shown() {
         let mut f = NewPaneFormState::new(
             PathBuf::from("/tmp"),
             String::new(),
@@ -51631,17 +51905,19 @@ mod tests {
         );
         f.show_dispatcher = true;
 
-        // "No mode" + 1 orchestration + schedule + dispatcher.
+        // dispatcher + "No mode" + 1 orchestration + schedule.
         assert_eq!(f.mode_option_count(), 4);
-        let last = f.mode_option_count() - 1;
         assert_eq!(
             f.dispatcher_index(),
-            last,
-            "dispatcher must be the LAST cycler slot, after schedule"
+            0,
+            "issue #2895: dispatcher must be the FIRST cycler slot"
         );
-        assert_eq!(f.mode_option_name(last), DISPATCHER_MODE_NAME);
+        let names: Vec<String> = (0..f.mode_option_count())
+            .map(|i| f.mode_option_name(i))
+            .collect();
+        assert_eq!(names, ["dispatcher", "No mode", "Orch: a", "schedule"]);
 
-        f.selection_index = last;
+        f.selection_index = f.dispatcher_index();
         assert!(f.is_dispatcher_selected());
         assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
         // PRD #220: a dispatcher pane has continued purpose, so it must NOT be
@@ -51907,7 +52183,7 @@ mod tests {
                 Some(kind)
             );
         }
-        form.selection_index = 0;
+        form.selection_index = form.no_mode_index();
         assert!(
             form.selected_builtin().is_none(),
             "precondition: a plain card"
@@ -52189,23 +52465,19 @@ mod tests {
             String::new(),
             vec![make_orchestration("review")],
         );
-        // 0=No mode, 1=review, 2=schedule, 3=dispatcher.
-        assert_eq!(f.schedule_index(), 2);
+        // 0=dispatcher, 1=No mode, 2=review, 3=schedule (issue #2895).
+        assert_eq!(f.schedule_index(), 3);
         assert_eq!(f.mode_option_count(), 4);
 
-        // PRD #220: `schedule` is no longer the LAST slot — the graduated
-        // `dispatcher` option now sits after it, so cycling to the cap lands
-        // there. This test is about the schedule option's own identity and seed,
-        // so select it directly rather than by saturating the cycler.
+        // `schedule` is the LAST slot again since issue #2895 moved
+        // `dispatcher` to the front, so cycling to the cap lands on it.
         for _ in 0..10 {
             f.select_next_mode();
         }
         assert!(
-            f.is_dispatcher_selected(),
-            "the cycler cap must now land on `dispatcher`, the last slot"
+            f.is_schedule_selected(),
+            "the cycler cap must land on `schedule`, the last slot"
         );
-        f.selection_index = f.schedule_index();
-        assert!(f.is_schedule_selected());
 
         // It is the built-in `schedule` option, NOT misread as an orchestration.
         assert_eq!(f.selected_builtin(), Some(BuiltinOption::Schedule));
@@ -52310,15 +52582,21 @@ mod tests {
             vec![make_orchestration("a"), make_orchestration("b")],
         ));
 
+        // Opens on No mode (index 1) outside a git repository.
+        assert_eq!(ui.new_pane_form.as_ref().unwrap().selection_index, 1);
+
         // Right arrow cycles forward
         let key = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
         handle_new_pane_form_key(key, &mut ui);
-        assert_eq!(ui.new_pane_form.as_ref().unwrap().selection_index, 1);
+        assert_eq!(ui.new_pane_form.as_ref().unwrap().selection_index, 2);
 
-        // Left arrow cycles back
+        // Left arrow cycles back, twice reaching dispatcher at the front
         let key = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
         handle_new_pane_form_key(key, &mut ui);
+        assert_eq!(ui.new_pane_form.as_ref().unwrap().selection_index, 1);
+        handle_new_pane_form_key(key, &mut ui);
         assert_eq!(ui.new_pane_form.as_ref().unwrap().selection_index, 0);
+        assert!(ui.new_pane_form.as_ref().unwrap().is_dispatcher_selected());
     }
 
     #[test]
@@ -52572,19 +52850,24 @@ mod tests {
             vec![make_orchestration("tdd")],
         );
 
-        // 0 = No mode → command visible
+        // 1 = No mode (the default outside a git repository) → command visible
+        assert_eq!(f.selection_index, 1);
         assert!(f.command_visible());
 
-        // 1 = orchestration → command hidden
-        f.selection_index = 1;
+        // 0 = dispatcher → command visible
+        f.selection_index = 0;
+        assert!(f.command_visible());
+
+        // 2 = orchestration → command hidden
+        f.selection_index = 2;
         assert!(!f.command_visible());
 
-        // 2 = the built-in schedule option → command visible
-        f.selection_index = 2;
+        // 3 = the built-in schedule option → command visible
+        f.selection_index = 3;
         assert!(f.command_visible());
 
         // Toggling back restores it.
-        f.selection_index = 0;
+        f.selection_index = 1;
         assert!(f.command_visible());
     }
 
@@ -52596,8 +52879,8 @@ mod tests {
             String::new(),
             vec![make_orchestration("tdd")],
         );
-        // Select the orchestration (index 1).
-        f.selection_index = 1;
+        // Select the orchestration (index 2, after dispatcher and No mode).
+        f.selection_index = 2;
         assert!(!f.command_visible());
 
         assert_eq!(f.focused, FormField::Mode);
@@ -53525,7 +53808,7 @@ mod tests {
         let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
 
-        // --- back to "No mode" (index 0) ---
+        // --- back to "No mode" (index 1, after dispatcher) ---
         let mut ui = default_ui();
         ui.mode = UiMode::NewPaneForm;
         ui.new_pane_form = Some(NewPaneFormState::new(
@@ -53545,7 +53828,7 @@ mod tests {
         handle_new_pane_form_key(left, &mut ui); // back to "No mode"
         assert_eq!(
             ui.new_pane_form.as_ref().unwrap().selection_index,
-            0,
+            1,
             "precondition: Left from the orchestration lands on \"No mode\""
         );
         assert_eq!(
@@ -57643,14 +57926,8 @@ mod tests {
         // deterministic in practice.
         let agents: [(&str, &str); 12] = [
             ("desktop-9ff5ffc73955d0fe-0", "dispatcher"),
-            (
-                "sched-dispatch-issue-1491-voice-all-daemons-12",
-                "unit-1491",
-            ),
-            (
-                "sched-dispatch-issue-1492-dashboard-voice-scroll-13",
-                "unit-1492",
-            ),
+            ("sched-dispatch-issue-1491-all-daemons-12", "unit-1491"),
+            ("sched-dispatch-issue-1492-dashboard-scroll-13", "unit-1492"),
             ("sched-dispatch-issue-1493-a-14", "unit-1493"),
             ("sched-dispatch-issue-1494-b-15", "unit-1494"),
             ("sched-dispatch-issue-1495-c-16", "unit-1495"),
@@ -57709,10 +57986,7 @@ mod tests {
             ("0", "tui-one"),
             ("desktop-9ff5ffc73955d0fe-0", "desktop-one"),
             ("1", "tui-two"),
-            (
-                "sched-dispatch-issue-1491-voice-all-daemons-12",
-                "unit-1491",
-            ),
+            ("sched-dispatch-issue-1491-all-daemons-12", "unit-1491"),
             ("desktop-9ff5ffc73955d0fe-1", "desktop-two"),
         ];
         let mut state = AppState::default();
@@ -57779,7 +58053,6 @@ mod tests {
             orchestrator_context_path: None,
             authoring_kind: None,
             inbox: None,
-            prompt_keys: None,
         };
         crate::spawn::surface_attach_started_agent(&tx, &record, Some("claude"), None);
         let crate::event::BroadcastMsg::Event(mut event) =
@@ -61946,8 +62219,8 @@ mod tests {
         // (trimmed), so it starts `agy`.
         let mut f = form("");
         let mut builtins = Vec::new();
-        for _ in 0..8 {
-            f.select_next_mode();
+        for idx in 0..f.mode_option_count() {
+            f.selection_index = idx;
             if let Some(builtin) = f.selected_builtin()
                 && !builtins.contains(&builtin)
             {

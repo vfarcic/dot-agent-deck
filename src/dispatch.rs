@@ -1079,6 +1079,15 @@ fn dispatch_prompt(
          you only write in this conversation reaches no one: the agent that dispatched you \
          does not read this pane.\n\n"
     ));
+    // Issue #2896: a question written as plain text ends the turn like
+    // finished work, so the deck can tell the dispatcher about it only if the
+    // unit says so on its card.
+    prompt.push_str(&format!(
+        "If you stop to ask the user something in this pane, first publish your agent card \
+         with `{bin} card publish --status waiting --summary '<your question>'`, so the deck \
+         can tell the agent that dispatched you that you are waiting for the user. The user \
+         answers you here.\n\n"
+    ));
     prompt.push_str(&format!(
         "When this work is finished — or if you are blocked and cannot finish it — report \
          back to the agent that asked for it by running:\n\n\
@@ -1096,8 +1105,9 @@ fn dispatch_prompt(
          write it for someone who cannot see this pane: what you did, what the outcome was, \
          and anything they have to act on. Run it once, when you are done.\n\n\
          If that report later turns out to be wrong or stale — a test run finished after you \
-         sent it, or the outcome changed — run the same command again with a corrected report \
-         in a fresh file. It is delivered as an update to your report: the first report still \
+         sent it, the outcome changed, or the user changed or dropped the work in this pane \
+         after your report — run the same command again with a corrected report in a fresh \
+         file. It is delivered as an update to your report: the first report still \
          stands and is not replaced, so say what changed. Running the command again with the \
          same report sends nothing new. A unit may send up to {max_updates} updates, and from \
          update {first_flagged} on each one tells whoever dispatched you that you have sent \
@@ -5731,7 +5741,6 @@ mod tests {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,

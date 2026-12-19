@@ -212,6 +212,7 @@ The deck keeps what it needs for this in its state directory, on the deck's volu
 
 - Anything that starts an agent from a directory of the deck's machine: orchestrations and their on-demand instances, `dispatch`, scheduled prompts that start an agent, and the **New agent** modes such as `schedule` and `dispatcher`. A deck in a cluster refuses them, and its **New agent** form offers none of them.
 - `schedule list` and adding, changing or removing schedules, from an agent in Substrate. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent.
+- What an agent used, in [telemetry](telemetry.md): its run is exported without tokens and cost, and an agent it starts in its own terminal, such as `codex exec`, gets no run of its own.
 - Status for agents other than Claude Code: Codex and OpenCode get their API keys ([Credentials and Network for Agents in Substrate](substrate-credentials.md)), but the deck does not set them up to report their status yet, and another agent gets neither.
 
 ## What the router identity reaches

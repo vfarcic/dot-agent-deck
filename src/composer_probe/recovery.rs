@@ -25,7 +25,7 @@ use super::framing::{Edit, Framing};
 /// Who wrote a byte of the pane's input stream, as [`Recovery`] counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// A person: their keys through an attached client, or a voice answer.
+    /// A person: their keys through an attached client.
     User,
     /// The deck itself.
     Deck,

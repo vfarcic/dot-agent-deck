@@ -314,17 +314,10 @@ fn handle_antigravity_hook() -> ExitCode {
                 }
             }
         }
-        // PRD #211 (review): a turn that ended, and was not handed mail to go
-        // on with, carries its final reply for the deck's reading subscribers.
-        let reply = (!turn_goes_on)
-            .then(|| antigravity_turn_reply(&input))
-            .flatten();
         let report = |announce: Option<String>, ingested: bool| {
             // Issue #318: present this pane's hook capability token.
             let token = crate::hook_provenance::token_from_env();
-            if let Ok(json) = crate::event::agent_hook_event_line(&event, token.as_deref())
-                .and_then(|line| with_turn_reply(line, reply.as_ref()))
-            {
+            if let Ok(json) = crate::event::agent_hook_event_line(&event, token.as_deref()) {
                 let _ = match announce {
                     Some(announce) => send_lines_and_drain(&format!("{announce}\n{json}")),
                     None if ingested => send_lines_and_drain(&json),
@@ -352,197 +345,6 @@ fn handle_antigravity_hook() -> ExitCode {
     }
     print_antigravity_answer(&input);
     ExitCode::SUCCESS
-}
-
-/// PRD #211 (review): how much of the end of `agy`'s transcript the hook reads
-/// for a turn's reply. The reply is the last line, and one longer than this is
-/// not read: the deck keeps at most
-/// [`crate::daemon_protocol::MAX_TURN_REPLY_BYTES`] of it, and the file grows
-/// with the whole conversation.
-const ANTIGRAVITY_TRANSCRIPT_TAIL_BYTES: u64 = 256 * 1024;
-
-/// PRD #211 (review): the final reply of the Antigravity turn `input` ends,
-/// for the deck's reading subscribers. Only a `Stop` that ended the turn
-/// normally (`NO_TOOL_CALL`) ends one; the caller asks only for a `Stop` that
-/// was not handed mail to go on with. `agy`'s payload carries no reply, but its
-/// transcript (`transcriptPath`, `transcript_full.jsonl`) already holds the
-/// turn's last step when `Stop` runs, measured on `agy` 1.5.9: one JSON object
-/// per line, the reply being a `"source":"MODEL"`, `"type":"PLANNER_RESPONSE"`
-/// step whose `content` is its text. `None` when the transcript cannot say:
-/// not `agy`'s own transcript of this conversation
-/// ([`antigravity_transcript_of`]), unreadable, its last line not such a step
-/// (a tool call, a system message), or longer than
-/// [`ANTIGRAVITY_TRANSCRIPT_TAIL_BYTES`].
-fn antigravity_turn_reply(input: &str) -> Option<crate::daemon_protocol::FinalReply> {
-    let home = std::env::var_os("HOME")?;
-    antigravity_turn_reply_in(input, std::path::Path::new(&home))
-}
-
-/// [`antigravity_turn_reply`] for a user whose home is `home`.
-fn antigravity_turn_reply_in(
-    input: &str,
-    home: &std::path::Path,
-) -> Option<crate::daemon_protocol::FinalReply> {
-    let payload: Value = serde_json::from_str(input).ok()?;
-    if payload.get("hookEventName").and_then(Value::as_str) != Some("Stop")
-        || payload.get("terminationReason").and_then(Value::as_str) != Some("NO_TOOL_CALL")
-    {
-        return None;
-    }
-    let file = antigravity_transcript_of(
-        home,
-        payload.get("conversationId")?.as_str()?,
-        payload.get("transcriptPath")?.as_str()?,
-    )?;
-    let text = antigravity_transcript_reply(&last_line_of(file)?)?;
-    Some(crate::turn_reply::normalize(
-        crate::daemon_protocol::FinalReply {
-            turn_id: None,
-            text,
-            failed: false,
-        },
-    ))
-}
-
-/// PRD #211 (second review, finding 7; audit B2, S2): where `agy` keeps a
-/// conversation's full transcript, under the user's home, as measured on
-/// 1.5.9: `.gemini/antigravity-cli/brain/<conversationId>/` then these.
-#[cfg(unix)]
-const ANTIGRAVITY_TRANSCRIPT_LAYOUT: [&str; 4] = [".gemini", "antigravity-cli", "brain", ""];
-#[cfg(unix)]
-const ANTIGRAVITY_TRANSCRIPT_TAIL: [&str; 3] =
-    [".system_generated", "logs", "transcript_full.jsonl"];
-
-/// PRD #211 (second review, finding 7; audit B2, S2): the transcript `agy`
-/// keeps of conversation `conversation`, opened for reading, when `path` —
-/// the payload's `transcriptPath` — names exactly that file under `home`:
-/// `<home>/.gemini/antigravity-cli/brain/<conversation>/.system_generated/
-/// logs/transcript_full.jsonl`, written as an absolute path with no `.` or
-/// `..`. Every directory below `home` and the file itself are opened one by
-/// one relative to the one before, refusing a symbolic link at each step, and
-/// the file without blocking: it must be a regular file, so a named pipe
-/// there cannot hold the hook. `None` otherwise, and on any platform without
-/// those opens.
-#[cfg(unix)]
-fn antigravity_transcript_of(
-    home: &std::path::Path,
-    conversation: &str,
-    path: &str,
-) -> Option<std::fs::File> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-    use std::os::unix::ffi::OsStrExt as _;
-    let well_formed = !conversation.is_empty()
-        && conversation.len() <= 128
-        && conversation
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !well_formed || !home.is_absolute() {
-        return None;
-    }
-    let components: Vec<&str> = ANTIGRAVITY_TRANSCRIPT_LAYOUT
-        .iter()
-        .map(|part| if part.is_empty() { conversation } else { part })
-        .chain(ANTIGRAVITY_TRANSCRIPT_TAIL)
-        .collect();
-    let mut expected = home.to_path_buf();
-    expected.extend(&components);
-    if std::path::Path::new(path) != expected
-        || std::path::Path::new(path).components().any(|c| {
-            !matches!(
-                c,
-                std::path::Component::RootDir | std::path::Component::Normal(_)
-            )
-        })
-    {
-        return None;
-    }
-    let open_at = |dir: Option<&OwnedFd>, name: &std::ffi::OsStr, flags| -> Option<OwnedFd> {
-        let name = std::ffi::CString::new(name.as_bytes()).ok()?;
-        let at = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
-        // SAFETY: `name` is a NUL-terminated string that outlives the call,
-        // and `at` is a descriptor this function owns or `AT_FDCWD`.
-        let fd = unsafe { libc::openat(at, name.as_ptr(), flags | libc::O_CLOEXEC) };
-        // SAFETY: a descriptor `openat` just returned, owned by nothing else.
-        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
-    };
-    // The home directory itself may be reached through a link (`/home` on
-    // some systems is one); nothing below it may.
-    let mut dir = open_at(None, home.as_os_str(), libc::O_RDONLY | libc::O_DIRECTORY)?;
-    let (file_name, dirs) = components.split_last()?;
-    for part in dirs {
-        dir = open_at(
-            Some(&dir),
-            std::ffi::OsStr::new(part),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-        )?;
-    }
-    let file = open_at(
-        Some(&dir),
-        std::ffi::OsStr::new(file_name),
-        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    )?;
-    let file = std::fs::File::from(file);
-    file.metadata().ok()?.is_file().then_some(file)
-}
-
-#[cfg(not(unix))]
-fn antigravity_transcript_of(
-    _home: &std::path::Path,
-    _conversation: &str,
-    _path: &str,
-) -> Option<std::fs::File> {
-    None
-}
-
-/// The last non-empty line of `file`, a regular file, read from at most its
-/// last [`ANTIGRAVITY_TRANSCRIPT_TAIL_BYTES`]; `None` when that tail holds no
-/// whole line.
-fn last_line_of(mut file: std::fs::File) -> Option<String> {
-    use std::io::{Read as _, Seek as _};
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let start = metadata
-        .len()
-        .saturating_sub(ANTIGRAVITY_TRANSCRIPT_TAIL_BYTES);
-    file.seek(std::io::SeekFrom::Start(start)).ok()?;
-    let mut tail = Vec::new();
-    file.take(ANTIGRAVITY_TRANSCRIPT_TAIL_BYTES)
-        .read_to_end(&mut tail)
-        .ok()?;
-    let tail = String::from_utf8_lossy(&tail);
-    let trimmed = tail.trim_end_matches(['\n', '\r']);
-    let line = match trimmed.rfind('\n') {
-        Some(at) => &trimmed[at + 1..],
-        // The whole tail is one line: whole only if it is the whole file.
-        None if start == 0 => trimmed,
-        None => return None,
-    };
-    (!line.trim().is_empty()).then(|| line.to_owned())
-}
-
-/// The reply one `agy` transcript line records, when it is the model's final
-/// response: `"source":"MODEL"`, `"type":"PLANNER_RESPONSE"`, no tool calls,
-/// and its `content` text (empty when it has none, a turn that ended with
-/// nothing to read).
-fn antigravity_transcript_reply(line: &str) -> Option<String> {
-    let step: Value = serde_json::from_str(line).ok()?;
-    if step.get("source").and_then(Value::as_str) != Some("MODEL")
-        || step.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE")
-        || step
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .is_some_and(|calls| !calls.is_empty())
-    {
-        return None;
-    }
-    Some(
-        step.get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-    )
 }
 
 /// [`antigravity_hook_output`] on stdout.
@@ -898,25 +700,15 @@ pub fn handle_hook(agent: &str) -> ExitCode {
         }
     }
 
-    // PRD #1631: a Claude Code question the deck can answer through this hook
-    // is HELD — the hook waits for the daemon's decision and prints it.
-    if !matches!(agent, "opencode" | "codex" | "devin")
-        && let Some(held) = claude_held_question(&event, &input)
-    {
+    // PRD #1631: a Claude Code question this hook can hold is HELD — the
+    // hook keeps its connection to the daemon open while Claude Code's dialog
+    // is up, so the card shows the question for as long as it is asked. It
+    // prints nothing: the question is answered in Claude Code itself. Only a
+    // question on the held channel is held; issue #2901 is holding every
+    // Claude permission question whatever its channel.
+    if !matches!(agent, "opencode" | "codex" | "devin") && is_held_claude_question(&event) {
         exit_when_orphaned();
-        let reply = hold_question(&event, Some(CLAUDE_HOLD_DEADLINE));
-        if let Some(decision) = reply.as_ref().and_then(|reply| {
-            crate::question::claude_decision(
-                &held.question,
-                held.tool_input.as_ref(),
-                held.permission_suggestions.as_ref(),
-                reply,
-            )
-        }) {
-            let mut out = std::io::stdout();
-            let _ = writeln!(out, "{decision}");
-            let _ = out.flush();
-        }
+        hold_question(&event, Some(CLAUDE_HOLD_DEADLINE));
         return ExitCode::SUCCESS;
     }
 
@@ -928,23 +720,10 @@ pub fn handle_hook(agent: &str) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // PRD #1497: the turn's final reply, for the daemon's reading
-    // subscribers. Read from the raw payload, so a reply of a strange shape
-    // costs the reply and never the event.
-    let reply = serde_json::from_str::<Value>(&input)
-        .ok()
-        .and_then(|payload| match agent {
-            "opencode" => extract_opencode_turn_reply(&payload),
-            "codex" => extract_codex_hook_turn_reply(&payload),
-            _ => extract_turn_reply(&payload),
-        });
-
     // Issue #318: present this pane's hook capability token, so the daemon can
     // tell this pane's own report from one naming it from outside.
     let token = crate::hook_provenance::token_from_env();
-    let json = match crate::event::agent_hook_event_line(&event, token.as_deref())
-        .and_then(|line| with_turn_reply(line, reply.as_ref()))
-    {
+    let json = match crate::event::agent_hook_event_line(&event, token.as_deref()) {
         Ok(j) => j,
         Err(_) => return ExitCode::SUCCESS,
     };
@@ -1431,110 +1210,6 @@ fn inbox_announce(
     serde_json::to_string(&request).ok()
 }
 
-/// PRD #1497: `line` with `reply` added under
-/// [`crate::turn_reply::TURN_REPLY_LINE_KEY`], or unchanged when there is none —
-/// so an event with no reply is sent exactly as before.
-fn with_turn_reply(
-    line: String,
-    reply: Option<&crate::daemon_protocol::FinalReply>,
-) -> serde_json::Result<String> {
-    let Some(reply) = reply else {
-        return Ok(line);
-    };
-    let mut value: Value = serde_json::from_str(&line)?;
-    if let Value::Object(map) = &mut value {
-        map.insert(
-            crate::turn_reply::TURN_REPLY_LINE_KEY.to_string(),
-            serde_json::to_value(reply)?,
-        );
-    }
-    serde_json::to_string(&value)
-}
-
-/// PRD #1497: the final reply a Claude-compatible hook payload carries — the
-/// `last_assistant_message` of a main-agent `Stop`, or of a `StopFailure`
-/// (marked failed). `None` for every other hook and for a `Stop` fired inside
-/// a subagent (one whose payload names an `agent_id`). A main-agent turn end
-/// whose message is missing, not a string, or blank is still a turn end, and
-/// answers an empty reply (audit A2): the turn ended with nothing to read. The
-/// text is cut to [`crate::daemon_protocol::MAX_TURN_REPLY_BYTES`] at a UTF-8
-/// boundary, and a `turn_id` (Codex reports one) is kept.
-pub fn extract_turn_reply(payload: &Value) -> Option<crate::daemon_protocol::FinalReply> {
-    let failed = match payload.get("hook_event_name").and_then(Value::as_str)? {
-        "Stop" => false,
-        "StopFailure" => true,
-        _ => return None,
-    };
-    if payload
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| !id.is_empty())
-    {
-        return None;
-    }
-    let text = payload
-        .get("last_assistant_message")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    Some(crate::turn_reply::normalize(
-        crate::daemon_protocol::FinalReply {
-            turn_id: payload
-                .get("turn_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            text: text.to_owned(),
-            failed,
-        },
-    ))
-}
-
-/// PRD #1497: [`extract_turn_reply`] for a Codex hook payload, except that a
-/// `Stop` that does not carry `last_assistant_message` at all reports nothing
-/// rather than an empty reply. Codex also reports each turn in its rollout
-/// (`crate::codex_rollout_tail`), and whichever report reaches the daemon
-/// first is the turn's one frame (`crate::turn_reply::TurnReplyHub::publish`),
-/// so a `Stop` that cannot say whether there was a reply must not claim there
-/// was none. A `null` or blank message is Codex saying there was none.
-pub fn extract_codex_hook_turn_reply(
-    payload: &Value,
-) -> Option<crate::daemon_protocol::FinalReply> {
-    payload.get("last_assistant_message")?;
-    extract_turn_reply(payload)
-}
-
-/// PRD #1497: the final reply the deck's OpenCode plugin attaches to the report
-/// of a session going idle (`session.idle`, or `session.status` with status
-/// `idle`) — the text of the session's last assistant message, under `reply`,
-/// with `reply_failed` set when the turn ended on a `session.error`
-/// (`crate::opencode_manage`). `None` for every other event and for a missing
-/// or non-string `reply`, which the plugin leaves off an idle report that is
-/// not a known main session's turn end. A blank `reply` is that turn ending
-/// with nothing to read, and answers an empty reply (audit A2).
-pub fn extract_opencode_turn_reply(payload: &Value) -> Option<crate::daemon_protocol::FinalReply> {
-    let idle = match payload.get("event").and_then(Value::as_str)? {
-        "session.idle" => true,
-        "session.status" | "session.status.updated" => payload
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.eq_ignore_ascii_case("idle")),
-        _ => false,
-    };
-    if !idle {
-        return None;
-    }
-    let text = payload.get("reply")?.as_str()?;
-    Some(crate::turn_reply::normalize(
-        crate::daemon_protocol::FinalReply {
-            turn_id: None,
-            text: text.to_owned(),
-            failed: payload
-                .get("reply_failed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        },
-    ))
-}
-
 /// How long a hook waits for the daemon to acknowledge an unheld question. A
 /// daemon that knows the message answers as soon as it has applied it; this
 /// bound is what an OLDER daemon, which logs the message malformed and never
@@ -1655,50 +1330,25 @@ fn exit_when_orphaned() {
     }
 }
 
-/// What a held Claude Code hook needs to turn the daemon's answer into its
-/// decision: the question, and the payload fields the decision echoes back.
-struct HeldClaudeQuestion {
-    question: crate::question::PendingQuestion,
-    tool_input: Option<Value>,
-    permission_suggestions: Option<Value>,
-}
-
-/// The held question this Claude Code hook event carries, if any: a
-/// `PermissionRequest` whose question is answered through this hook (not a
-/// plan approval, which is answered by keys), from a deck pane.
-fn claude_held_question(event: &AgentEvent, raw: &str) -> Option<HeldClaudeQuestion> {
-    if event.event_type != EventType::PermissionRequest || event.pane_id.is_none() {
-        return None;
-    }
-    let question = event.question()?;
-    if question.channel != crate::question::AnswerChannel::Held {
-        return None;
-    }
-    let payload: Value = serde_json::from_str(raw).ok()?;
-    Some(HeldClaudeQuestion {
-        question,
-        tool_input: payload.get("tool_input").cloned(),
-        permission_suggestions: payload.get("permission_suggestions").cloned(),
-    })
+/// Whether this Claude Code hook event carries a question the hook holds: a
+/// `PermissionRequest` whose question is on the held channel (not a plan
+/// approval, which is not held), from a deck pane. One whose channel turned
+/// `Unsupported` goes unheld (issue #2901).
+fn is_held_claude_question(event: &AgentEvent) -> bool {
+    event.event_type == EventType::PermissionRequest
+        && event.pane_id.is_some()
+        && event
+            .question()
+            .is_some_and(|q| q.channel == crate::question::AnswerChannel::Held)
 }
 
 /// PRD #1631: send `event` as a held [`crate::event::DaemonMessage::Question`]
-/// and wait up to `deadline` for the daemon's reply — with no deadline, until
-/// the daemon replies or the connection closes — falling back to a plain
-/// event when the hold never starts ([`settle_hold`]). `None` when no
-/// [`crate::question::QuestionReply`] came back. That is a missing line — no
-/// daemon, a closed connection, the deadline — or a line that arrived but does
-/// not parse as a reply. Both are handled alike; what follows depends on when.
-/// In place of the daemon's first line, the hold never started and the plain
-/// event is sent. After the daemon's `held` line, the hold ended without a
-/// reply and nothing more is sent, since the question is already on the card.
-/// A caller acts on the reply only through
-/// [`crate::question::QuestionReply::answers_for`], which also refuses a reply
-/// naming another question.
-fn hold_question(
-    event: &AgentEvent,
-    deadline: Option<std::time::Duration>,
-) -> Option<crate::question::QuestionReply> {
+/// and keep the connection open for as long as the question is asked: up to
+/// `deadline`, or with no deadline until the daemon lets it go or the
+/// connection closes. The daemon shows the question while the connection is
+/// open and drops it when the connection closes. A hold that never starts
+/// falls back to a plain event ([`settle_hold`]).
+fn hold_question(event: &AgentEvent, deadline: Option<std::time::Duration>) {
     hold_question_at(&client_socket_path(), event, deadline)
 }
 
@@ -1721,25 +1371,20 @@ enum HoldEnd {
     /// a closed connection, a line that is not a reply. Nothing it carried
     /// was applied.
     Unstarted,
-    /// The daemon's reply: an answer, a release, or a refusal — after a
-    /// `held` line, or in place of one when there was no hold to start.
+    /// The daemon's reply in place of a `held` line: a release, or a
+    /// refusal, when there was no hold to start.
     Reply(crate::question::QuestionReply),
-    /// The daemon held the question, and then the connection closed, the
-    /// deadline passed, or a line arrived that is not a reply.
+    /// The daemon held the question, and then let it go, the connection
+    /// closed, or the deadline passed.
     Ended,
 }
 
-/// PRD #1631: what a producer does once its hold is over, and the reply it
-/// acts on. A hold that never started, or one the provenance gate refused,
-/// applied nothing: the event goes again as a plain one, without the
-/// question, so the card still reads Needs Input exactly as it would have
-/// before the deck could answer questions. A hold the daemon took already
-/// showed the question, and is left as it ended.
-fn settle_hold(
-    path: &std::path::Path,
-    event: &AgentEvent,
-    end: HoldEnd,
-) -> Option<crate::question::QuestionReply> {
+/// PRD #1631: what a producer does once its hold is over. A hold that never
+/// started, or one the provenance gate refused, applied nothing: the event
+/// goes again as a plain one, without the question, so the card still reads
+/// Needs Input. A hold the daemon took already showed the question, and is
+/// left as it ended. Returns whether the event went again as a plain one.
+fn settle_hold(path: &std::path::Path, event: &AgentEvent, end: HoldEnd) -> bool {
     let applied_nothing = match &end {
         HoldEnd::Unstarted => true,
         HoldEnd::Reply(reply) => reply.refused(),
@@ -1750,10 +1395,7 @@ fn settle_hold(
         event.metadata.remove(crate::event::QUESTION_METADATA_KEY);
         send_plain_at(path, &event);
     }
-    match end {
-        HoldEnd::Reply(reply) => Some(reply),
-        HoldEnd::Unstarted | HoldEnd::Ended => None,
-    }
+    applied_nothing
 }
 
 /// A question's fallback: `event` as the plain status line every other hook
@@ -1771,50 +1413,50 @@ fn hold_question_at(
     path: &std::path::Path,
     event: &AgentEvent,
     deadline: Option<std::time::Duration>,
-) -> Option<crate::question::QuestionReply> {
-    hold_question_within_at(path, event, deadline, HOLD_START_WAIT)
+) {
+    hold_question_within_at(path, event, deadline, HOLD_START_WAIT);
 }
 
 /// [`hold_question_at`], giving the daemon `start_wait` to say it holds the
-/// question.
+/// question. Returns whether the event went again as a plain one
+/// ([`settle_hold`]).
 fn hold_question_within_at(
     path: &std::path::Path,
     event: &AgentEvent,
     deadline: Option<std::time::Duration>,
     start_wait: std::time::Duration,
-) -> Option<crate::question::QuestionReply> {
-    let (end, _) = start_hold_at(path, event, deadline, start_wait, false);
+) -> bool {
+    let end = start_hold_at(path, event, deadline, start_wait);
     settle_hold(path, event, end)
 }
 
 /// PRD #1631: send `event` as a held [`crate::event::DaemonMessage::Question`]
 /// that asks the daemon to confirm the hold, and wait for how it ends: up to
 /// `start_wait` for the daemon's first line, then, once it says `held`, up to
-/// `deadline` (counted from the start) for the reply, or with no `deadline`
-/// until the reply or the connection's end (issue #2075). The connection comes
-/// back with a reply, so a producer that acknowledges (`ack`) can write its
-/// acknowledgement on it.
+/// `deadline` (counted from the start) for the daemon's next line, or with no
+/// `deadline` until that line or the connection's end (issue #2075). That
+/// line ends the hold whatever it says — a release, or an answer from a
+/// daemon from before PRD #2875, which this build does not act on.
 fn start_hold_at(
     path: &std::path::Path,
     event: &AgentEvent,
     deadline: Option<std::time::Duration>,
     start_wait: std::time::Duration,
-    ack: bool,
-) -> (HoldEnd, Option<crate::platform::ipc::IpcClient>) {
+) -> HoldEnd {
     use crate::question::{QuestionReply, ReplyOutcome};
     let Some(pane_id) = event.pane_id.clone() else {
-        return (HoldEnd::Unstarted, None);
+        return HoldEnd::Unstarted;
     };
     let signal = crate::event::DaemonMessage::Question(Box::new(crate::event::QuestionSignal {
         pane_id,
         token: crate::hook_provenance::token_from_env(),
         event: event.clone(),
         hold: true,
-        ack,
+        ack: false,
         confirm_hold: true,
     }));
     let Ok(json) = serde_json::to_string(&signal) else {
-        return (HoldEnd::Unstarted, None);
+        return HoldEnd::Unstarted;
     };
     let started = std::time::Instant::now();
     let until = deadline.map(|deadline| started + deadline);
@@ -1823,7 +1465,7 @@ fn start_hold_at(
     });
     let first_wait = deadline.map_or(start_wait, |deadline| start_wait.min(deadline));
     let Ok(mut stream) = crate::platform::ipc::IpcClient::connect_timeout(path, first_wait) else {
-        return (HoldEnd::Unstarted, None);
+        return HoldEnd::Unstarted;
     };
     // No half-close after the write: the daemon reads a held connection for
     // EOF to learn that the producer stopped waiting (Claude Code kills the
@@ -1835,7 +1477,7 @@ fn start_hold_at(
             RequestWrite::Written
         )
     {
-        return (HoldEnd::Unstarted, None);
+        return HoldEnd::Unstarted;
     }
     let mut carry = Vec::new();
     let mut next_reply = |stream: &mut crate::platform::ipc::IpcClient, by| {
@@ -1845,63 +1487,55 @@ fn start_hold_at(
     };
     match next_reply(&mut stream, Some(start_by)) {
         Some(reply) if reply.outcome == ReplyOutcome::Held => {}
-        Some(reply) => return (HoldEnd::Reply(reply), Some(stream)),
-        None => return (HoldEnd::Unstarted, None),
+        Some(reply) => return HoldEnd::Reply(reply),
+        None => return HoldEnd::Unstarted,
     }
     // With no deadline the wait is unbounded, so the per-read timeout the
     // hold-start read armed must go, or it would end the hold seconds in.
     if until.is_none() && stream.clear_read_timeout().is_err() {
-        return (HoldEnd::Ended, None);
+        return HoldEnd::Ended;
     }
-    match next_reply(&mut stream, until) {
-        Some(reply) => (HoldEnd::Reply(reply), Some(stream)),
-        None => (HoldEnd::Ended, None),
-    }
+    let _ = next_reply(&mut stream, until);
+    HoldEnd::Ended
 }
 
 /// PRD #1631: the `await-answer` verb, for producers that are not a hook
 /// process of their own — the OpenCode plugin and the Pi extension. Builds the
 /// question from what the producer passed (`stdin` for OpenCode, `--question`
-/// for Pi, whose exec helper has no stdin), holds it with the daemon, and
-/// prints ONE line: what the producer should do with the answer
-/// ([`crate::question::opencode_reply`], [`crate::question::pi_value`]).
-/// Prints nothing — the producer then leaves the agent's own prompt alone — on
-/// every other outcome, and always exits 0.
+/// for Pi, whose exec helper has no stdin) and holds it with the daemon, so
+/// the card shows it for as long as the agent asks it (PRD #2875). Prints
+/// nothing — the producer leaves the agent's own prompt alone, and the
+/// question is answered there — and always exits 0.
 ///
-/// With `ack` (the OpenCode plugin) the question is the FIRST line of stdin,
-/// and the answer is acknowledged: see [`opencode_await_answer_acked_at`].
+/// With `ack` (an OpenCode plugin from before PRD #2875) the question is the
+/// FIRST line of stdin, which the plugin keeps open; nothing more is read.
 pub fn handle_await_answer(agent: &str, question_arg: Option<&str>, ack: bool) -> ExitCode {
     // Issue #2075: the child waits for as long as the question does, so it
     // must not outlive the plugin or extension that started it.
     exit_when_orphaned();
-    if ack && agent == "opencode" && question_arg.is_none() {
-        let mut first = String::new();
-        if std::io::stdin().read_line(&mut first).is_ok() && !first.trim().is_empty() {
-            opencode_await_answer_acked_at(
-                &client_socket_path(),
-                first.trim(),
-                &mut std::io::stdout(),
-                || read_stdin_line_within(AWAIT_ANSWER_ACK_WAIT),
-            );
-        }
-        return ExitCode::SUCCESS;
-    }
     let raw = match question_arg {
         Some(arg) => arg.to_string(),
+        None if ack => {
+            match read_first_line_capped(std::io::stdin().lock(), MAX_HOOK_STDIN_BYTES) {
+                Some(first) => first.trim().to_string(),
+                None => return ExitCode::SUCCESS,
+            }
+        }
         None => match read_stdin() {
-            Some(s) if !s.is_empty() => s,
-            _ => return ExitCode::SUCCESS,
+            Some(s) => s,
+            None => return ExitCode::SUCCESS,
         },
     };
-    let line = match agent {
-        "opencode" => opencode_await_answer(&raw),
-        "pi" => pi_await_answer(&raw),
+    if raw.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    let event = match agent {
+        "opencode" => opencode_question_event(&raw).map(|(event, _)| event),
+        "pi" => pi_question_event(&raw),
         _ => None,
     };
-    if let Some(line) = line {
-        let mut out = std::io::stdout();
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+    if let Some(event) = event {
+        hold_question(&event, AWAIT_ANSWER_DEADLINE);
     }
     ExitCode::SUCCESS
 }
@@ -1915,114 +1549,19 @@ pub fn handle_await_answer(agent: &str, question_arg: Option<&str>, ack: bool) -
 /// for OpenCode's events, so the status event every client reads (reading
 /// mode's permission announcement included) and the question the snapshot
 /// carries come from the same parse of the same payload.
-fn opencode_question_event(
-    raw: &str,
-) -> Option<(AgentEvent, crate::question::PendingQuestion, Value)> {
+fn opencode_question_event(raw: &str) -> Option<(AgentEvent, crate::question::PendingQuestion)> {
     let input: OpenCodeHookInput = serde_json::from_str(raw).ok()?;
     if !matches!(input.event.as_str(), "permission.asked" | "question.asked") {
         return None;
     }
-    let properties = input.properties.clone()?;
+    input.properties.as_ref()?;
     let (event, question) = build_opencode_event_with_question(input)?;
-    Some((event, question?, properties))
+    Some((event, question?))
 }
 
-fn opencode_await_answer(raw: &str) -> Option<Value> {
-    let (event, question, properties) = opencode_question_event(raw)?;
-    let reply = hold_question(&event, AWAIT_ANSWER_DEADLINE);
-    crate::question::opencode_reply(&question, &properties, &reply?)
-}
-
-/// PRD #1631: how long an acknowledging `await-answer` child waits for the
-/// OpenCode plugin to say what OpenCode's reply API made of the answer —
-/// shorter than the daemon's [`crate::daemon::HELD_REPLY_ACK_WAIT`], so the
-/// daemon hears the plugin's report rather than timing out first.
-pub const AWAIT_ANSWER_ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
-
-/// One line of stdin, if one arrives within `wait`. The read runs on a thread
-/// of its own, left behind when the wait ends: the process exits right after.
-fn read_stdin_line_within(wait: std::time::Duration) -> Option<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let read = std::io::stdin().read_line(&mut line);
-        let _ = tx.send(read.ok().filter(|n| *n > 0).map(|_| line));
-    });
-    rx.recv_timeout(wait).ok().flatten()
-}
-
-/// PRD #1631: the OpenCode plugin's `await-answer --ack`. Holds the question
-/// like [`opencode_await_answer`] and prints the reply OpenCode should get;
-/// then reads ONE line — `ack_line`, the plugin's
-/// [`crate::question::ReplyAck`] for what OpenCode's reply API said — and
-/// passes it to the daemon on the held connection, which reports the deck's
-/// answer only once it has it. An answer that cannot be turned into OpenCode's
-/// reply is printed as a `{"kind":"refused","detail":…}` line instead, which
-/// the plugin acknowledges as not taken and raises the question again for;
-/// the daemon hears it as not taken either way. A missing or
-/// unreadable acknowledgement is passed on as nothing, which the daemon
-/// reports as unconfirmed.
-fn opencode_await_answer_acked_at(
-    path: &std::path::Path,
-    raw: &str,
-    out: &mut dyn std::io::Write,
-    ack_line: impl FnOnce() -> Option<String>,
-) {
-    if let Some((event, question, properties)) = opencode_question_event(raw) {
-        opencode_hold_acked_at(path, event, &question, &properties, out, ack_line);
-    }
-}
-
-/// Why an answer that does not fit its OpenCode question is refused
-/// ([`opencode_hold_acked_at`]).
-const OPENCODE_UNFIT_ANSWER: &str = "the answer could not be turned into OpenCode's reply";
-
-/// [`opencode_await_answer_acked_at`] once the question is built.
-fn opencode_hold_acked_at(
-    path: &std::path::Path,
-    event: AgentEvent,
-    question: &crate::question::PendingQuestion,
-    properties: &Value,
-    out: &mut dyn std::io::Write,
-    ack_line: impl FnOnce() -> Option<String>,
-) {
-    let (end, stream) = start_hold_at(path, &event, AWAIT_ANSWER_DEADLINE, HOLD_START_WAIT, true);
-    let (Some(reply), Some(mut stream)) = (settle_hold(path, &event, end), stream) else {
-        return;
-    };
-    if reply.answers_for(&question.id).is_none() {
-        return;
-    }
-    let read_ack = |line: Option<String>| {
-        line.and_then(|line| serde_json::from_str::<crate::question::ReplyAck>(line.trim()).ok())
-    };
-    let ack = match crate::question::opencode_reply(question, properties, &reply) {
-        Some(line) => {
-            let printed = writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-            printed.then(ack_line).and_then(read_ack)
-        }
-        // An answer that does not fit its question — typed words for a
-        // number field (review of PR #2060) — is refused like one OpenCode
-        // refused: the plugin is handed the refusal instead of a reply, so it
-        // raises the question again and the deck can be answered anew, and
-        // the daemon hears it as not accepted. Its own refusal stands when
-        // the plugin does not acknowledge.
-        None => {
-            let refusal = crate::question::ReplyAck {
-                delivered: false,
-                detail: Some(OPENCODE_UNFIT_ANSWER.to_string()),
-            };
-            let line = serde_json::json!({"kind": "refused", "detail": OPENCODE_UNFIT_ANSWER});
-            let printed = writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
-            printed.then(ack_line).and_then(read_ack).or(Some(refusal))
-        }
-    };
-    if let Some(json) = ack.and_then(|ack| serde_json::to_string(&ack).ok()) {
-        let _ = write_request_line(&mut stream, format!("{json}\n").as_bytes());
-    }
-}
-
-fn pi_await_answer(raw: &str) -> Option<Value> {
+/// The Pi `await-answer` event for `raw`, the extension's description of a
+/// dialog, with the question it raises.
+fn pi_question_event(raw: &str) -> Option<AgentEvent> {
     let dialog: crate::question::PiDialog = serde_json::from_str(raw).ok()?;
     let question = crate::question::pi_dialog(&dialog, Utc::now().timestamp_millis())?;
     let pane_id = std::env::var(DOT_AGENT_DECK_PANE_ID).ok()?;
@@ -2035,8 +1574,7 @@ fn pi_await_answer(raw: &str) -> Option<Value> {
         None,
     );
     event.set_question(&question);
-    let reply = hold_question(&event, AWAIT_ANSWER_DEADLINE);
-    crate::question::pi_value(&dialog, &question, &reply?)
+    Some(event)
 }
 
 /// Issue #2347: tell the deck that Claude Code dropped the prompt `turn`
@@ -2124,10 +1662,39 @@ fn producer_event(
     }
 }
 
+/// The most bytes a hook or `await-answer` reads from its stdin: an agent's
+/// hook payload, or the plugin's or extension's description of a question.
+///
+/// The payloads that can grow are tool payloads: a `PreToolUse` `Write`
+/// carries the whole file, and a `PostToolUse` carries the tool's response,
+/// which can hold a file's content (base64 for a binary one, about 4/3 of its
+/// size before JSON escaping). The captured hook payloads in
+/// `tests/fixtures/agent-questions/` are each under 4 KiB, and no measured
+/// payload sets the number: 64 MiB is eight times the daemon's own hook-line
+/// cap ([`crate::bounded_read::MAX_HOOK_LINE_BYTES`]), chosen so that a tool
+/// payload several megabytes long still passes while an endless stream costs
+/// at most 64 MiB. Past it the input is refused, not cut: a truncated JSON
+/// payload would not parse anyway.
+const MAX_HOOK_STDIN_BYTES: u64 = 64 * 1024 * 1024;
+
 fn read_stdin() -> Option<String> {
-    let mut buf = String::new();
-    std::io::stdin().read_to_string(&mut buf).ok()?;
-    Some(buf)
+    read_stdin_capped(std::io::stdin().lock(), MAX_HOOK_STDIN_BYTES)
+}
+
+/// All of `reader` as text, or `None` when it is not UTF-8 or is longer than
+/// `max_bytes` ([`crate::bounded_read::read_capped`]).
+fn read_stdin_capped(reader: impl std::io::Read, max_bytes: u64) -> Option<String> {
+    crate::bounded_read::read_capped(reader, max_bytes, "hook stdin").ok()
+}
+
+/// The first line of `reader`, with its newline if it had one, or `None` when
+/// it cannot be read, is not UTF-8, or runs past `max_bytes` before ending.
+/// At most `max_bytes + 1` bytes are read, so an endless line costs no more.
+fn read_first_line_capped(reader: impl std::io::BufRead, max_bytes: u64) -> Option<String> {
+    let mut line = String::new();
+    let mut capped = reader.take(max_bytes.saturating_add(1));
+    std::io::BufRead::read_line(&mut capped, &mut line).ok()?;
+    (line.len() as u64 <= max_bytes).then_some(line)
 }
 
 fn map_event_type(hook_event_name: &str) -> Option<EventType> {
@@ -2823,21 +2390,13 @@ fn hook_question(
             )
             .question,
         ),
-        (AgentType::Codex, "PermissionRequest") => {
-            // The whole command, for the "don't ask again" confirmation:
-            // `tool_detail` is its first line, cut at 120 bytes.
-            let command = tool_input
-                .and_then(|input| input.get("command"))
-                .and_then(codex_shell_command);
-            Some(crate::question::codex_permission_request(
-                id(),
-                tool_name?,
-                tool_detail,
-                command.as_deref(),
-                now,
-                version_probe(),
-            ))
-        }
+        (AgentType::Codex, "PermissionRequest") => Some(crate::question::codex_permission_request(
+            id(),
+            tool_name?,
+            tool_detail,
+            now,
+            version_probe(),
+        )),
         (AgentType::Codex, "PreToolUse") if tool_name == Some("request_user_input") => {
             crate::question::codex_request_user_input(tool_use_id, tool_input, now, version_probe())
         }
@@ -3206,6 +2765,19 @@ pub(crate) fn build_opencode_event_with_question(
         background: None,
         background_revision: None,
     };
+    // Issue #2893: the deck hands OpenCode a message as a prompt of its own,
+    // the framing and then the message's blocks, which the plugin reports as
+    // the turn's prompt. It is the deck's, not the user's: the daemon labels
+    // the card `✉ <subject>` from the ids named here and keeps the text out of
+    // the prompt history, as for Claude Code, Codex and Pi. Only the deck's
+    // hand-over shape counts, so a typed prompt that quotes a block's opener
+    // stays the user's.
+    if input.event == "session.prompt"
+        && let Some(prompt) = input.prompt.as_deref()
+        && let Some(ids) = crate::inbox_prompt::framed_hand_over_ids(prompt)
+    {
+        crate::inbox_prompt::mark_event(&mut event, &ids, &[]);
+    }
     if let Some(question) = &mut question {
         // PRD #1631: a subagent's prompt (issue #1678) is that subagent's
         // question, as a Claude Code subagent's is.
@@ -3311,96 +2883,35 @@ pub fn build_agent_event_cli(
 }
 
 /// How long `dot-agent-deck agent-event --turn-reply-stdin` waits for its
-/// stdin to end. The bundled Pi extension writes the reply and closes stdin
-/// as it spawns the CLI, so the read ends at once; the bound is for a stdin
-/// nobody closes (a terminal, a held-open pipe), which costs the report its
-/// reply and never the report.
-pub const TURN_REPLY_STDIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// stdin to end. A Pi extension installed before PRD #2875 writes a turn's
+/// reply there and closes stdin as it spawns the CLI, so the read ends at
+/// once; the bound is for a stdin nobody closes (a terminal, a held-open
+/// pipe), which costs the wait and never the report.
+pub const RETIRED_TURN_REPLY_STDIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// PRD #1497: the reply `dot-agent-deck agent-event --turn-reply-stdin` reads
-/// from `input`: at most [`crate::daemon_protocol::MAX_TURN_REPLY_BYTES`] plus
-/// the three bytes that complete a character straddling the bound — the
-/// daemon keeps no more ([`crate::turn_reply::normalize`] cuts it there) — so
-/// a longer input is never read in full. A character the read cut short is
-/// dropped; any other invalid UTF-8 becomes U+FFFD. `None` when `input` gives
-/// nothing, fails, or has not ended within `timeout`: the reader runs on a
-/// thread of its own, so a stdin nobody closes cannot hold the report.
-///
-/// What follows the bound is read and discarded until `input` ends, still
-/// within `timeout`, so a writer blocked on a full pipe is released instead of
-/// waiting on a reader that stopped reading (PR #1617's macOS hang). A writer
-/// that has not finished by then costs the wait, never the reply.
-pub fn read_turn_reply_stdin<R>(input: R, timeout: std::time::Duration) -> Option<String>
+/// PRD #2875: read `input` to its end and discard it, for the retired
+/// `agent-event --turn-reply-stdin` flag, so the writer an older Pi extension
+/// spawned is released instead of blocking on a full pipe (PR #1617's macOS
+/// hang) or failing its write. The reader runs on a thread of its own and is
+/// waited for at most `timeout`, so a stdin nobody closes cannot hold the
+/// report.
+pub fn drain_stdin<R>(input: R, timeout: std::time::Duration)
 where
     R: std::io::Read + Send + 'static,
 {
-    let deadline = std::time::Instant::now() + timeout;
-    let limit = (crate::daemon_protocol::MAX_TURN_REPLY_BYTES + 3) as u64;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let (drained_tx, drained) = std::sync::mpsc::sync_channel::<()>(1);
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut input = input.take(limit);
-        let read = input.read_to_end(&mut bytes).map(|_| bytes);
-        let full = matches!(&read, Ok(bytes) if bytes.len() as u64 == limit);
-        let _ = tx.send(read);
-        if full {
-            let _ = std::io::copy(&mut input.into_inner(), &mut std::io::sink());
-        }
+        let mut input = input;
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
         let _ = drained_tx.send(());
     });
-    let bytes = rx.recv_timeout(timeout).ok()?.ok()?;
-    let _ = drained.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
-    let text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(err) if err.utf8_error().error_len().is_none() => {
-            let valid = err.utf8_error().valid_up_to();
-            let mut bytes = err.into_bytes();
-            bytes.truncate(valid);
-            String::from_utf8(bytes).ok()?
-        }
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    };
-    (!text.is_empty()).then_some(text)
-}
-
-/// PRD #1497: the final reply `dot-agent-deck agent-event --turn-reply-stdin`
-/// carries — the bundled Pi extension's last assistant text for a settled turn —
-/// bounded like every other route ([`crate::turn_reply::normalize`]). `text` is
-/// `None` when the report did not ask for a reply (no `--turn-reply-stdin`), and
-/// what stdin gave otherwise, empty included. Only a turn end (`--type
-/// finished`, an [`EventType::Idle`]) carries one; on any other `--type`, and
-/// without the flag, it is `None`, so the line is sent exactly as before. A
-/// turn end whose reply is blank answers an empty reply: the turn ended with
-/// nothing to read (audit A2).
-pub fn agent_event_cli_turn_reply(
-    event_type: &EventType,
-    text: Option<String>,
-    failed: bool,
-) -> Option<crate::daemon_protocol::FinalReply> {
-    if *event_type != EventType::Idle {
-        return None;
-    }
-    Some(crate::turn_reply::normalize(
-        crate::daemon_protocol::FinalReply {
-            turn_id: None,
-            text: text?,
-            failed,
-        },
-    ))
+    let _ = drained.recv_timeout(timeout);
 }
 
 /// The hook-socket line `dot-agent-deck agent-event` sends: `event` with this
-/// pane's token ([`crate::event::agent_event_line`]) and, beside it, the
-/// settled turn's `reply` under [`crate::turn_reply::TURN_REPLY_LINE_KEY`] —
-/// the shape a Claude-compatible hook's line takes, so the daemon reads both
-/// the same way.
-pub fn agent_event_cli_line(
-    event: &AgentEvent,
-    token: Option<&str>,
-    reply: Option<&crate::daemon_protocol::FinalReply>,
-) -> serde_json::Result<String> {
-    crate::event::agent_hook_event_line(event, token).and_then(|line| with_turn_reply(line, reply))
+/// pane's token ([`crate::event::agent_event_line`]).
+pub fn agent_event_cli_line(event: &AgentEvent, token: Option<&str>) -> serde_json::Result<String> {
+    crate::event::agent_hook_event_line(event, token)
 }
 
 /// The total-operation budget for a `delegate`'s reply — the same 5s
@@ -5092,220 +4603,6 @@ mod tests {
         assert_eq!(antigravity_hook_output(""), "{}");
     }
 
-    /// PRD #211 (review): a finished Antigravity turn's reply is the last
-    /// step of its transcript, as measured on `agy` 1.5.9: after a tool call,
-    /// and after a `Stop` continue the turn went on with. A turn whose
-    /// transcript does not end in the model's reply, an `ERROR` turn, and a
-    /// transcript that is not one, claim no reply.
-    // Unix only: the transcript is opened one directory at a time with
-    // `openat` and `O_NOFOLLOW` (`antigravity_transcript_of`), which Windows
-    // does not have, so there the hook claims no reply by design.
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_turn_reply_is_the_transcripts_last_model_response() {
-        let home = tempfile::tempdir().unwrap();
-        let conversation = "00000000-0000-4000-8000-000000000001";
-        let logs = agy_transcript_dir(home.path(), conversation);
-        let transcript = logs.join("transcript_full.jsonl");
-        let stop = |base: &str| agy_stop_naming(base, conversation, &transcript);
-        let reply_of = |input: &str| antigravity_turn_reply_in(input, home.path());
-        let write = |body: &str| std::fs::write(&transcript, body).unwrap();
-        write(&agy("transcript-full-tool-turn.jsonl"));
-        let reply = reply_of(&stop("stop.json")).expect("a reply");
-        assert_eq!(
-            reply.text,
-            "The command successfully printed `agy-probe-77`, DONE-77."
-        );
-        assert!(!reply.failed);
-        write(&agy("transcript-full-after-continue.jsonl"));
-        assert_eq!(
-            reply_of(&stop("stop.json")).unwrap().text,
-            "CONTINUED-REPLY-8812",
-            "the reply is what the turn ended on, after its continue"
-        );
-        assert_eq!(
-            reply_of(&stop("stop-error.json")),
-            None,
-            "an ERROR Stop is not a finished turn"
-        );
-        assert_eq!(reply_of(&agy("pre-invocation.json")), None);
-
-        // The transcript ends on a tool call or a system message: no reply.
-        let lines: Vec<&str> = agy("transcript-full-tool-turn.jsonl")
-            .leak()
-            .lines()
-            .collect();
-        write(&lines[..2].join("\n"));
-        assert_eq!(reply_of(&stop("stop.json")), None);
-        let continued_lines: Vec<String> = agy("transcript-full-after-continue.jsonl")
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        write(&continued_lines[..5].join("\n"));
-        assert_eq!(reply_of(&stop("stop.json")), None);
-        // A partial final line, and a final line that is not UTF-8.
-        write(&format!(
-            "{}\n{{\"source\":\"MODEL\",\"type\":\"PLANN",
-            lines[5]
-        ));
-        assert_eq!(reply_of(&stop("stop.json")), None);
-        let mut invalid = format!("{}\n", lines[5]).into_bytes();
-        invalid.extend_from_slice(
-            b"{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"\xff\xfe\"}\n",
-        );
-        std::fs::write(&transcript, &invalid).unwrap();
-        assert!(
-            reply_of(&stop("stop.json")).is_none_or(|reply| !reply.text.contains("DONE-77")),
-            "an invalid last line claims no earlier reply"
-        );
-        // Not there.
-        std::fs::remove_file(&transcript).unwrap();
-        assert_eq!(reply_of(&stop("stop.json")), None);
-        // A long conversation is read from its end only, and a last line
-        // longer than that tail claims nothing.
-        let filler = format!("{}\n", "x".repeat(1024));
-        let mut body = filler.repeat(1024);
-        body.push_str(lines[5]);
-        body.push('\n');
-        write(&body);
-        assert_eq!(
-            reply_of(&stop("stop.json")).unwrap().text,
-            "The command successfully printed `agy-probe-77`, DONE-77."
-        );
-        let huge = serde_json::json!({"source":"MODEL","type":"PLANNER_RESPONSE",
-            "content":"y".repeat(ANTIGRAVITY_TRANSCRIPT_TAIL_BYTES as usize)});
-        write(&format!("{filler}{huge}\n"));
-        assert_eq!(reply_of(&stop("stop.json")), None);
-    }
-
-    /// `<home>/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs`,
-    /// created.
-    #[cfg(unix)]
-    fn agy_transcript_dir(home: &std::path::Path, conversation: &str) -> std::path::PathBuf {
-        let logs = home
-            .join(".gemini/antigravity-cli/brain")
-            .join(conversation)
-            .join(".system_generated/logs");
-        std::fs::create_dir_all(&logs).unwrap();
-        logs
-    }
-
-    /// The `base` fixture's payload naming `conversation` and `transcript`.
-    #[cfg(unix)]
-    fn agy_stop_naming(base: &str, conversation: &str, transcript: &std::path::Path) -> String {
-        let mut payload: Value = serde_json::from_str(&agy(base)).unwrap();
-        payload["conversationId"] = Value::from(conversation);
-        payload["transcriptPath"] = Value::from(transcript.to_str().unwrap());
-        payload.to_string()
-    }
-
-    /// Scenario: a `Stop` names a transcript that is not `agy`'s own file for
-    /// the payload's conversation — a link to a file elsewhere, a relative
-    /// path, one climbing out with `..`, another conversation's transcript, a
-    /// file outside the home's layout, or a directory on the way that is a
-    /// link — each holding a model reply. None of them is read as the turn's
-    /// reply.
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_turn_reply_reads_only_agys_own_transcript() {
-        let home = tempfile::tempdir().unwrap();
-        let conversation = "00000000-0000-4000-8000-000000000001";
-        let logs = agy_transcript_dir(home.path(), conversation);
-        let own = logs.join("transcript_full.jsonl");
-        let body = agy("transcript-full-tool-turn.jsonl");
-        let reply_of = |transcript: &std::path::Path, conversation: &str| {
-            antigravity_turn_reply_in(
-                &agy_stop_naming("stop.json", conversation, transcript),
-                home.path(),
-            )
-        };
-        // The control: agy's own file is read.
-        std::fs::write(&own, &body).unwrap();
-        assert!(reply_of(&own, conversation).is_some());
-
-        // A link at the transcript's own name, to a file outside the layout.
-        let outside = home.path().join("outside.txt");
-        std::fs::write(&outside, &body).unwrap();
-        std::fs::remove_file(&own).unwrap();
-        std::os::unix::fs::symlink(&outside, &own).unwrap();
-        assert_eq!(reply_of(&own, conversation), None, "a linked transcript");
-        std::fs::remove_file(&own).unwrap();
-        std::fs::write(&own, &body).unwrap();
-
-        // Relative, and climbing with `..` to the same file.
-        let relative = own.strip_prefix("/").unwrap();
-        assert_eq!(reply_of(relative, conversation), None, "a relative path");
-        let climbing = logs.join("../logs/transcript_full.jsonl");
-        assert_eq!(reply_of(&climbing, conversation), None, "a path with ..");
-
-        // Another conversation's transcript, named by this one's payload.
-        let other = "00000000-0000-4000-8000-000000000002";
-        let other_file = agy_transcript_dir(home.path(), other).join("transcript_full.jsonl");
-        std::fs::write(&other_file, &body).unwrap();
-        assert_eq!(
-            reply_of(&other_file, conversation),
-            None,
-            "another conversation's"
-        );
-        // A conversation id that is not one component.
-        assert_eq!(
-            reply_of(&own, "../brain"),
-            None,
-            "a traversing conversation id"
-        );
-        // A file elsewhere under the home.
-        let stray = home.path().join("transcript_full.jsonl");
-        std::fs::write(&stray, &body).unwrap();
-        assert_eq!(reply_of(&stray, conversation), None, "outside agy's layout");
-
-        // A directory on the way that is a link to one elsewhere.
-        let elsewhere = home.path().join("elsewhere");
-        std::fs::create_dir_all(elsewhere.join(".system_generated/logs")).unwrap();
-        std::fs::write(
-            elsewhere.join(".system_generated/logs/transcript_full.jsonl"),
-            &body,
-        )
-        .unwrap();
-        let linked = "00000000-0000-4000-8000-000000000003";
-        std::os::unix::fs::symlink(
-            &elsewhere,
-            home.path()
-                .join(".gemini/antigravity-cli/brain")
-                .join(linked),
-        )
-        .unwrap();
-        let through_link = home
-            .path()
-            .join(".gemini/antigravity-cli/brain")
-            .join(linked)
-            .join(".system_generated/logs/transcript_full.jsonl");
-        assert_eq!(reply_of(&through_link, linked), None, "a linked directory");
-    }
-
-    /// Scenario: `agy`'s transcript path holds a named pipe with no writer.
-    /// The `Stop` hook's reply read gives up at once instead of waiting for a
-    /// writer, so the hook goes on to answer `agy`.
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_turn_reply_does_not_wait_on_a_fifo() {
-        let home = tempfile::tempdir().unwrap();
-        let conversation = "00000000-0000-4000-8000-000000000001";
-        let fifo = agy_transcript_dir(home.path(), conversation).join("transcript_full.jsonl");
-        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        // SAFETY: a NUL-terminated path that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        let input = agy_stop_naming("stop.json", conversation, &fifo);
-        let home_path = home.path().to_path_buf();
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = done.send(antigravity_turn_reply_in(&input, &home_path));
-        });
-        let reply = finished
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the reply read waited on a pipe with no writer");
-        assert_eq!(reply, None);
-    }
-
     /// PRD #211: `agy` honours a `Stop` continue at `executionNum` 0–9 and
     /// ignores the one returned at 10, so a `Stop` there takes no mail: the
     /// hook prints its plain answer, the turn ends Idle, and the mail stays
@@ -5715,47 +5012,13 @@ mod tests {
         assert_eq!(long.tool_detail, Some(truncate(&"d".repeat(300), 120)));
     }
 
-    /// PRD #1497: `agent-event --turn-reply-stdin` reads the reply whole when
-    /// it fits, never more than the daemon keeps plus a straddling character,
-    /// drops a character the bound cut short, and gives up on a stdin that
-    /// does not end instead of holding the report.
+    /// PRD #2875: the retired `agent-event --turn-reply-stdin` drains its
+    /// stdin and gives up on a stdin that does not end instead of holding the
+    /// report.
     #[test]
-    fn read_turn_reply_stdin_is_bounded_and_never_blocks() {
-        use crate::daemon_protocol::MAX_TURN_REPLY_BYTES;
-        use std::io::Cursor;
+    fn drain_stdin_never_blocks() {
         use std::time::{Duration, Instant};
         let wait = Duration::from_secs(5);
-
-        let reply = "All 42 tests pass.\n\n--not-a-flag é😀";
-        assert_eq!(
-            read_turn_reply_stdin(Cursor::new(reply.as_bytes().to_vec()), wait).as_deref(),
-            Some(reply)
-        );
-        assert_eq!(read_turn_reply_stdin(Cursor::new(Vec::new()), wait), None);
-
-        // Far past the bound: what is read stops at the bound plus three bytes,
-        // and normalizing it gives exactly what normalizing all of it would.
-        let long = format!("a{}", "€".repeat(MAX_TURN_REPLY_BYTES));
-        let read = read_turn_reply_stdin(Cursor::new(long.clone().into_bytes()), wait)
-            .expect("a long reply");
-        assert!(read.len() <= MAX_TURN_REPLY_BYTES + 3, "{}", read.len());
-        assert!(read.len() > MAX_TURN_REPLY_BYTES);
-        let normalize = |text: String| {
-            crate::turn_reply::normalize(crate::daemon_protocol::FinalReply {
-                turn_id: None,
-                text,
-                failed: false,
-            })
-        };
-        assert_eq!(normalize(read), normalize(long));
-
-        // A character the bound cuts short is dropped, never turned into U+FFFD.
-        let straddling = format!("{}😀tail", "a".repeat(MAX_TURN_REPLY_BYTES));
-        let read = read_turn_reply_stdin(Cursor::new(straddling.into_bytes()), wait).unwrap();
-        assert_eq!(read, "a".repeat(MAX_TURN_REPLY_BYTES));
-        // Invalid bytes inside the text are replaced, not fatal.
-        let read = read_turn_reply_stdin(Cursor::new(b"ok \xff done".to_vec()), wait).unwrap();
-        assert_eq!(read, "ok \u{FFFD} done");
 
         /// A stdin nobody closes: `read` blocks until the test drops `_open`.
         struct NeverEnds(std::sync::mpsc::Receiver<()>);
@@ -5767,36 +5030,24 @@ mod tests {
         }
         let (_open, held) = std::sync::mpsc::channel();
         let started = Instant::now();
-        assert_eq!(
-            read_turn_reply_stdin(NeverEnds(held), Duration::from_millis(100)),
-            None
-        );
+        drain_stdin(NeverEnds(held), Duration::from_millis(100));
         assert!(started.elapsed() < wait, "{:?}", started.elapsed());
     }
 
-    /// PR #1617: a writer that sends far more than the bound through a real
-    /// pipe — past the 64 KiB a Linux pipe holds, so a reader that stopped at
-    /// the bound would leave it blocked until the reader went away and then
-    /// fail it with EPIPE — finishes its write whole, and the reply is still
-    /// the bounded prefix.
+    /// PR #1617: a writer that sends far more than a pipe holds through a real
+    /// pipe — past the 64 KiB a Linux pipe holds, so a reader that stopped
+    /// early would leave it blocked until the reader went away and then fail
+    /// it with EPIPE — finishes its write whole.
     #[cfg(unix)]
     #[test]
-    fn read_turn_reply_stdin_drains_a_writer_past_the_bound() {
-        use crate::daemon_protocol::MAX_TURN_REPLY_BYTES;
+    fn drain_stdin_releases_a_writer_past_a_pipe() {
         use std::io::Write as _;
         use std::time::Duration;
 
         let (reader, mut writer) = std::io::pipe().expect("pipe");
         let input = "x".repeat(256 * 1024);
-        let writing = {
-            let input = input.clone();
-            std::thread::spawn(move || writer.write_all(input.as_bytes()))
-        };
-        let read = read_turn_reply_stdin(reader, Duration::from_secs(10)).expect("a reply");
-        assert_eq!(
-            &read[..MAX_TURN_REPLY_BYTES],
-            &input[..MAX_TURN_REPLY_BYTES]
-        );
+        let writing = std::thread::spawn(move || writer.write_all(input.as_bytes()));
+        drain_stdin(reader, Duration::from_secs(10));
         writing
             .join()
             .expect("writer thread")
@@ -5804,82 +5055,6 @@ mod tests {
     }
 
     /// A lifecycle report with no detail is the frame it has always been.
-    /// PRD #1497: the Pi extension's `--turn-reply-stdin` on a `--type finished`
-    /// report becomes the line's `turn_reply`, which the daemon reads as it
-    /// reads a hook's; no other `--type` carries one, a blank text carries
-    /// none, and a line without one is the line it always was.
-    #[test]
-    fn agent_event_cli_turn_reply_rides_the_line_beside_a_settled_event() {
-        let finished = build_agent_event_cli(
-            "pane-7".into(),
-            Some("agent-3".into()),
-            EventType::Idle,
-            AgentEventDetail::default(),
-        );
-        let reply = agent_event_cli_turn_reply(
-            &EventType::Idle,
-            Some("All 42 tests pass.\n\nNothing changed.".into()),
-            false,
-        )
-        .expect("a settled turn's reply");
-        let line = agent_event_cli_line(&finished, Some("tok"), Some(&reply)).unwrap();
-        assert_eq!(
-            crate::turn_reply::reply_from_line(&line),
-            Some(crate::daemon_protocol::FinalReply {
-                turn_id: None,
-                text: "All 42 tests pass.\n\nNothing changed.".into(),
-                failed: false,
-            })
-        );
-        // The event itself is unchanged and still parses as one.
-        let parsed: AgentEvent = serde_json::from_str(&line).unwrap();
-        assert_eq!(parsed.event_type, EventType::Idle);
-        assert_eq!(parsed.agent_id.as_deref(), Some("agent-3"));
-
-        let failed = agent_event_cli_turn_reply(&EventType::Idle, Some("--boom".into()), true)
-            .expect("a failed turn's reply");
-        assert!(failed.failed);
-        assert_eq!(failed.text, "--boom");
-
-        for other in [
-            EventType::Thinking,
-            EventType::ToolStart,
-            EventType::WaitingForInput,
-        ] {
-            assert_eq!(
-                agent_event_cli_turn_reply(&other, Some("text".into()), false),
-                None,
-                "{other:?}"
-            );
-        }
-        // Audit A2: a flagged turn end with a blank reply is a turn that
-        // ended with nothing to read, reported as an empty reply; without the
-        // flag there is no reply at all.
-        let blank = agent_event_cli_turn_reply(&EventType::Idle, Some("  \n ".into()), false)
-            .expect("a turn end with nothing to read");
-        assert!(blank.is_empty());
-        assert!(!blank.failed);
-        assert_eq!(
-            agent_event_cli_turn_reply(&EventType::Idle, None, false),
-            None
-        );
-        let plain = agent_event_cli_line(&finished, Some("tok"), None).unwrap();
-        assert_eq!(
-            plain,
-            crate::event::agent_event_line(&finished, Some("tok")).unwrap()
-        );
-        assert_eq!(crate::turn_reply::reply_from_line(&plain), None);
-    }
-
-    /// PRD #1497: an over-long reply is clamped to the daemon's bound before
-    /// it is sent, the same as every other route's.
-    #[test]
-    fn agent_event_cli_turn_reply_is_bounded() {
-        let long = "é".repeat(crate::daemon_protocol::MAX_TURN_REPLY_BYTES);
-        let reply = agent_event_cli_turn_reply(&EventType::Idle, Some(long), false).unwrap();
-        assert!(reply.text.len() <= crate::daemon_protocol::MAX_TURN_REPLY_BYTES);
-    }
-
     #[test]
     fn agent_event_cli_without_detail_keeps_the_legacy_frame() {
         let event = build_agent_event_cli(
@@ -7971,6 +7146,69 @@ mod tests {
         }
     }
 
+    /// Issue #2893: the OpenCode plugin's hand-over of a deck message (a
+    /// framing the deck writes, then the message's blocks) reaches the daemon
+    /// without its raw text and naming every id it carries, so the daemon
+    /// labels the card `✉ <subject>`, as for Claude Code and Codex. A typed
+    /// prompt quoting a block's opener, the framing with no block after it,
+    /// and the hand-over on any other event stay as they were.
+    #[test]
+    fn opencode_deck_hand_over_prompt_is_named_for_the_daemons_label() {
+        const A: &str = "m-aaaaaaaa-0123456789abcdef";
+        const B: &str = "m-bbbbbbbb-0123456789abcdef";
+        let block = |id: &str| {
+            format!(
+                "[dot-agent-deck message {id} delivery 1.1 from the deck]\nwork\n\
+                 [end of dot-agent-deck message {id}]"
+            )
+        };
+        let decode = |event: &str, prompt: &str| {
+            build_opencode_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "root", "event": event, "prompt": prompt,
+                }))
+                .unwrap(),
+            )
+            .expect("a known OpenCode event")
+        };
+        let ids_key = crate::inbox_prompt::DECK_MESSAGE_IDS_METADATA_KEY;
+        for framing in [
+            crate::inbox_hub::AGENT_FRAMING,
+            crate::inbox_hub::SESSION_FRAMING,
+        ] {
+            let hand_over = format!("{framing}\n\n{}\n\n{}", block(A), block(B));
+            let marked = decode("session.prompt", &hand_over);
+            assert_eq!(marked.user_prompt, None, "the raw hand-over is dropped");
+            assert_eq!(
+                marked.metadata.get(ids_key).map(String::as_str),
+                Some(format!("{A},{B}").as_str())
+            );
+        }
+        let quoted = format!("what does this mean?\n\n{}", block(A));
+        let unframed = format!(
+            "{}\n\nwhat does this mean?",
+            crate::inbox_hub::AGENT_FRAMING
+        );
+        for prompt in [quoted.as_str(), unframed.as_str()] {
+            let typed = decode("session.prompt", prompt);
+            assert!(typed.user_prompt.is_some(), "{prompt}");
+            assert!(!typed.metadata.contains_key(ids_key), "{prompt}");
+        }
+        // A verbatim message the plugin joins ahead of the framed ones may
+        // quote another message's opener: only the framed blocks are named.
+        let mixed = format!(
+            "Forward this:\n{}\n\n{}\n\n{}",
+            block(B),
+            crate::inbox_hub::AGENT_FRAMING,
+            block(A)
+        );
+        let marked = decode("session.prompt", &mixed);
+        assert_eq!(marked.metadata.get(ids_key).map(String::as_str), Some(A));
+        let hand_over = format!("{}\n\n{}", crate::inbox_hub::AGENT_FRAMING, block(A));
+        let other = decode("tool.execute.before", &hand_over);
+        assert!(!other.metadata.contains_key(ids_key));
+    }
+
     /// Issue #1354: the payload's `agent_id` — set by Claude Code and Codex
     /// only on a hook fired inside a subagent — is forwarded as
     /// `SUBAGENT_ID_METADATA_KEY` for exactly those two agents, and never
@@ -8077,10 +7315,10 @@ mod tests {
 #[cfg(test)]
 mod question_tests {
     use super::*;
-    use crate::question::{
-        AnswerChannel, OptionRole, PendingQuestion, QuestionKind, QuestionReply, ReleaseReason,
-        ResolvedAnswer,
-    };
+    use crate::question::{AnswerChannel, OptionRole, PendingQuestion, QuestionKind};
+    // Only the Unix-only hold tests use these.
+    #[cfg(unix)]
+    use crate::question::{QuestionReply, ReleaseReason};
     use spec::spec;
 
     fn fixture(name: &str) -> Value {
@@ -8146,7 +7384,7 @@ mod question_tests {
             let event = build_event_typed_with_version(
                 serde_json::from_value(fixture(name)).unwrap(),
                 AgentType::ClaudeCode,
-                &|| panic!("{name}: held answers must not probe the agent version"),
+                &|| panic!("{name}: held questions must not probe the agent version"),
             )
             .unwrap();
             assert_eq!(event.question().unwrap().channel, AnswerChannel::Held);
@@ -8162,7 +7400,7 @@ mod question_tests {
     }
 
     /// Scenario: Claude Code's captured Bash permission prompt becomes a held question with its suggested always grant and keyboard-only auto-mode option.
-    /// The permission builder keeps Yes, always and No hook-answerable on newer minors and majors, while an explicitly supplied version below the supported hook minimum stays keyboard-only.
+    /// The permission builder keeps Yes, always and No offered on newer minors and majors, while an explicitly supplied version below the supported hook minimum stays keyboard-only.
     #[spec("question/detect/001")]
     #[test]
     fn question_detect_001_claude_bash_permission_request() {
@@ -8194,19 +7432,11 @@ mod question_tests {
                 OptionRole::Deny
             ]
         );
-        assert!(q.questions[0].options[2].keyboard_only);
-        // The confirmation says what is sent: the suggestion's destination
-        // is `session`, whatever Claude's own label says.
-        assert_eq!(
-            q.questions[0].options[1].scope.as_deref(),
-            Some("access to /work/proj for the rest of this session")
-        );
         let tool = q.tool.as_ref().unwrap();
         assert_eq!(tool.name, "Bash");
         assert_eq!(tool.detail.as_deref(), Some("touch created_m1.txt"));
         assert!(
-            claude_held_question(&event, &fixture("claude-permission-bash.json").to_string())
-                .is_none(),
+            !is_held_claude_question(&event),
             "no pane id in a unit test, so nothing to hold for"
         );
         let payload = fixture("claude-permission-bash.json");
@@ -8225,50 +7455,23 @@ mod question_tests {
             )
             .question
         };
-        for version in [Some((2, 1, 136)), Some((2, 2, 0)), Some((3, 0, 0)), None] {
+        for version in [
+            Some((2, 1, 135)),
+            Some((2, 1, 136)),
+            Some((2, 2, 0)),
+            Some((3, 0, 0)),
+            None,
+        ] {
             let q = with_version(version);
-            assert_eq!(q.channel, AnswerChannel::Held);
-            for (index, behavior) in [(1, "allow"), (2, "allow"), (4, "deny")] {
-                let answers = q
-                    .validate(
-                        &[crate::question::QuestionAnswer {
-                            question_index: 0,
-                            option_indices: vec![index],
-                            text: None,
-                        }],
-                        true,
-                    )
-                    .unwrap();
-                let reply = QuestionReply::answered(&q.id, answers);
-                let decision = crate::question::claude_decision(
-                    &q,
-                    payload.get("tool_input"),
-                    payload.get("permission_suggestions"),
-                    &reply,
-                )
-                .unwrap();
-                assert_eq!(
-                    decision["hookSpecificOutput"]["decision"]["behavior"], behavior,
-                    "{version:?}"
-                );
-            }
-            assert!(
-                q.questions[0].options[2].keyboard_only,
-                "auto mode stays keyboard-only"
-            );
+            assert_eq!(q.channel, AnswerChannel::Held, "{version:?}");
+            assert_eq!(q.questions[0].options.len(), 4, "{version:?}");
         }
-        let old = with_version(Some((2, 1, 135)));
-        assert!(
-            !old.has_answerable_option(),
-            "the pre-existing lower bound still applies"
-        );
     }
 
     /// Scenario: Claude Code 2.1.296 asks to run a Bash command in the default
     /// permission mode with no suggestion, and draws Yes, "Yes, and switch to
     /// auto mode" and No. The deck lists the same three options with the same
-    /// numbers — the auto-mode one keyboard-only, since the hook cannot switch
-    /// modes — so "3" is No, as on screen. In another mode, or for another
+    /// numbers, so "3" is No, as on screen. In another mode, or for another
     /// tool, Claude draws no such option and neither does the deck.
     #[spec("question/detect/018")]
     #[test]
@@ -8283,14 +7486,8 @@ mod question_tests {
         let numbers: Vec<u32> = options.iter().map(|o| o.index).collect();
         assert_eq!(numbers, vec![1, 2, 3], "the numbers Claude draws");
         assert_eq!(options[0].role, OptionRole::AllowOnce);
-        assert!(!options[0].keyboard_only);
-        assert!(
-            options[1].keyboard_only,
-            "the hook cannot switch Claude's mode, so the deck never picks it"
-        );
-        assert_eq!(options[1].scope, None);
+        assert_eq!(options[1].role, OptionRole::AllowAlways);
         assert_eq!(options[2].role, OptionRole::Deny);
-        assert!(!options[2].keyboard_only);
 
         // Beside a suggestion, the "always" option comes first, then auto
         // mode, then No — Claude's own order.
@@ -8306,12 +7503,6 @@ mod question_tests {
                 "No"
             ]
         );
-        assert_eq!(
-            q.questions[0].options[1].scope.as_deref(),
-            Some("access to /work/proj for the rest of this session"),
-            "the auto-mode option does not take the suggestion's scope"
-        );
-        assert_eq!(q.questions[0].options[2].scope, None);
 
         // Not offered outside the default and accept-edits modes, nor for a
         // tool whose dialog has no such option.
@@ -8401,7 +7592,6 @@ mod question_tests {
             ]
         );
         assert_eq!(q.questions[0].options[1].role, OptionRole::AllowAlways);
-        assert!(q.questions[0].options[1].scope.is_some());
     }
 
     /// Scenario: A two-question `AskUserQuestion` form, the second
@@ -8409,7 +7599,7 @@ mod question_tests {
     /// followed by the newest Claude Code's own "Type something else" (free
     /// text) whatever release is installed; the builder given 2.1.337 follows
     /// each instead with "Type something." (free text) and "Chat about this"
-    /// (keyboard-only).
+    /// (a choice).
     #[spec("question/detect/003")]
     #[test]
     fn question_detect_003_claude_ask_user_question_form() {
@@ -8431,7 +7621,6 @@ mod question_tests {
         let appended = &q.questions[1].options[3..];
         assert_eq!(appended.len(), 1);
         assert_eq!(appended[0].role, OptionRole::FreeText);
-        assert!(!appended[0].keyboard_only);
         assert_eq!(q.tool.as_ref().unwrap().name, "AskUserQuestion");
         // The hook builds a held form without the version (PR #2228), so
         // even a release that draws the old options gets the newest ones.
@@ -8445,9 +7634,7 @@ mod question_tests {
             assert!(
                 newer.questions.iter().all(|q| {
                     let last = q.options.last().unwrap();
-                    last.label == "Type something else"
-                        && last.role == OptionRole::FreeText
-                        && last.answerable()
+                    last.label == "Type something else" && last.role == OptionRole::FreeText
                 }),
                 "{version:?}: {newer:?}"
             );
@@ -8473,12 +7660,11 @@ mod question_tests {
         );
         let appended = &older.questions[1].options[3..];
         assert_eq!(appended[0].role, OptionRole::FreeText);
-        assert!(appended[0].answerable());
-        assert!(appended[1].keyboard_only);
+        assert_eq!(appended[1].role, OptionRole::Choice);
     }
 
-    /// Scenario: Claude Code's plan approval is answered by keys and not held, with its third option keyboard-only.
-    /// Verified patches remain answerable, while versions below the supported minimum or past the verified minor fall back to the keyboard.
+    /// Scenario: Claude Code's plan approval is on the keys channel and not held.
+    /// Verified patches keep the keys channel, while versions below the supported minimum or past the verified minor turn it unsupported.
     #[spec("question/detect/004")]
     #[test]
     fn question_detect_004_claude_plan_is_keys_and_not_held() {
@@ -8489,26 +7675,10 @@ mod question_tests {
         assert_eq!(q.kind, QuestionKind::Plan);
         assert_eq!(q.channel, AnswerChannel::Keys);
         assert_eq!(q.questions[0].options.len(), 3);
-        assert!(q.questions[0].options[2].keyboard_only);
         assert!(
-            claude_held_question(&event, &payload.to_string()).is_none(),
+            !is_held_claude_question(&event),
             "a plan approval must not be held"
         );
-        let keys = crate::question::answer_keys(
-            &AgentType::ClaudeCode,
-            &q,
-            &q.validate(
-                &[crate::question::QuestionAnswer {
-                    question_index: 0,
-                    option_indices: vec![2],
-                    text: None,
-                }],
-                false,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(keys, vec!["2"]);
         for (version, covered) in [
             (Some((2, 1, 135)), false),
             (Some((2, 1, 136)), true),
@@ -8519,18 +7689,19 @@ mod question_tests {
         ] {
             let q = question_for_version(AgentType::ClaudeCode, &payload, version);
             assert_eq!(
-                q.has_answerable_option(),
-                covered,
+                q.channel,
+                if covered {
+                    AnswerChannel::Keys
+                } else {
+                    AnswerChannel::Unsupported
+                },
                 "Claude plan {version:?}"
             );
-            assert_eq!(q.questions[0].options[0].keyboard_only, !covered);
-            assert_eq!(q.questions[0].options[1].keyboard_only, !covered);
-            assert!(q.questions[0].options[2].keyboard_only);
         }
     }
 
-    /// Scenario: Codex's captured two-question form stays a ToolStart carrying a Choice question whose id names its tool call, with appended keyboard-only notes.
-    /// The verified version is answered by keys; a newer minor leaves the form keyboard-only.
+    /// Scenario: Codex's captured two-question form stays a ToolStart carrying a Choice question whose id names its tool call, with Codex's appended "None of the above".
+    /// The verified version is on the keys channel; a newer minor turns it unsupported.
     #[spec("question/detect/005")]
     #[test]
     fn question_detect_005_codex_request_user_input_form() {
@@ -8549,7 +7720,6 @@ mod question_tests {
             vec!["Red", "Green", "Blue", "None of the above"]
         );
         assert_eq!(labels(&q, 1), vec!["Small", "Large", "None of the above"]);
-        assert!(q.questions[1].options[2].keyboard_only);
         assert!(q.questions.iter().all(|q| !q.multi_select));
         let newer = question_for_version(
             AgentType::Codex,
@@ -8557,11 +7727,10 @@ mod question_tests {
             Some((0, 161, 0)),
         );
         assert_eq!(newer.channel, AnswerChannel::Unsupported);
-        assert!(!newer.has_answerable_option());
     }
 
-    /// Scenario: A Codex permission prompt is answered by `1`, `p` and `3` on a covered version, and its keyboard-denial Interrupt reads as Idle.
-    /// Older versions and newer minors or majors are keyboard-only, while verified patches and an unknown version retain the answers.
+    /// Scenario: A Codex permission prompt lists its three options on the keys channel on a covered version, and its keyboard-denial Interrupt reads as Idle.
+    /// Older versions and newer minors or majors turn the channel unsupported, while verified patches and an unknown version keep it.
     #[spec("question/detect/006")]
     #[test]
     fn question_detect_006_codex_permission_keys_and_interrupt() {
@@ -8572,30 +7741,8 @@ mod question_tests {
             q.tool.as_ref().unwrap().detail.as_deref(),
             Some("touch codex_b.txt")
         );
-        let keys: Vec<String> = (1..=3)
-            .map(|index| {
-                let resolved = q
-                    .validate(
-                        &[crate::question::QuestionAnswer {
-                            question_index: 0,
-                            option_indices: vec![index],
-                            text: None,
-                        }],
-                        true,
-                    )
-                    .unwrap();
-                crate::question::answer_keys(&AgentType::Codex, &q, &resolved)
-                    .unwrap()
-                    .join("")
-            })
-            .collect();
-        assert_eq!(keys, vec!["1", "p", "3"]);
-        assert!(
-            q.questions[0].options[1]
-                .scope
-                .as_deref()
-                .is_some_and(|s| s.contains("touch codex_b.txt"))
-        );
+        let listed: Vec<u32> = q.questions[0].options.iter().map(|o| o.index).collect();
+        assert_eq!(listed, vec![1, 2, 3]);
         assert_eq!(map_event_type("Interrupt"), Some(EventType::Idle));
 
         // A newer patch of the verified minor is covered, but a different
@@ -8612,7 +7759,6 @@ mod question_tests {
                 "q-version".into(),
                 "shell",
                 Some("touch codex_b.txt".into()),
-                Some("touch codex_b.txt"),
                 1,
                 version,
             );
@@ -8625,33 +7771,11 @@ mod question_tests {
                 },
                 "Codex {version:?}"
             );
-            assert!(
-                q.questions[0]
-                    .options
-                    .iter()
-                    .all(|o| o.keyboard_only != covered)
-            );
-            assert_eq!(q.has_answerable_option(), covered);
-            for index in 1..=3 {
-                let result = q.validate(
-                    &[crate::question::QuestionAnswer {
-                        question_index: 0,
-                        option_indices: vec![index],
-                        text: None,
-                    }],
-                    true,
-                );
-                if covered {
-                    assert!(result.is_ok());
-                } else {
-                    assert_eq!(result, Err(crate::question::AnswerRefusal::KeyboardOnly));
-                }
-            }
         }
     }
 
-    /// Scenario: Devin's docs-derived permission table offers Allow once and Deny, leaving the unverified grant and edit options keyboard-only.
-    /// A newer minor makes the whole prompt keyboard-only.
+    /// Scenario: Devin's docs-derived permission table lists its eight options on the keys channel.
+    /// A newer minor turns the channel unsupported.
     #[spec("question/detect/009")]
     #[test]
     fn question_detect_009_devin_permission_is_docs_derived() {
@@ -8663,30 +7787,24 @@ mod question_tests {
         });
         let q = question_for(AgentType::Devin, &payload);
         assert_eq!(q.channel, AnswerChannel::Keys);
-        let answerable: Vec<&str> = q.questions[0]
-            .options
-            .iter()
-            .filter(|o| o.answerable())
-            .map(|o| o.label.as_str())
-            .collect();
-        assert_eq!(answerable, vec!["Allow once", "Deny"]);
         assert_eq!(q.questions[0].options.len(), 8);
+        assert_eq!(labels(&q, 0)[0], "Allow once");
+        assert_eq!(labels(&q, 0)[7], "Deny");
         let newer = question_for_version(AgentType::Devin, &payload, Some((3000, 12, 0)));
         assert_eq!(newer.channel, AnswerChannel::Unsupported);
-        assert!(newer.questions[0].options.iter().all(|o| o.keyboard_only));
     }
 
     /// Scenario: A Pi extension's `select`, `confirm` and `input` dialogs, as
     /// the deck's Pi extension describes them to `await-answer`, become held
-    /// questions, and each answer maps back to the value the asking extension
-    /// receives — the option string from the dialog's own list, true or false,
-    /// or the typed text. The wrapper around Pi's `ctx.ui` that produces those
-    /// descriptions is covered by `pi-extension/test/questions.test.ts`, run
-    /// here when Node can strip TypeScript types.
+    /// questions showing the dialog's own options, a Yes and a No, or a field
+    /// to type in; an `editor` dialog raises none. The wrapper around Pi's
+    /// `ctx.ui` that produces those descriptions is covered by
+    /// `pi-extension/test/questions.test.ts`, run here when Node can strip
+    /// TypeScript types.
     #[spec("question/detect/008")]
     #[test]
-    fn question_detect_008_pi_dialogs_map_both_ways() {
-        use crate::question::{PiDialog, pi_dialog, pi_value};
+    fn question_detect_008_pi_dialogs_become_held_questions() {
+        use crate::question::{PiDialog, pi_dialog};
         let dialog = |kind: &str| PiDialog {
             id: "q-pi1".into(),
             kind: kind.into(),
@@ -8695,59 +7813,22 @@ mod question_tests {
             options: vec!["Red".into(), "Green".into(), "Blue".into()],
             placeholder: Some("colour".into()),
         };
-        let reply = |q: &PendingQuestion, index: u32, text: Option<&str>| {
-            let resolved = q
-                .validate(
-                    &[crate::question::QuestionAnswer {
-                        question_index: 0,
-                        option_indices: vec![index],
-                        text: text.map(str::to_string),
-                    }],
-                    false,
-                )
-                .unwrap();
-            QuestionReply::answered(&q.id, resolved)
-        };
-
         let select = dialog("select");
         let q = pi_dialog(&select, 1).unwrap();
         assert_eq!(q.channel, AnswerChannel::Held);
         assert_eq!(labels(&q, 0), vec!["Red", "Green", "Blue"]);
-        assert_eq!(
-            pi_value(&select, &q, &reply(&q, 3, None)),
-            Some(serde_json::json!({"value": "Blue"}))
-        );
 
         let confirm = dialog("confirm");
         let q = pi_dialog(&confirm, 1).unwrap();
         assert_eq!(q.kind, QuestionKind::Confirm);
         assert_eq!(q.questions[0].prompt, "Pick a colour\nfor the bikeshed");
-        assert_eq!(
-            pi_value(&confirm, &q, &reply(&q, 1, None)),
-            Some(serde_json::json!({"value": true}))
-        );
-        assert_eq!(
-            pi_value(&confirm, &q, &reply(&q, 2, None)),
-            Some(serde_json::json!({"value": false}))
-        );
+        assert_eq!(labels(&q, 0), vec!["Yes", "No"]);
 
         let input = dialog("input");
         let q = pi_dialog(&input, 1).unwrap();
         assert_eq!(q.questions[0].options[0].role, OptionRole::FreeText);
         assert_eq!(q.questions[0].options[0].label, "colour");
-        assert_eq!(
-            pi_value(&input, &q, &reply(&q, 1, Some("teal"))),
-            Some(serde_json::json!({"value": "teal"}))
-        );
         assert_eq!(pi_dialog(&dialog("editor"), 1), None);
-        assert_eq!(
-            pi_value(
-                &select,
-                &q,
-                &QuestionReply::released(&q.id, ReleaseReason::Cleared)
-            ),
-            None
-        );
 
         // The JS half, when this Node can run TypeScript directly (23.6+).
         let node = std::process::Command::new("node").arg("--version").output();
@@ -8779,11 +7860,9 @@ mod question_tests {
 
     /// PRD #2050: an OpenCode 2 form, as the deck's 2.x TUI plugin hands it to
     /// `await-answer` (the field model read from `@opencode/client@2.2.5`'s
-    /// `FormInfo`), becomes a held form with one question per field, and the
-    /// deck's answer maps back onto `session.form.reply`'s answer by field key
-    /// — a choice's `value`, a boolean, a number, a list, the user's words.
+    /// `FormInfo`), becomes a held form with one question per field.
     #[test]
-    fn opencode_await_answer_builds_and_maps_a_v2_form() {
+    fn opencode_await_answer_builds_a_v2_form() {
         let form = serde_json::json!({
             "id": "frm_1", "sessionID": "ses_2", "title": "Set up the release",
             "fields": [
@@ -8803,7 +7882,7 @@ mod question_tests {
             "properties": {"id": "frm_1", "sessionID": "ses_2", "title": "Set up the release", "form": form},
             "cwd": "/work",
         });
-        let (event, q, props) = opencode_question_event(&raw.to_string()).unwrap();
+        let (event, q) = opencode_question_event(&raw.to_string()).unwrap();
         assert_eq!(event.event_type, EventType::WaitingForInput);
         assert_eq!(q.id, "frm_1");
         assert_eq!(q.channel, AnswerChannel::Held);
@@ -8819,52 +7898,13 @@ mod question_tests {
             "a field with no title is named by its key"
         );
         assert_eq!(q.questions[0].header.as_deref(), Some("Set up the release"));
-        let reply = QuestionReply::answered(
-            &q.id,
-            resolved(
-                &q,
-                &[
-                    (0, &[2], None),
-                    (1, &[2], None),
-                    (2, &[1], Some("3")),
-                    (3, &[1, 2], None),
-                    (4, &[1], Some("ship it")),
-                ],
-            ),
-        );
-        assert_eq!(
-            crate::question::opencode_reply(&q, &props, &reply),
-            Some(serde_json::json!({
-                "kind": "form",
-                "request_id": "frm_1",
-                "body": {"sessionID": "ses_2", "answer": {
-                    "channel": "beta", "notify": false, "retries": 3,
-                    "targets": ["linux", "mac"], "note": "ship it"
-                }}
-            }))
-        );
-        // Typed words that are not a number do not become a reply.
-        let bad = QuestionReply::answered(
-            &q.id,
-            resolved(
-                &q,
-                &[
-                    (0, &[3], Some("nightly")),
-                    (1, &[1], None),
-                    (2, &[1], Some("three")),
-                    (3, &[1], None),
-                    (4, &[1], Some("x")),
-                ],
-            ),
-        );
-        assert_eq!(crate::question::opencode_reply(&q, &props, &bad), None);
     }
 
-    /// PRD #2050: a form the deck cannot answer whole — a field shown only
-    /// `when` another has a value, or one it cannot express — is shown but
-    /// keyboard-only, so the card says it is answered in OpenCode.
+    /// PRD #2050: a form the deck cannot show whole — a field shown only
+    /// `when` another has a value, or one it cannot express — is shown on the
+    /// unsupported channel.
     #[test]
-    fn an_opencode_2_form_the_deck_cannot_express_is_keyboard_only() {
+    fn an_opencode_2_form_the_deck_cannot_express_is_unsupported() {
         for field in [
             serde_json::json!({"key": "a", "type": "string", "when": [{"key": "b", "op": "eq", "value": true}]}),
             serde_json::json!({"key": "a", "type": "external", "url": "https://example.com"}),
@@ -8879,7 +7919,7 @@ mod question_tests {
             let q = crate::question::opencode_form_asked(&props, 0).unwrap();
             assert_eq!(q.channel, AnswerChannel::Unsupported, "{field}");
             // What the card is given: the form survives sanitizing, still
-            // keyboard-only (audit I2: an `external` field once left a
+            // unsupported (audit I2: an `external` field once left a
             // question with no options, which dropped the whole form).
             let shown = q
                 .sanitized()
@@ -8891,18 +7931,53 @@ mod question_tests {
         assert!(crate::question::opencode_form_asked(&empty, 0).is_none());
     }
 
-    /// The OpenCode half of `await-answer`: OpenCode's captured `question.asked`
-    /// and `permission.asked` become held questions on the plugin's session,
-    /// and an answer maps back onto OpenCode's reply bodies by index.
+    /// A hook's stdin and `await-answer --ack`'s first line are read up to a
+    /// cap: input at the cap is read whole, input past it is refused rather
+    /// than cut, and an endless stream is refused after reading one byte past
+    /// the cap instead of all of it.
     #[test]
-    fn opencode_await_answer_builds_and_maps_both_questions() {
+    fn hook_stdin_reads_are_capped() {
+        let at_cap = "x".repeat(16);
+        assert_eq!(
+            read_stdin_capped(at_cap.as_bytes(), 16).as_deref(),
+            Some(at_cap.as_str())
+        );
+        assert_eq!(read_stdin_capped("x".repeat(17).as_bytes(), 16), None);
+        assert_eq!(read_stdin_capped(std::io::repeat(b'x'), 16), None);
+
+        let line = "{\"a\":1}\n";
+        assert_eq!(
+            read_first_line_capped(format!("{line}rest").as_bytes(), 8).as_deref(),
+            Some(line),
+            "only the first line is read"
+        );
+        assert_eq!(
+            read_first_line_capped("{\"a\":12}\n".as_bytes(), 8),
+            None,
+            "a first line one byte past the cap is refused"
+        );
+        assert_eq!(
+            read_first_line_capped(std::io::BufReader::new(std::io::repeat(b'x')), 8),
+            None,
+            "a line that never ends is refused"
+        );
+        assert_eq!(
+            read_first_line_capped("no newline".as_bytes(), 64).as_deref(),
+            Some("no newline")
+        );
+    }
+
+    /// The OpenCode half of `await-answer`: OpenCode's captured `question.asked`
+    /// and `permission.asked` become held questions on the plugin's session.
+    #[test]
+    fn opencode_await_answer_builds_both_questions() {
         let raw = serde_json::json!({
             "session_id": "ses_1",
             "event": "question.asked",
             "properties": fixture("opencode-question-asked.json"),
             "cwd": "/work",
         });
-        let (event, q, props) = opencode_question_event(&raw.to_string()).unwrap();
+        let (event, q) = opencode_question_event(&raw.to_string()).unwrap();
         assert_eq!(event.event_type, EventType::WaitingForInput);
         assert_eq!(event.agent_type, AgentType::OpenCode);
         assert_eq!(q.id, "que_1043ff915001MjL9vryfDO6HZX");
@@ -8912,39 +7987,16 @@ mod question_tests {
             vec!["Red", "Green", "Blue", "Type your own answer"]
         );
         assert!(q.questions[1].multi_select);
-        let reply = QuestionReply::answered(
-            &q.id,
-            resolved(&q, &[(0, &[4], Some("teal")), (1, &[1, 3], None)]),
-        );
-        assert_eq!(
-            crate::question::opencode_reply(&q, &props, &reply),
-            Some(serde_json::json!({
-                "kind": "question",
-                "request_id": "que_1043ff915001MjL9vryfDO6HZX",
-                "body": {"answers": [["teal"], ["Small", "Large"]]}
-            }))
-        );
 
         let raw = serde_json::json!({
             "session_id": "ses_1",
             "event": "permission.asked",
             "properties": fixture("opencode-permission-asked.json"),
         });
-        let (event, q, props) = opencode_question_event(&raw.to_string()).unwrap();
+        let (event, q) = opencode_question_event(&raw.to_string()).unwrap();
         assert_eq!(event.event_type, EventType::PermissionRequest);
         assert_eq!(event.tool_detail.as_deref(), Some("touch oc_a.txt"));
         assert_eq!(labels(&q, 0), vec!["Allow once", "Allow always", "Reject"]);
-        assert_eq!(
-            q.questions[0].options[1].scope.as_deref(),
-            Some("requests matching touch *")
-        );
-        for (index, expected) in [(1, "once"), (2, "always"), (3, "reject")] {
-            let reply = QuestionReply::answered(&q.id, resolved(&q, &[(0, &[index], None)]));
-            assert_eq!(
-                crate::question::opencode_reply(&q, &props, &reply).unwrap()["body"]["reply"],
-                expected
-            );
-        }
         assert!(opencode_question_event(r#"{"session_id":"s","event":"session.idle"}"#).is_none());
     }
 
@@ -9067,277 +8119,70 @@ mod question_tests {
         (event, q)
     }
 
-    fn resolved(
-        q: &PendingQuestion,
-        answers: &[(u32, &[u32], Option<&str>)],
-    ) -> Vec<ResolvedAnswer> {
-        q.validate(
-            &answers
-                .iter()
-                .map(|(qi, oi, text)| crate::question::QuestionAnswer {
-                    question_index: *qi,
-                    option_indices: oi.to_vec(),
-                    text: text.map(str::to_string),
-                })
-                .collect::<Vec<_>>(),
-            true,
-        )
-        .unwrap()
-    }
-
-    /// Scenario: The OpenCode plugin's `await-answer --ack` child holds a
-    /// permission with a stand-in daemon, asking to acknowledge. The daemon
-    /// answers Allow once; the child prints OpenCode's `once` reply for the
-    /// plugin, reads the plugin's report that OpenCode refused it, and passes
-    /// that report on to the daemon on the same connection. A report that
-    /// never comes, or does not parse, is passed on as nothing.
-    #[cfg(unix)]
-    #[spec("question/hold/016")]
-    #[test]
-    fn question_hold_016_the_opencode_child_passes_on_what_opencode_made_of_the_reply() {
-        use std::io::BufRead as _;
-        let raw = serde_json::json!({
-            "session_id": "ses_1",
-            "event": "permission.asked",
-            "properties": fixture("opencode-permission-asked.json"),
-        });
-        let run = |ack: Option<&str>| -> (Value, Option<String>, String) {
-            let (mut event, q, props) = opencode_question_event(&raw.to_string()).unwrap();
-            event.pane_id = Some("pane-oc".into());
-            let reply = QuestionReply::answered(&q.id, resolved(&q, &[(0, &[1], None)]));
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("hook.sock");
-            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-            let reply_line = serde_json::to_string(&reply).unwrap();
-            let server = std::thread::spawn(move || {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = std::io::BufReader::new(stream);
-                let mut held = String::new();
-                reader.read_line(&mut held).unwrap();
-                writeln!(reader.get_mut(), "{reply_line}").unwrap();
-                let mut acked = String::new();
-                let n = reader.read_line(&mut acked).unwrap();
-                (
-                    serde_json::from_str::<Value>(&held).unwrap(),
-                    (n > 0).then(|| acked.trim().to_string()),
-                )
-            });
-            let mut out = Vec::new();
-            let ack = ack.map(str::to_string);
-            opencode_hold_acked_at(&path, event, &q, &props, &mut out, || ack);
-            let (held, acked) = server.join().unwrap();
-            (held, acked, String::from_utf8(out).unwrap())
-        };
-
-        let (held, acked, printed) = run(Some(
-            r#"{"delivered":false,"detail":"OpenCode answered 500"}"#,
-        ));
-        assert_eq!(held["hold"], true);
-        assert_eq!(held["ack"], true, "the child asks to acknowledge");
-        let printed: Value = serde_json::from_str(printed.trim()).unwrap();
-        assert_eq!(printed["body"]["reply"], "once");
-        assert_eq!(
-            serde_json::from_str::<crate::question::ReplyAck>(&acked.unwrap()).unwrap(),
-            crate::question::ReplyAck {
-                delivered: false,
-                detail: Some("OpenCode answered 500".into()),
-            }
-        );
-
-        for silent in [None, Some("not json")] {
-            let (_, acked, printed) = run(silent);
-            assert!(!printed.is_empty(), "the reply is still printed");
-            assert_eq!(acked, None, "{silent:?}: nothing passed on");
-        }
-    }
-
-    /// Scenario (review of PR #2060): the OpenCode plugin's `await-answer
-    /// --ack` child holds a 2.x form with a number field, and the deck
-    /// answers it with words. The child prints a refusal for the plugin
-    /// rather than a reply, and passes the plugin's not-taken report on to
-    /// the daemon — or its own refusal when the plugin says nothing — so the
-    /// answer is never taken as sent.
-    #[cfg(unix)]
-    #[test]
-    fn opencode_child_refuses_a_form_answer_that_does_not_fit() {
-        use std::io::BufRead as _;
-        let form = serde_json::json!({
-            "id": "frm_n", "sessionID": "ses_2", "title": "How many?",
-            "fields": [{"key": "n", "type": "number", "title": "Retries"}]
-        });
-        let raw = serde_json::json!({
-            "session_id": "ses_2",
-            "event": "question.asked",
-            "properties": {"id": "frm_n", "sessionID": "ses_2", "title": "How many?", "form": form},
-            "cwd": "/work",
-        });
-        let run = |ack: Option<&str>| -> (Option<String>, String) {
-            let (mut event, q, props) = opencode_question_event(&raw.to_string()).unwrap();
-            event.pane_id = Some("pane-oc".into());
-            let reply = QuestionReply::answered(&q.id, resolved(&q, &[(0, &[1], Some("three"))]));
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("hook.sock");
-            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-            let reply_line = serde_json::to_string(&reply).unwrap();
-            let server = std::thread::spawn(move || {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = std::io::BufReader::new(stream);
-                let mut held = String::new();
-                reader.read_line(&mut held).unwrap();
-                writeln!(reader.get_mut(), "{reply_line}").unwrap();
-                let mut acked = String::new();
-                let n = reader.read_line(&mut acked).unwrap();
-                (n > 0).then(|| acked.trim().to_string())
-            });
-            let mut out = Vec::new();
-            let ack = ack.map(str::to_string);
-            opencode_hold_acked_at(&path, event, &q, &props, &mut out, || ack);
-            (server.join().unwrap(), String::from_utf8(out).unwrap())
-        };
-        let not_taken = |acked: Option<String>| {
-            serde_json::from_str::<crate::question::ReplyAck>(&acked.expect("an ack")).unwrap()
-        };
-
-        let (acked, printed) = run(Some(
-            r#"{"delivered":false,"detail":"the answer could not be turned into OpenCode's reply"}"#,
-        ));
-        let printed: Value = serde_json::from_str(printed.trim()).unwrap();
-        assert_eq!(printed["kind"], "refused", "{printed}");
-        assert_eq!(printed["detail"], OPENCODE_UNFIT_ANSWER);
-        assert_eq!(
-            not_taken(acked),
-            crate::question::ReplyAck {
-                delivered: false,
-                detail: Some(OPENCODE_UNFIT_ANSWER.into()),
-            }
-        );
-
-        for silent in [None, Some("not json")] {
-            let (acked, printed) = run(silent);
-            assert!(printed.contains("\"refused\""), "{silent:?}: {printed}");
-            assert!(
-                !not_taken(acked).delivered,
-                "{silent:?}: the child's own refusal is passed on"
-            );
-        }
-    }
-
     /// Scenario: A held Claude Code permission hook sends its question to a
-    /// stand-in daemon as a held `question` message and turns each answer into
-    /// exactly the decision Claude Code takes: allow; allow with the payload's
-    /// first suggestion as `updatedPermissions`; deny; and, for a form, allow
-    /// with `updatedInput` carrying the payload's questions unchanged plus the
-    /// answers — a label, an array of labels for the multi-select question, or
-    /// the typed text.
-    #[cfg(unix)]
-    #[spec("question/hold/001")]
-    #[test]
-    fn question_hold_001_held_hook_prints_the_decision_for_its_own_question() {
-        let payload = fixture("claude-permission-bash.json");
-        let (event, q) = held_event(&payload);
-        let decision = |answers: &[(u32, &[u32], Option<&str>)]| {
-            let reply = QuestionReply::answered(&q.id, resolved(&q, answers));
-            let (_dir, path, server) = stub_daemon(Some(serde_json::to_string(&reply).unwrap()));
-            let got = hold_question_at(&path, &event, Some(std::time::Duration::from_secs(10)));
-            let sent: Value = serde_json::from_str(&server.join().unwrap()).unwrap();
-            assert_eq!(sent["message_type"], "question");
-            assert_eq!(sent["hold"], true);
-            assert_eq!(sent["pane_id"], "pane-held");
-            crate::question::claude_decision(
-                &q,
-                payload.get("tool_input"),
-                payload.get("permission_suggestions"),
-                &got.expect("a reply line"),
-            )
-            .expect("a decision")
-        };
-        let allow = decision(&[(0, &[1], None)]);
-        assert_eq!(
-            allow,
-            serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-                "decision": {"behavior": "allow"}}})
-        );
-        let always = decision(&[(0, &[2], None)]);
-        assert_eq!(
-            always["hookSpecificOutput"]["decision"]["updatedPermissions"],
-            serde_json::json!([payload["permission_suggestions"][0]]),
-            "only the update the option stands for"
-        );
-        let deny = decision(&[(0, &[4], None)]);
-        assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
-
-        let form = fixture("claude-ask-user-question-form.json");
-        let (event, q) = held_event(&form);
-        let reply =
-            QuestionReply::answered(&q.id, resolved(&q, &[(0, &[2], None), (1, &[1, 3], None)]));
-        let (_dir, path, server) = stub_daemon(Some(serde_json::to_string(&reply).unwrap()));
-        let got =
-            hold_question_at(&path, &event, Some(std::time::Duration::from_secs(10))).unwrap();
-        server.join().unwrap();
-        let decision =
-            crate::question::claude_decision(&q, form.get("tool_input"), None, &got).unwrap();
-        let input = &decision["hookSpecificOutput"]["decision"]["updatedInput"];
-        assert_eq!(input["questions"], form["tool_input"]["questions"]);
-        assert_eq!(
-            input["answers"],
-            serde_json::json!({"Which colour?": "Green", "Which sizes?": ["Small", "Large"]})
-        );
-        let typed = QuestionReply::answered(
-            &q.id,
-            resolved(
-                &q,
-                &[(0, &[4], Some("A hamster named Bob")), (1, &[2], None)],
-            ),
-        );
-        let decision =
-            crate::question::claude_decision(&q, form.get("tool_input"), None, &typed).unwrap();
-        assert_eq!(
-            decision["hookSpecificOutput"]["decision"]["updatedInput"]["answers"]["Which colour?"],
-            "A hamster named Bob"
-        );
-    }
-
-    /// Scenario: The held hook decides nothing — Claude Code then shows its own
-    /// dialog as if there were no hook — when the daemon closes without a
-    /// reply, releases the question, cannot be reached, or answers a different
-    /// question; and a provenance refusal is recognised, so the hook re-sends
-    /// the event as a plain one.
+    /// stand-in daemon as a held `question` message, and the daemon answers
+    /// with a release in place of `held`. The hook ends with nothing more
+    /// sent, since the daemon applied the question; a provenance refusal in
+    /// the same place is recognised, so the hook sends the event again as a
+    /// plain one without its question.
     #[cfg(unix)]
     #[spec("question/hold/002")]
     #[test]
-    fn question_hold_002_held_hook_prints_nothing_without_its_own_answer() {
+    fn question_hold_002_a_reply_in_place_of_held_ends_the_hold() {
+        use std::io::BufRead as _;
+        use std::time::Duration;
         let payload = fixture("claude-permission-bash.json");
         let (event, q) = held_event(&payload);
-        let decide = |reply: Option<String>| {
-            let (_dir, path, server) = stub_daemon(reply);
-            let got = hold_question_at(&path, &event, Some(std::time::Duration::from_secs(10)));
-            server.join().unwrap();
-            got.and_then(|reply| {
-                crate::question::claude_decision(&q, payload.get("tool_input"), None, &reply)
-            })
+        let run = |reply: &QuestionReply| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("hook.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let line = serde_json::to_string(reply).unwrap();
+            let (returned, hook_returned) = std::sync::mpsc::channel::<()>();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream);
+                let mut sent = String::new();
+                reader.read_line(&mut sent).unwrap();
+                writeln!(reader.get_mut(), "{line}").unwrap();
+                drop(reader);
+                // The plain event, if any, is sent before the hook returns.
+                hook_returned
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("the hook returns");
+                listener.set_nonblocking(true).unwrap();
+                let plain = listener.accept().ok().map(|(stream, _)| {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut line = String::new();
+                    std::io::BufReader::new(stream)
+                        .read_line(&mut line)
+                        .unwrap();
+                    serde_json::from_str::<AgentEvent>(line.trim()).unwrap()
+                });
+                (serde_json::from_str::<Value>(&sent).unwrap(), plain)
+            });
+            hold_question_at(&path, &event, Some(Duration::from_secs(10)));
+            returned.send(()).unwrap();
+            server.join().unwrap()
         };
-        assert_eq!(decide(None), None, "EOF");
-        let released = QuestionReply::released(&q.id, ReleaseReason::Cleared);
-        assert_eq!(
-            decide(Some(serde_json::to_string(&released).unwrap())),
-            None
-        );
-        let other = QuestionReply::answered("q-someone-else", resolved(&q, &[(0, &[1], None)]));
-        assert_eq!(decide(Some(serde_json::to_string(&other).unwrap())), None);
-        assert_eq!(decide(Some("not json".into())), None);
 
-        let missing = tempfile::tempdir().unwrap();
-        assert!(
-            hold_question_at(
-                &missing.path().join("absent.sock"),
-                &event,
-                Some(std::time::Duration::from_secs(2))
-            )
-            .is_none()
-        );
-
-        assert!(QuestionReply::released(&q.id, ReleaseReason::Refused).refused());
+        let released = QuestionReply::released(&q.id, ReleaseReason::NotHeld);
         assert!(!released.refused());
+        let (sent, plain) = run(&released);
+        assert_eq!(sent["message_type"], "question");
+        assert_eq!(sent["hold"], true);
+        assert_eq!(sent["pane_id"], "pane-held");
+        assert!(
+            plain.is_none(),
+            "the daemon applied the question: {plain:?}"
+        );
+
+        let refused = QuestionReply::released(&q.id, ReleaseReason::Refused);
+        assert!(refused.refused());
+        let (_, plain) = run(&refused);
+        let plain = plain.expect("a refused hold is sent again as a plain event");
+        assert_eq!(plain.event_type, EventType::PermissionRequest);
+        assert!(!carries_question_metadata(&plain));
     }
 
     /// Scenario: A held Claude Code permission hook meets a daemon that never
@@ -9345,8 +8190,9 @@ mod question_tests {
     /// nothing with the connection still open, as a 0.46.0 daemon does, or one
     /// that closes the connection — and sends the event again as a plain one,
     /// without its question, within the hold-start bound instead of at the end
-    /// of its wait. A daemon that says it holds the question and later
-    /// releases it gets no plain event.
+    /// of its wait, so the card reads Needs Input at once. A daemon that says
+    /// it holds the question and later closes the connection gets no plain
+    /// event: the question is already on the card.
     #[cfg(unix)]
     #[spec("question/hold/021")]
     #[test]
@@ -9357,21 +8203,19 @@ mod question_tests {
         enum Daemon {
             Silent,
             Closes,
-            HoldsThenReleases,
+            HoldsThenCloses,
         }
         const START_WAIT: Duration = Duration::from_millis(500);
         const DEADLINE: Duration = Duration::from_secs(20);
         let payload = fixture("claude-permission-bash.json");
         let (event, q) = held_event(&payload);
-        let held = serde_json::to_string(&QuestionReply::held(&q.id)).unwrap();
-        let released =
-            serde_json::to_string(&QuestionReply::released(&q.id, ReleaseReason::Cleared)).unwrap();
+        let held = serde_json::json!({"question_id": q.id, "outcome": "held"}).to_string();
         let run = |daemon: Daemon| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("hook.sock");
             let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
             let (returned, hook_returned) = std::sync::mpsc::channel::<()>();
-            let (held, released) = (held.clone(), released.clone());
+            let held = held.clone();
             let server = std::thread::spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
                 let mut reader = std::io::BufReader::new(stream);
@@ -9379,11 +8223,14 @@ mod question_tests {
                 reader.read_line(&mut sent).unwrap();
                 let kept = match daemon {
                     Daemon::Silent => Some(reader),
-                    Daemon::Closes => None,
-                    Daemon::HoldsThenReleases => {
+                    Daemon::Closes => {
+                        drop(reader);
+                        None
+                    }
+                    Daemon::HoldsThenCloses => {
                         writeln!(reader.get_mut(), "{held}").unwrap();
-                        writeln!(reader.get_mut(), "{released}").unwrap();
-                        Some(reader)
+                        drop(reader);
+                        None
                     }
                 };
                 // The plain event, if any, is sent before the hook returns.
@@ -9403,7 +8250,7 @@ mod question_tests {
                 (serde_json::from_str::<Value>(&sent).unwrap(), plain)
             });
             let started = Instant::now();
-            let got = hold_question_within_at(&path, &event, Some(DEADLINE), START_WAIT);
+            let _ = hold_question_within_at(&path, &event, Some(DEADLINE), START_WAIT);
             let took = started.elapsed();
             returned.send(()).unwrap();
             let (sent, plain) = server.join().unwrap();
@@ -9412,12 +8259,11 @@ mod question_tests {
                 sent["confirm_hold"], true,
                 "{daemon:?}: the hook asks the daemon to say it holds the question"
             );
-            (got, plain, took)
+            (plain, took)
         };
 
         for daemon in [Daemon::Silent, Daemon::Closes] {
-            let (got, plain, took) = run(daemon);
-            assert_eq!(got, None, "{daemon:?}: no decision");
+            let (plain, took) = run(daemon);
             assert!(
                 took < START_WAIT + Duration::from_secs(5),
                 "{daemon:?}: the hook gave up on the hold after {took:?}, not within the \
@@ -9433,31 +8279,30 @@ mod question_tests {
             assert!(!carries_question_metadata(&plain), "{daemon:?}");
         }
 
-        let (got, plain, _) = run(Daemon::HoldsThenReleases);
-        assert_eq!(
-            got,
-            Some(QuestionReply::released(&q.id, ReleaseReason::Cleared)),
-            "the reply after the held line is the one the hook acts on"
-        );
+        let (plain, took) = run(Daemon::HoldsThenCloses);
         assert!(
             plain.is_none(),
             "a question the daemon held is already on the card: {plain:?}"
+        );
+        assert!(
+            took < DEADLINE,
+            "the hook returns when the daemon closes the hold, not at its deadline: {took:?}"
         );
     }
 
     /// Scenario: A held Claude Code `AskUserQuestion` hook meets a daemon that
     /// says it holds the question and then says nothing more, as the daemon
-    /// does while nobody answers. With a deadline, as Claude Code's hook has,
-    /// the hook stops waiting at it and closes the connection, so it exits
-    /// before Claude Code's hook `timeout` cancels it; that deadline, weeks
-    /// long, is one the socket accepts. With no deadline, as an `await-answer`
-    /// child has, the hook is still waiting long after the hold-start read's
-    /// timeout, and the answer the daemon sends then is the one it acts on
-    /// (issue #2075).
+    /// does while the question is asked. With a deadline, as Claude Code's
+    /// hook has, the hook stops waiting at it and closes the connection, so it
+    /// exits before Claude Code's hook `timeout` cancels it; that deadline,
+    /// weeks long, is one the socket accepts. With no deadline, as an
+    /// `await-answer` child has, the hook is still waiting long after the
+    /// hold-start read's timeout, and ends when the daemon releases the
+    /// question (issue #2075).
     #[cfg(unix)]
     #[spec("question/hold/025")]
     #[test]
-    fn question_hold_025_an_unanswered_hold_waits_until_its_deadline_or_its_answer() {
+    fn question_hold_025_a_hold_waits_until_its_deadline_or_its_release() {
         use std::io::{BufRead as _, Read as _};
         use std::time::{Duration, Instant};
         const START_WAIT: Duration = Duration::from_millis(500);
@@ -9465,8 +8310,8 @@ mod question_tests {
         let payload = fixture("claude-ask-user-question-form.json");
         let (event, q) = held_event(&payload);
         let held = serde_json::to_string(&QuestionReply::held(&q.id)).unwrap();
-        // `answer_after`: write the reply that long after `held`, or never.
-        let run = |deadline: Option<Duration>, answer_after: Option<Duration>| {
+        // `release_after`: write the release that long after `held`, or never.
+        let run = |deadline: Option<Duration>, release_after: Option<Duration>| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("hook.sock");
             let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -9482,7 +8327,7 @@ mod question_tests {
                 let mut sent = String::new();
                 reader.read_line(&mut sent).unwrap();
                 writeln!(reader.get_mut(), "{held}").unwrap();
-                if let Some(after) = answer_after {
+                if let Some(after) = release_after {
                     std::thread::sleep(after);
                     writeln!(reader.get_mut(), "{released}").unwrap();
                 }
@@ -9494,18 +8339,18 @@ mod question_tests {
                 (eof_at, listener.accept().is_ok())
             });
             let started = Instant::now();
-            let got = hold_question_within_at(&path, &event, deadline, START_WAIT);
+            let resent = hold_question_within_at(&path, &event, deadline, START_WAIT);
             let took = started.elapsed();
+            assert!(!resent, "a held question is not sent again as a plain one");
             let (eof_at, plain_sent) = server.join().unwrap();
             assert!(
                 !plain_sent,
                 "a question the daemon held is already on the card"
             );
-            (got, took, eof_at.duration_since(started))
+            (took, eof_at.duration_since(started))
         };
 
-        let (got, took, eof) = run(Some(DEADLINE), None);
-        assert_eq!(got, None, "no decision for an unanswered question");
+        let (took, eof) = run(Some(DEADLINE), None);
         assert!(
             took >= DEADLINE && took < DEADLINE + Duration::from_secs(1),
             "the hook stopped waiting after {took:?}, not at its {DEADLINE:?} deadline"
@@ -9516,15 +8361,18 @@ mod question_tests {
         );
 
         // No deadline: still waiting four hold-start bounds after `held`, so
-        // the reply sent then is received rather than the hold ending early.
+        // the hold ends at the release sent then rather than early, and
+        // promptly once it arrives.
         let late = START_WAIT * 4;
-        let (got, took, _) = run(None, Some(late));
-        assert_eq!(
-            got.map(|reply| reply.outcome),
-            Some(crate::question::ReplyOutcome::Released),
-            "a hold with no deadline ended before the daemon's reply {late:?} in"
+        let (took, eof) = run(None, Some(late));
+        assert!(
+            took >= late,
+            "a hold with no deadline ended after only {took:?}, before the daemon's release {late:?} in"
         );
-        assert!(took >= late, "the reply came back after only {took:?}");
+        assert!(
+            eof < late + Duration::from_secs(5),
+            "the hook closed the connection only {eof:?} in, long after the release"
+        );
 
         // Claude Code's real deadline is one the socket takes as a timeout:
         // a refusal there would turn every held question into a plain one.

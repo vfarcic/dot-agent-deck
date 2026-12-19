@@ -69,6 +69,7 @@ pub mod health;
 pub mod input;
 pub mod launch;
 pub mod logs;
+pub mod nested;
 pub mod operation;
 pub mod otlp;
 pub mod propagation;
@@ -269,6 +270,13 @@ pub fn prepare_spawn(
             accounting::usage_file::USAGE_FILE_ENV.to_string(),
             String::new(),
         ));
+        opts.env
+            .push((nested::USAGE_LEASE_ENV.to_string(), String::new()));
+    }
+    // PRD #1858: the agent of this spawn is the pane's own, not nested in
+    // the agent of a run the daemon or the spawn inherited these from.
+    for key in [nested::INSIDE_RUN_ENV, nested::PARENT_RUN_ID_ENV] {
+        opts.env.push((key.to_string(), String::new()));
     }
     // PRD #1790 PR C: the shim goes first on this spawn's `PATH` whatever
     // telemetry says, so a launch by the agent's name passes it and leaves
@@ -425,8 +433,8 @@ fn end_reason(shutting_down: bool, registered_at_eof: bool) -> EndReason {
 }
 
 /// The pane writer recorded `bytes` the PTY accepted for `pane_id`. `human` is
-/// whether they came from a person at a client — typed, or a voice answer —
-/// rather than from the deck itself; only those can be an intervention.
+/// whether a person typed them at a client rather than the deck writing them
+/// itself; only those can be an intervention.
 pub fn observe_pane_input(
     telemetry: Option<Arc<Telemetry>>,
     human: bool,
@@ -488,7 +496,7 @@ pub fn observe_attach(telemetry: Option<Arc<Telemetry>>, took: std::time::Durati
 
 /// `deck.telemetry.schema_version`: bumped whenever the attribute set changes
 /// in a way that makes data recorded before and after it incomparable.
-pub const SCHEMA_VERSION: &str = "5";
+pub const SCHEMA_VERSION: &str = "6";
 
 /// The service name a span batch carries when `OTEL_SERVICE_NAME` is unset.
 pub const DEFAULT_SERVICE_NAME: &str = "dot-agent-deck";
@@ -546,6 +554,9 @@ pub enum AttrKey {
     HostName,
     SchemaVersion,
     RunId,
+    /// PRD #1858: `deck.run.parent_id`, the run an agent started inside
+    /// another agent's terminal was started from ([`nested`]).
+    ParentRunId,
     PaneId,
     Agent,
     Model,
@@ -640,6 +651,7 @@ impl AttrKey {
         AttrKey::HostName,
         AttrKey::SchemaVersion,
         AttrKey::RunId,
+        AttrKey::ParentRunId,
         AttrKey::PaneId,
         AttrKey::Agent,
         AttrKey::Model,
@@ -714,6 +726,7 @@ impl AttrKey {
             AttrKey::HostName => "host.name",
             AttrKey::SchemaVersion => "deck.telemetry.schema_version",
             AttrKey::RunId => "deck.run.id",
+            AttrKey::ParentRunId => "deck.run.parent_id",
             AttrKey::PaneId => "deck.pane.id",
             AttrKey::Agent => "deck.agent",
             AttrKey::Model => "deck.model",
@@ -1257,6 +1270,14 @@ mod tests {
             accounting::usage_file::USAGE_FILE_ENV.to_string(),
             String::new(),
         );
+        // A run nested in an inherited one, and the lease a nested usage file
+        // is named with, are blanked with it.
+        let blank = |key: &str| (key.to_string(), String::new());
+        let nested_blanks = [
+            blank(nested::USAGE_LEASE_ENV),
+            blank(nested::INSIDE_RUN_ENV),
+            blank(nested::PARENT_RUN_ID_ENV),
+        ];
         // PRD #1790 PR C: with no run the spawn also carries the shim's
         // pass-through switch and, on Unix with the shim installed, a `PATH`
         // with the shim first; neither is an id, so they are read apart.
@@ -1276,9 +1297,14 @@ mod tests {
         assert_eq!(
             ids(&opts.env),
             [
-                (shim::RUN_ID_ENV.to_string(), String::new()),
-                usage_file.clone()
+                [
+                    (shim::RUN_ID_ENV.to_string(), String::new()),
+                    usage_file.clone()
+                ]
+                .as_slice(),
+                &nested_blanks
             ]
+            .concat()
         );
         let own = [(shim::RUN_ID_ENV.to_string(), "mine".to_string())];
         let mut opts = crate::agent_pty::SpawnOptions {
@@ -1296,7 +1322,68 @@ mod tests {
             )
             .is_none()
         );
-        assert_eq!(ids(&opts.env), [own[0].clone(), usage_file]);
+        assert_eq!(
+            ids(&opts.env),
+            [[own[0].clone(), usage_file].as_slice(), &nested_blanks].concat()
+        );
+        telemetry
+            .shutdown(std::time::Duration::from_millis(100))
+            .await;
+    }
+
+    /// What [`prepare_spawn`] sets for an agent that then runs in Substrate,
+    /// as its sandbox is given it: of the telemetry variables, its run's id.
+    /// The rest name files and programs of this machine (the usage file and
+    /// its lease, the launch shim's marks, `PATH`) or hold the collector's
+    /// endpoint and headers, and none of them leaves it, with telemetry
+    /// exporting and without a run alike.
+    #[tokio::test]
+    async fn a_sandbox_is_given_its_runs_id_and_no_other_telemetry_variable() {
+        let (telemetry, registry) = exporting_registry();
+        for host in [AgentHost::Remote, AgentHost::Daemon] {
+            let mut opts = crate::agent_pty::SpawnOptions {
+                command: Some("claude"),
+                ..Default::default()
+            };
+            let run = prepare_spawn(
+                registry.telemetry(),
+                Some("p1"),
+                "a1",
+                &mut opts,
+                None,
+                host,
+            )
+            .expect("telemetry exports, so the pane gets a run");
+            let prepared: Vec<_> = opts.env.iter().chain(&run.env).cloned().collect();
+            for key in [
+                accounting::usage_file::USAGE_FILE_ENV,
+                nested::USAGE_LEASE_ENV,
+                nested::INSIDE_RUN_ENV,
+                nested::PARENT_RUN_ID_ENV,
+                crate::launch_mark::SHIM_PASSTHROUGH_ENV,
+                config::OTEL_RESOURCE_ATTRIBUTES,
+            ] {
+                assert!(
+                    prepared.iter().any(|(k, _)| k == key),
+                    "{key}: {prepared:?}"
+                );
+            }
+            let sent = crate::agent_pty::remote_pane_env(&prepared);
+            assert!(!sent.is_empty());
+            assert!(
+                sent.iter()
+                    .all(|(k, v)| k == shim::RUN_ID_ENV && launch::is_run_id(v)),
+                "{sent:?}"
+            );
+        }
+        let mut opts = crate::agent_pty::SpawnOptions::default();
+        assert!(
+            prepare_spawn(None, Some("p1"), "a1", &mut opts, None, AgentHost::Remote).is_none()
+        );
+        assert_eq!(
+            crate::agent_pty::remote_pane_env(&opts.env),
+            [(shim::RUN_ID_ENV.to_string(), String::new())]
+        );
         telemetry
             .shutdown(std::time::Duration::from_millis(100))
             .await;

@@ -26,7 +26,6 @@
  * which is why they are not dependencies of this package.
  */
 
-import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -48,11 +47,9 @@ import {
 	buildWorkDoneArgv,
 	createReporter,
 	createSerialQueue,
-	createTurnReplyTracker,
 	DeckExecError,
 	doorbellIdsIn,
 	execFailureMessage,
-	execWithStdin,
 	inboxIdsIn,
 	inboxIdsToAck,
 	type InboxMessage,
@@ -81,8 +78,7 @@ import { appendUsageLine, usageFileLine, usageFilePath, usageTurnStartLine } fro
 const deckBin = resolveDeckBin(process.env, process.platform);
 
 /**
- * Shell `dot-agent-deck <argv>` via Pi's exec helper, or with `stdin` written
- * to it, run in `stdin.cwd` (the session's directory). Throws a clear Error on a
+ * Shell `dot-agent-deck <argv>` via Pi's exec helper. Throws a clear Error on a
  * spawn failure (missing binary) or a non-zero exit, so tool callers surface
  * `isError` to the LLM. Returns the exec result on success.
  */
@@ -90,17 +86,10 @@ async function runDeck(
 	pi: ExtensionAPI,
 	argv: string[],
 	signal: AbortSignal | undefined,
-	stdin?: { text: string; cwd: string | undefined },
 ) {
 	let outcome: { code: number; stdout: string; stderr: string; killed: boolean };
 	try {
-		// PRD #1497: `pi.exec` cannot write a child's stdin, so a report that
-		// carries a turn's reply spawns the CLI itself and hands it the reply
-		// there rather than on the command line.
-		outcome =
-			stdin === undefined
-				? await pi.exec(deckBin, argv, { signal })
-				: await execWithStdin(spawn, deckBin, argv, stdin.text, { signal, cwd: stdin.cwd });
+		outcome = await pi.exec(deckBin, argv, { signal });
 	} catch (err) {
 		throw new Error(spawnFailureMessage(argv, err, deckBin));
 	}
@@ -1701,30 +1690,18 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 	// Every report starts out carrying the detail and steps down only when the
 	// deck's CLI refuses a flag as unknown — an older deck; see
 	// `createReporter`. A deck that predates the detail still gets the status.
-	//
-	// The session directory the last report was sent from, for the one report
-	// spawned outside `pi.exec` (a settled turn's reply on stdin), which runs
-	// there the way `pi.exec` runs a command in the session's directory.
-	let reportCwd: string | undefined;
-	const reporter = createReporter((argv, signal, stdin) =>
-		runDeck(pi, argv, signal, stdin === undefined ? undefined : { text: stdin, cwd: reportCwd }),
-	);
-	// PRD #1497: the run's last assistant reply, attached to `agent_settled`.
-	// Observed synchronously in each handler, so it follows Pi's event order.
-	const replies = createTurnReplyTracker();
+	const reporter = createReporter((argv, signal) => runDeck(pi, argv, signal));
 	// PRD #1666 §0.3: every instance in the process reports through one queue,
 	// each report with its retries run to completion before the next, so the
 	// deck receives them in the order the handlers queued them, across a
 	// session replacement too; `reporting` decides which are sent.
 	const report = (eventName: string, event: unknown, ctx: ExtensionContext): Promise<void> => {
-		replies.observe(eventName, event);
-		const reply = eventName === "agent_settled" ? replies.take() : undefined;
 		const proc = instance.proc;
 		if (proc === undefined || !reporting(proc, instance, eventName)) {
 			return Promise.resolve();
 		}
 		return proc.reportQueue(async () => {
-			const decided = piEventReport(eventName, event, ctx.cwd, reply);
+			const decided = piEventReport(eventName, event, ctx.cwd);
 			if (!decided) {
 				return;
 			}
@@ -1732,16 +1709,15 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 			// conversation after a restart. Best-effort: a Pi whose context
 			// cannot say sends the report without it.
 			decided.session = sessionIdOf(ctx);
-			reportCwd = ctx.cwd;
 			await reporter.send(decided, ctx.signal);
 		});
 	};
 
-	// --- PRD #1631: answer other extensions' dialogs from the deck --------
+	// --- PRD #1631: show other extensions' dialogs on the deck ----------
 	// Pi's `ctx.ui` is one object shared by every extension and is rebuilt when
 	// Pi rebinds its UI, so the wrappers are (re)applied on every
 	// session_start. Only inside a deck pane, where `await-answer` has a daemon
-	// to talk to. Best-effort and guarded: a Pi whose `ctx.ui` is not what
+	// to hold the question with. Best-effort and guarded: a Pi whose `ctx.ui` is not what
 	// 0.87.1 had leaves its dialogs to the keyboard, never crashes.
 	const wrapDialogs = (ctx: ExtensionContext): void => {
 		if (!process.env.DOT_AGENT_DECK_PANE_ID) {
@@ -1894,14 +1870,6 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 		"tool_execution_end",
 		guarded(async (event, ctx) => {
 			await report("tool_execution_end", event, ctx);
-		}),
-	);
-	// PRD #1497: each finished message, for the settled turn's final reply.
-	// Reports nothing by itself.
-	pi.on(
-		"message_end",
-		guarded((event) => {
-			replies.observe("message_end", event);
 		}),
 	);
 	pi.on(
