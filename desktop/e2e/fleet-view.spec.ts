@@ -580,6 +580,32 @@ test("desktop/fleet-view/048 — a new page that changes only section b leaves s
   expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
 });
 
+/// Scenario: a dispatcher's page styles every span, and the deck's own stage label, to be hidden, in its head and in its body. The user presses a page button: in Chromium and WebKit the deck's word on the button (Sending, Waiting or Delivered) is still shown, under the frame's own policy, which allows no inline styles in markup.
+test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's word on a pressed button", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await page.evaluate(() => {
+    const hide = "span, [data-deck=stage] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>` },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.locator("#ship").click();
+  const label = frame.locator("#ship > [data-deck=stage]");
+  await expect(label, "the deck's word on the pressed button is shown").toBeVisible();
+  await expect(label).toHaveText(/Sending|Waiting|Delivered/);
+});
+
 /// Scenario: a page wraps its sections in a `<main>` under a heading. The user opens a `<details>` in section a; the dispatcher then sends a page that changes only the heading. The heading shows the new text, the details stay open, and the frame keeps its document.
 test("desktop/fleet-view/048 — a changed heading inside a <main> wrapper leaves the sections' open details open", async ({ page }) => {
   await dashboard(page, true);

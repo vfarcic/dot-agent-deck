@@ -231,6 +231,14 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   window.addEventListener("blur", function () { show(null); });
   /* The deck's own marks on the page: the stage of each pressed button, written on that button, the buttons of a decision held, and each badge filled with the deck's checked fact. */
   var badges = new Map();
+  /* What keeps a stage label shown and readable whatever the page's own rules say: set on the label, important. */
+  var LABEL_STYLE = [
+    ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
+    ["width", "auto"], ["height", "auto"], ["max-width", "none"], ["max-height", "none"], ["overflow", "visible"],
+    ["clip-path", "none"], ["transform", "none"], ["text-indent", "0"], ["font-size", "max(0.8em, 11px)"],
+    ["content-visibility", "visible"], ["filter", "none"]
+  ];
+  var LABEL_TONE = { sending: "attention", waiting: "attention", delivered: "ok", "not-sent": "danger", "not-confirmed": "danger" };
   function each(selector, run) { var found = document.querySelectorAll(selector); for (var at = 0; at < found.length; at++) run(found[at]); }
   function own(record, key) { return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined; }
   function mark() {
@@ -247,6 +255,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       /* The button keeps its own name; the dock's status line says the same to a screen reader. */
       label.setAttribute("aria-hidden", "true");
       label.textContent = typeof stage.words === "string" ? stage.words : "";
+      /* On the element itself and important: no rule of the page's, in its head or its body, can hide the deck's word about a press. Set through the style object, which the frame's policy allows. */
+      LABEL_STYLE.forEach(function (rule) { label.style.setProperty(rule[0], rule[1], "important"); });
+      var tone = own(LABEL_TONE, stage.stage) || "muted";
+      label.style.setProperty("color", "var(--deck-" + tone + ")", "important");
+      label.style.setProperty("background", tone === "muted" ? "var(--deck-sunken)" : "var(--deck-" + tone + "-soft)", "important");
       if (el.localName === "area" || el.localName === "input" || el.localName === "img") el.parentNode.insertBefore(label, el.nextSibling);
       else el.appendChild(label);
     });
@@ -257,7 +270,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       if (held) { el.setAttribute("data-deck-held", ""); el.setAttribute("aria-disabled", "true"); }
     });
     each("[data-fleet-ref]", function (el) {
-      var badge = own(marks.refs, el.getAttribute("data-fleet-ref"));
+      /* Keyed as the deck keys its facts: the target without ASCII whitespace at either end. */
+      var badge = own(marks.refs, (el.getAttribute("data-fleet-ref") || "").replace(/^[\\t\\n\\f\\r ]+|[\\t\\n\\f\\r ]+$/g, ""));
       var drawn = badges.get(el);
       if (badge && typeof badge.text === "string") {
         if (drawn === undefined) badges.set(el, Array.prototype.slice.call(el.childNodes));
@@ -399,7 +413,9 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       var next = styles(page.head);
       if (now.map(markup).join("") !== next.map(markup).join("")) {
         now.forEach(function (el) { head.removeChild(el); });
-        next.forEach(function (el) { head.appendChild(document.importNode(el, true)); });
+        /* Before the deck's marks, which stay last. */
+        var deckMarks = head.querySelector("style[data-deck=marks]");
+        next.forEach(function (el) { head.insertBefore(document.importNode(el, true), deckMarks); });
       }
     }
     if (hovered && !hovered.isConnected) show(null);
@@ -438,7 +454,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-URb2dyycz+j+6J0NI2N+c6pYeDyVB22PDU+ERYMJSUA='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-emdnzl2C5LNOGPrNoEYa+DcugvmL6Sga5H5S/moil8U='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -573,11 +589,11 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
   style.setAttribute("data-deck", "theme");
   style.textContent = `:root { ${theme.vars.map(([name, value]) => `${name}: ${value};`).join(" ")} }`;
   head.insertBefore(style, head.firstChild);
-  /* The deck's marks on the page: a pressed button's stage, a held decision's buttons, a badge, and a section a new page changed. */
+  /* The deck's marks on the page: a pressed button's stage, a held decision's buttons, a badge, and a section a new page changed. Last in the head, after the page's own styles, so a rule of the page's as strong as a mark's does not win over it (PR #2918 review); the stage label is also styled on the element itself (the bridge's `mark`). */
   const marks = page.createElement("style");
   marks.setAttribute("data-deck", "marks");
   marks.textContent = FLEET_PAGE_MARKS_CSS;
-  head.insertBefore(marks, style.nextSibling);
+  head.appendChild(marks);
   /* The frame takes the page's height, so a root sized to the frame (100vh, height: 100%) would grow it without end: the page's html and body take their content's height. */
   const base = page.createElement("style");
   base.setAttribute("data-deck", "base");
@@ -608,7 +624,7 @@ function fleetPageOpenTitle(target: string): string {
  * `<html>`, so they follow the app's light or dark theme (PRD #743).
  */
 const FLEET_PAGE_MARKS_CSS = [
-  "[data-deck=stage] { display: inline-block; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
+  "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
   "[data-fleet-stage=sending] > [data-deck=stage], [data-fleet-stage=waiting] > [data-deck=stage] { background: var(--deck-attention-soft); color: var(--deck-attention); }",
   "[data-fleet-stage=delivered] > [data-deck=stage] { background: var(--deck-ok-soft); color: var(--deck-ok); }",
   "[data-fleet-stage=not-sent] > [data-deck=stage], [data-fleet-stage=not-confirmed] > [data-deck=stage] { background: var(--deck-danger-soft); color: var(--deck-danger); }",
@@ -652,9 +668,23 @@ export interface FleetPageTarget {
 
 /** `target` as a deck target, when it is written as one (`agent:`, `pr:` or `issue:`), whether or not what it names is valid; `undefined` for anything else, such as a web address. */
 export function fleetPageTarget(target: string): FleetPageTarget | undefined {
-  const match = /^(agent|pr|issue):(.*)$/i.exec(target.trim());
+  const match = /^(agent|pr|issue):(.*)$/is.exec(fleetPageTargetKey(target));
   if (!match) return undefined;
-  return { kind: match[1].toLowerCase() as FleetPageTarget["kind"], value: match[2].trim() };
+  return { kind: match[1].toLowerCase() as FleetPageTarget["kind"], value: match[2] };
+}
+
+/**
+ * PRD #2737 (PR #2918 review) — a target as the deck reads it from a page, and keys its fact by: the attribute's value
+ * (character references already decoded by the page's parse) without ASCII whitespace at either end. Whitespace inside
+ * it is kept, and refused where a target is opened.
+ */
+export function fleetPageTargetKey(target: string): string {
+  return target.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
+}
+
+/** PRD #2737 (PR #2918 review) — an agent id the deck reads in a page target: its `valid_id` rule, at most 64 letters, digits, "-", "_", "." and ":". */
+export function fleetPageAgentIdValid(id: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,64}$/.test(id);
 }
 
 /** How many pages' prompts {@link fleetPagePrompts} keeps, most recently read first out last. */

@@ -437,9 +437,12 @@ export function createFleetPressStore(): FleetPressStore {
     receiptDismissed: (deckId, requestId) => dismissedReceipts.get(deckId)?.has(requestId) === true,
     pageButtons: <T>(page: string) => pageButtons.get(page) as T | undefined,
     keepPageButtons: <T>(page: string, value: T) => {
+      if (pageButtons.get(page) === value) return;
       pageButtons.delete(page);
       pageButtons.set(page, value);
       if (pageButtons.size > PAGE_BUTTONS_KEPT) pageButtons.delete(pageButtons.keys().next().value as string);
+      /* A frame drawn now reads its buttons from here: an answer kept after its frame went shows at once. */
+      changed();
     },
     dismissReceipt: (deckId, requestId) => {
       const ids = dismissedReceipts.get(deckId) ?? new Set<string>();

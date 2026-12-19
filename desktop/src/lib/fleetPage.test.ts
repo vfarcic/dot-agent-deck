@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageUpdate, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_MARKS, fleetPageAgentIdValid, fleetPageTarget, fleetPageTargetKey, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageUpdate, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -444,6 +444,37 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
       expect(html).not.toMatch(/refresh/i);
       expect(html).toContain("<p>Status</p>");
     }
+  });
+
+  /// Scenario: a page's own styles, in its head and its body, try to hide every span and the deck's stage label. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones, and the label the deck writes on a pressed button carries its own important display, visibility and opacity, so the page cannot hide it.
+  it("desktop/fleet-view/049: a page's own rules cannot hide the deck's word on a pressed button", () => {
+    const HIDE = "span, [data-deck=stage] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+    const html = `<!doctype html><html><head><style>${HIDE}</style></head><body><style>${HIDE}</style><button id="go" data-fleet-prompt="Ship it">Ship</button></body></html>`;
+    const lastInHead = (doc: Document) => Array.from(doc.head.children).filter((el) => el.localName === "style").at(-1)!;
+    expect(lastInHead(new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html")).getAttribute("data-deck"), "the deck's marks come after the page's own styles").toBe("marks");
+    const page = framedPage(html);
+    try {
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "waiting", words: "Waiting" }], holds: [], refs: {} });
+      const label = page.doc.querySelector<HTMLElement>("#go > [data-deck=stage]")!;
+      expect(label).toHaveTextContent("Waiting");
+      for (const [property, value] of [["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"]]) {
+        expect(label.style.getPropertyValue(property), property).toBe(value);
+        expect(label.style.getPropertyPriority(property), `${property} is important`).toBe("important");
+      }
+      page.send(fleetPageUpdate(html.replace("</head>", "<style>button { color: red; }</style></head>"), "page", THEME));
+      expect(lastInHead(page.doc).getAttribute("data-deck"), "a merged page's styles go before the deck's marks").toBe("marks");
+      expect(page.doc.querySelectorAll("head style:not([data-deck])")).toHaveLength(2);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: the deck reads a page's target as the page's parse gives it, without ASCII whitespace at its ends, and an agent target's id by the deck's id rule.
+  it("desktop/fleet-view/053: a target's key and an agent id are read by the deck's rules", () => {
+    expect(fleetPageTargetKey(" \t pr:41 \n")).toBe("pr:41");
+    expect(fleetPageTargetKey("pr: 41")).toBe("pr: 41");
+    expect(fleetPageTarget("  agent:fleet-child ")).toEqual({ kind: "agent", value: "fleet-child" });
+    expect(fleetPageTarget("agent:Build Worker")).toEqual({ kind: "agent", value: "Build Worker" });
+    for (const id of ["fleet-child", "a.b_c:d-1", "a".repeat(64)]) expect(fleetPageAgentIdValid(id), id).toBe(true);
+    for (const id of ["", "Build Worker", "a".repeat(65), "agent/x", "é"]) expect(fleetPageAgentIdValid(id), id).toBe(false);
   });
 
   /// Scenario: the dispatcher's next page changes three thousand sections at once, one of them inside another changed section. Every changed section is marked, and the one inside a marked section is not marked again.

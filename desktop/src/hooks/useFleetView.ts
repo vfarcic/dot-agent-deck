@@ -4,7 +4,7 @@ import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, fleetMessageCheckab
 import { isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { followAlso, fleetMessageKey, type FleetMessageEntry } from "../lib/fleetMessages";
 import { createFleetPressStore, type FleetControlIdentity, type FleetForgotten } from "../lib/fleetPresses";
-import { FLEET_PAGE_COMPONENT, fleetWebAddress } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { FleetReferenceTarget } from "../lib/prBrowser";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
@@ -561,7 +561,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     }
     const opener = latest.current.openReference;
     if (!opener) return NO_OPENING;
-    return opener({ deckId, dispatcherPaneId: dispatcher.dispatcherPaneId, agentId: dispatcher.agentId, componentId: target, kind: fact.kind, url: fact.url, number: fact.number });
+    /* The fact's key, as the deck keys it: the target without ASCII whitespace at its ends (PR #2918 review). */
+    return opener({ deckId, dispatcherPaneId: dispatcher.dispatcherPaneId, agentId: dispatcher.agentId, componentId: fleetPageTargetKey(target), kind: fact.kind, url: fact.url, number: fact.number });
   }, []);
 
   /* Issue #2616 — an Item's details are open per deck, dispatcher and view. */
