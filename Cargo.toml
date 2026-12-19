@@ -443,7 +443,7 @@ opt-level = 3
 opt-level = 3
 
 # crossterm 0.29.0 with its Unix event source fixed to handle a whole readiness
-# batch and to read on while the terminal holds input: upstream stranded keys
+# batch and to go back for input a read left behind: upstream stranded keys
 # typed right after a terminal resize, and the end of a burst longer than one
 # 1,024-byte read, until the next keystroke. Replaces the registry crate for
 # every dependent, ratatui's included. vendor/crossterm/VENDORED.md has the
