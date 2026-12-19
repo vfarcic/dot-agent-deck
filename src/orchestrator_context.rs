@@ -193,13 +193,17 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
          one plain line). The same four rules apply to that file: `<summary-slug>` is a fresh slug \
          you invent, the path must not already exist before you write it, and you delete exactly \
          that path once the command has exited successfully.\n\n\
-         If that summary later turns out to be wrong or stale, run the same command again with a \
-         corrected summary in a new file. When this orchestration was dispatched, that is \
+         If that summary later turns out to be wrong or stale, or the user changes or drops the \
+         work after it, run the same command again with a corrected summary in a new file. When this orchestration was dispatched, that is \
          delivered to whoever dispatched it as an update to your summary: the first summary \
          still stands and is not replaced, so say what changed. At most {max_updates} updates \
          are delivered, and from update {first_flagged} on each one tells whoever dispatched \
          this orchestration that it has sent more updates than usual and may be looping, so \
          send one only when the outcome really changed.\n\n\
+         If you stop to ask the user something in your pane, first publish your agent card with \
+         `{bin} card publish --status waiting --summary '<your question>'`: when this \
+         orchestration was dispatched, the deck then tells whoever dispatched it that it is \
+         waiting for the user.\n\n\
          **Shell safety and context length are two different problems.** Writing long context to \
          `.dot-agent-deck/<task-slug>.md` and *referencing that path inside* `--task \"…\"` keeps the \
          task description short, but the description itself still goes through your shell. Passing \

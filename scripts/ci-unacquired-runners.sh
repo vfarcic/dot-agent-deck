@@ -127,7 +127,9 @@ if [ "$workflow" = Release ] && [ "${#unacquired[@]}" -gt 0 ] && [ "${#other[@]}
       still+=("$entry")
     fi
   done
-  other=("${still[@]}")
+  # The `+` form: under `set -u`, Bash 3.2 (macOS's /bin/bash, which runs this
+  # script's tests on macOS) calls an empty array unbound (issue #2921).
+  other=(${still[@]+"${still[@]}"})
 fi
 
 if [ "${#other[@]}" -eq 0 ]; then

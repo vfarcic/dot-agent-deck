@@ -1339,6 +1339,24 @@ struct StoredReport {
     dealt_with: bool,
 }
 
+impl StoredReport {
+    /// Issue #2896: the report says the agent waits for the user, and nobody
+    /// has dealt with it yet.
+    fn waits(&self) -> bool {
+        self.report.status_or_default() == ReportStatus::Waiting && !self.dealt_with
+    }
+}
+
+/// Issue #2896: a card report that says the agent waits for the user — see
+/// [`CardStore::outstanding_waiting`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutstandingWait {
+    /// The report's publish number for its generation.
+    pub publish: u64,
+    /// Its summary and question texts, as the agent wrote them: untrusted.
+    pub text: String,
+}
+
 /// Issue #2454: the report statuses that make a card need the user until the
 /// user deals with them. Issue #2717: `done` is not one of them — an agent that
 /// says it is done has finished and waits on nobody, so a dashboard of finished
@@ -2837,11 +2855,18 @@ impl CardStore {
     /// as a fresh Working report. The deliveries stay: what the user sent
     /// outlives the report that offered it. The report must already be
     /// validated.
-    pub fn publish(&self, pane_id: &str, agent_id: &str, report: AgentReport) {
+    ///
+    /// Issue #2896: answers the new report's publish number when it starts a
+    /// wait for the user: its status is `waiting` and the report it replaces
+    /// was not an outstanding one ([`Self::outstanding_waiting`]). A `waiting`
+    /// report republished while the last one still waits is the same wait.
+    pub fn publish(&self, pane_id: &str, agent_id: &str, report: AgentReport) -> Option<u64> {
         let mut inner = self.lock();
         inner.epoch += 1;
         let epoch = inner.epoch;
         let slot = inner.slots.entry(entry_key(pane_id, agent_id)).or_default();
+        let was_waiting = slot.report.as_ref().is_some_and(StoredReport::waits);
+        let starts_wait = report.status_or_default() == ReportStatus::Waiting && !was_waiting;
         slot.publishes += 1;
         slot.report = (report != AgentReport::default()).then(|| StoredReport {
             report,
@@ -2851,6 +2876,28 @@ impl CardStore {
         });
         slot.answered.clear();
         slot.epoch = epoch;
+        starts_wait.then_some(slot.publishes)
+    }
+
+    /// Issue #2896: the report of the generation `agent_id` in `pane_id`
+    /// when it says `waiting` and nobody has dealt with it yet (the agent has
+    /// not started working again and the user has not opened it): its publish
+    /// number and what it says, for a waiting notice to the unit's dispatcher.
+    pub fn outstanding_waiting(&self, pane_id: &str, agent_id: &str) -> Option<OutstandingWait> {
+        let inner = self.lock();
+        let slot = inner.slots.get(&entry_key(pane_id, agent_id))?;
+        let stored = slot.report.as_ref().filter(|r| r.waits())?;
+        let mut text = stored.report.summary.clone().unwrap_or_default();
+        for question in &stored.report.questions {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&question.text);
+        }
+        Some(OutstandingWait {
+            publish: stored.publishes,
+            text,
+        })
     }
 
     /// Issue #2454: mark the report of the generation `agent_id` in `pane_id`
@@ -3772,11 +3819,16 @@ pub async fn publish(
         return crate::event::CardPublishReply::refused(error.code, &error.message);
     }
     let key = entry_key(pane_id, agent_id);
-    let list = {
+    let (list, starts_wait) = {
         let _turn = store.serial.lock().await;
-        store.publish(pane_id, agent_id, report);
-        refresh_in_turn(registry, state).await
+        let starts_wait = store.publish(pane_id, agent_id, report);
+        (refresh_in_turn(registry, state).await, starts_wait)
     };
+    // Issue #2896: a member of a dispatched unit that says it waits for the
+    // user; its dispatcher is told once the wait has lasted.
+    if let Some(publish) = starts_wait {
+        crate::unit_waiting::open_card_wait(registry, pane_id, agent_id, publish);
+    }
     let revision = list
         .entries
         .iter()

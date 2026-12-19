@@ -9074,6 +9074,34 @@ without depending on the config struct API.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
 
+#### dispatch/waiting
+
+##### dispatch/waiting/001 — A dispatched single unit that waits for the user tells its dispatcher once per wait, through its hook or its card, and not after it reported (issue #2896).
+- **Layer:** L2 PTY-attached, lane 1 (`TuiDeck` with the caller attached; real binary, isolated daemon, scripted routing stand-ins; no credential). The debounce is shortened to 300 ms with `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS`.
+- **Agent:** none — the caller and the unit are the routing stand-in of `tests/support/inbox_route.rs`; the unit's statuses are hook events tagged with its agent id, its card publish and report go through the real CLI.
+- **Asserts:** after the acknowledgement, a `waiting_for_input` answered inside the debounce and an ended turn (`idle`) post nothing; a `waiting_for_input` that stays posts exactly one `unit waiting for the user` message from `the dispatch of "<unit>"`, which the caller's in-pane CLI fetches (daemon-report opening clause, `not a request to answer or approve`) and its attached pane renders; the same wait reported again posts nothing; a card published as `waiting` posts one notice quoting the card's summary; republishing it and a prompt reached while it still waits post nothing; after a new turn, a prompt that stays posts one notice, a card published at that prompt posts nothing, and when the prompt ends with the card still waiting, one notice quotes the card; after the unit's `work-done --done` report, a wait posts nothing.
+- **Test:** `dispatch_waiting_001_single_unit_waiting_for_the_user_tells_its_dispatcher_once` in `tests/e2e_dispatch_waiting.rs`, fixture `dispatch_waiting` in `tests/support/inbox_route.rs`.
+- **Does not assert:** a real agent's prompt or card (`dispatch/waiting/003`), the default 30-second debounce, the per-pane cooldown's delay, a follow-up reopening a reported unit, or the notice to a dispatcher that exited.
+- **Platform coverage:** mac+linux.
+
+##### dispatch/waiting/002 — A dispatched orchestration's role that waits for the user tells the unit's dispatcher once per wait, naming the role (issue #2896).
+- **Layer:** L2 PTY-attached, lane 1, as `dispatch/waiting/001`.
+- **Agent:** none — a one-role orchestration (`lead`) of routing stand-ins.
+- **Asserts:** the sequence of `dispatch/waiting/001` against the orchestration's role, and its hook notice carries the role as `[UNTRUSTED-ROLE-LABEL: lead :END-UNTRUSTED-ROLE-LABEL]`.
+- **Test:** `dispatch_waiting_002_orchestration_unit_waiting_for_the_user_tells_its_dispatcher_once` in `tests/e2e_dispatch_waiting.rs`.
+- **Does not assert:** a worker role of a multi-role team (membership is the instance token, the same code path), or real agents.
+- **Platform coverage:** mac+linux.
+
+##### dispatch/waiting/003 — A real dispatched unit that asks the user tells the real dispatcher, which relays the question (issue #2896).
+- **Layer:** L2 PTY-attached, lane 2 (`TuiDeck` on `minimal`, `tests/e2e_dispatcher_mode.rs`) driving the real new-pane dispatcher flow and two real interactive Claude Code panes through the branch binary; the dispatcher runs `dot-agent-deck dispatch --single` itself. The debounce is shortened to 3 s.
+- **Agent:** REAL interactive Claude Code Haiku (`claude-haiku-4-5-20251001`) for the dispatcher and the unit, with `--allowedTools Bash Read Write`. Credentialed lane 2: run with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, never in CI.
+- **Fixture sentinel:** `dispatch-waiting-live-sentinel-5d9e.txt` is committed and the unit's task names only its prefix, so its full name in the notice comes from the unit's own question.
+- **Asserts:** the dispatcher's inbox holds an acknowledged, untrusted-framed turn from `dispatch:<unit>` opening `dispatch: a unit you dispatched is waiting for the user` that carries the sentinel; the dispatcher visibly relays the sentinel; no second notice arrives for the same wait within 10 s; the unit has not reported. How the unit signals its wait comes only from the production `dispatch_prompt` (its card published as `waiting`, or a question tool its hook reports): either satisfies the test.
+- **Why it exists:** issue #2896: the user-visible path of a dispatcher learning that a unit waits for the user.
+- **Does not assert:** which of the two signals fired; an orchestration unit (`dispatch/waiting/002`); the agent's prose beyond the sentinel.
+- **Platform coverage:** mac+linux (lane 2 is local-only).
+- **Cost note:** a few short interactive Haiku turns: the dispatcher's command, the unit's question, and the dispatcher's relay.
+
 #### dispatch/close
 
 ##### dispatch/return/009 — A dispatch caller that goes away — closed, exited or replaced by a respawn — orphans its units' routes, and its successor gets no place in the tree.
