@@ -9,7 +9,7 @@ on:
         description: 'Version to release (e.g. 0.2.0)'
         required: true
       skip_desktop:
-        description: 'Skip the desktop app bundles (use when the bundler is known-broken)'
+        description: 'Skip the desktop app bundles and publish the release without them (a person decides this, never an agent; the release notes say so)'
         type: boolean
         required: false
         default: false
@@ -318,9 +318,14 @@ jobs:
           # and left 57 characters of headroom. Only one macOS branch is ever
           # appended, so the real note is shorter than that measure; the
           # headroom is kept on the overstating side for the reason above.
+          #
+          # Raised again, from 4000 to 4500, by issue #2878: when a person
+          # publishes a release without a desktop platform,
+          # `scripts/release-publish-gate.sh` puts a note of about 450
+          # characters at the top of the body, beside the desktop note.
           python3 - "${RUNNER_TEMP}/release-body.md" <<'CLAMP'
           import sys
-          LIMIT, RESERVE = 125000, 4000
+          LIMIT, RESERVE = 125000, 4500
           p = sys.argv[1]
           src = open(p, encoding="utf-8").read()
           if len(src) <= LIMIT - RESERVE:
@@ -536,6 +541,12 @@ jobs:
           name: dot-agent-deck-collector-${{ matrix.artifact_suffix }}
           path: ${{ env.COLLECTOR_NAME }}
 
+  # Creates the release as a DRAFT and uploads the CLI assets to it (issue
+  # #2878). A draft is invisible to every upgrade path: the clients skip drafts
+  # and `releases/latest` never answers with one. The release is published,
+  # and the Homebrew formula and the docs after it, by the `publish` job at the
+  # end of this file, once every job that uploads or attests an asset has run
+  # and `scripts/release-publish-gate.sh` finds them all on the draft.
   finalize:
     needs: [prepare, build]
     runs-on: ubuntu-latest
@@ -567,9 +578,10 @@ jobs:
       - name: Detect channel
         id: channel
         # Pre-release versions carry a SemVer pre-release suffix (e.g.
-        # `-alpha.0`, `-rc.1`). They route to a parallel `dot-agent-deck-beta`
-        # formula / manifest so stable users on `brew upgrade dot-agent-deck`
-        # never see them; opt-in via `brew install vfarcic/tap/dot-agent-deck-beta`.
+        # `-alpha.0`, `-rc.1`) and are marked prereleases, which keeps them out
+        # of `releases/latest`. release-publish.yml's step of the same name
+        # routes them to the parallel `dot-agent-deck-beta` Homebrew formula by
+        # the same test.
         #
         # Read from prepare.outputs.version (not GITHUB_REF_NAME) so the
         # discriminator works for both tag-push and workflow_dispatch triggers:
@@ -579,10 +591,8 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           if [[ "${VERSION}" == *"-"* ]]; then
-            echo "name=dot-agent-deck-beta" >> "$GITHUB_OUTPUT"
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
-            echo "name=dot-agent-deck" >> "$GITHUB_OUTPUT"
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Download the release body
@@ -590,12 +600,24 @@ jobs:
         with:
           name: release-body
           path: ${{ runner.temp }}/release-body
-      - name: Create GitHub Release
+      # `draft: true` is the whole of issue #2878's gate on this side. The
+      # action (v3, at the pinned SHA) finds an existing draft for the tag
+      # through its listing fallback, since GitHub's get-by-tag endpoint does
+      # not return drafts, and keeps an existing release's draft state when it
+      # updates one: a rerun uploads to the same draft, and a dispatch for a
+      # release that is already published does not unpublish it.
+      #
+      # On a tag push the tag exists. A `workflow_dispatch` for a version with
+      # no tag leaves the tag to be created when `publish` publishes the draft,
+      # from `main`'s tip at that moment; docs/develop/desktop-signing.md has
+      # why that path is expected to fail at the tag ruleset either way.
+      - name: Create the draft GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: v${{ needs.prepare.outputs.version }}
           name: v${{ needs.prepare.outputs.version }}
           body_path: ${{ runner.temp }}/release-body/release-body.md
+          draft: true
           prerelease: ${{ steps.channel.outputs.prerelease }}
           files: |
             dist/dot-agent-deck-*
@@ -615,10 +637,11 @@ jobs:
       # after the release step that consumed it -- nothing between `task
       # checksums` above and here writes to `dist/`.
       #
-      # AFTER the release step and BEFORE the two `task` steps below, both
-      # deliberately: those write `dist/<name>.rb` into the same directory, so
-      # `path:` names the single file rather than the directory, and the
-      # position keeps that true even if the glob is ever widened.
+      # Directly AFTER the release step, deliberately, and `path:` names the
+      # single file rather than the directory: the Homebrew steps that used to
+      # follow wrote `dist/<name>.rb` into the same directory (they moved to
+      # release-publish.yml with issue #2878), and naming the file keeps the
+      # upload exact if anything is ever written beside it again.
       #
       # The artifact NAME stays outside `dot-agent-deck-*` for the same reason
       # `desktop-bundle`'s does: that is the pattern this job's own download
@@ -626,13 +649,10 @@ jobs:
       # previous attempt's manifest into `dist/` and feed it straight back into
       # `task checksums`' `shasum -a 256 dot-agent-deck-*`.
       #
-      # `overwrite: true` because RE-RUNNING `finalize` IS A REAL PATH and this
-      # step sits in front of the part of it most likely to need one: artifacts
-      # are scoped to the run rather than the attempt and upload-artifact v4+
-      # refuses to replace an existing name, so without this a second attempt
-      # would die here -- before `task homebrew-publish`, the step that holds a
-      # cross-repo token and that a retry usually exists to get past (v0.35.6's
-      # `GH006`).
+      # `overwrite: true` because RE-RUNNING `finalize` IS A REAL PATH:
+      # artifacts are scoped to the run rather than the attempt and
+      # upload-artifact v4+ refuses to replace an existing name, so without
+      # this a second attempt would die here.
       #
       # This is DELIBERATELY not `ci.yml`'s `-attempt-${{ github.run_attempt }}`
       # convention, and the difference is what the artifact is for. Those are
@@ -650,41 +670,25 @@ jobs:
           path: dist/checksums.txt
           if-no-files-found: error
           overwrite: true
-      # These two steps lead to the publishing token, so they are the
-      # highest-value sink for an injected value: bind both the version and the
-      # channel name through `env:` and pass each `task` variable as a single
-      # quoted argv element.
-      #
-      # No Scoop manifest: it would point at a Windows download no release has
-      # (PRD #164), as every one published up to v0.52.3 did. `Taskfile.yml`
-      # keeps the two tasks for when there is one (docs/develop/windows.md).
-      - name: Generate Homebrew formula
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
-        run: task homebrew-formula "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
-      - name: Publish Homebrew formula
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
-        run: task homebrew-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 
   # PRD #740: bundle the desktop GUI (`desktop/`) as a release asset. The
   # Linux leg's `.deb` is the release asset; since PRD #757 M4 the macOS leg
   # produces an unsigned `.app` for `desktop-sign`, which builds the `.dmg`.
   # This job holds no signing credential.
   #
-  # The topology is the design. This job hangs off `prepare`, NOT `build`, so it
-  # runs concurrently with the CLI matrix and adds nothing to the critical path;
-  # and `finalize` deliberately does not list it in `needs:`, so the GitHub
-  # Release and its CLI assets are created on exactly today's path whether
-  # this job succeeds, fails, or is skipped. A broken bundler can therefore
-  # neither slow a tag nor break one.
+  # This job hangs off `prepare`, NOT `build`, so it runs concurrently with the
+  # CLI matrix and adds nothing to the critical path; and `finalize` does not
+  # list it in `needs:`, so the draft release and its CLI assets are uploaded
+  # whether this job succeeds, fails or is skipped.
   #
-  # A failure turns the run RED while leaving the release green and complete.
-  # That is deliberate: `continue-on-error: true` would keep the run green and
-  # make a silently missing artifact indistinguishable from a healthy release.
+  # Since issue #2878 the release is NOT published without this job's output:
+  # `publish` waits for `desktop-publish`, and the gate refuses a draft that
+  # lacks a desktop package, so a failed leg leaves the release a draft and
+  # the run red until a rerun uploads it, or a person publishes without that
+  # platform (release-publish.yml's `leave_out`). Before that, v0.52.4 was
+  # published with no `.dmg`, and the desktop app on a Mac offered an upgrade
+  # whose download was a 404. `continue-on-error: true` stays forbidden: a
+  # green run beside a draft that never publishes hides the failure.
   #
   # Windows is deliberately absent. A Tauri bundle carries the daemon as a
   # sidecar; no Windows daemon binary is published (this matrix has no
@@ -991,10 +995,11 @@ jobs:
   # fail, because a half-registered set is a mistake to surface, not a reason
   # to ship unsigned. An expired or nearly expired certificate fails too.
   #
-  # Off the CLI's critical path like the rest of the desktop chain: `finalize`
-  # does not wait on it, so a signing or notarization failure turns the run red
-  # and leaves the CLI release complete. `desktop-publish` still publishes the
-  # `.deb` when this job fails.
+  # Off `finalize`'s path like the rest of the desktop chain: a signing or
+  # notarization failure does not stop the CLI assets reaching the draft, and
+  # `desktop-publish` still uploads the `.deb` when this job fails. It does
+  # stop the release being published (issue #2878): there is no `.dmg`, so the
+  # gate leaves the release a draft.
   desktop-sign:
     needs: [desktop-bundle]
     # `!cancelled()` because `needs` on the bundle MATRIX resolves to the
@@ -1730,9 +1735,12 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/desktop-signing.p12" "$RUNNER_TEMP/developer-id.pem" "$RUNNER_TEMP/DeveloperIDG2CA.cer"
 
-  # Attaches the desktop assets to the release that `finalize` already created.
+  # Attaches the desktop assets to the draft release that `finalize` created.
   # Separated from `desktop-bundle` so the upload happens once, after the
-  # release object exists, rather than racing per matrix leg.
+  # release object exists, rather than racing per matrix leg. Uploading a
+  # partial set is still right: the draft is invisible until `publish`, and a
+  # platform already on it is one fewer thing for a rerun, or for a person
+  # leaving the other platform out, to supply.
   desktop-publish:
     # `desktop-sign` because the macOS `.dmg` is now its output, not the bundle
     # matrix's; `desktop-bundle` still, because the Linux `.deb` comes from
@@ -1768,19 +1776,19 @@ jobs:
         run: |
           set -eu
           if [ ! -d dist-desktop ] || [ -z "$(ls -A dist-desktop 2>/dev/null)" ]; then
-            echo "::error::every desktop-bundle leg failed, so there is nothing to publish. The CLI release itself is unaffected and complete."
+            echo "::error::every desktop-bundle leg failed, so there is nothing to publish. The release stays a draft until a rerun uploads the desktop packages, or a person publishes it without them (release-publish.yml's leave_out)."
             exit 1
           fi
-          # A partial publish is allowed, but it must never be silent: a
-          # release carrying only one platform should say so in the log rather
-          # than look like a full one.
+          # A partial upload is allowed, but it must never be silent: the log
+          # names each platform missing, and `publish` refuses to publish the
+          # draft without it unless a person leaves it out.
           for expected in macos-arm64 linux-amd64; do
             present=0
             for f in dist-desktop/*"-${expected}".*; do
               if [ -e "$f" ]; then present=1; fi
             done
             if [ "$present" -eq 0 ]; then
-              echo "::warning::no bundle for ${expected}; that platform's bundle leg failed (or, for macos-arm64, desktop-sign did). Publishing the platforms that did build."
+              echo "::warning::no bundle for ${expected}; that platform's bundle leg failed (or, for macos-arm64, desktop-sign did). Uploading the platforms that did build; the release stays a draft without it."
             fi
           done
           ls -la dist-desktop
@@ -2053,9 +2061,10 @@ jobs:
   # and it does not remove Windows SmartScreen. Verification is opt-in -- a
   # user runs `gh attestation verify`; no OS checks this on their behalf.
   #
-  # Off the critical path by the same reasoning as `desktop-bundle`: `finalize`
-  # does not list this job in `needs:`, so an attestation-service blip turns
-  # the run red and leaves the release complete.
+  # `finalize` does not list this job in `needs:`, so an attestation-service
+  # blip does not stop the CLI assets reaching the draft. It does stop the
+  # release being published: `publish` waits for this job, and the gate
+  # refuses an asset with no attestation (issue #2878).
   attest:
     needs: [prepare, finalize, desktop-publish]
     # Gated on the RELEASE existing rather than on `desktop-publish` having
@@ -2213,20 +2222,39 @@ jobs:
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
 
-  docs:
-    needs: [prepare, finalize]
-    uses: ./.github/workflows/docs-publish.yml
-    # A called workflow's permissions can only narrow the caller's, so this
-    # caps the callee at what it uses: it checks out and deploys to Netlify,
-    # and pushes nothing to the repository or to a registry.
+  # Issue #2878: the one job that makes the release visible. It waits for every
+  # job that uploads or attests an asset, and calls release-publish.yml, whose
+  # gate (`scripts/release-publish-gate.sh`) publishes the draft only when it
+  # carries every asset the release is meant to carry, each attested; then it
+  # publishes the Homebrew formula and the docs site, in that order. A
+  # `workflow_dispatch` of that workflow is the person-only way to publish
+  # without a desktop platform, and does not rebuild anything.
+  #
+  # `!cancelled()` and `finalize` succeeding, and NOT the success of the jobs
+  # it waits for: `needs` on the desktop matrix resolves to the aggregate, and
+  # when a desktop leg fails this job should still run and say, in the gate's
+  # REFUSE line, exactly what the draft lacks. A skipped job would say nothing.
+  # When `finalize` did not succeed there is no draft to check.
+  #
+  # `skip_desktop` is a person's dispatch input, so here it leaves out both
+  # desktop platforms, and the release body says the release has no desktop
+  # app. On a tag push `inputs` is empty and nothing is left out.
+  publish:
+    needs: [prepare, finalize, desktop-publish, attest]
+    if: ${{ !cancelled() && needs.finalize.result == 'success' }}
+    # A called workflow's permissions can only narrow the caller's: these are
+    # the most any of its jobs needs (the gate reads attestations, publishing
+    # edits the release, the docs job reads the tree).
     permissions:
-      contents: read
-    # A reusable workflow invoked via `uses:` receives NO secrets unless the
-    # caller forwards them. Exactly the two the callee declares, never
-    # `secrets: inherit`, which would also hand it RELEASE_TOKEN and the
-    # cross-repo HOMEBREW_TAP_TOKEN it never reads (#514).
+      contents: write
+      attestations: read
+    uses: ./.github/workflows/release-publish.yml
+    # Exactly the three the callee declares, never `secrets: inherit`, which
+    # would also hand it RELEASE_TOKEN (#514).
     secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
     with:
-      version_label: v${{ needs.prepare.outputs.version }}
+      version: ${{ needs.prepare.outputs.version }}
+      leave_out: ${{ inputs.skip_desktop && 'desktop-macos-arm64,desktop-linux-amd64' || '' }}

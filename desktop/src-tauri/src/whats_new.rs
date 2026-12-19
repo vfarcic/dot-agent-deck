@@ -37,7 +37,6 @@ use std::time::Duration;
 use dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID;
 use dot_agent_deck::daemon_client::{GatedQuery, StartAgentOptions};
 use dot_agent_deck::event::AgentType;
-use dot_agent_deck::new_agent_options::NewAgentOptions;
 pub use dot_agent_deck::whats_new::ask_seed;
 use dot_agent_deck::whats_new::{
     self as crate_whats_new, EntriesFile, Entry, ReleaseNotes, Since, WhatsNewState,
@@ -275,7 +274,8 @@ pub(crate) const ASK_OPTIONS_FAILED: &str =
     "Could not read the deck's default agent, so no agent was started";
 
 /// The deck's configured default agent, for Ask your agent, from `query` (the
-/// deck's New agent options) answered within `bound`.
+/// default command named in the deck's New agent options) answered within
+/// `bound`.
 ///
 /// `None` only for a deck too old to be asked (`Unsupported`), which has no
 /// default to name, or for one that names none. Every other outcome is the
@@ -284,11 +284,11 @@ pub(crate) const ASK_OPTIONS_FAILED: &str =
 /// configured, and treating it as having none would start the built-in agent
 /// instead of the one the user chose (PR #2919 review).
 pub(crate) async fn configured_default<E: std::fmt::Display>(
-    query: impl Future<Output = Result<GatedQuery<NewAgentOptions>, E>>,
+    query: impl Future<Output = Result<GatedQuery<Option<String>>, E>>,
     bound: Duration,
 ) -> Result<Option<String>, String> {
     match tokio::time::timeout(bound, query).await {
-        Ok(Ok(GatedQuery::Answered(options))) => Ok(options.default_command),
+        Ok(Ok(GatedQuery::Answered(default_command))) => Ok(default_command),
         Ok(Ok(GatedQuery::Unsupported)) => Ok(None),
         Ok(Err(error)) => Err(format!(
             "{ASK_OPTIONS_FAILED}: {}",
@@ -319,7 +319,17 @@ pub(crate) async fn ask_on_local(
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     // The deck's configured default agent; a deck too old to say has none.
-    let configured = configured_default(daemon.client.new_agent_options(), options_bound).await?;
+    // Only the default command leaves the deck's answer: the desktop names
+    // none of the New agent options types here (linkage-check rule 12).
+    let default_command = async {
+        Ok::<_, dot_agent_deck::daemon_client::ClientError>(
+            match daemon.client.new_agent_options().await? {
+                GatedQuery::Answered(options) => GatedQuery::Answered(options.default_command),
+                GatedQuery::Unsupported => GatedQuery::Unsupported,
+            },
+        )
+    };
+    let configured = configured_default(default_command, options_bound).await?;
     let command = crate_whats_new::ask_command(configured.as_deref());
     let options = StartAgentOptions {
         agent_type: AgentType::from_command(Some(&command)),
@@ -449,30 +459,19 @@ instead = "the search box's filter chips"
         }
     }
 
-    fn options(default_command: Option<&str>) -> NewAgentOptions {
-        NewAgentOptions {
-            default_command: default_command.map(Into::into),
-            default_dir: None,
-            agents: Vec::new(),
-            authoring_kinds: Vec::new(),
-            last_command: None,
-            installed_agents: Vec::new(),
-        }
-    }
-
     /// Scenario: the deck names `opencode` as its default, and a deck too old
     /// to be asked answers `Unsupported`. The first is the agent Ask starts;
     /// the second is the one case that falls back to the built-in default.
     #[tokio::test]
     async fn the_default_is_the_decks_and_only_an_older_deck_has_none() {
         let named = configured_default(
-            async { Ok::<_, String>(GatedQuery::Answered(options(Some("opencode")))) },
+            async { Ok::<_, String>(GatedQuery::Answered(Some("opencode".to_string()))) },
             ASK_OPTIONS_TIMEOUT,
         )
         .await;
         assert_eq!(named, Ok(Some("opencode".into())));
         let older = configured_default(
-            async { Ok::<_, String>(GatedQuery::<NewAgentOptions>::Unsupported) },
+            async { Ok::<_, String>(GatedQuery::<Option<String>>::Unsupported) },
             ASK_OPTIONS_TIMEOUT,
         )
         .await;
@@ -487,7 +486,7 @@ instead = "the search box's filter chips"
     async fn a_busy_or_failing_deck_fails_the_ask_rather_than_start_another_agent() {
         let busy = "busy: the daemon is already answering as many new-agent queries as it serves at once; try again";
         let refused = configured_default(
-            async { Err::<GatedQuery<NewAgentOptions>, _>(busy.to_string()) },
+            async { Err::<GatedQuery<Option<String>>, _>(busy.to_string()) },
             ASK_OPTIONS_TIMEOUT,
         )
         .await
@@ -506,7 +505,7 @@ instead = "the search box's filter chips"
     #[tokio::test]
     async fn a_stalled_deck_fails_the_ask_at_the_bound() {
         let stalled = configured_default(
-            std::future::pending::<Result<GatedQuery<NewAgentOptions>, String>>(),
+            std::future::pending::<Result<GatedQuery<Option<String>>, String>>(),
             Duration::from_millis(50),
         )
         .await

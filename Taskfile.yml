@@ -112,8 +112,10 @@ tasks:
     cmds:
       - shasum -a 256 dot-agent-deck-* > checksums.txt
 
-  # The four release tasks below run in release.yml's `finalize` job, two of
-  # them holding cross-repo tokens. None of them splices a task variable into
+  # The four release tasks below run in release-publish.yml's `publish` job
+  # (the Homebrew pair today, the Scoop pair once Windows builds are
+  # published), after the release itself is published, two of them holding
+  # cross-repo tokens. None of them splices a task variable into
   # its shell text (issue #324): go-task substitutes `{{.VAR}}` before the shell
   # parses the command, so a crafted value would run as code. Each binds its
   # values through `env:` instead, and scripts/release-channel-vars.sh

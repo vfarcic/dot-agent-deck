@@ -2772,6 +2772,19 @@ pub(crate) fn build_opencode_event_with_question(
         background: None,
         background_revision: None,
     };
+    // Issue #2893: the deck hands OpenCode a message as a prompt of its own,
+    // the framing and then the message's blocks, which the plugin reports as
+    // the turn's prompt. It is the deck's, not the user's: the daemon labels
+    // the card `✉ <subject>` from the ids named here and keeps the text out of
+    // the prompt history, as for Claude Code, Codex and Pi. Only the deck's
+    // hand-over shape counts, so a typed prompt that quotes a block's opener
+    // stays the user's.
+    if input.event == "session.prompt"
+        && let Some(prompt) = input.prompt.as_deref()
+        && let Some(ids) = crate::inbox_prompt::framed_hand_over_ids(prompt)
+    {
+        crate::inbox_prompt::mark_event(&mut event, &ids, &[]);
+    }
     if let Some(question) = &mut question {
         // PRD #1631: a subagent's prompt (issue #1678) is that subagent's
         // question, as a Claude Code subagent's is.
@@ -7022,6 +7035,69 @@ mod tests {
             let decoded = decode(payload.clone());
             assert!(!decoded.metadata.contains_key(key), "{payload}");
         }
+    }
+
+    /// Issue #2893: the OpenCode plugin's hand-over of a deck message (a
+    /// framing the deck writes, then the message's blocks) reaches the daemon
+    /// without its raw text and naming every id it carries, so the daemon
+    /// labels the card `✉ <subject>`, as for Claude Code and Codex. A typed
+    /// prompt quoting a block's opener, the framing with no block after it,
+    /// and the hand-over on any other event stay as they were.
+    #[test]
+    fn opencode_deck_hand_over_prompt_is_named_for_the_daemons_label() {
+        const A: &str = "m-aaaaaaaa-0123456789abcdef";
+        const B: &str = "m-bbbbbbbb-0123456789abcdef";
+        let block = |id: &str| {
+            format!(
+                "[dot-agent-deck message {id} delivery 1.1 from the deck]\nwork\n\
+                 [end of dot-agent-deck message {id}]"
+            )
+        };
+        let decode = |event: &str, prompt: &str| {
+            build_opencode_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "root", "event": event, "prompt": prompt,
+                }))
+                .unwrap(),
+            )
+            .expect("a known OpenCode event")
+        };
+        let ids_key = crate::inbox_prompt::DECK_MESSAGE_IDS_METADATA_KEY;
+        for framing in [
+            crate::inbox_hub::AGENT_FRAMING,
+            crate::inbox_hub::SESSION_FRAMING,
+        ] {
+            let hand_over = format!("{framing}\n\n{}\n\n{}", block(A), block(B));
+            let marked = decode("session.prompt", &hand_over);
+            assert_eq!(marked.user_prompt, None, "the raw hand-over is dropped");
+            assert_eq!(
+                marked.metadata.get(ids_key).map(String::as_str),
+                Some(format!("{A},{B}").as_str())
+            );
+        }
+        let quoted = format!("what does this mean?\n\n{}", block(A));
+        let unframed = format!(
+            "{}\n\nwhat does this mean?",
+            crate::inbox_hub::AGENT_FRAMING
+        );
+        for prompt in [quoted.as_str(), unframed.as_str()] {
+            let typed = decode("session.prompt", prompt);
+            assert!(typed.user_prompt.is_some(), "{prompt}");
+            assert!(!typed.metadata.contains_key(ids_key), "{prompt}");
+        }
+        // A verbatim message the plugin joins ahead of the framed ones may
+        // quote another message's opener: only the framed blocks are named.
+        let mixed = format!(
+            "Forward this:\n{}\n\n{}\n\n{}",
+            block(B),
+            crate::inbox_hub::AGENT_FRAMING,
+            block(A)
+        );
+        let marked = decode("session.prompt", &mixed);
+        assert_eq!(marked.metadata.get(ids_key).map(String::as_str), Some(A));
+        let hand_over = format!("{}\n\n{}", crate::inbox_hub::AGENT_FRAMING, block(A));
+        let other = decode("tool.execute.before", &hand_over);
+        assert!(!other.metadata.contains_key(ids_key));
     }
 
     /// Issue #1354: the payload's `agent_id` — set by Claude Code and Codex
