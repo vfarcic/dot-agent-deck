@@ -22,7 +22,7 @@ import { DeckShell } from "./App";
  * record shared with the TUI, so the webview only asks and reports.
  */
 
-const VOICE: WhatsNewEntry = { kind: "removed", text: "Voice control is removed from the desktop app.", page: "desktop/settings", instead: null };
+const CLASSIC: WhatsNewEntry = { kind: "removed", text: "The Classic layout is removed from the desktop app.", page: "desktop/settings", instead: null };
 const SCHEDULES: WhatsNewEntry = { kind: "new", text: "Schedules run on any deck.", page: "scheduling", instead: null };
 const GROUPS: WhatsNewEntry = { kind: "changed", text: "The dashboard groups agents by deck.", page: "dashboard", instead: null };
 const FILTERS: WhatsNewEntry = { kind: "removed", text: "The old filter syntax is removed.", page: "dashboard", instead: "the search box's filter chips" };
@@ -32,7 +32,7 @@ const NOTES: WhatsNewNotes = {
   running: "0.53.0",
   since: "0.51.0",
   releases: [
-    { version: "0.53.0", entries: [SCHEDULES, VOICE, GROUPS] },
+    { version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] },
     { version: "0.52.0", entries: [FILTERS] },
   ],
 };
@@ -93,8 +93,8 @@ describe("the What's new dialog", () => {
     expect(within(changes).getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringContaining(SCHEDULES.text), expect.stringContaining(GROUPS.text)]);
     const removals = within(newest).getByTestId("whats-new-removals");
     expect(removals).toHaveTextContent("Removed");
-    expect(within(removals).getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringContaining(VOICE.text)]);
-    expect(changes).not.toHaveTextContent(VOICE.text);
+    expect(within(removals).getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringContaining(CLASSIC.text)]);
+    expect(changes).not.toHaveTextContent(CLASSIC.text);
 
     expect(within(older).queryByTestId("whats-new-changes")).toBeNull();
     const olderRemovals = within(older).getByTestId("whats-new-removals");
@@ -113,15 +113,15 @@ describe("the What's new dialog", () => {
     expect(onAsk).not.toHaveBeenCalled();
   });
 
-  /** Scenario: every item, removals included, has an Ask your agent button; the user clicks it on the voice control removal, and the dialog hands exactly that item on, without dismissing. */
+  /** Scenario: every item, removals included, has an Ask your agent button; the user clicks it on the Classic layout removal, and the dialog hands exactly that item on, without dismissing. */
   it("offers Ask your agent on every item", () => {
     const onAsk = vi.fn();
     const onDismiss = vi.fn();
     render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={onDismiss} onAsk={onAsk} />);
     const dialog = screen.getByTestId("whats-new-dialog");
-    for (const entry of [SCHEDULES, VOICE, GROUPS, FILTERS]) expect(within(itemOf(dialog, entry.text)).getByRole("button", { name: /Ask your agent/ })).toBeVisible();
-    fireEvent.click(within(itemOf(dialog, VOICE.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
-    expect(onAsk).toHaveBeenCalledExactlyOnceWith(VOICE);
+    for (const entry of [SCHEDULES, CLASSIC, GROUPS, FILTERS]) expect(within(itemOf(dialog, entry.text)).getByRole("button", { name: /Ask your agent/ })).toBeVisible();
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith(CLASSIC);
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
@@ -143,7 +143,7 @@ describe("What's new in the app", () => {
     const whatsNewDismiss = vi.fn(async () => undefined);
     render(<DeckShell runtime={runtimeOf({ whatsNewLaunch, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
     const dialog = await screen.findByTestId("whats-new-dialog");
-    expect(dialog).toHaveTextContent(VOICE.text);
+    expect(dialog).toHaveTextContent(CLASSIC.text);
     dismiss(dialog);
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
     expect(whatsNewDismiss).toHaveBeenCalledOnce();
@@ -178,13 +178,13 @@ describe("What's new in the app", () => {
     expect(await screen.findByText(why)).toBeVisible();
   });
 
-  /** Scenario: the user clicks Ask your agent on the voice control removal. The runtime is asked once to start an agent about exactly that item (the crate starts the deck's default agent in the home folder, seeded to explain it with `dot-agent-deck docs desktop/settings`). */
+  /** Scenario: the user clicks Ask your agent on the Classic layout removal. The runtime is asked once to start an agent about exactly that item (the crate starts the deck's default agent in the home folder, seeded to explain it with `dot-agent-deck docs desktop/settings`). */
   it("asks the runtime to start an agent about the item", async () => {
     const whatsNewAsk = vi.fn(async () => undefined);
     render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk })} initialView={{ kind: "overview" }} />);
     const dialog = await screen.findByTestId("whats-new-dialog");
-    fireEvent.click(within(itemOf(dialog, VOICE.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
-    await waitFor(() => expect(whatsNewAsk).toHaveBeenCalledExactlyOnceWith(VOICE));
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    await waitFor(() => expect(whatsNewAsk).toHaveBeenCalledExactlyOnceWith(CLASSIC));
   });
 
   /** Scenario: the user clicks Ask your agent and the agent cannot be started. The app says why. */
@@ -276,7 +276,7 @@ describe("What's new in Settings", () => {
     await reopenFromSettings();
     const dialog = await screen.findByTestId("whats-new-dialog");
     expect(whatsNewNotes).toHaveBeenCalledOnce();
-    expect(dialog).toHaveTextContent(VOICE.text);
+    expect(dialog).toHaveTextContent(CLASSIC.text);
     expect(within(dialog).getAllByTestId("whats-new-release")).toHaveLength(2);
     dismiss(dialog);
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());

@@ -305,7 +305,7 @@ text = "Schedules run on any deck."
 page = "scheduling"
 [[release.entry]]
 kind = "removed"
-text = "Voice control is removed from the desktop app."
+text = "The Classic layout is removed from the desktop app."
 page = "desktop/settings"
 [[release.entry]]
 kind = "changed"
@@ -392,7 +392,7 @@ page = "dashboard"
                 "releases": [
                     {"version": "0.53.0", "entries": [
                         {"kind": "new", "text": "Schedules run on any deck.", "page": "scheduling", "instead": null},
-                        {"kind": "removed", "text": "Voice control is removed from the desktop app.", "page": "desktop/settings", "instead": null},
+                        {"kind": "removed", "text": "The Classic layout is removed from the desktop app.", "page": "desktop/settings", "instead": null},
                         {"kind": "changed", "text": "The dashboard groups agents by deck.", "page": "dashboard", "instead": null},
                     ]},
                     {"version": "0.52.0", "entries": [
@@ -484,13 +484,13 @@ page = "dashboard"
             .iter()
             .flat_map(|r| r.entries.iter())
             .collect();
-        let voice = entries
+        let classic = entries
             .iter()
             .find(|e| e.page == "desktop/settings")
             .unwrap();
-        let seed = ask_seed(voice);
+        let seed = ask_seed(classic);
         assert!(
-            seed.contains("Voice control is removed from the desktop app."),
+            seed.contains("The Classic layout is removed from the desktop app."),
             "{seed}"
         );
         assert!(
