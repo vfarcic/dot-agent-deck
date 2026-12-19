@@ -20590,6 +20590,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop iframe rendering or pointer interaction, model-selected layout beyond the declared section and button, partial section updates, or that the first fleet send succeeds.
 - **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
+##### fleet-view/live/009 — A real Haiku dispatcher answers a page press with a section update by id and a typed message with a reply.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): the new-pane form opens an interactive dispatcher with the real deck seed; the desktop's compose request negotiates catalog three, then the capability-gated typed press names the stored HtmlPage, and a typed Fleet message follows.
+- **Agent:** Claude Code Haiku (`claude-haiku-4-5-20251001`), with imported credentials, onboarding and fixture-folder trust seeded, and `--allowedTools Bash Read Write Edit MultiEdit`.
+- **Asserts:** Haiku stores a catalog-three HtmlPage with two uniquely named sections, the second holding the pending status and a button with a data-fleet-prompt. After the press reads delivered, a newer revision shows the acknowledgement in the pressed section; Claude's transcript shows a new `fleet send --sections` Bash command; the page outside the pressed section is byte-identical to the page before the press. After a typed message reads delivered, the dispatcher's row lists a reply holding the requested text. The sentinel file is unchanged.
+- **Does not assert:** that the deck's instructions are the only reason Haiku chose the section form (the directive tells it to follow the deck's line), desktop drawing of the merged page or the reply, the reply's `answers` field, or that the first fleet send succeeds.
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
 ## Desktop Fleet view (webview)
 
 The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 026 is in `desktop/src/components/fleet-view-openers.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
