@@ -187,6 +187,9 @@ fn open_form(deck: &TuiDeck) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right → No mode, where every caller starts from.
+    deck.send_keys(b"\x1b[C");
 }
 
 /// Scenario: Restore bare and already-prefixed synthetic Codex panes through the real wrapper. Each pane must visibly select embedded mode, remain usable, preserve its config, and receive the embedded pair exactly once.

@@ -69,13 +69,13 @@ On startup the deck installs its status hooks for the agents it detects (see [Ag
 
 1. Click **New agent** (or press `Ctrl+N` / `⌘N` on the Dashboard).
 2. Choose the daemon, browse to a directory and press **Use this directory**.
-3. Leave **Mode** on **No mode**, check **Name** and **Command** (pre-filled from `default_command` or your last command), and press **Create agent**. See [Desktop app → New agent](desktop/new-agent.md).
+3. Under **Mode**, choose **No mode** (in a git repository **Mode** starts on **dispatcher**, the chip to its left), check **Name** and **Command** (pre-filled from `default_command` or your last command), and press **Create agent**. See [Desktop app → New agent](desktop/new-agent.md).
 
 **TUI:**
 
 1. Press `Ctrl+n`. A directory picker opens.
 2. Move with `j`/`k` (or the arrow keys), open the highlighted directory with `l` or `Enter`, and go up with `h`. When you are inside the directory the agent should work in, press `Space` to choose it. (`Enter` on a directory with no subdirectories also chooses it.)
-3. In the **New Agent** form, leave **Mode** on `No mode` and press `Enter` to move to **Name** (pre-filled from the directory), then `Enter` again to move to **Command**. Type the command, for example `claude`, and press `Enter` to submit. `Tab` / `Shift+Tab` also move between fields, and `Esc` cancels.
+3. In the **New Agent** form, set **Mode** to `No mode`: it starts there outside a git repository, and on `dispatcher` inside one, where one `Right` moves to `No mode`. Press `Enter` to move to **Name** (pre-filled from the directory), then `Enter` again to move to **Command**. Type the command, for example `claude`, and press `Enter` to submit. `Tab` / `Shift+Tab` also move between fields, and `Esc` cancels.
 
 **Check:** a row (desktop) or card (TUI) appears for the agent, and after you give it a prompt its status moves from **Idle** to **Thinking** or **Working**. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
 

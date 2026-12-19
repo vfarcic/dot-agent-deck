@@ -5717,6 +5717,20 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** desktop dialog wiring, daemon restart persistence, migration, older-daemon fallback, or isolation between different daemons.
 - **Platform coverage:** mac+linux.
 
+##### prompt/new-pane/021 — In a git repository the New Agent form leads with `dispatcher` and opens on it; one Right selects `No mode` (issue #2895).
+- **Layer:** L2 PTY-attached, lane 1 (`e2e`, Unix).
+- **Agent:** none (drives Ctrl+n → dir-picker → new-pane form; nothing is started).
+- **Asserts:** with a `.git` directory in the confirmed directory, the Mode row renders `[dispatcher] [No mode] [schedule]` and the title reads `New Agent — dispatcher mode`; after one Right the title is a bare `New Agent` and the Command field is shown.
+- **Does not assert:** that the dispatcher starts or dispatches (covered by `prompt/new-pane/016`); a linked worktree's `.git` file or a subdirectory of a repository (covered by `ui::tests::dispatcher_is_first_and_preselected_in_a_git_repository`); the desktop dialog (covered by `NewAgentDialog.test.tsx`).
+- **Platform coverage:** mac+linux.
+
+##### prompt/new-pane/022 — Outside a git repository the New Agent form opens on `No mode`, with `dispatcher` first and one Left away (issue #2895).
+- **Layer:** L2 PTY-attached, lane 1 (`e2e`, Unix).
+- **Agent:** none (drives Ctrl+n → dir-picker → new-pane form; nothing is started).
+- **Asserts:** the Mode row renders `[dispatcher] [No mode] [schedule]` with a title naming no mode once the harness's `.git` is removed from the work dir; one Left makes the title `New Agent — dispatcher mode`. Prints `SKIP:` when the harness temp directory itself sits inside a git work tree.
+- **Does not assert:** submitting a plain agent (covered by `prompt/new-pane/020`).
+- **Platform coverage:** mac+linux.
+
 ### Focus / navigation
 
 #### focus/dashboard

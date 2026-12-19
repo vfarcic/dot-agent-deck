@@ -103,7 +103,9 @@ fn orchestration_remit_012_real_claude_compaction_reassert_lands_after_the_summa
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.wait_for_absence("[Submit]");
@@ -273,7 +275,9 @@ fn orchestration_remit_014_real_opencode_compaction_reassert_follows_the_summary
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.wait_for_absence("[Submit]");

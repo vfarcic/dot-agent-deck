@@ -87,6 +87,8 @@ fn select_001_a_drag_copies_the_drawn_pane_text_never_a_hidden_pane() {
                 .map(|(_, v)| v.split('│').next().unwrap_or_default().trim().to_string())
         })
     });
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_bytes(b"\x1b[C");
     deck.send_bytes(b"\t"); // Mode → Name
     deck.send_bytes(&vec![0x7f; initial_name.chars().count()]);
     deck.send_bytes(b"selfocused");

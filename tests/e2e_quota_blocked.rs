@@ -119,7 +119,9 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_bytes(b"\x0e");
     deck.send_bytes(b" ");
     deck.wait_for_string("No mode");
-    deck.send_bytes(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_bytes(b"\x1b[C\x1b[C");
     deck.send_bytes(b"\r");
     deck.send_bytes(b"\r");
     deck.wait_for_string("orchestrator");

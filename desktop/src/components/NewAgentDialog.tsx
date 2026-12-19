@@ -131,6 +131,10 @@ export const SEARCH_TRUNCATED = "More subdirectories match this filter than the 
 const NO_MODE = { id: "none", label: "No mode" } as const satisfies { id: typeof NO_MODE_ID; label: string };
 
 type ModeId = typeof NO_MODE.id | AuthoringKind | ReturnType<typeof orchestrationModeId>;
+/** Issue #2895 — the dispatcher's Mode id: first in the row, and the default in a git repository. */
+const DISPATCHER_KIND = "dispatcher" as const satisfies AuthoringKind;
+/** Whether a Mode id names an orchestration chip, which belongs to one directory's project. */
+const isOrchestrationModeId = (id: ModeId | undefined): boolean => id?.startsWith("orch:") === true;
 
 /** Why the dialog cannot be closed during a start (PRD #1223 audit F5). */
 const STARTING_CLOSE_BLOCKED = "Waiting for the daemon to answer the start. The dialog can be closed once it has.";
@@ -284,10 +288,17 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const searchSeq = useRef(0);
 
   // -- form -----------------------------------------------------------------------
-  const [target, setTarget] = useState<{ path: string; displayPath: string }>();
+  /** The chosen directory, and whether the deck reports it inside a git working tree (issue #2895). */
+  const [target, setTarget] = useState<{ path: string; displayPath: string; inGitRepo: boolean }>();
   const [options, setOptions] = useState<NewAgentOptions>();
   const [optionsError, setOptionsError] = useState<string>();
-  const [modeChoice, setModeChoice] = useState<ModeId>(NO_MODE.id);
+  /**
+   * The Mode chip a person chose (or a draft restored), or `undefined` while
+   * the row follows its default (issue #2895): `dispatcher` in a git
+   * repository on a deck that offers it, otherwise No mode. A choice is kept
+   * while the row still offers it, across a change of directory too.
+   */
+  const [modeChoice, setModeChoice] = useState<ModeId>();
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const commandTouched = useRef(false);
@@ -382,7 +393,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setOptionsError(undefined);
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
-    setModeChoice(NO_MODE.id);
+    setModeChoice(undefined);
     setFormError(undefined);
     setFormCleanup(undefined);
     if (!keepEdits || !nameTouched.current) {
@@ -733,7 +744,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       return;
     }
     if (outcome.kind === "listed" && resume.directory) {
-      confirmDirectory(outcome.listing.path, outcome.listing.displayPath, { deckId, mode: resume.mode });
+      confirmDirectory(outcome.listing.path, outcome.listing.displayPath, outcome.listing.inGitRepo === true, { deckId, mode: resume.mode });
     }
   };
 
@@ -802,19 +813,25 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   /**
    * A directory the deck returned, chosen: the Name follows it while untouched,
-   * the Mode goes back to No mode as every fresh TUI form does, and the deck is
-   * asked for its orchestrations. Agent and Command stay — they hang off the
-   * deck, not the directory.
+   * and the deck is asked for its orchestrations. Agent and Command stay — they
+   * hang off the deck, not the directory.
+   *
+   * The Mode (issue #2895): a chip the user chose by hand is kept while the
+   * row still offers it, except an orchestration, which belongs to the
+   * project being left. Otherwise the row follows its default for the new
+   * directory — `dispatcher` inside a git repository, No mode outside one. A
+   * restored draft's Mode, No mode included, waits in {@link pendingMode} and
+   * wins over that default.
    */
-  const confirmDirectory = (path: string, displayPath: string, restoring?: { deckId: string; mode: string }) => {
+  const confirmDirectory = (path: string, displayPath: string, inGitRepo: boolean, restoring?: { deckId: string; mode: string }) => {
     // A restore (#1247) runs from the reply to a request this render did not
     // make, so it names the deck it captured rather than reading `deck`.
     const deckId = restoring?.deckId ?? deck?.deckId;
     if (deckId === undefined || phase !== "idle") return;
-    setTarget({ path, displayPath });
+    setTarget({ path, displayPath, inGitRepo });
     if (!nameTouched.current) setName(directoryLabel(path));
-    setModeChoice(NO_MODE.id);
-    pendingMode.current = restoring && restoring.mode !== NO_MODE.id ? restoring.mode : undefined;
+    if (restoring || isOrchestrationModeId(modeChoice)) setModeChoice(undefined);
+    pendingMode.current = restoring?.mode;
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
     setFormError(undefined);
@@ -846,7 +863,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   const confirmCurrent = () => {
-    if (listing) confirmDirectory(listing.path, listing.displayPath);
+    if (listing) confirmDirectory(listing.path, listing.displayPath, listing.inGitRepo === true);
   };
 
   const goUp = () => {
@@ -960,10 +977,18 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     label: `Orch: ${displayText(orchestration.displayName, DISPLAY_LIMITS.name)}`,
     orchestration,
   }));
+  /**
+   * Issue #2895: `dispatcher` leads the row, then No mode — one click or one
+   * arrow key away — then the orchestrations and the other authoring agents,
+   * the TUI's order. A deck that cannot compose a dispatcher offers none, and
+   * the row starts at No mode.
+   */
+  const dispatcherChip = authoring.offered.filter((mode) => mode.kind === DISPATCHER_KIND).map((mode) => ({ id: mode.kind, label: mode.label }));
   const modes: { id: ModeId; label: string }[] = [
+    ...dispatcherChip,
     NO_MODE,
     ...orchestrationChips.map(({ id, label }) => ({ id, label })),
-    ...authoring.offered.map((mode) => ({ id: mode.kind, label: mode.label })),
+    ...authoring.offered.filter((mode) => mode.kind !== DISPATCHER_KIND).map((mode) => ({ id: mode.kind, label: mode.label })),
   ];
   /**
    * PRD #1223 audit F2 — the project's namesake orchestrations, shown after
@@ -978,9 +1003,16 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   }));
   const ambiguousReasons = [...new Set(ambiguousChips.map((chip) => chip.reason))];
   /** Where the disabled namesakes sit in the Mode row: after the orchestrations that can be chosen. */
-  const orchestrationEnd = 1 + orchestrationChips.length;
-  /** The chip in force — `No mode` whenever the chosen one is not (or no longer) offered. */
-  const mode: ModeId = modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : NO_MODE.id;
+  const orchestrationEnd = dispatcherChip.length + 1 + orchestrationChips.length;
+  /**
+   * Issue #2895 — the row's default: `dispatcher` where it can work (the deck
+   * reports the chosen directory inside a git repository, and offers the
+   * dispatcher chip), and No mode otherwise, so the default never lands on a
+   * choice that fails at launch.
+   */
+  const defaultMode: ModeId = target?.inGitRepo === true && dispatcherChip.length > 0 ? DISPATCHER_KIND : NO_MODE.id;
+  /** The chip in force — the default whenever none was chosen, or the chosen one is not (or no longer) offered. */
+  const mode: ModeId = modeChoice !== undefined && modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : defaultMode;
   const selectedOrchestration: DaemonOrchestration | undefined = orchestrationChips.find((chip) => chip.id === mode)?.orchestration;
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
   const commandCopy = commandField(authoringKind);
@@ -1030,6 +1062,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     const answered = (options !== undefined || optionsError !== undefined) && !orchestrationsPending;
     if (!answered) return;
     pendingMode.current = undefined;
+    // The note says the form is back to No mode, so it is, even where the
+    // row's default would be dispatcher (issue #2895).
+    setModeChoice(NO_MODE.id);
     setRestoreNotes((notes) => [...(notes ?? []), DRAFT_MODE_GONE]);
   });
 

@@ -1395,11 +1395,12 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
   const modeLabels = () => within(screen.getByTestId("new-agent-modes")).getAllByRole("button").map((chip) => chip.textContent);
 
   /**
-   * Scenario: reach the form on a daemon that lists both authoring kinds.
-   * The Mode row offers No mode, schedule and dispatcher, in the TUI's order.
+   * Scenario: reach the form, in a directory outside any git repository, on a
+   * daemon that lists both authoring kinds. The Mode row offers dispatcher,
+   * No mode and schedule, in the TUI's order, with No mode selected.
    */
   it("offers every authoring chip the daemon lists", async () => {
-    const expected = ["No mode", "schedule", "dispatcher"];
+    const expected = ["dispatcher", "No mode", "schedule"];
     renderDialog(fakeRuntime({ newAgentOptions: optionsOf() }));
     await reachForm();
 
@@ -1580,11 +1581,11 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
 
   /**
    * Scenario: choose schedule, type Pi's command, then go up in the browser
-   * and use that directory instead. The Mode goes back to No mode, as every
-   * fresh TUI form does, and the Name follows the new directory — while
-   * Command, which hangs off the daemon rather than the directory, stays.
+   * and use that directory instead. The Mode chosen by hand stays schedule
+   * (issue #2895), and the Name follows the new directory — while Command,
+   * which hangs off the daemon rather than the directory, stays.
    */
-  it("re-derives Mode and Name from a newly confirmed directory, keeping Command", async () => {
+  it("keeps a hand-chosen Mode and re-derives the Name for a newly confirmed directory, keeping Command", async () => {
     renderDialog(fakeRuntime({ newAgentOptions: optionsOf() }));
     await reachForm();
     fireEvent.click(await screen.findByTestId("new-agent-mode-schedule"));
@@ -1594,11 +1595,105 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     await currentPath("/home/dev/beta");
     fireEvent.click(screen.getByTestId("new-agent-use-directory"));
 
-    await waitFor(() => expect(screen.getByTestId("new-agent-mode-none")).toHaveAttribute("aria-pressed", "true"));
-    expect(screen.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta");
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta"));
+    expect(screen.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("new-agent-mode-none")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("new-agent-name")).toHaveValue("beta");
     expect(screen.getByTestId("new-agent-command")).toHaveValue("pi --thinking");
+  });
+
+  /** A deck whose listings report `gitPaths` inside a git working tree (issue #2895). */
+  const gitRuntime = (gitPaths: readonly string[], overrides: Partial<NewAgentRuntime> = {}) =>
+    fakeRuntime({
+      newAgentOptions: optionsOf(),
+      listDirectories: vi.fn(async (_deckId: string, path?: string): Promise<DeckDirectoryListing> => {
+        const listing = TREE[path ?? ""];
+        if (!listing) throw new Error("daemon returned error: unresolved: that path did not resolve to a readable directory on this daemon");
+        return { ...structuredClone(listing), inGitRepo: gitPaths.includes(listing.path) };
+      }),
+      ...overrides,
+    });
+  const pressed = () => screen.getByTestId("new-agent-modes").querySelector("[aria-pressed='true']")?.getAttribute("data-mode");
+
+  /**
+   * Scenario (issue #2895): reach the form in a directory the deck reports
+   * inside a git repository. Dispatcher is the first chip and is selected;
+   * one click on No mode, or one Right arrow from dispatcher, makes it a plain
+   * agent, and the Start then sends no authoring kind.
+   */
+  it("preselects dispatcher, first in the row, in a git repository; a plain agent is one click or key away", async () => {
+    const runtime = gitRuntime(["/home/dev/beta/leaf"]);
+    renderDialog(runtime);
+    await reachForm();
+
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+    expect(modeLabels()).toEqual(["dispatcher", "No mode", "schedule"]);
+    expect(screen.getByTestId("new-agent-name")).toHaveValue("leaf");
+
+    fireEvent.keyDown(screen.getByTestId("new-agent-modes"), { key: "ArrowRight" });
+    expect(pressed()).toBe("none");
+    fireEvent.click(screen.getByTestId("new-agent-mode-dispatcher"));
+    expect(pressed()).toBe("dispatcher");
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895): with Mode untouched, moving into a git repository
+   * selects dispatcher and moving out selects No mode again; once No mode is
+   * chosen by hand, moving into a repository keeps it.
+   */
+  it("follows the directory until a Mode is chosen by hand, then keeps the choice", async () => {
+    renderDialog(gitRuntime(["/home/dev/beta"]));
+    await reachForm();
+    await waitFor(() => expect(screen.getByTestId("new-agent-mode-dispatcher")).toBeEnabled());
+    expect(pressed()).toBe("none");
+
+    fireEvent.keyDown(directoryList(), { key: "h" });
+    await currentPath("/home/dev/beta");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+
+    fireEvent.keyDown(directoryList(), { key: "Enter" });
+    await currentPath("/home/dev/beta/leaf");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta/leaf"));
+    expect(pressed()).toBe("none");
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    fireEvent.keyDown(directoryList(), { key: "h" });
+    await currentPath("/home/dev/beta");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(/\/home\/dev\/beta$/));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895): a deck that cannot compose a dispatcher offers no
+   * dispatcher chip, so even in a git repository the row starts at No mode,
+   * selected.
+   */
+  it("keeps No mode the default in a git repository when the deck cannot start a dispatcher", async () => {
+    renderDialog(gitRuntime(["/home/dev/beta/leaf"], { newAgentOptions: optionsOf({ authoringKinds: ["schedule"] }) }));
+    await reachForm();
+
+    await waitFor(() => expect(modeLabels()).toEqual(["No mode", "schedule"]));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895): reopen the dialog with a draft saved on No mode
+   * for a directory in a git repository. The restored draft keeps No mode
+   * over the dispatcher default.
+   */
+  it("restores a draft's No mode over the dispatcher default", async () => {
+    const leaf = { path: "/home/dev/beta/leaf", displayPath: "/home/dev/beta/leaf" };
+    const draft: NewAgentDraft = { deckId: LOCAL, deckName: "Local daemon", browsing: leaf.path, directory: leaf, mode: "none", name: "mine", nameTouched: true, command: "", commandTouched: false };
+    renderDialog(gitRuntime([leaf.path]), { draft });
+
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(leaf.path));
+    await waitFor(() => expect(screen.getByTestId("new-agent-mode-dispatcher")).toBeEnabled());
+    expect(pressed()).toBe("none");
   });
 });
 
