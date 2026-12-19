@@ -528,6 +528,20 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** real extension/plugin callbacks, the allocated-channel case (covered by 002/003/008) or hosted ingestion.
 - **Platform coverage:** mac+linux.
 
+##### telemetry/usage/010 — An agent started inside another agent's terminal gets its own run, a child of the pane's run.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_telemetry_usage.rs`).
+- **Agent:** offline Codex stand-in installed where npm installs Codex's launcher, which starts a nested Codex and a nested Pi stand-in by name through the deck's real launch shim; each reports through the real `dot-agent-deck hook` / `agent-event` CLI.
+- **Asserts:** the shim marks the pane's agent with its run and gives each nested agent its own run id, its parent's id and its own `OTEL_RESOURCE_ATTRIBUTES` (`deck.run.id`, `deck.run.parent_id`, `deck.agent`); the nested Pi gets a usage file of its own run; three `agent.run` spans arrive, each nested one carrying `deck.run.parent_id`, the pane run's span as its parent and the same trace; each run carries only its own tokens, so the pane's Codex run no longer counts the nested Codex's.
+- **Does not assert:** a real agent's shell tool, Claude Code's `SessionEnd` ending a nested run, an agent started around the shim, or the per-pane cap.
+- **Platform coverage:** mac+linux.
+
+##### telemetry/usage/011 — A real Claude Code `--resume` run is credited only with what its session's total grew by.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_telemetry_export_live.rs`), developer machine only.
+- **Agent:** real interactive Claude Code on pinned Haiku, imported credentials and seeded trust; a first pane starts the session under a fixed `--session-id`, a second pane resumes it with `--resume`.
+- **Asserts:** each pane copies its own fixture sentinel and exits normally; the first run carries Claude Code's whole session total, and the resumed run carries what that total grew by since the first run's (or the resumed session's whole new total, when Claude Code starts the total over), as provider-reported numbers computed independently from the transcript's `cost-state` records, never `incomplete`.
+- **Does not assert:** `--continue`, a resume followed by `/clear`, a clock set back, or exact token counts.
+- **Platform coverage:** mac+linux when authenticated.
+
 ### Project config trust (PRD #1885)
 
 #### config-trust/cli

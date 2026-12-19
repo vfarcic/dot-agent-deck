@@ -1061,3 +1061,316 @@ fn telemetry_otlp_020_real_devin_telemetry_join_when_authenticated() {
     );
     finish_native_join(&receiver, &deck, "Devin", &[PROMPT, OUTPUT], false);
 }
+
+/// Type `input` into the pane of agent `agent_id`, as a person at that pane
+/// would, through the daemon's attach socket. The connection is held while
+/// the pane streams, so the daemon reads the input before it sees the
+/// connection close (issue #1137).
+fn type_into_pane(socket: &std::path::Path, agent_id: &str, input: &str) {
+    use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_STREAM_IN};
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("attach socket");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let request = serde_json::to_vec(&AttachRequest::AttachStream {
+        id: agent_id.to_string(),
+        rows: None,
+        cols: None,
+        geometry_updates: false,
+        client_id: None,
+    })
+    .unwrap();
+    for (kind, bytes) in [(KIND_REQ, &request[..]), (KIND_STREAM_IN, input.as_bytes())] {
+        let mut header = [0u8; 5];
+        header[0] = kind;
+        header[1..5].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+        stream.write_all(&header).unwrap();
+        stream.write_all(bytes).unwrap();
+    }
+    stream.flush().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut buf = [0u8; 4096];
+    while std::time::Instant::now() < deadline {
+        if let Ok(0) = stream.read(&mut buf) {
+            break;
+        }
+    }
+}
+
+/// One `cost-state` record: its `startTime` and its per-model counts (input,
+/// output, cache read, cache write).
+type CostState = (u64, Vec<(String, [u64; 4])>);
+
+/// Claude Code's own session totals in `transcript`, in order.
+fn cost_states(transcript: &std::path::Path) -> Vec<CostState> {
+    std::fs::read_to_string(transcript)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["type"] == "cost-state")
+        .map(|record| {
+            let start = record["startTime"].as_u64().unwrap_or_default();
+            let models = record["modelUsage"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(model, usage)| {
+                    let count = |key: &str| usage[key].as_u64().unwrap_or_default();
+                    (
+                        model.clone(),
+                        [
+                            count("inputTokens"),
+                            count("outputTokens"),
+                            count("cacheReadInputTokens"),
+                            count("cacheCreationInputTokens"),
+                        ],
+                    )
+                })
+                .collect();
+            (start, models)
+        })
+        .collect()
+}
+
+/// The exported counts of a total — input including both cache parts, as
+/// the GenAI conventions count it, output, cache read, cache write — summed
+/// over its models.
+fn exported_counts(models: &[(String, [u64; 4])]) -> [u64; 4] {
+    models.iter().fold([0; 4], |acc, (_, [i, o, r, w])| {
+        [acc[0] + i + r + w, acc[1] + o, acc[2] + r, acc[3] + w]
+    })
+}
+
+fn int_attribute(value: &Value, key: &str) -> Option<u64> {
+    value["attributes"]
+        .as_array()?
+        .iter()
+        .find(|attr| attr["key"] == key)
+        .and_then(|attr| {
+            attr["value"]["intValue"]
+                .as_u64()
+                .or_else(|| attr["value"]["intValue"].as_str()?.parse().ok())
+        })
+}
+
+/// The transcript of Claude Code session `session` beneath `home`.
+fn find_transcript(home: &std::path::Path, session: &str) -> Option<std::path::PathBuf> {
+    let name = format!("{session}.jsonl");
+    let mut dirs = vec![home.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !kind.is_symlink() {
+                dirs.push(path);
+            } else if kind.is_file() && entry.file_name().to_string_lossy() == name {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Scenario: A real interactive Claude Code on Haiku, started with a fixed session id, copies one sentinel file and exits; a second pane then resumes that session with `claude --resume`, copies a second sentinel and exits. The resumed run must carry only what the session's own total grew by during it, as Claude Code's transcript records that total, and the first run its whole total.
+#[spec("telemetry/usage/011")]
+#[test]
+fn telemetry_usage_011_real_claude_resume_counts_only_the_resumed_run() {
+    skip_unless!(common::check_claude_available());
+    const MODEL: &str = "claude-haiku-4-5-20251001";
+    let receiver = Receiver::start();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let session = format!(
+        "{:08x}-1858-4{:03x}-8{:03x}-{:012x}",
+        (nanos >> 64) as u32 ^ std::process::id(),
+        (nanos >> 48) as u16 & 0xfff,
+        (nanos >> 36) as u16 & 0xfff,
+        nanos as u64 & 0xffff_ffff_ffff,
+    );
+    let deck = TuiDeck::builder()
+        .with_pty_size(180, 50)
+        .with_imported_claude_credentials()
+        .with_claude_trust_workdir()
+        .with_env("OTEL_EXPORTER_OTLP_ENDPOINT", &receiver.endpoint)
+        .with_env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        .with_continue_session(
+            "usage-resume-first",
+            format!("claude --model {MODEL} --session-id {session} --allowedTools Bash Read Write"),
+        )
+        .launch_with_fixture("chain-smoke-claude");
+    let workdir = deck.workdir().to_path_buf();
+    for (sentinel, text) in [
+        (
+            "resume_1858_first_sentinel_4c2e.txt",
+            "RESUME_FIRST_OK_4c2e\n",
+        ),
+        (
+            "resume_1858_second_sentinel_4c2e.txt",
+            "RESUME_SECOND_OK_4c2e\n",
+        ),
+    ] {
+        std::fs::write(workdir.join(sentinel), text).unwrap();
+    }
+    let directive = |n: &str| {
+        format!(
+            "Use Bash exactly once to run: cat '{dir}/resume_1858_{n}_sentinel_4c2e.txt' > '{dir}/resume_1858_{n}_proof_4c2e.txt'. Do not modify any other file. Then reply RESUME_DONE and end your turn.",
+            dir = workdir.display(),
+        )
+    };
+    let socket = deck.attach_socket_path().to_path_buf();
+    let agent = |name: &str| {
+        let find = || {
+            common::agent_records_on(&socket)
+                .into_iter()
+                .find(|agent| agent.display_name.as_deref() == Some(name))
+        };
+        assert!(
+            common::wait_until(Duration::from_secs(30), || find().is_some()),
+            "no agent {name}"
+        );
+        find().unwrap()
+    };
+    // The task's proof is written, then the turn that wrote it ends: an Idle
+    // from the pane stamped after the proof, not one from before the task.
+    let idle_after_proof = |pane: &str, events: &common::EventSub, n: &str| {
+        let proof = workdir.join(format!("resume_1858_{n}_proof_4c2e.txt"));
+        common::wait_for_file_trimmed_eq(
+            &proof,
+            &format!("RESUME_{}_OK_4c2e", n.to_ascii_uppercase()),
+            Duration::from_secs(180),
+        )
+        .unwrap_or_else(|e| panic!("Haiku must copy the {n} sentinel: {e:?}"));
+        let written: chrono::DateTime<chrono::Utc> = std::fs::metadata(&proof)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .into();
+        events.wait_for(
+            |event| {
+                event.pane_id.as_deref() == Some(pane)
+                    && event.event_type == dot_agent_deck::event::EventType::Idle
+                    && event.timestamp > written
+            },
+            Duration::from_secs(120),
+        );
+    };
+
+    // The first run: a new session under the fixed id.
+    deck.wait_for_string("Claude Code v");
+    deck.send_bytes(b"\x04");
+    deck.wait_for_string("Dir:");
+    let first = agent("usage-resume-first");
+    let first_pane = first.pane_id_env.clone().unwrap();
+    let events = deck.subscribe_events();
+    common::post_message_on(&socket, &first_pane, &first.id, &directive("first"))
+        .expect("post the first task");
+    idle_after_proof(&first_pane, &events, "first");
+    // Claude writes its total on a normal exit; killing its PTY discards it.
+    type_into_pane(&socket, &first.id, "/exit");
+    std::thread::sleep(Duration::from_secs(1));
+    type_into_pane(&socket, &first.id, "\r");
+    let first_run = receiver.run(&first_pane);
+    let transcript = find_transcript(deck.home_dir(), &session).expect("the session's transcript");
+    let baseline = cost_states(&transcript)
+        .pop()
+        .expect("Claude Code wrote its total on the first exit");
+
+    // The second run resumes that session in a new pane.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(
+            dot_agent_deck::daemon_client::DaemonClient::new(socket.clone()).start_agent(
+                dot_agent_deck::daemon_client::StartAgentOptions {
+                    command: Some(format!(
+                        "claude --model {MODEL} --resume {session} --allowedTools Bash Read Write"
+                    )),
+                    cwd: Some(workdir.to_string_lossy().into_owned()),
+                    display_name: Some("usage-resume-second".into()),
+                    agent_type: Some(dot_agent_deck::event::AgentType::ClaudeCode),
+                    ..Default::default()
+                },
+            ),
+        )
+        .expect("start the resumed session");
+    let second = agent("usage-resume-second");
+    let second_pane = second.pane_id_env.clone().unwrap();
+    assert!(
+        common::wait_for_pane_text_on(&socket, &second.id, "Claude Code", Duration::from_secs(60)),
+        "the resumed Claude Code never started"
+    );
+    let events = deck.subscribe_events();
+    common::post_message_on(&socket, &second_pane, &second.id, &directive("second"))
+        .expect("post the second task");
+    idle_after_proof(&second_pane, &events, "second");
+    type_into_pane(&socket, &second.id, "/exit");
+    std::thread::sleep(Duration::from_secs(1));
+    type_into_pane(&socket, &second.id, "\r");
+    let second_run = receiver.run(&second_pane);
+    let states = cost_states(&transcript);
+    let last = states
+        .last()
+        .expect("a total after the resumed run")
+        .clone();
+    assert!(
+        states.len() > 1 && last != baseline,
+        "Claude Code wrote a new total on the resumed run's exit: {states:?}"
+    );
+
+    // What the deck must credit each run, from Claude Code's own record: the
+    // first its whole total; the resumed one what the total grew by since the
+    // first run's, when Claude Code carried that total into the resumed
+    // session (same `startTime`), else the resumed session's whole new total.
+    let carried = last.0 == baseline.0;
+    let grown: Vec<(String, [u64; 4])> = last
+        .1
+        .iter()
+        .map(|(model, now)| {
+            let before = baseline
+                .1
+                .iter()
+                .find(|(m, _)| m == model)
+                .map(|(_, c)| *c)
+                .filter(|_| carried)
+                .unwrap_or_default();
+            let mut diff = [0; 4];
+            for k in 0..4 {
+                diff[k] = now[k]
+                    .checked_sub(before[k])
+                    .expect("a total never goes down");
+            }
+            (model.clone(), diff)
+        })
+        .collect();
+    eprintln!(
+        "telemetry/usage/011: Claude Code {} its total on --resume; baseline {baseline:?}, final {last:?}",
+        if carried { "carried" } else { "restarted" }
+    );
+    for (run, expected) in [
+        (&first_run, exported_counts(&baseline.1)),
+        (&second_run, exported_counts(&grown)),
+    ] {
+        assert_eq!(
+            attribute(run, "deck.tokens.provenance"),
+            "provider_reported",
+            "a resumed run's usage must be a number, not incomplete: {run}"
+        );
+        let exported = [
+            "gen_ai.usage.input_tokens",
+            "gen_ai.usage.output_tokens",
+            "gen_ai.usage.cache_read.input_tokens",
+            "gen_ai.usage.cache_write.input_tokens",
+        ]
+        .map(|key| int_attribute(run, key).unwrap_or_default());
+        assert_eq!(exported, expected, "{run}");
+    }
+    assert!(
+        int_attribute(&second_run, "gen_ai.usage.output_tokens").is_some_and(|n| n > 0),
+        "the resumed run did work of its own"
+    );
+}

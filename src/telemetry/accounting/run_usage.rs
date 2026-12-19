@@ -58,6 +58,49 @@ pub struct UsageDirs {
     /// The deck's usage file for the run, which the deck removes once the
     /// run has been read.
     pub usage_file: Option<UsageFile>,
+    /// PRD #1858: where an agent started inside this run's agent keeps its
+    /// usage record, for that agent's own run.
+    pub nested: Option<NestedDirs>,
+}
+
+/// PRD #1858: where an agent started inside a run's agent, in that run's
+/// environment, keeps its usage record: whichever agent it turns out to be.
+#[derive(Debug, Clone, Default)]
+pub struct NestedDirs {
+    /// Claude Code's configuration directory.
+    pub claude_config: Option<PathBuf>,
+    /// Codex's home.
+    pub codex_home: Option<PathBuf>,
+    /// The deck's usage directory and the daemon's lease, under which the
+    /// launch shim makes a nested Pi's or OpenCode's usage file
+    /// ([`crate::telemetry::nested::make_usage_file`]).
+    pub usage: Option<(TrustedDir, String)>,
+}
+
+impl NestedDirs {
+    /// Where nested run `run_id` of agent `agent` keeps its usage record. Its
+    /// usage file is the one the shim makes under the daemon's lease; when
+    /// the shim could not make it, reading it finds nothing, and the run's
+    /// usage is `not_recorded`.
+    pub fn for_run(&self, agent: &AgentType, run_id: &str) -> UsageDirs {
+        let mut dirs = UsageDirs::default();
+        match usage_source(agent) {
+            UsageSource::ClaudeTranscript => dirs.claude_config = self.claude_config.clone(),
+            UsageSource::CodexRollout => dirs.codex_home = self.codex_home.clone(),
+            UsageSource::UsageFile => {
+                dirs.usage_file = self.usage.as_ref().and_then(|(dir, lease)| {
+                    Some(UsageFile {
+                        dir: dir.clone(),
+                        name: locate::usage_file_name(run_id, lease)?,
+                    })
+                });
+            }
+            UsageSource::NoChannel => {}
+        }
+        // A run nested in the nested run finds its record the same way.
+        dirs.nested = Some(self.clone());
+        dirs
+    }
 }
 
 /// A run's usage file: `name` in the deck's usage directory `dir`.
@@ -210,6 +253,17 @@ impl RunUsage {
                 panic_in_finish: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// PRD #1858: where nested run `run_id` of agent `agent`, started inside
+    /// this run's agent, keeps its usage record; `None` when this run was
+    /// prepared with no place for one.
+    pub fn nested_dirs(&self, agent: &AgentType, run_id: &str) -> Option<UsageDirs> {
+        self.inner
+            .dirs
+            .nested
+            .as_ref()
+            .map(|nested| nested.for_run(agent, run_id))
     }
 
     /// An event of the run: a Claude Code event names its session and

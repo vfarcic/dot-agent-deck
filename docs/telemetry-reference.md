@@ -6,7 +6,7 @@ Every span, attribute, event and log record DOT Deck (`dot-agent-deck`) sends to
 
 | Span | One per | Parent |
 | --- | --- | --- |
-| [`agent.run`](#agentrun) | agent run | none (a trace of its own) |
+| [`agent.run`](#agentrun) | agent run | none (a trace of its own), or the run of the agent it was started inside ([Agents started inside another agent](#agents-started-inside-another-agent)) |
 | [`agent.status`](#agentstatus) | stretch of time the agent spent in one status | its run |
 | [`agent.operation`](#agentoperation) | shell command the agent ran | its run |
 | [`agent.ci`](#agentci) | stretch of time the run's pull request had CI checks running | its run |
@@ -27,7 +27,7 @@ A run lasts from the agent's start in a pane until it exits, its pane closes, or
 | `service.name` | `dot-agent-deck`, or `OTEL_SERVICE_NAME` |
 | `service.version` | The deck's version |
 | `host.name` | The machine's hostname, which tells machines apart. |
-| `deck.telemetry.schema_version` | `5`. It changes when an attribute's meaning changes (not when one is added); compare data within one version. |
+| `deck.telemetry.schema_version` | `6`. It changes when an attribute's meaning changes (not when one is added); compare data within one version. |
 | your own | Every pair from `OTEL_RESOURCE_ATTRIBUTES`. They cannot replace the four above. |
 
 ## `agent.run`
@@ -36,6 +36,7 @@ A run lasts from the agent's start in a pane until it exits, its pane closes, or
 | --- | --- |
 | `deck.run.id` | A unique id for this run. The agent's own telemetry carries it too ([Agents' own telemetry](telemetry.md#agents-own-telemetry)). |
 | `deck.pane.id` | The pane the agent ran in. |
+| `deck.run.parent_id` | For an agent started inside another agent's terminal, the `deck.run.id` of that agent's run. Absent for the agent a pane started. |
 | `deck.agent` | `claude`, `opencode`, `codex`, `pi`, `devin`, `agy` (Antigravity), or `none`. A run started by a launcher script or shell takes the agent its hooks report. |
 | `deck.agent.source` | `spawn` when the deck knew the agent at start, `hook` when its hooks told it. Absent when the run stayed `none`. |
 | `deck.role` | The orchestration role. |
@@ -60,6 +61,12 @@ A run lasts from the agent's start in a pane until it exits, its pane closes, or
 | `deck.handoffs.uncorrelated.count` | Reports the run received from `work-done` without a task id. |
 
 The run also carries [what it used and how it ended](#what-a-run-used-and-how-it-ended).
+
+### Agents started inside another agent
+
+When an agent in a pane starts another agent in its own terminal, for example Claude Code running `codex exec` or `claude -p` through its shell tool, the deck gives that agent a run of its own: its own `agent.run` span, with its own `deck.run.id`, its own `deck.agent`, `deck.run.parent_id` naming the run it was started in, and that run's span as its parent, in the same trace. **What it used is counted in its own run and not in the pane's**, so adding up runs does not count it twice. Group by `deck.run.parent_id` to see what an agent spent on the agents it started.
+
+The nested run carries the pane's `deck.pane.id`, `deck.work.id` and `deck.agent.id`, so it is still counted with the pane's work. It ends when the agent ends its own session, which Claude Code reports, and otherwise when the pane's run ends; its `deck.run.end_reason` is then `unknown` unless the pane was closed or the daemon shut down. A run nests inside a nested run the same way. The deck recognises an agent started by its name (`claude`, `codex`, `opencode`, `pi`, `devin`, `agy`) on the terminal's `PATH`, inside an agent it can tell is that agent itself: a native install, Codex installed with npm, or a Nix package. An agent started by its full path, inside a sandbox that drops the deck's environment, or inside an agent you start through a wrapper script of your own, is counted in the pane's run. At most 16 nested runs are open in one pane at a time; a further one is counted in the pane's run.
 
 ### Events on `agent.run`
 
@@ -158,7 +165,7 @@ A run with no known usage has one event without a model. When models differ in p
 
 **Devin usage is unavailable: its reported token counts have not been verified against a signed-in session; missing values are not zero.** The deck reads none of Antigravity's usage.
 
-An agent's own last turn decides `completed`, `failed` or `interrupted`; a record that stops mid-turn gives `interrupted` for a run you closed or the daemon stopped, and `unknown` otherwise, so a crash mid-turn is `unknown`. OpenCode and Pi figures arrive only while telemetry is on. An agent started inside another agent's pane counts toward that pane's run only when it is the same agent.
+An agent's own last turn decides `completed`, `failed` or `interrupted`; a record that stops mid-turn gives `interrupted` for a run you closed or the daemon stopped, and `unknown` otherwise, so a crash mid-turn is `unknown`. OpenCode and Pi figures arrive only while telemetry is on. An agent started inside another agent's terminal has [a run of its own](#agents-started-inside-another-agent).
 
 ## `agent.status`
 

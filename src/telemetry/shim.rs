@@ -356,13 +356,16 @@ pub fn run_if_invoked() -> Option<ExitCode> {
 }
 
 /// What the shim runs: the real program, its arguments, and the variables
-/// removed from its environment.
+/// removed from and set on its environment.
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     program: PathBuf,
     args: Vec<OsString>,
     remove_env: Vec<OsString>,
+    /// PRD #1858: variables set on the program, for the run it holds or the
+    /// nested run it was given ([`super::nested::plan`]).
+    set_env: Vec<(String, String)>,
 }
 
 /// A restore spawn's one-shot resume request, as the shim's environment
@@ -465,6 +468,9 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
         .env(GUARD_ENV, guarded(guard.as_deref(), name));
     for key in &plan.remove_env {
         command.env_remove(key);
+    }
+    for (key, value) in &plan.set_env {
+        command.env(key, value);
     }
     if let Some(mark) = mark {
         command.env(crate::launch_mark::LAUNCH_MARK_ENV, mark);
@@ -598,13 +604,39 @@ fn plan_with(
         remove_env.extend(FRESH_ENV_KEYS.iter().map(OsString::from));
         remove_env.push(RESUME_AUTOMATIC_ENV.into());
     }
+    // PRD #1858: an agent started inside the agent holding the run gets a
+    // run of its own, and the agent the shim is certain of is marked with the
+    // run it holds. Read only from an environment read exactly.
+    let mut certain = None;
+    let mut is_certain = || *certain.get_or_insert_with(|| launcher_is_certain(name, &program));
+    let nested = match env {
+        Some(env) => super::nested::plan(
+            name,
+            super::nested::starts_conversation(name, &args),
+            &mut is_certain,
+            is_passthrough(env),
+            env,
+            super::span::new_run_id,
+            |run| nested_usage_file(dir, env, run),
+        ),
+        None => super::nested::NestedPlan::default(),
+    };
+    // The additions read the environment the program will have, so a nested
+    // agent's own telemetry names its own run.
+    let overlaid = env.filter(|_| !nested.set_env.is_empty()).map(|env| {
+        let mut env = env.clone();
+        env.extend(nested.set_env.iter().cloned());
+        env
+    });
     // PRD #1790 PR C: a spawn the daemon prepared no telemetry run for gets
-    // nothing added ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]).
-    let added = match env {
+    // nothing added ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]). A program
+    // shimmed further up its process tree gets nothing again, unless it is a
+    // nested agent: the agent above it is not a wrapper of it.
+    let added = match overlaid.as_ref().or(env) {
         Some(env)
-            if !shimmed.contains(&name)
+            if (!shimmed.contains(&name) || nested.nested.is_some())
                 && !is_passthrough(env)
-                && launcher_is_certain(name, &program) =>
+                && is_certain() =>
         {
             additions(name, dir, &args, env, pid)
         }
@@ -631,7 +663,17 @@ fn plan_with(
             .chain(rest)
             .collect(),
         remove_env,
+        set_env: nested.set_env,
     })
+}
+
+/// PRD #1858: make nested run `run`'s usage file in the deck's usage
+/// directory beside the shim directory `dir`, named for the daemon's lease
+/// in `env` ([`super::nested::USAGE_LEASE_ENV`]). Its path, or `None`.
+#[cfg(unix)]
+fn nested_usage_file(dir: &Path, env: &EnvMap, run: &str) -> Option<String> {
+    let lease = super::config::non_empty(env, super::nested::USAGE_LEASE_ENV)?;
+    super::nested::make_usage_file(dir.parent()?, run, lease)
 }
 
 /// PRD #1790 PR C: whether the spawn this program runs in asked the shim to
@@ -1349,9 +1391,11 @@ fn additions(name: &str, dir: &Path, args: &[OsString], env: &EnvMap, pid: u32) 
     let decide = || match name {
         "codex" => super::launch::codex_args(args, env),
         "devin" => {
-            let (Some(run_id), Some(config_dir)) =
-                (super::config::non_empty(env, RUN_ID_ENV), dir.parent())
-            else {
+            // A nested Devin's file is named for the run it was started
+            // from, whose end removes it (PRD #1858).
+            let run_id = super::config::non_empty(env, super::nested::PARENT_RUN_ID_ENV)
+                .or_else(|| super::config::non_empty(env, RUN_ID_ENV));
+            let (Some(run_id), Some(config_dir)) = (run_id, dir.parent()) else {
                 return Vec::new();
             };
             let run = super::launch::DevinRun {
@@ -1541,6 +1585,16 @@ fn is_executable_file(path: &Path) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// `plan` without what it sets in the environment (PRD #1858's run mark,
+    /// checked by the tests that are about it).
+    #[cfg(unix)]
+    fn without_set_env(plan: Result<Plan, Refused>) -> Result<Plan, Refused> {
+        plan.map(|plan| Plan {
+            set_env: Vec::new(),
+            ..plan
+        })
+    }
     use spec::spec;
     use std::os::unix::fs::PermissionsExt;
 
@@ -3070,11 +3124,12 @@ mod tests {
         let args = ["--yolo", "a b"];
         let unchanged = |name: &str, plan: Result<Plan, Refused>| {
             assert_eq!(
-                plan,
+                without_set_env(plan),
                 Ok(Plan {
                     program: f.real.join(name),
                     args: os(&args),
                     remove_env: Vec::new(),
+                    set_env: Vec::new(),
                 })
             );
         };
@@ -3101,7 +3156,7 @@ mod tests {
         // The guard: this program was shimmed further up its process tree.
         let guard = OsString::from("devin:codex");
         assert_eq!(
-            plan(
+            without_set_env(plan(
                 "codex",
                 &f.shim,
                 os(&args),
@@ -3109,11 +3164,12 @@ mod tests {
                 Some(&guard),
                 Some(&f.env(&[])),
                 1
-            ),
+            )),
             Ok(Plan {
                 program: f.real.join("codex"),
                 args: os(&args),
                 remove_env: Vec::new(),
+                set_env: Vec::new(),
             })
         );
         // A failure inside the decision: Devin's file cannot be written.
@@ -3396,6 +3452,7 @@ mod tests {
                 program: wrapper,
                 args: os(&args),
                 remove_env: Vec::new(),
+                set_env: Vec::new(),
             }),
             "an environment it cannot read exactly"
         );
