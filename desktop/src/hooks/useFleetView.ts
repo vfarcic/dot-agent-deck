@@ -598,6 +598,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     openTarget: (dispatcher, target) => openTargetOf(deckId, dispatcher, target),
     pageButtonsFor: (dispatcher, componentId) => store.pageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId])),
     keepPageButtons: (dispatcher, componentId, buttons) => store.keepPageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId]), buttons),
+    pageViewFor: (dispatcher, componentId) => store.pageView(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId])),
     sendAgain: (dispatcher, sourceComponentId, requestId) => press(deckId, dispatcher, sourceComponentId, "", {}, true, requestId),
     /* Issue #2620 (review D1) — the text and values the press the deck could not account for sent, as a new press. */
     pressAgain: (dispatcher, sourceComponentId, requestId) => {

@@ -59,7 +59,7 @@ A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispat
 | A cross and **Not sent**, red | Not sent; the line under the page says why | Press again if you still want it |
 | A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
 
-The gear and the warning last until the dispatcher next stops. Then the press is done: if the dispatcher updated its page, the mark goes and its own line beside the button says how it went, and later work by the dispatcher does not mark that button again. A not-sent button's mark goes with the next page. If your system asks for reduced motion, the icons pulse slowly instead of turning.
+The gear and the warning last until the dispatcher next stops. Then the press is done: if the dispatcher updated its page, the mark goes and its own line beside the button says how it went, and later work by the dispatcher does not mark that button again. A not-sent button's mark goes with the next page, whether or not you have Fleet open. When a new page is the reason the press was not sent, that page shows the mark, and the page after it clears it. If your system asks for reduced motion, the icons pulse slowly instead of turning.
 
 Under the page, the deck keeps the full record with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
 

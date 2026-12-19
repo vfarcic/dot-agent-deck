@@ -100,28 +100,54 @@ export interface FleetPageListable extends FleetPageAnswerable {
   /** Whether a listing of the deck has shown the press. */
   listed?: true;
   settled?: FleetPagePressStage;
+  /** The view shown when the press was first seen not sent: a later view clears its mark. */
+  notSentView?: string;
+}
+
+/** Whether a press that was not sent is past: the view shown (`view`) is another than the one shown when that was first seen. No view at all clears nothing. */
+export function fleetPageNotSentPast(press: Pick<FleetPageListable, "notSentView">, view: string): boolean {
+  return view !== "" && press.notSentView !== undefined && press.notSentView !== view;
 }
 
 /**
  * One listing recorded on a page's presses (`status` the dispatcher's, `view` its view now, as `viewId` NUL revision).
  * A press the listing carries is marked `listed`, and keeps the stage shown as `settled` when it is a settled one; an
  * unsettled stage is not kept, and takes away a settled one an earlier listing showed. A press the listing does not carry
- * keeps both as they were. What the dispatcher does with the delivered ones is recorded next ({@link fleetPageAnswers}),
- * which reads `settled` for a press the deck no longer lists. Answers `presses` itself when nothing changed.
+ * keeps both as they were.
+ *
+ * A press that was not sent (listed so, last listed so before the deck dropped it, or refused by the deck, which never
+ * lists it) records the view shown when that is first seen (`notSentView`), and is dropped once another view is shown.
+ * The view it was pressed in does not count: the deck fails a waiting typed press because a new view arrived, and that
+ * view is the one that says so. A refusal's view is recorded as it arrives (`FleetPage`), and here only if it was not.
+ *
+ * What the dispatcher does with the delivered ones is recorded last ({@link fleetPageAnswers}), which reads `settled` for
+ * a press the deck no longer lists. Answers `presses` itself when nothing changed.
  */
 export function fleetPageListing<T extends FleetPageListable>(presses: ReadonlyMap<string, T>, deliveries: readonly FleetDelivery[], status: string, view: string): ReadonlyMap<string, T> {
   let next: Map<string, T> | undefined;
   for (const [key, press] of presses) {
     const listed = deliveries.find((delivery) => delivery.requestId === press.requestId);
-    if (listed === undefined) continue;
     const stage = fleetPageListedStage(press.answer, listed);
-    const settled = stage !== undefined && SETTLED_STAGES.has(stage.stage) ? { stage: stage.stage, words: stage.words, reason: stage.reason } : undefined;
-    if (press.listed === true && press.settled?.stage === settled?.stage && press.settled?.words === settled?.words && press.settled?.reason === settled?.reason) continue;
-    const kept: T = { ...press, listed: true };
-    if (settled !== undefined) kept.settled = settled;
-    else delete kept.settled;
+    let kept = press;
+    if (listed !== undefined) {
+      const settled = stage !== undefined && SETTLED_STAGES.has(stage.stage) ? { stage: stage.stage, words: stage.words, reason: stage.reason } : undefined;
+      if (press.listed !== true || press.settled?.stage !== settled?.stage || press.settled?.words !== settled?.words || press.settled?.reason !== settled?.reason) {
+        kept = { ...press, listed: true };
+        if (settled !== undefined) kept.settled = settled;
+        else delete kept.settled;
+      }
+    }
+    const notSent = (stage ?? kept.settled)?.stage === "not-sent";
+    const past = notSent && fleetPageNotSentPast(kept, view);
+    if (notSent && kept.notSentView === undefined) kept = { ...kept, notSentView: view };
+    else if (!notSent && kept.notSentView !== undefined) {
+      kept = { ...kept };
+      delete kept.notSentView;
+    }
+    if (kept === press && !past) continue;
     next ??= new Map(presses);
-    next.set(key, kept);
+    if (past) next.delete(key);
+    else next.set(key, kept);
   }
   return fleetPageAnswers(next ?? presses, deliveries, status, view);
 }

@@ -10,7 +10,7 @@ import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAG
 import { newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetPageDeliveredView } from "../lib/fleetPageAnswer";
-import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage } from "../lib/fleetPageListing";
+import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage } from "../lib/fleetPageListing";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
@@ -71,6 +71,8 @@ export interface FleetDeckControls {
   /** PRD #2737 — each button of a dispatcher's page and its latest press, as the frame last kept them: they outlive the overview, so a press that may still reach the dispatcher keeps its mark and its button sends nothing twice. */
   pageButtonsFor?: (dispatcher: FleetDispatcher, componentId: string) => ReadonlyMap<string, FleetPageButtonPress> | undefined;
   keepPageButtons?: (dispatcher: FleetDispatcher, componentId: string, buttons: ReadonlyMap<string, FleetPageButtonPress>) => void;
+  /** The view (`viewId` and revision) the deck's last listing showed for a page with presses kept, whether or not Fleet was drawn. */
+  pageViewFor?: (dispatcher: FleetDispatcher, componentId: string) => string | undefined;
   /** Why the last Refresh of this dispatcher did not ask it, until dismissed or a Refresh asks it. */
   noticeFor?: (dispatcherPaneId: string) => string | undefined;
   dismissNotice?: (dispatcherPaneId: string) => void;
@@ -1278,6 +1280,8 @@ export interface FleetPageButtonPress {
   listed?: true;
   /** The settled stage (delivered or not sent) a listing last showed, kept once the deck's ledger drops the press. */
   settled?: FleetPagePressStage;
+  /** The view shown when the press was first seen not sent: a later view clears its mark (`fleetPageListing`). */
+  notSentView?: string;
   /** Whether the dispatcher was seen busy or waiting on the user once the press was delivered (`fleetPageAnswers`, run by the press store on every listing). */
   worked?: true;
   /** Whether that stretch ended: the press is answered for good, and never reads working or needs-you again. */
@@ -1303,9 +1307,9 @@ function pageUnsettled(stage: FleetPagePressStage | undefined): boolean {
   return stage !== undefined && stage.taken !== true && UNSETTLED_STAGES.has(stage.stage);
 }
 
-/** Whether a press keeps its mark when the dispatcher sends a new view: on its way, or taken while the dispatcher works on it or waits on the user. */
+/** Whether a press keeps its mark when the dispatcher sends a new view, by its stage in that view ({@link pageStageOf}): on its way, taken while the dispatcher works on it or waits on the user, or not sent and first seen so in that view. */
 function pageOutlivesView(stage: FleetPagePressStage | undefined): boolean {
-  return pageUnsettled(stage) || (stage?.taken === true && (stage.stage === "working" || stage.stage === "needs-you"));
+  return pageUnsettled(stage) || stage?.stage === "not-sent" || (stage?.taken === true && (stage.stage === "working" || stage.stage === "needs-you"));
 }
 
 /**
@@ -1342,11 +1346,13 @@ function pageListedStageOf(press: PagePress, listed: FleetDelivery | undefined, 
  * Working, across its own updates of the page, or needs-you while it asks the user something in its pane or stopped
  * with an error, whatever views arrived since. Once that stretch ends the press is answered for good (`answered`): a
  * view newer than the one it was first seen delivered in is the dispatcher's answer and the mark goes; with none it finished without an
- * update. A press the dispatcher was never seen busy on reads Delivered, or nothing once a newer view arrived. `view` is
- * the view shown now (`viewId` and revision).
+ * update. A press the dispatcher was never seen busy on reads Delivered, or nothing once a newer view arrived. One that
+ * was not sent reads so until a view newer than the one shown when that was first seen. `view` is the view shown now
+ * (`viewId` and revision).
  */
 function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase: "sending" | "uncertain" | undefined, listingAt: number | undefined, status: string, view: string): FleetPagePressStage | undefined {
   const stage = pageListedStageOf(press, listed, phase, listingAt);
+  if (stage?.stage === "not-sent" && fleetPageNotSentPast(press, view)) return undefined;
   if (stage?.stage !== "delivered") return stage;
   const finished: FleetPagePressStage = { stage: "finished-no-update", words: "Finished without an update: press Refresh", reason: "Finished without an update: the dispatcher stopped working without sending a new view. Press Refresh to ask it for one.", taken: true };
   /* Answered against the view it was first seen delivered in; until that is recorded, the view shown now is it. */
@@ -1532,6 +1538,18 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     latest.current.controls.keepPageButtons?.(latest.current.dispatcher, node.id, next);
     setLocalPresses(next);
   };
+  const drawn = useRef(false);
+  useEffect(() => {
+    drawn.current = true;
+    return () => { drawn.current = false; };
+  }, []);
+  /* What the deck answered a press, kept on it. A refusal records the view shown as it arrives: this frame's while it is drawn, else the one the store last saw listed, since this frame still holds the view it was last drawn with. */
+  const pressAnswered = (press: PagePress, answer: PagePress["answer"]): PagePress => {
+    const now = latest.current;
+    const own = now.dispatcher.view ? `${now.dispatcher.view.viewId}\u0000${now.dispatcher.view.revision}` : "";
+    const shown = drawn.current ? own : now.controls.pageViewFor?.(now.dispatcher, node.id) ?? own;
+    return { ...press, answer, ...(answer === "sent" ? { sentAt: Date.now() } : {}), ...(answer === "refused" ? { notSentView: press.notSentView ?? shown } : {}) };
+  };
   const changePress = (key: string, change: (press: PagePress | undefined) => PagePress | undefined) => {
     const base = keptPresses(latest.current) ?? pressesNow.current;
     pressesNow.current = base;
@@ -1557,8 +1575,8 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
    */
   useEffect(() => {
     replacePresses(fleetPageListing(pressesNow.current, ctx.dispatcher.deliveries, ctx.dispatcher.status, viewKey));
-  }, [ctx.dispatcher.deliveries, ctx.dispatcher.status]);
-  /* A new view lets go of what its presses held: a settled press's mark goes, and only a press that may still reach the dispatcher keeps its own. */
+  }, [ctx.dispatcher.deliveries, ctx.dispatcher.status, viewKey]);
+  /* A new view lets go of the presses that are over (`pageOutlivesView`), after the listing that brought it is recorded above, so a press that listing shows not sent keeps its mark on this view. */
   const shownView = useRef(viewKey);
   useEffect(() => {
     if (shownView.current === viewKey) return;
@@ -1677,7 +1695,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     if (key !== undefined) changePress(key, () => ({ key, requestId, text, ...(decision !== undefined ? { decision } : {}), view: currentView, answer: "sending", pressedAt: Date.now() }));
     const answered = now.controls.press(now.dispatcher, node.id, text, {}, requestId, key !== undefined).then((why) => {
       const answer: PagePress["answer"] = why === undefined ? "sent" : why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED ? "uncertain" : "refused";
-      if (key !== undefined) changePress(key, (press) => (press?.requestId === requestId ? { ...press, answer, ...(answer === "sent" ? { sentAt: Date.now() } : {}) } : press));
+      if (key !== undefined) changePress(key, (press) => (press?.requestId === requestId ? pressAnswered(press, answer) : press));
       return why;
     });
     reportRefusal(answered, (why) => {
@@ -1700,7 +1718,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     if (how === "cleared") { changePress(press.key, (one) => (one?.requestId === requestId ? undefined : one)); return; }
     if (now.controls.pressPhaseFor?.(now.dispatcher, requestId) !== undefined) return;
     const answer: PagePress["answer"] = why === undefined ? "sent" : "refused";
-    changePress(press.key, (one) => (one?.requestId === requestId ? { ...one, answer, ...(answer === "sent" ? { sentAt: Date.now() } : {}) } : one));
+    changePress(press.key, (one) => (one?.requestId === requestId ? pressAnswered(one, answer) : one));
   };
   pressAgainNow.current = (requestId: string): boolean => {
     const now = latest.current;

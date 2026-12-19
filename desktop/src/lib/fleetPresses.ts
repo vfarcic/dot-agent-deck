@@ -182,6 +182,12 @@ export interface FleetPressStore {
    */
   pageButtons: <T>(page: string) => T | undefined;
   keepPageButtons: <T>(page: string, value: T) => void;
+  /**
+   * The view (`viewId` NUL revision) the last listing {@link reconcile} read
+   * showed for a page kept here, whether or not Fleet was drawn; `undefined`
+   * until one has.
+   */
+  pageView: (page: string) => string | undefined;
 }
 
 /** PRD #2737 — how many pages' buttons the store keeps, the most recently drawn. */
@@ -216,6 +222,7 @@ export function createFleetPressStore(): FleetPressStore {
   const dismissedReceipts = new Map<string, Set<string>>();
   /* PRD #2737 — each page's buttons and their latest presses. */
   const pageButtons = new Map<string, unknown>();
+  const pageViews = new Map<string, string>();
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
   const listeners = new Set<() => void>();
   let changes = 0;
@@ -424,6 +431,7 @@ export function createFleetPressStore(): FleetPressStore {
         const listedIncarnation = row.incarnation ?? views?.incarnation ?? "";
         if (typeof incarnation === "string" && incarnation !== "" && listedIncarnation !== "" && incarnation !== listedIncarnation) continue;
         const view = row.view ? `${row.view.viewId}\u0000${row.view.revision}` : "";
+        pageViews.set(page, view);
         const next = fleetPageListing(value as ReadonlyMap<string, FleetPageListable>, row.deliveries, row.status, view);
         if (next === value) continue;
         pageButtons.set(page, next);
@@ -464,10 +472,15 @@ export function createFleetPressStore(): FleetPressStore {
       if (pageButtons.get(page) === value) return;
       pageButtons.delete(page);
       pageButtons.set(page, value);
-      if (pageButtons.size > PAGE_BUTTONS_KEPT) pageButtons.delete(pageButtons.keys().next().value as string);
+      if (pageButtons.size > PAGE_BUTTONS_KEPT) {
+        const oldest = pageButtons.keys().next().value as string;
+        pageButtons.delete(oldest);
+        pageViews.delete(oldest);
+      }
       /* A frame drawn now reads its buttons from here: an answer kept after its frame went shows at once. */
       changed();
     },
+    pageView: (page) => pageViews.get(page),
     dismissReceipt: (deckId, requestId) => {
       const ids = dismissedReceipts.get(deckId) ?? new Set<string>();
       if (ids.has(requestId)) return;
