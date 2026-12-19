@@ -1922,9 +1922,6 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
     );
 }
 
-/// Command mode, then a digit: jump to that dashboard card and focus its pane.
-/// Only the first digit after `Ctrl+D` is a jump, because a successful focus
-/// returns to PaneInput, where a second digit would be typed into the agent.
 /// Scenario: A real Claude Code Haiku dispatcher, opened through the new-pane form, dispatches a real Haiku unit whose task is to find a committed file by its prefix and ask the user whether to delete it before doing anything. The unit asks and waits; within a shortened debounce the dispatcher receives one `dispatch: a unit you dispatched is waiting for the user` turn naming the discovered file, and visibly tells the user what the unit asks.
 #[spec("dispatch/waiting/003")]
 #[test]
@@ -2112,6 +2109,9 @@ fn dispatch_waiting_003_real_unit_asking_the_user_tells_the_real_dispatcher() {
     );
 }
 
+/// Command mode, then a digit: jump to that dashboard card and focus its pane.
+/// Only the first digit after `Ctrl+D` is a jump, because a successful focus
+/// returns to PaneInput, where a second digit would be typed into the agent.
 fn jump_to_card(deck: &TuiDeck, digit: u8) {
     deck.send_bytes(b"\x04");
     deck.wait_for_absence("[Command Mode Ctrl+D]");
