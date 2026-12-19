@@ -4785,19 +4785,31 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
     // launch record, synced, in `recover_dispatcher_kind`; both happen before
     // the unit's first prompt, but a loaded machine can let this test read
     // the file between them.
+    // A record renamed away between the listing and the read is skipped:
+    // the next poll lists its replacement.
     let newest_record = || {
         launch_record_paths(&decks.state)
             .into_iter()
-            .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap())
+            .filter_map(|path| match std::fs::read(&path) {
+                Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).unwrap()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("read launch record {}: {error}", path.display()),
+            })
             .filter(|record| record["name"] == "dispatcher-289")
             .max_by_key(|record| record["ts_ms"].as_u64())
             .expect("the restored dispatcher's launch record")
     };
     let kept = RefCell::new(Value::Null);
-    common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
-        *kept.borrow_mut() = newest_record();
-        kept.borrow()["authoring_kind"] == "dispatcher"
-    });
+    let deadline = common::load_scaled(Duration::from_secs(20));
+    assert!(
+        common::wait_until(deadline, || {
+            *kept.borrow_mut() = newest_record();
+            kept.borrow()["authoring_kind"] == "dispatcher"
+        }),
+        "issue #2835: within {deadline:?} the restored dispatcher's launch record must hold \
+         the kind it was recovered as; last record seen: {}",
+        kept.borrow()
+    );
     let kept = kept.into_inner();
     assert_ne!(
         kept["attempt"],
