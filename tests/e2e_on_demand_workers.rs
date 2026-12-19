@@ -298,7 +298,7 @@ fn wait_for_instance(deck: &TuiDeck, name: &str, task: &str) -> AgentRecord {
     record
 }
 
-/// Scenario: Open an on_demand orchestration through the TUI's new-pane form. Its orchestrator becomes visible, and neither the tab nor the daemon's live pane list contains the declared-but-unstarted reviewer or coder workers.
+/// Scenario: Open an on_demand orchestration through the TUI's new-pane form. Its orchestrator becomes visible, and neither the tab nor the daemon's live pane list contains the declared-but-unstarted reviewer or coder workers, and the tab's title counts one agent.
 #[test]
 #[spec("orchestration/on-demand/003")]
 fn on_demand_003_open_starts_only_the_orchestrator() {
@@ -315,6 +315,10 @@ fn on_demand_003_open_starts_only_the_orchestrator() {
     assert!(
         !has_role_card(&grid, "reviewer") && !has_role_card(&grid, "coder"),
         "on-demand tab must not show declared-but-unstarted role slots:\n{grid}"
+    );
+    assert!(
+        grid.contains("\u{2014} 1 agent(s)"),
+        "the title must count the one agent, not the roles nothing started:\n{grid}"
     );
 }
 
