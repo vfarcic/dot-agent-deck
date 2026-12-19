@@ -52,9 +52,12 @@ const SHOWN: Duration = Duration::from_secs(60);
 const BACK: Duration = Duration::from_secs(240);
 
 /// A stand-in agent that prints `ready` and answers each line it reads.
+/// `ready` is printed in two halves joined by `printf`, so the command's own
+/// text, which the New agent form shows, never holds it.
 fn answering(ready: &str) -> String {
+    let (first, second) = ready.split_at(ready.len() / 2);
     format!(
-        "stty -echo; printf 'CLONED:'; cat pushed.txt; printf '\\n{ready}\\n'; while IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done"
+        "stty -echo; printf 'CLONED:'; cat pushed.txt; printf '\\n%s%s\\n' '{first}' '{second}'; while IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done"
     )
 }
 
@@ -145,7 +148,7 @@ fn restart_agent() -> String {
 printf '%s\n' "$$" >> "$HOME/kind033-launches";
 receipts="$HOME/kind033-receipts";
 result="$HOME/kind033-command-result";
-printf 'CLONED:'; cat pushed.txt; printf '\nKIND033-READY\n';
+printf 'CLONED:'; cat pushed.txt; printf '\n%s-%s\n' KIND033 READY;
 while :; do
 IFS= read -r line || continue;
 case "$line" in
@@ -215,7 +218,7 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
     start_in_tui(&tui, "kind033", &restart_agent());
     tui.wait("KIND033-READY", FIRST_START);
     let records = common::agent_records_on(&address);
-    assert_eq!(records.len(), 1);
+    assert_eq!(records.len(), 1, "the deck lists the agent: {records:?}");
     let agent = records[0].id.clone();
     let client = DaemonClient::new(address.clone());
 
